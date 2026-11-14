@@ -79,6 +79,9 @@ class KeyCodeApi {
         requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/projects/$projectId")
     }
 
+    suspend fun getHostStatus(creds: ConnectionCredentials): HostStatusResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/host/status")
+
     suspend fun createThread(
         creds: ConnectionCredentials,
         projectId: String? = null,

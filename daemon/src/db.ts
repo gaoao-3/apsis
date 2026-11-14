@@ -232,6 +232,18 @@ export class KeyCodeDatabase {
     };
   }
 
+  listDevices(): DeviceRecord[] {
+    const rows = this.sqlite
+      .prepare("SELECT id, label, created_at, last_seen_at FROM devices ORDER BY last_seen_at DESC")
+      .all() as Array<{ id: string; label: string; created_at: string; last_seen_at: string }>;
+    return rows.map((r) => ({
+      id: r.id,
+      label: r.label,
+      createdAt: r.created_at,
+      lastSeenAt: r.last_seen_at,
+    }));
+  }
+
   // --- Projects ---
 
   listProjects(): ProjectRecord[] {

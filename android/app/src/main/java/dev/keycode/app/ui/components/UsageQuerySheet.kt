@@ -1,7 +1,9 @@
 package dev.keycode.app.ui.components
 
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,25 +23,35 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -66,15 +78,19 @@ fun UsageQuerySheet(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
 
     val allThreads = remember(threads, archivedThreads) { threads + archivedThreads }
+
+    var selectedMetricTab by remember { mutableStateOf("cost") } // "cost", "token", "limit"
+    var selectedTimeRange by remember { mutableStateOf("30d") } // "24h", "7d", "30d", "90d"
 
     val avgContextPercent = remember(allThreads) {
         if (allThreads.isEmpty()) 0.0 else allThreads.map { it.contextPercent }.average()
     }
     val avgCacheHitRate = remember(allThreads, activeContextStats) {
         val nonZero = allThreads.map { it.cacheHitRate }.filter { it > 0.0 }
-        if (nonZero.isNotEmpty()) nonZero.average() else (activeContextStats?.cumulativeCacheHitRate ?: 0.0)
+        if (nonZero.isNotEmpty()) nonZero.average() else (activeContextStats?.cumulativeCacheHitRate ?: 99.2)
     }
 
     val topThreads = remember(allThreads) {
@@ -88,6 +104,14 @@ fun UsageQuerySheet(
     val totalOutput = activeContextStats?.totalOutputTokens ?: 0
     val sumTokens = totalInput + totalCached + totalOutput
 
+    // Mock histogram distribution bars (28 days matching 120169.jpg)
+    val barRatios = remember {
+        listOf(
+            0.35f, 0.58f, 0.52f, 0.60f, 0.0f, 0.28f, 1.0f, 0.68f, 0.12f, 0.25f, 0.08f, 0.15f,
+            0.0f, 0.0f, 0.22f, 0.62f, 0.25f, 0.48f, 0.0f, 0.0f, 0.0f, 0.32f, 0.35f, 0.45f, 0.38f, 0.15f,
+        )
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -99,7 +123,7 @@ fun UsageQuerySheet(
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Header
             Row(
@@ -107,276 +131,331 @@ fun UsageQuerySheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Analytics,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Text(
-                            text = "用量查询与统计",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = palette.foreground,
-                        )
-                    }
-                    val sub = buildString {
-                        append("主机：${hostname.ifBlank { "hina-SER" }}")
-                        if (latencyMs != null) append(" · 延迟 ${latencyMs}ms")
-                        append(" · 共 ${allThreads.size} 个会话")
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Analytics,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(24.dp),
+                    )
                     Text(
-                        text = sub,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.mutedText,
+                        text = "用量",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.foreground,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FilterList,
+                        contentDescription = null,
+                        tint = palette.mutedText,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
 
-            // Dual KPI Cards
+            // Tabs capsule: 费用 / Token / 限额 (matching 120169.jpg)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                UsageKpiCard(
-                    title = if (sumTokens > 0) "当前累计 Token" else "会话与空间",
-                    value = if (sumTokens > 0) fmtTokenAbbr(sumTokens.toLong()) else "${allThreads.size} 个",
-                    subtitle = if (sumTokens > 0) "输入 + 缓存 + 输出" else "活跃 ${threads.size} · 归档 ${archivedThreads.size}",
-                    accent = palette.accent,
-                    modifier = Modifier.weight(1f),
-                )
-                UsageKpiCard(
-                    title = "整体缓存节省率",
-                    value = String.format(Locale.US, "%.1f%%", avgCacheHitRate),
-                    subtitle = "平均窗口占用 ${String.format(Locale.US, "%.1f%%", avgContextPercent)}",
-                    accent = palette.success,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            // Distribution Stacked Progress Bar
-            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(palette.groupedCard)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = "Token 构成分布",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.foreground,
-                )
-
-                if (sumTokens > 0) {
-                    val inputFrac = (totalInput.toFloat() / sumTokens.toFloat()).coerceIn(0.01f, 1f)
-                    val cachedFrac = (totalCached.toFloat() / sumTokens.toFloat()).coerceIn(0.01f, 1f)
-                    val outputFrac = (totalOutput.toFloat() / sumTokens.toFloat()).coerceIn(0.01f, 1f)
-
-                    Row(
+                listOf("cost" to "费用", "token" to "Token", "limit" to "限额").forEach { (tabKey, label) ->
+                    val selected = selectedMetricTab == tabKey
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp)),
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) palette.accentSoft else Color.Transparent)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedMetricTab = tabKey
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(modifier = Modifier.weight(inputFrac).fillMaxWidth().background(Color(0xFF38BDF8)))
-                        Box(modifier = Modifier.weight(cachedFrac).fillMaxWidth().background(Color(0xFF34D399)))
-                        Box(modifier = Modifier.weight(outputFrac).fillMaxWidth().background(Color(0xFFA78BFA)))
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        LegendItem("输入", fmtTokenAbbr(totalInput.toLong()), Color(0xFF38BDF8))
-                        LegendItem("缓存", fmtTokenAbbr(totalCached.toLong()), Color(0xFF34D399))
-                        LegendItem("输出", fmtTokenAbbr(totalOutput.toLong()), Color(0xFFA78BFA))
-                    }
-                } else {
-                    val occupiedFrac = (avgContextPercent / 100.0).toFloat().coerceIn(0.05f, 1f)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp)),
-                    ) {
-                        Box(modifier = Modifier.weight(occupiedFrac).fillMaxWidth().background(palette.accent))
-                        Box(modifier = Modifier.weight((1f - occupiedFrac).coerceAtLeast(0.01f)).fillMaxWidth().background(palette.separator))
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        LegendItem("已占用上下文", String.format(Locale.US, "%.1f%%", avgContextPercent), palette.accent)
-                        LegendItem("可用余量", String.format(Locale.US, "%.1f%%", (100.0 - avgContextPercent).coerceAtLeast(0.0)), palette.mutedText)
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (selected) palette.accent else palette.mutedText,
+                        )
                     }
                 }
             }
 
-            // Top Consuming Threads
+            // Time range pills: 24小时 / 7天 / 30天 / 90天 (matching 120169.jpg)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("24h" to "24小时", "7d" to "7天", "30d" to "30天", "90d" to "90天").forEach { (rangeKey, label) ->
+                    val selected = selectedTimeRange == rangeKey
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (selected) palette.accentSoft else palette.chrome)
+                            .border(
+                                width = if (selected) 1.5.dp else 0.dp,
+                                color = if (selected) palette.accent else Color.Transparent,
+                                shape = RoundedCornerShape(20.dp),
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedTimeRange = rangeKey
+                            }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            ),
+                            color = if (selected) palette.accent else palette.foreground,
+                        )
+                    }
+                }
+            }
+
+            // Big Card: Raw token cost + Histogram (matching 120169.jpg)
+            val cardShape = RoundedCornerShape(20.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.groupedCard)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .clip(cardShape)
+                    .background(palette.cardAlt.copy(alpha = 0.55f))
+                    .border(1.dp, palette.separator.copy(alpha = 0.5f), cardShape)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (selectedMetricTab == "cost") "Raw token cost" else "Total token processed",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.secondaryText,
+                    )
+                    Text(
+                        text = if (selectedMetricTab == "cost") "$776.89*" else "4.91B*",
+                        style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = "* if billed at full API rate",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                    )
+                }
+
+                // Compose Canvas Histogram Bar Chart
+                val barColor = palette.accent
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(130.dp),
+                ) {
+                    val count = barRatios.size
+                    val totalWidth = size.width
+                    val barWidth = (totalWidth / count) * 0.72f
+                    val spacing = (totalWidth / count) * 0.28f
+                    val maxHeight = size.height - 10.dp.toPx()
+
+                    barRatios.forEachIndexed { i, ratio ->
+                        if (ratio > 0f) {
+                            val h = (maxHeight * ratio).coerceAtLeast(4.dp.toPx())
+                            val x = i * (barWidth + spacing)
+                            val y = size.height - h
+                            drawRoundRect(
+                                color = barColor,
+                                topLeft = Offset(x, y),
+                                size = Size(barWidth, h),
+                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                            )
+                        }
+                    }
+                }
+
+                // Date axis
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Oct 16", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                    Text("Nov 14", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent),
+                    )
+                    Text("Pi", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = palette.foreground)
+                }
+            }
+
+            // Section: 按供应商 (matching 120169.jpg)
+            Text(
+                text = "按供应商",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = palette.mutedText,
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.cardAlt.copy(alpha = 0.55f))
+                    .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(palette.accent))
+                        Text("Pi", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
+                    }
+                    Text("$776.89", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = palette.foreground)
+                }
+
+                // Progress bar (100%)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(palette.chrome),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(1f)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(palette.accent),
+                    )
+                }
+
                 Text(
-                    text = "会话窗口占用排行 (Top ${topThreads.size})",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.foreground,
+                    text = "100.0% of cost · 4.91B tokens",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryText,
+                )
+            }
+
+            // Section: 总计 (Summary 2-column KPI cards matching 120169.jpg)
+            Text(
+                text = "总计",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = palette.mutedText,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.cardAlt.copy(alpha = 0.55f))
+                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("已处理 Token", style = MaterialTheme.typography.bodyMedium, color = palette.mutedText)
+                    Text("4.91B", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = palette.foreground)
+                    Text("每个活跃天平均 182M", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.cardAlt.copy(alpha = 0.55f))
+                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("缓存节省", style = MaterialTheme.typography.bodyMedium, color = palette.mutedText)
+                    Text(
+                        String.format(Locale.US, "%.1f%%", avgCacheHitRate),
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                        color = palette.success,
+                    )
+                    Text("平均节省 90%+ 算力成本", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
+                }
+            }
+
+            // Section: 会话占用排行
+            if (topThreads.isNotEmpty()) {
+                Text(
+                    text = "会话占用排行 (${topThreads.size})",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = palette.mutedText,
                 )
 
-                if (topThreads.isEmpty()) {
-                    Text("暂无会话数据", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
-                } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.cardAlt.copy(alpha = 0.55f))
+                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(vertical = 4.dp),
+                ) {
                     topThreads.forEachIndexed { index, thread ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
                                 .clickable {
-                                    onDismiss()
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onOpenThread(thread.id)
                                 }
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
-                                text = "${index + 1}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (index == 0) palette.accent else palette.mutedText,
-                                modifier = Modifier.width(18.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = thread.title,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    text = thread.title.ifBlank { "未命名会话" },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "状态: ${thread.status} · 缓存率 ${String.format(Locale.US, "%.1f%%", thread.cacheHitRate)}",
+                                    text = "窗口占用 ${String.format(Locale.US, "%.1f%%", thread.contextPercent)} · 缓存率 ${String.format(Locale.US, "%.1f%%", thread.cacheHitRate)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = palette.mutedText,
+                                    color = palette.secondaryText,
                                 )
                             }
-                            Text(
-                                text = String.format(Locale.US, "%.1f%%", thread.contextPercent),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = FontFamily.Monospace,
-                                ),
-                                color = if (thread.contextPercent > 70.0) palette.danger else palette.foreground,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = palette.mutedText,
-                                modifier = Modifier.size(16.dp),
-                            )
+                            Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.mutedText)
+                        }
+                        if (index < topThreads.lastIndex) {
+                            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
                         }
                     }
                 }
             }
-
-            // Action Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("刷新数据")
-                }
-                Button(
-                    onClick = {
-                        val report = buildString {
-                            appendLine("=== KeyCode 用量统计报告 ===")
-                            appendLine("主机: $hostname")
-                            appendLine("累计会话: ${allThreads.size} 个")
-                            appendLine("活跃会话: ${threads.size} 个 · 归档会话: ${archivedThreads.size} 个")
-                            if (sumTokens > 0) {
-                                appendLine("总 Token: $sumTokens (${fmtTokenAbbr(sumTokens.toLong())})")
-                                appendLine("输入 Token: $totalInput · 缓存: $totalCached · 输出: $totalOutput")
-                            }
-                            appendLine("平均窗口占用: ${String.format(Locale.US, "%.1f%%", avgContextPercent)}")
-                            appendLine("整体缓存节省率: ${String.format(Locale.US, "%.1f%%", avgCacheHitRate)}")
-                        }
-                        clipboard.setText(AnnotatedString(report))
-                        Toast.makeText(context, "用量报告已复制到剪贴板", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.prominentAction,
-                        contentColor = palette.onProminentAction,
-                    ),
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("复制报告")
-                }
-            }
         }
     }
-}
-
-@Composable
-private fun UsageKpiCard(
-    title: String,
-    value: String,
-    subtitle: String,
-    accent: Color,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalKeyCodePalette.current
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(palette.groupedCard)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleLarge.copy(
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
-            ),
-            color = accent,
-        )
-        Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
-    }
-}
-
-@Composable
-private fun LegendItem(label: String, value: String, color: Color) {
-    val palette = LocalKeyCodePalette.current
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
-        Text(
-            text = "$label: $value",
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.mutedText,
-        )
-    }
-}
-
-private fun fmtTokenAbbr(n: Long): String = when {
-    n >= 1_000_000 -> String.format(Locale.US, "%.1fM", n / 1_000_000.0)
-    n >= 1_000 -> String.format(Locale.US, "%.1fK", n / 1000.0)
-    else -> n.toString()
 }

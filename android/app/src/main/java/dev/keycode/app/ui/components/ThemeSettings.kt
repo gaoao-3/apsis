@@ -1,8 +1,7 @@
 package dev.keycode.app.ui.components
 
-import android.os.Build
 import android.content.res.Configuration
-import androidx.compose.ui.platform.LocalConfiguration
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -26,29 +25,33 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AppPreferences
 import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.data.ThemePreset
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
-import dev.keycode.app.ui.theme.themePreviewColors
 
-private data class ThemeOption(
+private data class ThemeCardMeta(
     val preset: ThemePreset,
     val title: String,
-    val subtitle: String,
+    val lightColor: Color,
+    val darkColor: Color,
 )
 
-private val options = listOf(
-    ThemeOption(ThemePreset.T3_CODE, "T3 Code", "石墨中性 · 蓝色焦点"),
-    ThemeOption(ThemePreset.T3_CHAT, "T3 Chat", "柔和粉紫 · 对话氛围"),
-    ThemeOption(ThemePreset.GROVE, "Grove 森野", "自然绿意 · 清晰护眼"),
-    ThemeOption(ThemePreset.OCEAN, "Ocean 海盐", "深海蓝调 · 工程控制台"),
-    ThemeOption(ThemePreset.EMBER, "Ember 暖橙", "暖色画布 · 琥珀焦点"),
-    ThemeOption(ThemePreset.IRIS, "Iris 鸢尾", "紫色光谱 · 夜间编码"),
-    ThemeOption(ThemePreset.MATERIAL_YOU, "Material You", "跟随系统壁纸取色"),
+private val THEME_CARDS = listOf(
+    ThemeCardMeta(ThemePreset.T3_CODE, "T3 Code", Color(0xFFF4F4F6), Color(0xFF14171B)),
+    ThemeCardMeta(ThemePreset.MATERIAL_YOU, "Material You", Color(0xFFE5B59D), Color(0xFF6B422B)),
+    ThemeCardMeta(ThemePreset.T3_CHAT, "T3 Chat", Color(0xFFFF7DA7), Color(0xFF64103B)),
+    ThemeCardMeta(ThemePreset.GROVE, "Grove", Color(0xFF4BA885), Color(0xFF143B2A)),
+    ThemeCardMeta(ThemePreset.OCEAN, "Ocean", Color(0xFF63A7E2), Color(0xFF193C5F)),
+    ThemeCardMeta(ThemePreset.EMBER, "Ember", Color(0xFFDF916D), Color(0xFF562A17)),
+    ThemeCardMeta(ThemePreset.IRIS, "Iris", Color(0xFFAF93F6), Color(0xFF3F2770)),
 )
 
 @Composable
@@ -58,69 +61,119 @@ fun ThemePresetSettings(
     onPresetChange: (ThemePreset) -> Unit,
     onDynamicChange: (Boolean) -> Unit,
 ) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+
     Column(
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("外观模式", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                ThemeMode.SYSTEM to "跟随系统",
-                ThemeMode.DARK to "深色",
-                ThemeMode.LIGHT to "浅色",
-            ).forEach { (mode, label) ->
-                FilterChip(
-                    selected = preferences.themeMode == mode,
-                    onClick = { onModeChange(mode) },
-                    label = { Text(label) },
-                )
-            }
+        // Section: Color scheme (3 cards side by side, matching 120168.jpg)
+        Text(
+            text = "Color scheme",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = palette.mutedText,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ColorSchemeCard(
+                title = "System",
+                mode = ThemeMode.SYSTEM,
+                selected = preferences.themeMode == ThemeMode.SYSTEM,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onModeChange(ThemeMode.SYSTEM)
+                },
+            )
+            ColorSchemeCard(
+                title = "Light",
+                mode = ThemeMode.LIGHT,
+                selected = preferences.themeMode == ThemeMode.LIGHT,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onModeChange(ThemeMode.LIGHT)
+                },
+            )
+            ColorSchemeCard(
+                title = "Dark",
+                mode = ThemeMode.DARK,
+                selected = preferences.themeMode == ThemeMode.DARK,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onModeChange(ThemeMode.DARK)
+                },
+            )
         }
+
         if (preferences.themeMode == ThemeMode.SYSTEM) {
             val systemDark = LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
                 Configuration.UI_MODE_NIGHT_YES
             Text(
                 text = "系统当前为${if (systemDark) "深色" else "浅色"}，切换系统外观时自动跟随",
                 style = MaterialTheme.typography.labelSmall,
-                color = LocalKeyCodePalette.current.mutedText,
+                color = palette.mutedText,
             )
         }
 
-        Text("主题预设", style = MaterialTheme.typography.labelLarge)
-        options.chunked(2).forEach { rowItems ->
+        // Section: Themes (2 columns grid matching 120168.jpg)
+        Text(
+            text = "Themes",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = palette.mutedText,
+        )
+
+        THEME_CARDS.chunked(2).forEach { rowCards ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                rowItems.forEach { option ->
-                    ThemePresetCard(
-                        option = option,
-                        selected = preferences.themePreset == option.preset,
-                        onClick = { onPresetChange(option.preset) },
+                rowCards.forEach { card ->
+                    ThemeVisualCard(
+                        meta = card,
+                        selected = preferences.themePreset == card.preset,
                         modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPresetChange(card.preset)
+                        },
                     )
                 }
-                if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                if (rowCards.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
             }
         }
 
         if (preferences.themePreset == ThemePreset.MATERIAL_YOU && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("动态壁纸取色", style = MaterialTheme.typography.bodyMedium)
+                    Text("动态壁纸取色", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
                     Text(
                         "关闭后使用 T3 Code 中性色板",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = palette.secondaryText,
                     )
                 }
                 Switch(
                     checked = preferences.dynamicColors,
-                    onCheckedChange = onDynamicChange,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDynamicChange(it)
+                    },
                 )
             }
         }
@@ -128,62 +181,139 @@ fun ThemePresetSettings(
 }
 
 @Composable
-private fun ThemePresetCard(
-    option: ThemeOption,
+private fun ColorSchemeCard(
+    title: String,
+    mode: ThemeMode,
     selected: Boolean,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(12.dp)
-    val borderColor = if (selected) palette.accent else palette.separator
+    val shape = RoundedCornerShape(16.dp)
+    val borderColor = if (selected) palette.accent else palette.separator.copy(alpha = 0.5f)
+
     Column(
         modifier = modifier
             .clip(shape)
             .background(if (selected) palette.accentSoft else palette.groupedCard)
-            .border(if (selected) 1.5.dp else 1.dp, borderColor, shape)
+            .border(if (selected) 2.dp else 1.dp, borderColor, shape)
             .clickable(onClick = onClick)
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+            .padding(vertical = 12.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // Mock phone illustration
+        Box(
+            modifier = Modifier
+                .width(42.dp)
+                .height(64.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .border(1.dp, palette.separator, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (mode) {
+                ThemeMode.SYSTEM -> {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .background(Color(0xFFF7F7F8)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .background(Color(0xFF131518)),
+                        )
+                    }
+                }
+                ThemeMode.LIGHT -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFFF7F7F8))
+                            .padding(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Box(Modifier.width(16.dp).height(3.dp).background(Color(0xFFDF8C38), RoundedCornerShape(2.dp)))
+                        Box(Modifier.width(26.dp).height(3.dp).background(Color(0xFFCBD2DA), RoundedCornerShape(2.dp)))
+                        Box(Modifier.width(20.dp).height(3.dp).background(Color(0xFFCBD2DA), RoundedCornerShape(2.dp)))
+                    }
+                }
+                ThemeMode.DARK -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF14171A))
+                            .padding(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Box(Modifier.width(16.dp).height(3.dp).background(Color(0xFFE29F4C), RoundedCornerShape(2.dp)))
+                        Box(Modifier.width(26.dp).height(3.dp).background(Color(0xFF323A44), RoundedCornerShape(2.dp)))
+                        Box(Modifier.width(20.dp).height(3.dp).background(Color(0xFF323A44), RoundedCornerShape(2.dp)))
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = if (selected) palette.accent else palette.foreground,
+        )
+    }
+}
+
+@Composable
+private fun ThemeVisualCard(
+    meta: ThemeCardMeta,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(16.dp)
+    val borderColor = if (selected) palette.accent else palette.separator.copy(alpha = 0.5f)
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) palette.accentSoft else palette.groupedCard)
+            .border(if (selected) 2.dp else 1.dp, borderColor, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Dual color swatches
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                option.title,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (selected) palette.accent else palette.foreground,
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(meta.lightColor)
+                    .border(1.dp, Color.Black.copy(alpha = 0.12f), CircleShape),
             )
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(palette.accent),
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(meta.darkColor)
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
+            )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            themePreviewColors(option.preset).forEach { color ->
-                Box(
-                    modifier = Modifier
-                        .width(22.dp)
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(color)
-                        .border(0.5.dp, Color.Black.copy(alpha = 0.12f), RoundedCornerShape(4.dp)),
-                )
-            }
-        }
+
         Text(
-            option.subtitle,
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.mutedText,
-            maxLines = 1,
+            text = meta.title,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = if (selected) palette.accent else palette.foreground,
         )
     }
 }

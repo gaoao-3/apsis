@@ -121,6 +121,44 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json(ctx.pi.getCachedCatalog());
   });
 
+  app.get("/api/host/status", async (c) => {
+    const memTotal = os.totalmem();
+    const memFree = os.freemem();
+    const memUsed = memTotal - memFree;
+    const processMem = process.memoryUsage();
+    const cpus = os.cpus();
+    const catalog = ctx.pi.getCachedCatalog();
+    const advertiseUrls = detectAdvertiseUrls(ctx.config.port);
+
+    return c.json({
+      environmentId: ctx.environmentId,
+      hostname: os.hostname(),
+      platform: os.platform(),
+      release: os.release(),
+      arch: os.arch(),
+      cpuCount: cpus.length,
+      cpuModel: cpus[0]?.model ?? "Unknown CPU",
+      systemUptimeSeconds: Math.floor(os.uptime()),
+      daemonUptimeSeconds: Math.floor(process.uptime()),
+      loadAvg: os.loadavg(),
+      memory: {
+        totalBytes: memTotal,
+        freeBytes: memFree,
+        usedBytes: memUsed,
+        processRssBytes: processMem.rss,
+        processHeapUsedBytes: processMem.heapUsed,
+      },
+      nodeVersion: process.version,
+      port: ctx.config.port,
+      advertiseUrls,
+      threadsCount: ctx.db.listThreadSummaries(false).length,
+      projectsCount: ctx.db.listProjects().length,
+      devicesCount: ctx.db.listDevices().length,
+      modelsCount: catalog.models.length,
+      defaultProvider: catalog.models[0]?.provider ?? "pi",
+    });
+  });
+
   // --- Host folder browser & projects ---
 
   app.get("/api/fs/browse", (c) => {

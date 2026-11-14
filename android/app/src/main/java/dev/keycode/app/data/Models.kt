@@ -14,6 +14,38 @@ data class HealthResponse(
 )
 
 @Serializable
+data class HostMemoryInfo(
+    val totalBytes: Long = 0,
+    val freeBytes: Long = 0,
+    val usedBytes: Long = 0,
+    val processRssBytes: Long = 0,
+    val processHeapUsedBytes: Long = 0,
+)
+
+@Serializable
+data class HostStatusResponse(
+    val environmentId: String = "",
+    val hostname: String = "",
+    val platform: String = "",
+    val release: String = "",
+    val arch: String = "",
+    val cpuCount: Int = 0,
+    val cpuModel: String = "",
+    val systemUptimeSeconds: Long = 0,
+    val daemonUptimeSeconds: Long = 0,
+    val loadAvg: List<Double> = emptyList(),
+    val memory: HostMemoryInfo = HostMemoryInfo(),
+    val nodeVersion: String = "",
+    val port: Int = 3888,
+    val advertiseUrls: List<String> = emptyList(),
+    val threadsCount: Int = 0,
+    val projectsCount: Int = 0,
+    val devicesCount: Int = 0,
+    val modelsCount: Int = 0,
+    val defaultProvider: String = "",
+)
+
+@Serializable
 data class PairExchangeResponse(
     val environmentId: String,
     val hostname: String,

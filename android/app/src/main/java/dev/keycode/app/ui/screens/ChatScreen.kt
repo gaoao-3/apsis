@@ -1101,10 +1101,13 @@ private fun ToolCallList(
     val hasError = toolCalls.any { it.status == "error" }
     val allCompleted = toolCalls.all { it.status == "completed" }
 
+    if (mode == ToolDisplayMode.ZEN && !hasError && !hasRunning) return
+
     val defaultExpanded = when (mode) {
         ToolDisplayMode.ALL -> isStreaming || hasRunning || hasError
         ToolDisplayMode.HIDE_SUCCESS -> hasError || hasRunning
         ToolDisplayMode.MINIMAL -> isStreaming && hasRunning
+        ToolDisplayMode.ZEN -> false
     }
 
     var groupExpanded by remember(toolCalls.size, mode) {

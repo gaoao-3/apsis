@@ -8,18 +8,25 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 
 private val Context.keyCodeDataStore by preferencesDataStore(name = "keycode_prefs")
 
+@Serializable
 data class ConnectionCredentials(
     val baseUrl: String,
     val accessToken: String,
     val environmentId: String,
     val hostname: String,
+    val label: String = "",
+    val addedAt: Long = System.currentTimeMillis(),
 )
 
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
-enum class ToolDisplayMode { ALL, HIDE_SUCCESS, MINIMAL }
+enum class ToolDisplayMode { ALL, HIDE_SUCCESS, MINIMAL, ZEN }
 
 data class AppPreferences(
     val credentials: ConnectionCredentials? = null,
@@ -48,6 +55,8 @@ data class AppPreferences(
     val worktreeSubmodulePolicy: String = "inherit",
     val worktreeBranchNamingStrategy: String = "static",
     val worktreeBranchPrefix: String = "t3",
+    val savedHosts: List<ConnectionCredentials> = emptyList(),
+    val renderMath: Boolean = true,
 )
 
 class PreferencesStore(private val context: Context) {
@@ -81,6 +90,8 @@ class PreferencesStore(private val context: Context) {
         val WORKTREE_SUBMODULE_POLICY = stringPreferencesKey("worktree_submodule_policy")
         val WORKTREE_BRANCH_NAMING_STRATEGY = stringPreferencesKey("worktree_branch_naming_strategy")
         val WORKTREE_BRANCH_PREFIX = stringPreferencesKey("worktree_branch_prefix")
+        val SAVED_HOSTS = stringPreferencesKey("saved_hosts")
+        val RENDER_MATH = booleanPreferencesKey("render_math")
     }
 
     val flow: Flow<AppPreferences> = context.keyCodeDataStore.data.map { prefs ->
@@ -95,6 +106,21 @@ class PreferencesStore(private val context: Context) {
             )
         } else {
             null
+        }
+        val savedHostsRaw = prefs[Keys.SAVED_HOSTS].orEmpty()
+        val parsedHosts = if (savedHostsRaw.isNotBlank()) {
+            runCatching { Json.decodeFromString<List<ConnectionCredentials>>(savedHostsRaw) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val allHosts = if (creds != null && parsedHosts.none { it.environmentId == creds.environmentId || it.baseUrl == creds.baseUrl }) {
+            listOf(creds) + parsedHosts
+        } else if (parsedHosts.isNotEmpty()) {
+            parsedHosts
+        } else if (creds != null) {
+            listOf(creds)
+        } else {
+            emptyList()
         }
         AppPreferences(
             credentials = creds,
@@ -128,6 +154,8 @@ class PreferencesStore(private val context: Context) {
             worktreeSubmodulePolicy = prefs[Keys.WORKTREE_SUBMODULE_POLICY] ?: "inherit",
             worktreeBranchNamingStrategy = prefs[Keys.WORKTREE_BRANCH_NAMING_STRATEGY] ?: "static",
             worktreeBranchPrefix = prefs[Keys.WORKTREE_BRANCH_PREFIX] ?: "t3",
+            savedHosts = allHosts,
+            renderMath = prefs[Keys.RENDER_MATH] ?: true,
         )
     }
 
@@ -137,6 +165,54 @@ class PreferencesStore(private val context: Context) {
             prefs[Keys.ACCESS_TOKEN] = creds.accessToken
             prefs[Keys.ENV_ID] = creds.environmentId
             prefs[Keys.HOSTNAME] = creds.hostname
+
+            val raw = prefs[Keys.SAVED_HOSTS].orEmpty()
+            val existing = if (raw.isNotBlank()) {
+                runCatching { Json.decodeFromString<List<ConnectionCredentials>>(raw) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val filtered = existing.filterNot { it.environmentId == creds.environmentId || it.baseUrl == creds.baseUrl }
+            val updated = listOf(creds) + filtered
+            prefs[Keys.SAVED_HOSTS] = Json.encodeToString(updated)
+        }
+    }
+
+    suspend fun switchHost(target: ConnectionCredentials) {
+        context.keyCodeDataStore.edit { prefs ->
+            prefs[Keys.BASE_URL] = target.baseUrl.trimEnd('/')
+            prefs[Keys.ACCESS_TOKEN] = target.accessToken
+            prefs[Keys.ENV_ID] = target.environmentId
+            prefs[Keys.HOSTNAME] = target.hostname
+        }
+    }
+
+    suspend fun removeHost(environmentId: String) {
+        context.keyCodeDataStore.edit { prefs ->
+            val raw = prefs[Keys.SAVED_HOSTS].orEmpty()
+            val existing = if (raw.isNotBlank()) {
+                runCatching { Json.decodeFromString<List<ConnectionCredentials>>(raw) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val filtered = existing.filterNot { it.environmentId == environmentId }
+            prefs[Keys.SAVED_HOSTS] = Json.encodeToString(filtered)
+
+            val currentEnvId = prefs[Keys.ENV_ID]
+            if (currentEnvId == environmentId) {
+                val next = filtered.firstOrNull()
+                if (next != null) {
+                    prefs[Keys.BASE_URL] = next.baseUrl
+                    prefs[Keys.ACCESS_TOKEN] = next.accessToken
+                    prefs[Keys.ENV_ID] = next.environmentId
+                    prefs[Keys.HOSTNAME] = next.hostname
+                } else {
+                    prefs.remove(Keys.BASE_URL)
+                    prefs.remove(Keys.ACCESS_TOKEN)
+                    prefs.remove(Keys.ENV_ID)
+                    prefs.remove(Keys.HOSTNAME)
+                }
+            }
         }
     }
 
@@ -147,6 +223,10 @@ class PreferencesStore(private val context: Context) {
             prefs.remove(Keys.ENV_ID)
             prefs.remove(Keys.HOSTNAME)
         }
+    }
+
+    suspend fun setRenderMath(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.RENDER_MATH] = enabled }
     }
 
     suspend fun setBackgroundNotifications(enabled: Boolean) {

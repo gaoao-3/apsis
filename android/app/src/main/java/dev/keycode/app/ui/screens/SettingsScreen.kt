@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.AlertDialog
@@ -70,6 +73,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.BuildConfig
 import dev.keycode.app.data.ConnectionState
@@ -228,6 +232,7 @@ fun SettingsScreen(
                 SettingsTab.HOST -> {
                     HostTab(
                         state = state,
+                        store = store,
                         onOpenUsage = { showUsageSheet = true },
                         onDisconnectClick = { showDisconnectDialog = true },
                     )
@@ -303,6 +308,8 @@ private fun AppearanceTab(
     scope: CoroutineScope,
     store: KeyCodeStore,
 ) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -310,6 +317,7 @@ private fun AppearanceTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Section 1: 主题与配色 (Color scheme & Themes matching 120168.jpg)
         SectionCard("主题与配色") {
             dev.keycode.app.ui.components.ThemePresetSettings(
                 preferences = prefs,
@@ -318,6 +326,185 @@ private fun AppearanceTab(
                 onDynamicChange = { enabled -> scope.launch { store.prefs.setDynamicColors(enabled) } },
             )
         }
+
+        // Section 2: Text (matching 120168.jpg)
+        SectionCard("Text") {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Preview Card
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.chrome)
+                        .padding(14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "The quick brown fox jumps over the lazy dog.",
+                            style = when (prefs.chatFontSize) {
+                                "small" -> MaterialTheme.typography.bodySmall
+                                "large" -> MaterialTheme.typography.bodyLarge
+                                else -> MaterialTheme.typography.bodyMedium
+                            }.copy(fontWeight = FontWeight.Medium),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = "Messages, labels, and headings scale with this size.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                        )
+                    }
+                }
+
+                // Text size dots
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Text size", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("small" to "小", "medium" to "标准", "large" to "大").forEach { (key, label) ->
+                            FilterChip(
+                                selected = prefs.chatFontSize == key,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch { store.prefs.setChatFontSize(key) }
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                // Render math switch
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("± Render math (渲染公式)", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+                        Text("使用 KaTeX 离线排版数学公式与矩阵", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                    }
+                    Switch(
+                        checked = prefs.renderMath,
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setRenderMath(it) }
+                        },
+                    )
+                }
+            }
+        }
+
+        // Section 3: Code & Diffs (matching 120168.jpg)
+        SectionCard("Code & Diffs") {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Code preview
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.chrome)
+                        .padding(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "1  function formatUser(user) {",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = "2    return `\${user.name} <\${user.email}>`",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = palette.accent,
+                        )
+                        Text(
+                            text = "3  }",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = palette.foreground,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Word break (自动换行)", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+                        Text("代码与差异过长时自动换行，关闭则横向平滑滚动", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                    }
+                    Switch(
+                        checked = prefs.codeBlockWrap,
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setCodeBlockWrap(it) }
+                        },
+                    )
+                }
+            }
+        }
+
+        // Section 4: Tool calls in chat (matching 120168.jpg)
+        SectionCard("Tool calls in chat") {
+            val toolModes = listOf(
+                Pair(ToolDisplayMode.ALL, "Show all"),
+                Pair(ToolDisplayMode.HIDE_SUCCESS, "Hide successful"),
+                Pair(ToolDisplayMode.MINIMAL, "Hide all"),
+                Pair(ToolDisplayMode.ZEN, "Zen"),
+            )
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                toolModes.forEachIndexed { index, (mode, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setToolDisplayMode(mode) }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = if (prefs.toolDisplayMode == mode) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = palette.foreground,
+                        )
+                        RadioButton(
+                            selected = prefs.toolDisplayMode == mode,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setToolDisplayMode(mode) }
+                            },
+                            colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
+                        )
+                    }
+                    if (index < toolModes.lastIndex) {
+                        HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    }
+                }
+            }
+        }
+        Text(
+            text = "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mutedText,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
     }
 }
 
@@ -869,13 +1056,18 @@ private fun NotificationsTab(
 @Composable
 private fun HostTab(
     state: dev.keycode.app.data.KeyCodeUiState,
+    store: KeyCodeStore,
     onOpenUsage: () -> Unit,
     onDisconnectClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val creds = state.preferences.credentials
     val latency = state.latencyMs
     val isConnected = state.connectionState == ConnectionState.CONNECTED
+    val status = state.hostStatus
     val dotColor = when {
         !isConnected -> palette.danger
         latency == null -> palette.mutedText
@@ -884,6 +1076,8 @@ private fun HostTab(
         else -> palette.danger
     }
 
+    var showAddHostDialog by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -891,19 +1085,53 @@ private fun HostTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        SectionCard("主机连接状态") {
+        // Section 1: 当前活跃主机状态与操作
+        SectionCard("当前活跃主机") {
             ListItem(
                 headlineContent = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusDot(dotColor)
-                        Text(creds?.hostname?.let { it.ifBlank { "开发主机" } } ?: "未配对")
+                        Text(
+                            text = creds?.hostname?.let { it.ifBlank { "开发主机" } } ?: "未配对",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = palette.foreground,
+                        )
                         if (isConnected && latency != null) {
-                            Text("${latency}ms", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                            Text(
+                                text = "${latency}ms",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = dotColor,
+                            )
                         }
                     }
                 },
-                supportingContent = { Text(creds?.baseUrl ?: "—") },
+                supportingContent = {
+                    Text(
+                        text = creds?.baseUrl ?: "—",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                },
+                trailingContent = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                store.triggerManualPing()
+                                Toast.makeText(context, "正在测试 RTT 延迟…", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.chrome),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("测速", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                        }
+                    }
+                },
             )
+
+            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
             ListItem(
                 headlineContent = { Text("用量查询仪表盘") },
                 supportingContent = { Text("查看全局 Token 消耗、缓存节省率与会话排行") },
@@ -911,12 +1139,136 @@ private fun HostTab(
                 trailingContent = { Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.mutedText) },
                 modifier = Modifier.clickable(onClick = onOpenUsage),
             )
+        }
+
+        // Section 2: 主机系统硬件规格与监控
+        if (status != null) {
+            SectionCard("主机硬件与系统监控") {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HostSpecRow("系统内核", "${status.platform} · ${status.release} (${status.arch})")
+                    HostSpecRow("CPU 处理器", "${status.cpuCount} 核心 · ${status.cpuModel}")
+                    val usedMb = status.memory.usedBytes / (1024 * 1024)
+                    val totalMb = status.memory.totalBytes / (1024 * 1024)
+                    val memPercent = if (totalMb > 0) (usedMb * 100 / totalMb).toInt() else 0
+                    HostSpecRow("系统物理内存", "${usedMb / 1024}GB / ${totalMb / 1024}GB ($memPercent%)")
+                    val rssMb = status.memory.processRssBytes / (1024 * 1024)
+                    HostSpecRow("守护进程占用", "Node ${status.nodeVersion} · ${rssMb}MB RSS")
+                    val sysHours = status.systemUptimeSeconds / 3600
+                    val daemonHours = status.daemonUptimeSeconds / 3600
+                    HostSpecRow("运行时长", "系统已运行 ${sysHours}小时 · 守护进程已运行 ${daemonHours}小时")
+                    HostSpecRow("会话与项目数", "${status.threadsCount} 个活跃会话 · ${status.projectsCount} 个项目")
+
+                    if (status.advertiseUrls.isNotEmpty()) {
+                        Text("可用网络访问入口:", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            status.advertiseUrls.take(3).forEach { url ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("URL", url))
+                                        Toast.makeText(context, "已复制地址", Toast.LENGTH_SHORT).show()
+                                    },
+                                    label = { Text(url.removePrefix("http://"), style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 3: 已保存主机列表与多主机切换 (Multi-Host Switcher)
+        SectionCard("已配对主机列表 (${state.preferences.savedHosts.size})") {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                state.preferences.savedHosts.forEachIndexed { index, host ->
+                    val isCurrent = host.environmentId == creds?.environmentId || host.baseUrl == creds?.baseUrl
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (!isCurrent) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch {
+                                        store.prefs.switchHost(host)
+                                        Toast.makeText(context, "已切换到主机 ${host.hostname}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = host.hostname.ifBlank { "开发主机" },
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.foreground,
+                                )
+                                if (isCurrent) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.success.copy(alpha = 0.15f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("当前使用", style = MaterialTheme.typography.labelSmall, color = palette.success)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = host.baseUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                            )
+                        }
+
+                        if (!isCurrent) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        store.prefs.removeHost(host.environmentId)
+                                        Toast.makeText(context, "已移除主机", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            ) {
+                                Text("移除", style = MaterialTheme.typography.labelMedium, color = palette.danger)
+                            }
+                        }
+                    }
+                    if (index < state.preferences.savedHosts.lastIndex) {
+                        HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    }
+                }
+
+                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAddHostDialog = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                    Text("添加 / 配对新主机…", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.accent)
+                }
+            }
+        }
+
+        // Section 4: 断开配对操作
+        SectionCard("危险操作") {
             OutlinedButton(
                 onClick = onDisconnectClick,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Icon(Icons.Rounded.LinkOff, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
@@ -939,7 +1291,14 @@ private fun HostTab(
             )
         }
     }
-}
+
+    if (showAddHostDialog) {
+        AddHostDialog(
+            store = store,
+            onDismiss = { showAddHostDialog = false },
+        )
+    }
+    }
 
 @Composable
 private fun SectionCard(title: String, content: @Composable () -> Unit) {
@@ -960,4 +1319,88 @@ private fun SectionCard(title: String, content: @Composable () -> Unit) {
         )
         content()
     }
+}
+
+@Composable
+private fun HostSpecRow(label: String, value: String) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+        Text(value, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = palette.foreground)
+    }
+}
+
+@Composable
+private fun AddHostDialog(
+    store: KeyCodeStore,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var url by remember { mutableStateOf("http://192.168.1.141:3888") }
+    var code by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("配对新主机") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("输入新主机的访问地址与 30 分钟配对码：", style = MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("主机地址") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it.uppercase() },
+                    label = { Text("12 位配对码") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanUrl = url.trim().trimEnd('/')
+                    val cleanCode = code.trim().uppercase()
+                    if (cleanUrl.isBlank() || cleanCode.isBlank()) return@Button
+                    loading = true
+                    scope.launch {
+                        runCatching {
+                            val res = store.api.exchangePair(cleanUrl, cleanCode, "Pixel 9 Pro")
+                            val creds = dev.keycode.app.data.ConnectionCredentials(
+                                baseUrl = cleanUrl,
+                                accessToken = res.accessToken,
+                                environmentId = res.environmentId,
+                                hostname = res.hostname,
+                            )
+                            store.prefs.saveCredentials(creds)
+                            Toast.makeText(context, "配对新主机成功并已切换", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }.onFailure { err ->
+                            loading = false
+                            Toast.makeText(context, err.message ?: "配对失败", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                enabled = !loading,
+            ) {
+                Text(if (loading) "配对中…" else "确认配对")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
 }

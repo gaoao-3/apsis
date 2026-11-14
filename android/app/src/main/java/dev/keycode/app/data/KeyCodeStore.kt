@@ -44,6 +44,7 @@ data class KeyCodeUiState(
     val commands: List<SlashCommandDescriptor> = emptyList(),
     val activeThreadDetail: ThreadDetail? = null,
     val showArchived: Boolean = false,
+    val hostStatus: HostStatusResponse? = null,
 )
 
 class KeyCodeStore(private val appContext: Context) {
@@ -145,6 +146,7 @@ class KeyCodeStore(private val appContext: Context) {
             val rtt = SystemClock.elapsedRealtime() - start
             val active = data.threads.filter { it.archivedAt == null }
             val archived = data.threads.filter { it.archivedAt != null }
+            val hostStatus = runCatching { api.getHostStatus(creds) }.getOrNull()
             _state.update {
                 it.copy(
                     connectionState = ConnectionState.CONNECTED,
@@ -157,6 +159,7 @@ class KeyCodeStore(private val appContext: Context) {
                     archivedThreads = archived,
                     models = data.models,
                     commands = data.commands,
+                    hostStatus = hostStatus,
                 )
             }
             syncKeepAliveService()
@@ -176,6 +179,28 @@ class KeyCodeStore(private val appContext: Context) {
     fun setShowArchived(show: Boolean) {
         _state.update { it.copy(showArchived = show) }
         scope.launch { refreshBootstrap(show) }
+    }
+
+    fun triggerManualPing() {
+        val creds = activeCredentials ?: return
+        scope.launch(Dispatchers.IO) {
+            val start = SystemClock.elapsedRealtime()
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url("${creds.baseUrl}/api/bootstrap")
+                    .header("Authorization", "Bearer ${creds.accessToken}")
+                    .build()
+                api.httpClient.newCall(req).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+            if (ok) {
+                val rtt = SystemClock.elapsedRealtime() - start
+                _state.update { it.copy(latencyMs = rtt) }
+            }
+            runCatching {
+                val status = api.getHostStatus(creds)
+                _state.update { it.copy(hostStatus = status) }
+            }
+        }
     }
 
     private fun startPingLoop() {

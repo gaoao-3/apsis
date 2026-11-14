@@ -82,6 +82,9 @@ class KeyCodeApi {
     suspend fun getHostStatus(creds: ConnectionCredentials): HostStatusResponse =
         request(creds.baseUrl, creds.accessToken, "GET", "/api/host/status")
 
+    suspend fun getUsage(creds: ConnectionCredentials, days: Int = 30): UsageResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/usage?days=$days")
+
     suspend fun createThread(
         creds: ConnectionCredentials,
         projectId: String? = null,

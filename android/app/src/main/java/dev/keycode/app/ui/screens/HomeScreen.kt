@@ -527,6 +527,8 @@ fun HomeScreen(
                     onOpenThread(tid)
                 },
                 onRefresh = { scope.launch { store.refreshBootstrap() } },
+                onSelectDays = { days -> store.fetchUsageStats(days) },
+                usageStats = state.usageStats,
                 onDismiss = { showUsageSheet = false },
             )
         }

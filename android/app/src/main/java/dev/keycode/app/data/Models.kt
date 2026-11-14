@@ -14,6 +14,48 @@ data class HealthResponse(
 )
 
 @Serializable
+data class UsageDailyStat(
+    val date: String = "",
+    val input: Long = 0,
+    val cached: Long = 0,
+    val output: Long = 0,
+    val cost: Double = 0.0,
+    val total: Long = 0,
+)
+
+@Serializable
+data class UsageProviderStat(
+    val name: String = "",
+    val totalTokens: Long = 0,
+    val costUsd: Double = 0.0,
+    val percentage: Double = 0.0,
+)
+
+@Serializable
+data class UsageThreadStat(
+    val id: String = "",
+    val title: String = "",
+    val totalTokens: Long = 0,
+    val costUsd: Double = 0.0,
+)
+
+@Serializable
+data class UsageResponse(
+    val rangeDays: Int = 30,
+    val totalInput: Long = 0,
+    val totalCached: Long = 0,
+    val totalOutput: Long = 0,
+    val totalProcessed: Long = 0,
+    val totalCostUsd: Double = 0.0,
+    val overallCacheHitRate: Double = 0.0,
+    val activeDays: Int = 0,
+    val avgDailyTokens: Long = 0,
+    val daily: List<UsageDailyStat> = emptyList(),
+    val providers: List<UsageProviderStat> = emptyList(),
+    val threads: List<UsageThreadStat> = emptyList(),
+)
+
+@Serializable
 data class HostMemoryInfo(
     val totalBytes: Long = 0,
     val freeBytes: Long = 0,

@@ -45,6 +45,7 @@ data class KeyCodeUiState(
     val activeThreadDetail: ThreadDetail? = null,
     val showArchived: Boolean = false,
     val hostStatus: HostStatusResponse? = null,
+    val usageStats: UsageResponse? = null,
 )
 
 class KeyCodeStore(private val appContext: Context) {
@@ -147,6 +148,7 @@ class KeyCodeStore(private val appContext: Context) {
             val active = data.threads.filter { it.archivedAt == null }
             val archived = data.threads.filter { it.archivedAt != null }
             val hostStatus = runCatching { api.getHostStatus(creds) }.getOrNull()
+            val usageStats = runCatching { api.getUsage(creds, 30) }.getOrNull()
             _state.update {
                 it.copy(
                     connectionState = ConnectionState.CONNECTED,
@@ -160,6 +162,7 @@ class KeyCodeStore(private val appContext: Context) {
                     models = data.models,
                     commands = data.commands,
                     hostStatus = hostStatus,
+                    usageStats = usageStats,
                 )
             }
             syncKeepAliveService()
@@ -199,6 +202,16 @@ class KeyCodeStore(private val appContext: Context) {
             runCatching {
                 val status = api.getHostStatus(creds)
                 _state.update { it.copy(hostStatus = status) }
+            }
+        }
+    }
+
+    fun fetchUsageStats(days: Int) {
+        val creds = activeCredentials ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val stats = api.getUsage(creds, days)
+                _state.update { it.copy(usageStats = stats) }
             }
         }
     }

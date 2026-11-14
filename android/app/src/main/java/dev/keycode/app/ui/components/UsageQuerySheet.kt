@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.ContextStats
 import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.data.UsageResponse
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import java.util.Locale
 
@@ -72,6 +73,8 @@ fun UsageQuerySheet(
     latencyMs: Long?,
     onOpenThread: (String) -> Unit,
     onRefresh: () -> Unit,
+    onSelectDays: (Int) -> Unit,
+    usageStats: UsageResponse? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -104,14 +107,15 @@ fun UsageQuerySheet(
     val totalOutput = activeContextStats?.totalOutputTokens ?: 0
     val sumTokens = totalInput + totalCached + totalOutput
 
-    // Mock histogram distribution bars (28 days matching 120169.jpg)
-    val barRatios = remember {
-        listOf(
-            0.35f, 0.58f, 0.52f, 0.60f, 0.0f, 0.28f, 1.0f, 0.68f, 0.12f, 0.25f, 0.08f, 0.15f,
-            0.0f, 0.0f, 0.22f, 0.62f, 0.25f, 0.48f, 0.0f, 0.0f, 0.0f, 0.32f, 0.35f, 0.45f, 0.38f, 0.15f,
-        )
+    val barRatios = remember(usageStats) {
+        val stats = usageStats?.daily.orEmpty()
+        val maxVal = stats.maxOfOrNull { it.total }?.toFloat() ?: 1f
+        if (stats.isNotEmpty()) {
+            stats.takeLast(30).map { (it.total.toFloat() / maxVal).coerceIn(0.05f, 1f) }
+        } else {
+            emptyList()
+        }
     }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -215,6 +219,7 @@ fun UsageQuerySheet(
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 selectedTimeRange = rangeKey
+                                onSelectDays(rangeKey.removeSuffix("d").removeSuffix("h").toInt())
                             }
                             .padding(vertical = 7.dp),
                         contentAlignment = Alignment.Center,
@@ -248,7 +253,11 @@ fun UsageQuerySheet(
                         color = palette.secondaryText,
                     )
                     Text(
-                        text = if (selectedMetricTab == "cost") "$776.89*" else "4.91B*",
+                        text = if (selectedMetricTab == "cost") {
+                            String.format(Locale.US, "$%.2f*", usageStats?.totalCostUsd ?: 0.0)
+                        } else {
+                            formatTokenAbbr(usageStats?.totalProcessed ?: 0L) + "*"
+                        },
                         style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
                         color = palette.foreground,
                     )
@@ -261,11 +270,26 @@ fun UsageQuerySheet(
 
                 // Compose Canvas Histogram Bar Chart
                 val barColor = palette.accent
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(130.dp),
-                ) {
+                if (barRatios.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(100.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "暂无历史用量记录，开始一段对话后，此处将展示实时的每日 Token 消耗直方图。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                } else {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(130.dp),
+                    ) {
                     val count = barRatios.size
                     val totalWidth = size.width
                     val barWidth = (totalWidth / count) * 0.72f
@@ -333,9 +357,10 @@ fun UsageQuerySheet(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(palette.accent))
-                        Text("Pi", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
+                        Text("Pi 渠道", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
                     }
-                    Text("$776.89", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = palette.foreground)
+                    }
+                    Text(String.format(Locale.US, "$%.2f", usageStats?.totalCostUsd ?: 0.0), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = palette.foreground)
                 }
 
                 // Progress bar (100%)
@@ -356,7 +381,7 @@ fun UsageQuerySheet(
                 }
 
                 Text(
-                    text = "100.0% of cost · 4.91B tokens",
+                    text = String.format(Locale.US, "100.0%% of cost · %s tokens", formatTokenAbbr(usageStats?.totalProcessed ?: 0L)),
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
                 )
@@ -383,8 +408,8 @@ fun UsageQuerySheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text("已处理 Token", style = MaterialTheme.typography.bodyMedium, color = palette.mutedText)
-                    Text("4.91B", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = palette.foreground)
-                    Text("每个活跃天平均 182M", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
+                    Text(formatTokenAbbr(usageStats?.totalProcessed ?: 0L), style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = palette.foreground)
+                    Text("每个活跃天平均 ${formatTokenAbbr(usageStats?.avgDailyTokens ?: 0L)}", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
                 }
 
                 Column(
@@ -459,3 +484,13 @@ fun UsageQuerySheet(
         }
     }
 }
+
+private fun formatTokenAbbr(count: Long): String {
+    return when {
+        count >= 1_000_000_000L -> String.format(Locale.US, "%.2fB", count / 1_000_000_000.0)
+        count >= 1_000_000L -> String.format(Locale.US, "%.1fM", count / 1_000_000.0)
+        count >= 1_000L -> String.format(Locale.US, "%.1fK", count / 1_000.0)
+        else -> "$count"
+    }
+}
+

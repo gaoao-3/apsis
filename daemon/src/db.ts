@@ -576,6 +576,116 @@ export class KeyCodeDatabase {
     }));
   }
 
+  getUsageAggregation(rangeDays: number = 30) {
+    const cutoff = new Date(Date.now() - rangeDays * 24 * 60 * 60 * 1000).toISOString();
+    const rows = this.sqlite
+      .prepare(
+        `SELECT m.thread_id, t.title, t.provider, t.model_id, m.usage_json, m.created_at
+         FROM messages m
+         JOIN threads t ON m.thread_id = t.id
+         WHERE m.role = 'assistant' AND m.usage_json IS NOT NULL AND m.created_at >= ?
+         ORDER BY m.created_at ASC`,
+      )
+      .all(cutoff) as Array<{
+      thread_id: string;
+      title: string;
+      provider: string | null;
+      model_id: string | null;
+      usage_json: string;
+      created_at: string;
+    }>;
+
+    const dailyMap = new Map<string, { input: number; cached: number; output: number; cost: number }>();
+    const providerMap = new Map<string, { input: number; cached: number; output: number; cost: number }>();
+    const threadMap = new Map<string, { title: string; input: number; cached: number; output: number; cost: number }>();
+
+    let totalInput = 0;
+    let totalCached = 0;
+    let totalOutput = 0;
+    let totalCost = 0;
+
+    for (const r of rows) {
+      const u = JSON.parse(r.usage_json) as {
+        inputTokens?: number;
+        cachedTokens?: number;
+        outputTokens?: number;
+        costUsd?: number;
+      };
+      const input = u.inputTokens ?? 0;
+      const cached = u.cachedTokens ?? 0;
+      const output = u.outputTokens ?? 0;
+      const cost = u.costUsd ?? 0;
+
+      totalInput += input;
+      totalCached += cached;
+      totalOutput += output;
+      totalCost += cost;
+
+      const dateKey = r.created_at.slice(0, 10);
+      const daily = dailyMap.get(dateKey) ?? { input: 0, cached: 0, output: 0, cost: 0 };
+      daily.input += input;
+      daily.cached += cached;
+      daily.output += output;
+      daily.cost += cost;
+      dailyMap.set(dateKey, daily);
+
+      const provKey = (r.provider || "pi").toLowerCase();
+      const prov = providerMap.get(provKey) ?? { input: 0, cached: 0, output: 0, cost: 0 };
+      prov.input += input;
+      prov.cached += cached;
+      prov.output += output;
+      prov.cost += cost;
+      providerMap.set(provKey, prov);
+
+      const thr = threadMap.get(r.thread_id) ?? { title: r.title || "未命名会话", input: 0, cached: 0, output: 0, cost: 0 };
+      thr.input += input;
+      thr.cached += cached;
+      thr.output += output;
+      thr.cost += cost;
+      threadMap.set(r.thread_id, thr);
+    }
+
+    const totalProcessed = totalInput + totalCached + totalOutput;
+    const overallCacheHitRate = (totalCached + totalInput) > 0
+      ? (totalCached / (totalCached + totalInput)) * 100
+      : 0;
+
+    const daily = Array.from(dailyMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, v]) => ({ date, ...v, total: v.input + v.cached + v.output }));
+
+    const providers = Array.from(providerMap.entries()).map(([name, v]) => ({
+      name,
+      totalTokens: v.input + v.cached + v.output,
+      costUsd: Math.round(v.cost * 10000) / 10000,
+      percentage: totalProcessed > 0 ? ((v.input + v.cached + v.output) / totalProcessed) * 100 : 0,
+    }));
+
+    const threadUsage = Array.from(threadMap.entries()).map(([id, v]) => ({
+      id,
+      title: v.title,
+      totalTokens: v.input + v.cached + v.output,
+      costUsd: Math.round(v.cost * 10000) / 10000,
+    }));
+
+    const activeDays = daily.filter((d) => d.total > 0).length;
+    const avgDailyTokens = activeDays > 0 ? Math.round(totalProcessed / activeDays) : 0;
+
+    return {
+      rangeDays,
+      totalInput,
+      totalCached,
+      totalOutput,
+      totalProcessed,
+      totalCostUsd: Math.round(totalCost * 10000) / 10000,
+      overallCacheHitRate: Math.round(overallCacheHitRate * 10) / 10,
+      activeDays,
+      avgDailyTokens,
+      daily,
+      providers,
+      threads: threadUsage.sort((a, b) => b.totalTokens - a.totalTokens),
+    };
+  }
   clearMessages(threadId: string): void {
     this.sqlite.prepare("DELETE FROM messages WHERE thread_id = ?").run(threadId);
     this.sqlite.prepare("DELETE FROM thread_todos WHERE thread_id = ?").run(threadId);

@@ -159,6 +159,13 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
+  app.get("/api/usage", async (c) => {
+    const daysRaw = c.req.query("days") ?? "30";
+    const days = Math.max(1, Math.min(90, parseInt(daysRaw, 10) || 30));
+    const stats = ctx.db.getUsageAggregation(days);
+    return c.json(stats);
+  });
+
   // --- Host folder browser & projects ---
 
   app.get("/api/fs/browse", (c) => {

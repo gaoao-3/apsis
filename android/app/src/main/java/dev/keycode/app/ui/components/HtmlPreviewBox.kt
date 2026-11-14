@@ -255,6 +255,7 @@ fun HtmlPreviewBox(
                             lineHeight = 19.sp,
                         ),
                         color = palette.codeText,
+                        softWrap = wrapCode,
                     )
                 }
             }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -75,6 +76,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.keycode.app.BuildConfig
 import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
@@ -412,28 +414,30 @@ private fun AppearanceTab(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Code preview
+                // Code preview with active wrapCode reflection
+                val codeScrollState = rememberScrollState()
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.chrome)
+                        .then(if (prefs.codeBlockWrap) Modifier else Modifier.horizontalScroll(codeScrollState))
                         .padding(12.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "1  function formatUser(user) {",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = palette.foreground,
-                        )
-                        Text(
-                            text = "2    return `\${user.name} <\${user.email}>`",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            text = "1  const clientProfile = await api.users.fetchFullUserProfileWithPreferences(userId, tenantId);",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 18.sp,
+                            ),
                             color = palette.accent,
+                            softWrap = prefs.codeBlockWrap,
                         )
                         Text(
-                            text = "3  }",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = palette.foreground,
+                            text = if (prefs.codeBlockWrap) "↳ [当前状态：已自动折行显示]" else "↳ [当前状态：不换行，横向滑动查看 ➔]",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.mutedText,
                         )
                     }
                 }

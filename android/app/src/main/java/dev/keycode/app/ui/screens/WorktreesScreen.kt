@@ -112,7 +112,7 @@ fun WorktreesScreen(
             // Section 2: Worktree 子模块策略
             WorktreeSectionCard("Worktree 子模块") {
                 val submoduleOptions = listOf(
-                    Triple("inherit", "继承", "优先按仓库的 t3.json 配置，否则递归初始化子模块。"),
+                    Triple("inherit", "继承", "优先按仓库 keycode.json 配置，否则递归初始化子模块。"),
                     Triple("recursive", "递归初始化", "同时初始化嵌套子模块。"),
                     Triple("top-level", "仅顶层", "跳过嵌套在其他子模块内部的深层子模块。"),
                     Triple("skip", "跳过", "保留子模块为空，交由初始化脚本处理。"),
@@ -222,7 +222,7 @@ fun WorktreesScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "填写 t3 或 t3/ 即可生成如 t3/add-search 的分支名。留空则不附加前缀。",
+                    text = "填写 kc 或 kc/ 即可生成如 kc/add-search 的分支名。留空则不附加前缀。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
                 )

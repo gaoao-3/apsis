@@ -54,7 +54,7 @@ data class AppPreferences(
     val worktreeStartFromOrigin: Boolean = true,
     val worktreeSubmodulePolicy: String = "inherit",
     val worktreeBranchNamingStrategy: String = "static",
-    val worktreeBranchPrefix: String = "t3",
+    val worktreeBranchPrefix: String = "kc",
     val savedHosts: List<ConnectionCredentials> = emptyList(),
     val renderMath: Boolean = true,
 )
@@ -153,7 +153,7 @@ class PreferencesStore(private val context: Context) {
             worktreeStartFromOrigin = prefs[Keys.WORKTREE_START_FROM_ORIGIN] ?: true,
             worktreeSubmodulePolicy = prefs[Keys.WORKTREE_SUBMODULE_POLICY] ?: "inherit",
             worktreeBranchNamingStrategy = prefs[Keys.WORKTREE_BRANCH_NAMING_STRATEGY] ?: "static",
-            worktreeBranchPrefix = prefs[Keys.WORKTREE_BRANCH_PREFIX] ?: "t3",
+            worktreeBranchPrefix = prefs[Keys.WORKTREE_BRANCH_PREFIX] ?: "kc",
             savedHosts = allHosts,
             renderMath = prefs[Keys.RENDER_MATH] ?: true,
         )

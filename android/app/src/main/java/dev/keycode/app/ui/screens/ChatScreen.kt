@@ -875,6 +875,8 @@ private fun ThinkingCollapseBox(
     val shape = RoundedCornerShape(12.dp)
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -972,6 +974,43 @@ private fun ThinkingCollapseBox(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HorizontalDivider(color = palette.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (phases.size > 1) "共 ${phases.size} 个推理阶段" else "模型深度推理链",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (charCount > 350) {
+                            Text(
+                                text = if (fullExpand) "限制视口" else "全部展开",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent,
+                                modifier = Modifier.clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    fullExpand = !fullExpand
+                                },
+                            )
+                        }
+                        Text(
+                            text = "复制思考",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                            modifier = Modifier.clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clipboard.setText(AnnotatedString(thinking))
+                                Toast.makeText(context, "思考过程已复制", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                    }
+                }
 
                 if (phases.size <= 1) {
                     Row(
@@ -1214,6 +1253,18 @@ private fun SingleToolItem(tc: ToolCallRecord) {
     val shape = RoundedCornerShape(10.dp)
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+
+    val toolIcon = when (tc.toolName.lowercase()) {
+        "bash", "sh", "terminal", "zsh" -> "💻"
+        "read", "read_file", "view" -> "📄"
+        "write", "edit", "replace", "insert" -> "✏️"
+        "grep", "search", "find" -> "🔍"
+        "todo" -> "📋"
+        "git" -> "🌿"
+        else -> "🛠️"
+    }
 
     Column(
         modifier = Modifier
@@ -1244,7 +1295,7 @@ private fun SingleToolItem(tc: ToolCallRecord) {
                     else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
                 }
                 Text(
-                    text = tc.toolName,
+                    text = "$toolIcon ${tc.toolName}",
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
@@ -1261,11 +1312,31 @@ private fun SingleToolItem(tc: ToolCallRecord) {
                     )
                 }
             }
-            if (tc.durationMs != null) {
-                Text(
-                    text = "${tc.durationMs}ms",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mutedText,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (tc.durationMs != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.chrome)
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "${tc.durationMs}ms",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = palette.mutedText,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = palette.mutedText,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = if (expanded) 180f else 0f },
                 )
             }
         }
@@ -1275,20 +1346,57 @@ private fun SingleToolItem(tc: ToolCallRecord) {
             enter = expandVertically(animationSpec = tween(MotionTokens.PageDurationMs, easing = FastOutSlowInEasing)) + fadeIn(tween(MotionTokens.FadeDurationMs)),
             exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs, easing = FastOutSlowInEasing)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 if (tc.argsJson.isNotBlank()) {
-                    Text(
-                        text = "参数：${tc.argsJson}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = palette.secondaryText,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.chrome)
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = "调用参数：\n${tc.argsJson}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = palette.secondaryText,
+                        )
+                    }
                 }
                 if (!tc.resultText.isNullOrBlank()) {
-                    Text(
-                        text = "输出：\n${tc.resultText.take(2000)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = palette.codeText,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.codeBackground)
+                            .padding(8.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("执行输出：", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = palette.mutedText)
+                                Text(
+                                    text = "复制",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accent,
+                                    modifier = Modifier.clickable {
+                                        clipboard.setText(AnnotatedString(tc.resultText))
+                                        Toast.makeText(context, "输出已复制", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            }
+                            Text(
+                                text = tc.resultText.take(2000),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 17.sp),
+                                color = palette.codeText,
+                            )
+                        }
+                    }
                 }
             }
         }

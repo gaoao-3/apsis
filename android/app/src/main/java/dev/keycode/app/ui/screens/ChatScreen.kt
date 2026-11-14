@@ -314,6 +314,12 @@ fun ChatScreen(
                     }
                 }
             } else {
+                val visibleMessages = remember(messages) {
+                    messages.filterNot { msg ->
+                        msg.role == "assistant" && msg.text.isBlank() && msg.toolCalls.isEmpty()
+                    }
+                }
+
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -326,10 +332,10 @@ fun ChatScreen(
                                 },
                             )
                         },
-                        contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 8.dp),
+                    contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(messages, key = { it.id }) { msg ->
+                    items(visibleMessages, key = { it.id }) { msg ->
                         MessageItem(
                             message = msg,
                             toolDisplayMode = state.preferences.toolDisplayMode,

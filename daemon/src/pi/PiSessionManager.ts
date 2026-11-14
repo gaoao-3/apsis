@@ -540,14 +540,16 @@ export class PiSessionManager {
     if (type === "message_start") {
       const msg = (ev.message as Record<string, unknown> | undefined) ?? {};
       if (msg.role === "assistant") {
-        managed.activeTurn = {
-          messageId: crypto.randomUUID(),
-          text: "",
-          thinking: "",
-          toolCalls: new Map(),
-          toolArgsRaw: new Map(),
-          lastUsage: null,
-        };
+        if (!managed.activeTurn) {
+          managed.activeTurn = {
+            messageId: crypto.randomUUID(),
+            text: "",
+            thinking: "",
+            toolCalls: new Map(),
+            toolArgsRaw: new Map(),
+            lastUsage: null,
+          };
+        }
         this.scheduleStreamFlush(managed);
       }
       return;
@@ -662,12 +664,14 @@ export class PiSessionManager {
           clearTimeout(managed.streamFlushTimer);
           managed.streamFlushTimer = null;
         }
-        const turn = managed.activeTurn;
-        managed.activeTurn = null;
 
-        let finalText = turn?.text ?? "";
-        let finalThinking = turn?.thinking ?? "";
-        if (Array.isArray(msg.content)) {
+        const stopReason = typeof msg.stopReason === "string" ? msg.stopReason : "";
+        const errorMessage = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
+        if (stopReason === "error" && errorMessage) {
+          this.db.updateThread(threadId, { lastError: errorMessage });
+        }
+
+        if (Array.isArray(msg.content) && managed.activeTurn) {
           const textParts: string[] = [];
           const thinkingParts: string[] = [];
           for (const part of msg.content) {
@@ -677,50 +681,47 @@ export class PiSessionManager {
             else if (p.type === "thinking" && typeof p.thinking === "string")
               thinkingParts.push(p.thinking);
           }
-          if (textParts.length > 0) finalText = textParts.join("");
-          if (thinkingParts.length > 0) finalThinking = thinkingParts.join("\n\n---\n\n");
+          if (textParts.length > 0) {
+            const joinedText = textParts.join("");
+            if (!managed.activeTurn.text.includes(joinedText)) {
+              managed.activeTurn.text = (managed.activeTurn.text ? managed.activeTurn.text + "\n" : "") + joinedText;
+            }
+          }
+          if (thinkingParts.length > 0) {
+            const joinedThinking = thinkingParts.join("\n\n---\n\n");
+            if (!managed.activeTurn.thinking.includes(joinedThinking)) {
+              managed.activeTurn.thinking = (managed.activeTurn.thinking ? managed.activeTurn.thinking + "\n\n---\n\n" : "") + joinedThinking;
+            }
+          }
         }
 
         const usageObj =
           typeof msg.usage === "object" && msg.usage !== null
             ? (msg.usage as Record<string, unknown>)
             : null;
-        const turnUsage = usageObj ? this.ingestUsage(managed, usageObj, true) : null;
-
-        const stopReason = typeof msg.stopReason === "string" ? msg.stopReason : "";
-        const errorMessage = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
-        if (stopReason === "error" && errorMessage) {
-          this.db.updateThread(threadId, { lastError: errorMessage });
+        if (usageObj) {
+          this.ingestUsage(managed, usageObj, true);
         }
 
-        const committed: ThreadMessage = {
-          id: turn?.messageId ?? crypto.randomUUID(),
-          threadId,
-          role: "assistant",
-          text: finalText || (errorMessage ? `⚠️ ${errorMessage}` : ""),
-          thinking: finalThinking.trim() || null,
-          toolCalls: turn ? [...turn.toolCalls.values()] : [],
-          attachments: [],
-          usage: turnUsage,
-          createdAt: new Date().toISOString(),
-        };
-
-        if (committed.text || committed.thinking || committed.toolCalls.length > 0) {
-          this.db.appendMessage(committed);
-          const preview = cleanPreview(committed.text);
-          if (preview) {
-            this.db.updateThread(threadId, { latestAssistantPreview: preview });
-          }
-          this.bus.broadcastThread(threadId, {
-            type: "message.committed",
-            payload: { threadId, message: committed },
-          });
+        // If the model stopped to call tools, DO NOT commit early!
+        // The assistant turn is still running tool executions.
+        if (stopReason === "tool_use" || stopReason === "tool_calls") {
+          this.flushStreamNow(managed);
+          return;
         }
-        this.bus.broadcastThread(threadId, {
-          type: "stream.delta",
-          payload: { threadId, liveStream: null },
-        });
+
+        // Otherwise, the assistant response has concluded. Commit the unified message.
+        this.commitActiveAssistantTurn(managed, errorMessage);
       }
+      return;
+    }
+
+    if (type === "agent_end" || type === "agent_settled") {
+      if (managed.activeTurn) {
+        this.commitActiveAssistantTurn(managed);
+      }
+      this.db.updateThread(threadId, { status: "idle" });
+      this.broadcastShellSnapshot();
       return;
     }
 
@@ -803,6 +804,52 @@ export class PiSessionManager {
     }
   }
 
+  private commitActiveAssistantTurn(managed: ManagedSession, errorMessage?: string): void {
+    const turn = managed.activeTurn;
+    if (!turn) return;
+    managed.activeTurn = null;
+
+    const threadId = managed.threadId;
+    const finalText = turn.text.trim();
+    const finalThinking = turn.thinking.trim();
+    const toolCalls = [...turn.toolCalls.values()];
+
+    const committed: ThreadMessage = {
+      id: turn.messageId,
+      threadId,
+      role: "assistant",
+      text: finalText || (errorMessage ? `⚠️ ${errorMessage}` : ""),
+      thinking: finalThinking || null,
+      toolCalls,
+      attachments: [],
+      usage: turn.lastUsage
+        ? {
+            inputTokens: turn.lastUsage.input,
+            cachedTokens: turn.lastUsage.cacheRead,
+            outputTokens: turn.lastUsage.output,
+            costUsd: turn.lastUsage.costUsd,
+          }
+        : null,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (committed.text || committed.thinking || committed.toolCalls.length > 0) {
+      this.db.appendMessage(committed);
+      const preview = cleanPreview(committed.text);
+      if (preview) {
+        this.db.updateThread(threadId, { latestAssistantPreview: preview });
+      }
+      this.bus.broadcastThread(threadId, {
+        type: "message.committed",
+        payload: { threadId, message: committed },
+      });
+    }
+
+    this.bus.broadcastThread(threadId, {
+      type: "stream.delta",
+      payload: { threadId, liveStream: null },
+    });
+  }
   private ingestUsage(
     managed: ManagedSession,
     usage: Record<string, unknown>,

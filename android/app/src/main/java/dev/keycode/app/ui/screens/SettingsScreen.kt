@@ -1165,7 +1165,10 @@ private fun HostTab(
 
                     if (status.advertiseUrls.isNotEmpty()) {
                         Text("可用网络访问入口:", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             status.advertiseUrls.take(3).forEach { url ->
                                 FilterChip(
                                     selected = false,
@@ -1289,7 +1292,7 @@ private fun HostTab(
             )
             ListItem(
                 headlineContent = { Text("设备引擎") },
-                supportingContent = { Text("Google Tensor G4 · Android 16 (Baklava) · 120Hz LTPO") },
+                supportingContent = { Text("${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})") },
             )
         }
     }

@@ -680,7 +680,8 @@ private fun NewThreadSheet(
 
     var selectedProjectId by remember { mutableStateOf(presetProjectId) }
     var title by remember { mutableStateOf("") }
-    val isDefaultWorktree = store.state.value.preferences.defaultWorkspaceMode == "worktree"
+    val preferencesState by store.state.collectAsState()
+    val isDefaultWorktree = preferencesState.preferences.defaultWorkspaceMode == "worktree"
     var worktreeBranch by remember { mutableStateOf(if (isDefaultWorktree) "feat-${(System.currentTimeMillis() / 1000) % 10000}" else "") }
     var creating by remember { mutableStateOf(false) }
 

@@ -4,6 +4,9 @@ import android.widget.Toast
 import android.app.Activity
 import android.view.WindowManager
 import dev.keycode.app.ui.components.ReconnectionBanner
+import dev.keycode.app.ui.components.ConversationScrollbar
+import dev.keycode.app.ui.components.isConversationAtBottom
+import dev.keycode.app.ui.components.scrollToConversationBottom
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -100,6 +103,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -192,6 +196,8 @@ fun ChatScreen(
 
     var visiblePageSize by remember(threadId) { mutableIntStateOf(30) }
     var forceScrollTrigger by remember { mutableLongStateOf(0L) }
+    var stickToBottom by remember(threadId) { mutableStateOf(true) }
+    var programmaticScroll by remember(threadId) { mutableStateOf(false) }
 
     val cleanMessages = remember(messages) {
         messages.filterNot { msg ->
@@ -200,72 +206,105 @@ fun ChatScreen(
     }
 
     val visibleMessages = remember(cleanMessages, visiblePageSize) {
-        if (cleanMessages.size <= visiblePageSize) {
-            cleanMessages
-        } else {
-            cleanMessages.takeLast(visiblePageSize)
-        }
+        if (cleanMessages.size <= visiblePageSize) cleanMessages else cleanMessages.takeLast(visiblePageSize)
     }
 
     val hasMoreHistory = remember(cleanMessages, visiblePageSize) {
         cleanMessages.size > visiblePageSize
     }
 
-    var hasInitialScrolled by remember(threadId) { mutableStateOf(false) }
-    LaunchedEffect(cleanMessages.size) {
-        if (!hasInitialScrolled && cleanMessages.isNotEmpty()) {
-            hasInitialScrolled = true
-            listState.scrollToItem(cleanMessages.lastIndex)
+    suspend fun alignConversationToBottom(animate: Boolean = false) {
+        programmaticScroll = true
+        try {
+            listState.scrollToConversationBottom(animate)
+        } finally {
+            programmaticScroll = false
+            stickToBottom = true
         }
     }
 
-    // Force scroll when sending a message or triggering response
+    var hasInitialScrolled by remember(threadId) { mutableStateOf(false) }
+    LaunchedEffect(threadId, cleanMessages.isNotEmpty()) {
+        if (!hasInitialScrolled && cleanMessages.isNotEmpty()) {
+            hasInitialScrolled = true
+            alignConversationToBottom()
+        }
+    }
+
+    // Sending always expresses an explicit intent to read the newest response.
     LaunchedEffect(forceScrollTrigger) {
         if (forceScrollTrigger > 0L) {
-            kotlinx.coroutines.delay(40)
-            val total = listState.layoutInfo.totalItemsCount
-            if (total > 0) {
-                listState.animateScrollToItem(total - 1)
+            stickToBottom = true
+            withFrameNanos { }
+            withFrameNanos { }
+            alignConversationToBottom(animate = true)
+        }
+    }
+
+    // A manual drag/flick decides whether streaming should keep following the bottom.
+    LaunchedEffect(listState, threadId) {
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress,
+            )
+        }.collect {
+            if (listState.isScrollInProgress && !programmaticScroll) {
+                stickToBottom = listState.isConversationAtBottom(tolerancePx = 48)
             }
         }
     }
 
-    // Follow live streaming (thinking, tool execution, and text generation)
+    // Follow message commits, thinking deltas, tool execution, and generated text only while pinned.
     LaunchedEffect(threadId) {
         var lastAutoScrollAt = 0L
         snapshotFlow {
             Triple(
                 cleanMessages.size,
                 liveStream != null,
-                (liveStream?.text?.length ?: 0) + (liveStream?.thinking?.length ?: 0) + (liveStream?.toolCalls?.size ?: 0)
+                (liveStream?.text?.length ?: 0) +
+                    (liveStream?.thinking?.length ?: 0) +
+                    (liveStream?.toolCalls?.size ?: 0),
             )
-        }
-            .conflate()
-            .collect { (_, isStreaming, _) ->
-                val layout = listState.layoutInfo
-                val total = layout.totalItemsCount
-                if (total == 0) return@collect
-                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-                val nearBottom = total <= 2 || lastVisible >= total - 3 || isStreaming
-                val now = SystemClock.uptimeMillis()
-                if (nearBottom && !listState.isScrollInProgress && now - lastAutoScrollAt >= 90L) {
-                    listState.scrollToItem(total - 1)
-                    lastAutoScrollAt = now
-                }
+        }.conflate().collect {
+            val now = SystemClock.uptimeMillis()
+            if (stickToBottom && !listState.isScrollInProgress && now - lastAutoScrollAt >= 90L) {
+                alignConversationToBottom()
+                lastAutoScrollAt = now
             }
+        }
     }
 
-    // Auto-expand older messages when scrolling to top
+    // Markdown, code blocks, WebViews and IME resizing can change the final item after the first frame.
+    // Observe actual lazy-layout geometry so bottom anchoring survives those asynchronous measurements.
+    LaunchedEffect(listState, threadId) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()
+            Triple(layout.totalItemsCount, last?.size ?: 0, layout.viewportEndOffset)
+        }.collect {
+            if (
+                stickToBottom &&
+                !listState.isScrollInProgress &&
+                !listState.isConversationAtBottom(tolerancePx = 4)
+            ) {
+                alignConversationToBottom()
+            }
+        }
+    }
+
+    // Load older batches without moving the message currently being read.
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
             .collect { index ->
                 if (index == 0 && hasMoreHistory) {
-                    val oldIndex = listState.firstVisibleItemIndex
                     val oldOffset = listState.firstVisibleItemScrollOffset
                     val added = min(30, cleanMessages.size - visiblePageSize)
+                    stickToBottom = false
                     visiblePageSize += 30
-                    listState.scrollToItem(oldIndex + added, oldOffset)
+                    listState.scrollToItem(added, oldOffset)
                 }
             }
     }
@@ -276,12 +315,11 @@ fun ChatScreen(
     val imeBottom = WindowInsets.ime.getBottom(density)
 
     // When keyboard finishes animating up, align the bottom of the conversation above the composer
+    // The weighted message viewport physically shrinks with the IME; only re-anchor if already following.
     LaunchedEffect(imeBottom) {
-        if (imeBottom > 0) {
-            val total = listState.layoutInfo.totalItemsCount
-            if (total > 0) {
-                listState.animateScrollToItem(total - 1)
-            }
+        if (imeBottom > 0 && stickToBottom) {
+            withFrameNanos { }
+            alignConversationToBottom()
         }
     }
 
@@ -487,10 +525,8 @@ fun ChatScreen(
                 // Floating Scroll-to-Bottom Arrow Button
                 val showScrollToBottom by remember {
                     derivedStateOf {
-                        val layout = listState.layoutInfo
-                        val total = layout.totalItemsCount
-                        val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-                        total > 2 && lastVisible < total - 1
+                        listState.layoutInfo.totalItemsCount > 1 &&
+                            !listState.isConversationAtBottom(tolerancePx = 40)
                     }
                 }
 
@@ -510,12 +546,8 @@ fun ChatScreen(
                             .border(1.dp, palette.separator.copy(alpha = 0.7f), CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch {
-                                    val total = listState.layoutInfo.totalItemsCount
-                                    if (total > 0) {
-                                        listState.animateScrollToItem(total - 1)
-                                    }
-                                }
+                                stickToBottom = true
+                                scope.launch { alignConversationToBottom(animate = true) }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -527,6 +559,11 @@ fun ChatScreen(
                         )
                     }
                 }
+
+                ConversationScrollbar(
+                    state = listState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
                 if (todos.isNotEmpty()) {
                     TodoListCard(
@@ -636,6 +673,7 @@ fun ChatScreen(
 
                         inputText = ""
                         pendingAttachments.clear()
+                        stickToBottom = true
                         forceScrollTrigger = SystemClock.uptimeMillis()
                         scope.launch {
                             val creds = store.currentCreds() ?: return@launch

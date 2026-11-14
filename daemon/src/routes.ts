@@ -51,6 +51,30 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
+  // Rate limiter for pairing code exchange to prevent brute-force attacks
+  const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
+  const PAIR_RATE_LIMIT = 6;
+  const PAIR_WINDOW_MS = 5 * 60 * 1000;
+
+  app.use("/api/pair/exchange", async (c, next) => {
+    const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "unknown";
+    const now = Date.now();
+    const entry = rateLimitMap.get(ip);
+    if (entry) {
+      if (now < entry.resetAt) {
+        if (entry.count >= PAIR_RATE_LIMIT) {
+          return c.json({ error: "尝试次数过多，请 5 分钟后再试" }, 429);
+        }
+        entry.count++;
+      } else {
+        rateLimitMap.set(ip, { count: 1, resetAt: now + PAIR_WINDOW_MS });
+      }
+    } else {
+      rateLimitMap.set(ip, { count: 1, resetAt: now + PAIR_WINDOW_MS });
+    }
+    await next();
+  });
+
   app.post("/api/pair/exchange", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       code?: string;

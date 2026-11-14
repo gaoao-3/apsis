@@ -318,8 +318,12 @@ fun UsageQuerySheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     val fmt = SimpleDateFormat("MM-dd", Locale.CHINA)
-                    val startDate = usageStats?.daily?.firstOrNull()?.date?.let { fmt.format(SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)!!) } ?: "30天前"
-                    val endDate = usageStats?.daily?.lastOrNull()?.date?.let { fmt.format(SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)!!) } ?: "今天"
+                    val startDate = usageStats?.daily?.firstOrNull()?.date?.let {
+                        runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)?.let { d -> fmt.format(d) } }.getOrNull()
+                    } ?: "30天前"
+                    val endDate = usageStats?.daily?.lastOrNull()?.date?.let {
+                        runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)?.let { d -> fmt.format(d) } }.getOrNull()
+                    } ?: "今天"
                     Text(startDate, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
                     Text(endDate, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
                 }

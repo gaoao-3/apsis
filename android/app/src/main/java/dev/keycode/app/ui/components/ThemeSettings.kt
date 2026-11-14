@@ -72,7 +72,7 @@ fun ThemePresetSettings(
     ) {
         // Section: Color scheme (3 cards side by side, matching 120168.jpg)
         Text(
-            text = "Color scheme",
+            text = "配色方案 (Color scheme)",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             color = palette.mutedText,
         )
@@ -82,7 +82,7 @@ fun ThemePresetSettings(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ColorSchemeCard(
-                title = "System",
+                title = "跟随系统",
                 mode = ThemeMode.SYSTEM,
                 selected = preferences.themeMode == ThemeMode.SYSTEM,
                 modifier = Modifier.weight(1f),
@@ -92,7 +92,7 @@ fun ThemePresetSettings(
                 },
             )
             ColorSchemeCard(
-                title = "Light",
+                title = "浅色模式",
                 mode = ThemeMode.LIGHT,
                 selected = preferences.themeMode == ThemeMode.LIGHT,
                 modifier = Modifier.weight(1f),
@@ -102,7 +102,7 @@ fun ThemePresetSettings(
                 },
             )
             ColorSchemeCard(
-                title = "Dark",
+                title = "深色模式",
                 mode = ThemeMode.DARK,
                 selected = preferences.themeMode == ThemeMode.DARK,
                 modifier = Modifier.weight(1f),
@@ -125,7 +125,7 @@ fun ThemePresetSettings(
 
         // Section: Themes (2 columns grid matching 120168.jpg)
         Text(
-            text = "Themes",
+            text = "主题预设 (Themes)",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             color = palette.mutedText,
         )

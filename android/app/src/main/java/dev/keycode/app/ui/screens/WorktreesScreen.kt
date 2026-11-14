@@ -56,7 +56,7 @@ fun WorktreesScreen(
 
     Scaffold(
         topBar = {
-            KeyCodeHeader(title = "Worktrees", onBack = onBack)
+            KeyCodeHeader(title = "Worktrees 高级设置", onBack = onBack)
         },
     ) { padding ->
         Column(
@@ -93,7 +93,7 @@ fun WorktreesScreen(
                             color = palette.foreground,
                         )
                         Text(
-                            text = "Uses the latest commit of the base branch's tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+                            text = "使用基线分支所跟踪远端分支的最新提交，即使分支名称不同。未找到远端分支时使用同名 origin 分支，若远端也不存在则使用本地分支。",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.secondaryText,
                         )
@@ -164,11 +164,11 @@ fun WorktreesScreen(
             }
 
             // Section 3: Worktree branch naming
-            WorktreeSectionCard("Worktree branch naming") {
+            WorktreeSectionCard("Worktree 分支命名规范") {
                 val namingOptions = listOf(
-                    Triple("static", "Static prefix", "Add your prefix to the generated branch name."),
-                    Triple("semantic", "Semantic prefix", "Let the model choose feat/, fix/, refactor/, or another prefix."),
-                    Triple("custom", "Custom instructions", "Generate the complete name with no added prefix or suffix."),
+                    Triple("static", "静态前缀", "在自动生成的分支名称前附加您的专属前缀。"),
+                    Triple("semantic", "语义化前缀", "由模型自动选择 feat/、fix/、refactor/ 等符合业务语义的前缀。"),
+                    Triple("custom", "自定义指令", "完全由智能体生成完整分支名，不附加任何前缀或后缀。"),
                 )
 
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -222,7 +222,7 @@ fun WorktreesScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "Use t3 or t3/ for t3/add-search. Leave empty for no prefix.",
+                    text = "填写 t3 或 t3/ 即可生成如 t3/add-search 的分支名。留空则不附加前缀。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
                 )

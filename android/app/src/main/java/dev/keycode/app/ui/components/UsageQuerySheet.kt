@@ -62,6 +62,7 @@ import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.data.UsageResponse
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import java.util.Locale
+import java.text.SimpleDateFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -248,7 +249,7 @@ fun UsageQuerySheet(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (selectedMetricTab == "cost") "Raw token cost" else "Total token processed",
+                        text = if (selectedMetricTab == "cost") "原始 Token 折算成本" else "总处理 Token 数量",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.secondaryText,
                     )
@@ -262,7 +263,7 @@ fun UsageQuerySheet(
                         color = palette.foreground,
                     )
                     Text(
-                        text = "* if billed at full API rate",
+                        text = "* 按标准 API 费率折算的预估金额",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.mutedText,
                     )
@@ -316,8 +317,11 @@ fun UsageQuerySheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Oct 16", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
-                    Text("Nov 14", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                    val fmt = SimpleDateFormat("MM-dd", Locale.CHINA)
+                    val startDate = usageStats?.daily?.firstOrNull()?.date?.let { fmt.format(SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)!!) } ?: "30天前"
+                    val endDate = usageStats?.daily?.lastOrNull()?.date?.let { fmt.format(SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)!!) } ?: "今天"
+                    Text(startDate, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                    Text(endDate, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
                 }
 
                 Row(
@@ -381,7 +385,7 @@ fun UsageQuerySheet(
                 }
 
                 Text(
-                    text = String.format(Locale.US, "100.0%% of cost · %s tokens", formatTokenAbbr(usageStats?.totalProcessed ?: 0L)),
+                    text = String.format(Locale.US, "占比 100.0%% · 共 %s tokens", formatTokenAbbr(usageStats?.totalProcessed ?: 0L)),
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
                 )
@@ -427,7 +431,7 @@ fun UsageQuerySheet(
                         style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                         color = palette.success,
                     )
-                    Text("平均节省 90%+ 算力成本", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
+                    Text("缓存命中节省算力成本", style = MaterialTheme.typography.labelSmall, color = palette.secondaryText)
                 }
             }
 

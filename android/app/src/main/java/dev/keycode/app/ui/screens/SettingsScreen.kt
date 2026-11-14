@@ -330,7 +330,7 @@ private fun AppearanceTab(
         }
 
         // Section 2: Text (matching 120168.jpg)
-        SectionCard("Text") {
+        SectionCard("文本排版 (Text)") {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -367,7 +367,7 @@ private fun AppearanceTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Text size", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+                    Text("文本字号大小", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("small" to "小", "medium" to "标准", "large" to "大").forEach { (key, label) ->
                             FilterChip(
@@ -391,7 +391,7 @@ private fun AppearanceTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("± Render math (渲染公式)", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+                        Text("渲染数学公式 (Render math)", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
                         Text("使用 KaTeX 离线排版数学公式与矩阵", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
                     }
                     Switch(
@@ -406,7 +406,7 @@ private fun AppearanceTab(
         }
 
         // Section 3: Code & Diffs (matching 120168.jpg)
-        SectionCard("Code & Diffs") {
+        SectionCard("代码与差异 (Code & Diffs)") {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -444,7 +444,7 @@ private fun AppearanceTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Word break (自动换行)", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+                        Text("代码自动换行 (Word break)", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
                         Text("代码与差异过长时自动换行，关闭则横向平滑滚动", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
                     }
                     Switch(
@@ -459,12 +459,12 @@ private fun AppearanceTab(
         }
 
         // Section 4: Tool calls in chat (matching 120168.jpg)
-        SectionCard("Tool calls in chat") {
+        SectionCard("工具调用显示 (Tool calls)") {
             val toolModes = listOf(
-                Pair(ToolDisplayMode.ALL, "Show all"),
-                Pair(ToolDisplayMode.HIDE_SUCCESS, "Hide successful"),
-                Pair(ToolDisplayMode.MINIMAL, "Hide all"),
-                Pair(ToolDisplayMode.ZEN, "Zen"),
+                Pair(ToolDisplayMode.ALL, "全部展示"),
+                Pair(ToolDisplayMode.HIDE_SUCCESS, "隐藏成功调用"),
+                Pair(ToolDisplayMode.MINIMAL, "极简折叠"),
+                Pair(ToolDisplayMode.ZEN, "禅模式 (Zen)"),
             )
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 toolModes.forEachIndexed { index, (mode, label) ->
@@ -502,7 +502,7 @@ private fun AppearanceTab(
             }
         }
         Text(
-            text = "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+            text = "隐藏智能体执行的命令、编辑和搜索过程。「隐藏成功」仅保留报错，「禅模式」仅展示最终回答。审批请求与错误信息始终正常显示。",
             style = MaterialTheme.typography.labelSmall,
             color = palette.mutedText,
             modifier = Modifier.padding(horizontal = 16.dp),

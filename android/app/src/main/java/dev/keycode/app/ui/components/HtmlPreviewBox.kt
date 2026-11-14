@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
@@ -52,6 +53,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -82,6 +87,21 @@ import dev.keycode.app.ui.theme.MotionTokens
 import java.io.File
 
 private enum class HtmlViewMode { PREVIEW, SOURCE, CONSOLE }
+
+/**
+ * Stops CSS animations and rAF loops without pausing the WebView itself, which would
+ * blank the view. The last painted frame stays on screen.
+ */
+private const val FREEZE_PAGE_JS = """
+(function() {
+  try {
+    if (!window.__kcRaf) { window.__kcRaf = window.requestAnimationFrame; }
+    window.requestAnimationFrame = function() { return 0; };
+    document.getAnimations().forEach(function(a) { try { a.pause(); } catch (e) {} });
+  } catch (e) {}
+  return 'frozen';
+})();
+"""
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -451,8 +471,47 @@ private fun ChromiumWebViewContainer(
     val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    // A live page owns its own compositor and animation clock. Left alone it repaints the
+    // whole window forever, so autoplay briefly and then hold the last frame.
+    var playing by remember(html) { mutableStateOf(true) }
+    var frozen by remember(html) { mutableStateOf(false) }
+    val scrolling = ChatScrollingBus.isScrolling.value
+
+    // Brief autoplay so the card shows what it can do, then hold the last painted frame.
+    LaunchedEffect(webViewRef) {
+        if (webViewRef != null) {
+            playing = true
+            kotlinx.coroutines.delay(1800)
+            playing = false
+        }
+    }
+    LaunchedEffect(scrolling) { if (scrolling) playing = false }
+    LaunchedEffect(webViewRef, playing) {
+        val view = webViewRef ?: return@LaunchedEffect
+        if (!playing && !frozen) {
+            view.evaluateJavascript(FREEZE_PAGE_JS, null)
+            frozen = true
+        } else if (playing && frozen) {
+            frozen = false
+            view.reload()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> webViewRef?.evaluateJavascript(FREEZE_PAGE_JS, null)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Box(modifier = modifier) {
     AndroidView(
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
             WebView(ctx).apply {
                 // Enable hardware GPU acceleration
@@ -489,6 +548,14 @@ private fun ChromiumWebViewContainer(
                 }
 
                 webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (!playing) {
+                            view?.evaluateJavascript(FREEZE_PAGE_JS, null)
+                            frozen = true
+                        }
+                    }
+
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val uri = request?.url ?: return false
                         if (uri.scheme == "http" || uri.scheme == "https") {
@@ -515,6 +582,34 @@ private fun ChromiumWebViewContainer(
             }
         },
     )
+
+        if (!playing) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable { playing = true }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "播放动效",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "播放动效",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {

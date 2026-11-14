@@ -4,6 +4,7 @@ import android.widget.Toast
 import android.app.Activity
 import android.view.WindowManager
 import dev.keycode.app.ui.components.ReconnectionBanner
+import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.ConversationScrollbar
 import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.scrollToConversationBottom
@@ -18,6 +19,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -167,7 +169,8 @@ fun ChatScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
 
-    var inputText by remember { mutableStateOf("") }
+    // Never read through `value` during composition: keystrokes must stay inside the composer.
+    val inputText = remember(threadId) { mutableStateOf("") }
     val pendingAttachments = remember { mutableStateListOf<AttachmentRef>() }
     var showContextSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
@@ -182,6 +185,7 @@ fun ChatScreen(
 
     DisposableEffect(threadId) {
         onDispose {
+            ChatScrollingBus.isScrolling.value = false
             store.leaveThread(threadId)
         }
     }
@@ -194,10 +198,23 @@ fun ChatScreen(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
 
+    // One remembered callback keeps chat items skippable while tokens stream in.
+    val runCodeOnHost: (String, String) -> Unit = remember(threadId, store) {
+        { _, code ->
+            scope.launch {
+                val creds = store.currentCreds() ?: return@launch
+                val firstLine = code.lines().firstOrNull()?.trim()?.take(35) ?: "命令"
+                Toast.makeText(context, "正在后台执行: $firstLine", Toast.LENGTH_SHORT).show()
+                store.api.runBash(creds, threadId, code)
+            }
+        }
+    }
+
     var visiblePageSize by remember(threadId) { mutableIntStateOf(30) }
     var forceScrollTrigger by remember { mutableLongStateOf(0L) }
     var stickToBottom by remember(threadId) { mutableStateOf(true) }
     var programmaticScroll by remember(threadId) { mutableStateOf(false) }
+    var userScrolling by remember(threadId) { mutableStateOf(false) }
 
     val cleanMessages = remember(messages) {
         messages.filterNot { msg ->
@@ -216,7 +233,12 @@ fun ChatScreen(
     suspend fun alignConversationToBottom(animate: Boolean = false) {
         programmaticScroll = true
         try {
-            listState.scrollToConversationBottom(animate)
+            // Bounded: never chase a layout that keeps reporting itself as not-yet-at-the-bottom.
+            repeat(3) { attempt ->
+                listState.scrollToConversationBottom(animate && attempt == 0)
+                withFrameNanos { }
+                if (listState.isConversationAtBottom(tolerancePx = 2)) return
+            }
         } finally {
             programmaticScroll = false
             stickToBottom = true
@@ -241,58 +263,50 @@ fun ChatScreen(
         }
     }
 
-    // A manual drag/flick decides whether streaming should keep following the bottom.
+    // Two emissions per gesture instead of one per scrolled pixel.
     LaunchedEffect(listState, threadId) {
-        snapshotFlow {
-            Triple(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                listState.isScrollInProgress,
-            )
-        }.collect {
-            if (listState.isScrollInProgress && !programmaticScroll) {
-                stickToBottom = listState.isConversationAtBottom(tolerancePx = 48)
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                userScrolling = scrolling
+                ChatScrollingBus.isScrolling.value = scrolling
+                if (!scrolling && !programmaticScroll) {
+                    stickToBottom = listState.isConversationAtBottom(tolerancePx = 64)
+                }
             }
-        }
     }
 
-    // Follow message commits, thinking deltas, tool execution, and generated text only while pinned.
+    // Follow the live tail without re-anchoring the list on every token: when the final card
+    // only grows, moving by exactly that many pixels keeps the bottom pinned with no re-measure.
     LaunchedEffect(threadId) {
-        var lastAutoScrollAt = 0L
-        snapshotFlow {
-            Triple(
-                cleanMessages.size,
-                liveStream != null,
-                (liveStream?.text?.length ?: 0) +
-                    (liveStream?.thinking?.length ?: 0) +
-                    (liveStream?.toolCalls?.size ?: 0),
-            )
-        }.conflate().collect {
-            val now = SystemClock.uptimeMillis()
-            if (stickToBottom && !listState.isScrollInProgress && now - lastAutoScrollAt >= 90L) {
-                alignConversationToBottom()
-                lastAutoScrollAt = now
-            }
-        }
-    }
-
-    // Markdown, code blocks, WebViews and IME resizing can change the final item after the first frame.
-    // Observe actual lazy-layout geometry so bottom anchoring survives those asynchronous measurements.
-    LaunchedEffect(listState, threadId) {
+        var lastTotal = -1
+        var lastTailSize = 0
+        var lastSnapAt = 0L
         snapshotFlow {
             val layout = listState.layoutInfo
-            val last = layout.visibleItemsInfo.lastOrNull()
-            Triple(layout.totalItemsCount, last?.size ?: 0, layout.viewportEndOffset)
-        }.collect {
-            if (
-                stickToBottom &&
-                !listState.isScrollInProgress &&
-                !listState.isConversationAtBottom(tolerancePx = 4)
-            ) {
-                alignConversationToBottom()
+            val tail = layout.visibleItemsInfo.lastOrNull()
+            Triple(layout.totalItemsCount, tail?.index ?: -1, tail?.size ?: 0)
+        }.collect { (total, tailIndex, tailSize) ->
+            if (stickToBottom && !userScrolling && !listState.isScrollInProgress && total > 0) {
+                val tailIsLastItem = tailIndex == total - 1
+                when {
+                    tailIsLastItem && total == lastTotal && tailSize > lastTailSize ->
+                        listState.scrollBy((tailSize - lastTailSize).toFloat())
+
+                    !tailIsLastItem || total != lastTotal -> {
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastSnapAt >= 80L) {
+                            lastSnapAt = now
+                            alignConversationToBottom()
+                        }
+                    }
+                }
             }
+            lastTotal = total
+            lastTailSize = tailSize
         }
     }
+
 
     // Load older batches without moving the message currently being read.
     LaunchedEffect(listState) {
@@ -487,14 +501,7 @@ fun ChatScreen(
                             chatFontSize = state.preferences.chatFontSize,
                             codeBlockWrap = state.preferences.codeBlockWrap,
                             modelName = thread?.modelId,
-                            onRunCode = { _, code ->
-                                scope.launch {
-                                    val creds = store.currentCreds() ?: return@launch
-                                    val firstLine = code.lines().firstOrNull()?.trim()?.take(35) ?: "命令"
-                                    Toast.makeText(context, "正在后台执行: $firstLine", Toast.LENGTH_SHORT).show()
-                                    store.api.runBash(creds, threadId, code)
-                                }
-                            },
+                            onRunCode = runCodeOnHost,
                         )
                     }
                     if (liveStream != null) {
@@ -508,61 +515,21 @@ fun ChatScreen(
                                 chatFontSize = state.preferences.chatFontSize,
                                 codeBlockWrap = state.preferences.codeBlockWrap,
                                 modelName = thread?.modelId,
-                                onRunCode = { _, code ->
-                                    scope.launch {
-                                        val creds = store.currentCreds() ?: return@launch
-                                        val firstLine = code.lines().firstOrNull()?.trim()?.take(35) ?: "命令"
-                                        Toast.makeText(context, "正在后台执行: $firstLine", Toast.LENGTH_SHORT).show()
-                                        store.api.runBash(creds, threadId, code)
-                                    }
-                                },
+                                onRunCode = runCodeOnHost,
                             )
                         }
                     }
                 }
             }
 
-                // Floating Scroll-to-Bottom Arrow Button
-                val showScrollToBottom by remember {
-                    derivedStateOf {
-                        listState.layoutInfo.totalItemsCount > 1 &&
-                            !listState.isConversationAtBottom(tolerancePx = 40)
-                    }
-                }
-
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showScrollToBottom,
-                    enter = fadeIn(tween(180)) + scaleIn(tween(180)),
-                    exit = fadeOut(tween(140)) + scaleOut(tween(140)),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = 12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(palette.cardAlt.copy(alpha = 0.94f))
-                            .border(1.dp, palette.separator.copy(alpha = 0.7f), CircleShape)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                stickToBottom = true
-                                scope.launch { alignConversationToBottom(animate = true) }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "回到底部",
-                            tint = palette.accent,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-
-                ConversationScrollbar(
+                // Scroll state lives inside this overlay, so the feed never recomposes while scrolling.
+                ChatScrollOverlay(
                     state = listState,
-                    modifier = Modifier.align(Alignment.CenterEnd),
+                    onJumpToBottom = {
+                        stickToBottom = true
+                        scope.launch { alignConversationToBottom(animate = true) }
+                    },
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
                 if (todos.isNotEmpty()) {
@@ -596,8 +563,8 @@ fun ChatScreen(
                 }
 
                 ThreeTierComposer(
-                    text = inputText,
-                    onTextChange = { inputText = it },
+                    textState = inputText,
+                    onTextChange = { inputText.value = it },
                     isRunning = thread?.status == "running" || thread?.status == "waiting",
                     provider = thread?.provider,
                     modelId = thread?.modelId,
@@ -650,10 +617,10 @@ fun ChatScreen(
                         runCatching { store.api.searchWorkspaceFiles(creds, threadId, q) }.getOrDefault(emptyList())
                     },
                     onSend = { mode ->
-                        val outgoing = inputText.trim()
+                        val outgoing = inputText.value.trim()
                         val attIds = pendingAttachments.map { it.id }
                         if (outgoing == "/compact") {
-                            inputText = ""
+                            inputText.value = ""
                             scope.launch {
                                 val creds = store.currentCreds() ?: return@launch
                                 runCatching { store.api.compactThread(creds, threadId) }
@@ -662,7 +629,7 @@ fun ChatScreen(
                             return@ThreeTierComposer
                         }
                         if (outgoing == "/clear") {
-                            inputText = ""
+                            inputText.value = ""
                             scope.launch {
                                 val creds = store.currentCreds() ?: return@launch
                                 runCatching { store.api.clearThreadContext(creds, threadId) }
@@ -671,7 +638,7 @@ fun ChatScreen(
                             return@ThreeTierComposer
                         }
 
-                        inputText = ""
+                        inputText.value = ""
                         pendingAttachments.clear()
                         stickToBottom = true
                         forceScrollTrigger = SystemClock.uptimeMillis()
@@ -680,7 +647,7 @@ fun ChatScreen(
                             runCatching {
                                 store.api.sendMessage(creds, threadId, outgoing, mode, attIds)
                             }.onFailure {
-                                inputText = outgoing
+                                inputText.value = outgoing
                                 Toast.makeText(context, it.message ?: "发送失败", Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -729,6 +696,58 @@ fun ChatScreen(
     }
 }
 
+@Composable
+private fun ChatScrollOverlay(
+    state: androidx.compose.foundation.lazy.LazyListState,
+    onJumpToBottom: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+
+    // A boolean derived state only invalidates this overlay when it actually flips.
+    val scrolledAway by remember(state) {
+        derivedStateOf {
+            state.layoutInfo.totalItemsCount > 1 && !state.isConversationAtBottom(tolerancePx = 40)
+        }
+    }
+
+    Box(modifier = modifier) {
+        ConversationScrollbar(
+            state = state,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = scrolledAway,
+            enter = fadeIn(tween(180)) + scaleIn(tween(180)),
+            exit = fadeOut(tween(140)) + scaleOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(palette.cardAlt.copy(alpha = 0.94f))
+                    .border(1.dp, palette.separator.copy(alpha = 0.7f), CircleShape)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onJumpToBottom()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "回到底部",
+                    tint = palette.accent,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+    }
+}
 @Composable
 private fun MessageItem(
     message: ThreadMessage,

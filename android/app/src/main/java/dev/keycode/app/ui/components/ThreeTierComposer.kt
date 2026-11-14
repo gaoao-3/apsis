@@ -84,6 +84,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -123,7 +124,7 @@ private val THINKING_LABELS = mapOf(
 )
 @Composable
 fun ThreeTierComposer(
-    text: String,
+    textState: State<String>,
     onTextChange: (String) -> Unit,
     isRunning: Boolean,
     provider: String?,
@@ -145,6 +146,9 @@ fun ThreeTierComposer(
     onAbort: () -> Unit,
     enterBehavior: String = "send",
 ) {
+    // Reading the editor state here keeps every keystroke inside the composer's own scope.
+    val text by textState
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 

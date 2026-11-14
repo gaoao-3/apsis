@@ -910,6 +910,24 @@ private fun MessageItem(
     }
 }
 
+/**
+ * Long answers arrive token by token; re-parsing the whole markdown tree on each delta is
+ * quadratic. Cap visual updates to ~12 per second — still smooth, a fraction of the work.
+ */
+@Composable
+private fun rememberThrottled(value: String, intervalMs: Long = 80L): String {
+    val latest by androidx.compose.runtime.rememberUpdatedState(value)
+    var displayed by remember { androidx.compose.runtime.mutableStateOf(value) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(intervalMs)
+            val target = latest
+            if (target != displayed) displayed = target
+        }
+    }
+    return displayed
+}
+
 @Composable
 private fun LiveStreamItem(
     text: String,
@@ -928,6 +946,8 @@ private fun LiveStreamItem(
         "large" -> 17.sp
         else -> 15.sp
     }
+    val streamedText = rememberThrottled(text)
+    val streamedThinking = rememberThrottled(thinking)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -951,14 +971,14 @@ private fun LiveStreamItem(
                 color = palette.foreground,
             )
 
-            if (showThinking && thinking.isNotBlank()) {
-                ThinkingCollapseBox(thinking = thinking, initiallyExpanded = true, isStreaming = true)
+            if (showThinking && streamedThinking.isNotBlank()) {
+                ThinkingCollapseBox(thinking = streamedThinking, initiallyExpanded = true, isStreaming = true)
             }
             ToolCallList(toolCalls, toolDisplayMode, isStreaming = true)
             if (text.isNotBlank()) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     MarkdownView(
-                        text = text,
+                        text = streamedText,
                         wrapCode = codeBlockWrap,
                         fontSize = fontSize,
                         onRunCode = onRunCode,

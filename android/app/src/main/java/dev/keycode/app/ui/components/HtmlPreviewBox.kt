@@ -1,10 +1,18 @@
 package dev.keycode.app.ui.components
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Looper
+import android.os.Handler
+import android.graphics.Rect
 import android.view.View
+import android.view.Window
+import android.view.PixelCopy
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -68,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -85,6 +94,8 @@ import androidx.compose.ui.window.DialogProperties
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
 import java.io.File
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 private enum class HtmlViewMode { PREVIEW, SOURCE, CONSOLE }
 
@@ -461,6 +472,82 @@ fun HtmlPreviewBox(
     }
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/** Rendered still frames keep the list scrollable without a live page in the hierarchy. */
+private object HtmlStillFrames {
+    private val frames = android.util.LruCache<String, Bitmap>(2)
+
+    fun get(html: String): Bitmap? = frames.get(html)
+
+    fun put(html: String, frame: Bitmap) {
+        frames.put(html, frame)
+    }
+}
+
+private fun isMostlyTransparent(bitmap: Bitmap): Boolean {
+    val stepX = (bitmap.width / 8).coerceAtLeast(1)
+    val stepY = (bitmap.height / 8).coerceAtLeast(1)
+    var opaque = 0
+    var y = 0
+    while (y < bitmap.height) {
+        var x = 0
+        while (x < bitmap.width) {
+            if (android.graphics.Color.alpha(bitmap.getPixel(x, y)) > 16) opaque++
+            x += stepX
+        }
+        y += stepY
+    }
+    return opaque < 4
+}
+
+/** Hardware-accelerated pages usually refuse View.draw, so fall back to a window copy. */
+private suspend fun captureStillFrame(view: WebView): Bitmap? {
+    val width = view.width
+    val height = view.height
+    if (width <= 0 || height <= 0) return null
+
+    val drawn = runCatching {
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
+            view.draw(android.graphics.Canvas(bitmap))
+        }
+    }.getOrNull()
+    if (drawn != null && !isMostlyTransparent(drawn)) return drawn
+    drawn?.recycle()
+
+    val window = view.context.findActivity()?.window ?: return null
+    return suspendCancellableCoroutine { continuation ->
+        val location = IntArray(2)
+        view.getLocationInWindow(location)
+        val rect = Rect(location[0], location[1], location[0] + width, location[1] + height)
+        val windowRect = Rect(0, 0, window.decorView.width, window.decorView.height)
+        if (!rect.intersect(windowRect) || rect.isEmpty) {
+            continuation.resume(null)
+            return@suspendCancellableCoroutine
+        }
+        val bitmap = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
+        runCatching {
+            PixelCopy.request(
+                window,
+                rect,
+                bitmap,
+                { result ->
+                    if (continuation.isActive) {
+                        continuation.resume(if (result == PixelCopy.SUCCESS) bitmap else null)
+                    }
+                },
+                Handler(Looper.getMainLooper()),
+            )
+        }.onFailure {
+            if (continuation.isActive) continuation.resume(null)
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun ChromiumWebViewContainer(
@@ -468,24 +555,33 @@ private fun ChromiumWebViewContainer(
     onConsoleMessage: (String) -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 400.dp),
 ) {
-    val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    // A live page owns its own compositor and animation clock. Left alone it repaints the
-    // whole window forever, so autoplay briefly and then hold the last frame.
     var playing by remember(html) { mutableStateOf(true) }
     var frozen by remember(html) { mutableStateOf(false) }
+    var stillFrame by remember(html) { mutableStateOf(HtmlStillFrames.get(html)) }
     val scrolling = ChatScrollingBus.isScrolling.value
 
-    // Brief autoplay so the card shows what it can do, then hold the last painted frame.
+    val showLivePage = playing || stillFrame == null
+
+    // Autoplay once, then keep a still frame so the page can leave the view hierarchy.
     LaunchedEffect(webViewRef) {
-        if (webViewRef != null) {
-            playing = true
-            kotlinx.coroutines.delay(1800)
-            playing = false
+        val view = webViewRef ?: return@LaunchedEffect
+        if (stillFrame != null) return@LaunchedEffect
+        playing = true
+        kotlinx.coroutines.delay(1800)
+        // Never capture while the list is moving: the snapshot is a full-page render.
+        while (ChatScrollingBus.isScrolling.value) kotlinx.coroutines.delay(200)
+        val captured = runCatching { captureStillFrame(view) }.getOrNull()
+        if (captured != null) {
+            HtmlStillFrames.put(html, captured)
+            stillFrame = captured
         }
+        playing = false
     }
+
     LaunchedEffect(scrolling) { if (scrolling) playing = false }
+
+    // Only freezes while the live page stays mounted (capture unavailable).
     LaunchedEffect(webViewRef, playing) {
         val view = webViewRef ?: return@LaunchedEffect
         if (!playing && !frozen) {
@@ -500,9 +596,8 @@ private fun ChromiumWebViewContainer(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> webViewRef?.evaluateJavascript(FREEZE_PAGE_JS, null)
-                else -> Unit
+            if (event == Lifecycle.Event.ON_STOP) {
+                webViewRef?.evaluateJavascript(FREEZE_PAGE_JS, null)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -510,80 +605,36 @@ private fun ChromiumWebViewContainer(
     }
 
     Box(modifier = modifier) {
-    AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                // Enable hardware GPU acceleration
-                setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    databaseEnabled = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                    cacheMode = WebSettings.LOAD_DEFAULT
-                    // Allow mixed content so CDN libraries (Tailwind, Chart.js, Lucide, FontAwesome) load seamlessly
-                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                    builtInZoomControls = true
-                    displayZoomControls = false
-                    setSupportZoom(true)
-                    mediaPlaybackRequiresUserGesture = false
-                }
-
-                isVerticalScrollBarEnabled = true
-                isHorizontalScrollBarEnabled = true
-
-                webChromeClient = object : WebChromeClient() {
-                    override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                        cm?.message()?.let { msg ->
-                            onConsoleMessage("[${cm.messageLevel()}] $msg")
-                        }
-                        return true
+        val frame = stillFrame
+        if (showLivePage || frame == null) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx -> createEmbeddedPage(ctx, html) },
+                update = { wv ->
+                    if (wv.tag != html) {
+                        wv.tag = html
+                        wv.loadDataWithBaseURL("https://localhost/", html, "text/html", "utf-8", null)
                     }
-                }
+                    wv.webChromeClient = createConsoleClient(onConsoleMessage)
+                    if (webViewRef !== wv) webViewRef = wv
+                },
+                onRelease = { wv ->
+                    wv.stopLoading()
+                    wv.destroy()
+                    if (webViewRef === wv) webViewRef = null
+                    frozen = false
+                },
+            )
+        } else {
+            androidx.compose.foundation.Image(
+                bitmap = frame.asImageBitmap(),
+                contentDescription = "HTML 预览快照",
+                contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        if (!playing) {
-                            view?.evaluateJavascript(FREEZE_PAGE_JS, null)
-                            frozen = true
-                        }
-                    }
-
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val uri = request?.url ?: return false
-                        if (uri.scheme == "http" || uri.scheme == "https") {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                })
-                            }
-                            return true
-                        }
-                        return false
-                    }
-                }
-
-                tag = html
-                loadDataWithBaseURL("https://localhost/", html, "text/html", "utf-8", null)
-                webViewRef = this
-            }
-        },
-        update = { wv ->
-            if (wv.tag != html) {
-                wv.tag = html
-                wv.loadDataWithBaseURL("https://localhost/", html, "text/html", "utf-8", null)
-            }
-        },
-    )
-
-        if (!playing) {
+        if (!playing && stillFrame != null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -610,14 +661,56 @@ private fun ChromiumWebViewContainer(
             }
         }
     }
+}
 
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
-            webViewRef = null
+private fun createConsoleClient(onConsoleMessage: (String) -> Unit) = object : WebChromeClient() {
+    override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+        cm?.message()?.let { message -> onConsoleMessage("[${cm.messageLevel()}] $message") }
+        return true
+    }
+}
+
+private fun createEmbeddedPage(context: Context, html: String): WebView = WebView(context).apply {
+    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+
+    settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        databaseEnabled = true
+        allowFileAccess = false
+        allowContentAccess = false
+        useWideViewPort = true
+        loadWithOverviewMode = true
+        cacheMode = WebSettings.LOAD_DEFAULT
+        // CDN libraries (Tailwind, Chart.js, Lucide, FontAwesome) load over https from a local origin
+        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        builtInZoomControls = true
+        displayZoomControls = false
+        setSupportZoom(true)
+        mediaPlaybackRequiresUserGesture = false
+    }
+
+    isVerticalScrollBarEnabled = true
+    isHorizontalScrollBarEnabled = true
+
+    webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            val uri = request?.url ?: return false
+            if (uri.scheme == "http" || uri.scheme == "https") {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                }
+                return true
+            }
+            return false
         }
     }
+
+    tag = html
+    loadDataWithBaseURL("https://localhost/", html, "text/html", "utf-8", null)
 }
 
 private fun launchExternalBrowser(context: Context, html: String) {

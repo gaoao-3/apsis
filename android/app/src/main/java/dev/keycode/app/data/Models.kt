@@ -1,0 +1,305 @@
+package dev.keycode.app.data
+
+import kotlinx.serialization.Serializable
+import androidx.compose.runtime.Immutable
+
+@Serializable
+data class HealthResponse(
+    val ok: Boolean = false,
+    val name: String = "",
+    val version: String = "",
+    val environmentId: String = "",
+    val hostname: String = "",
+    val urls: List<String> = emptyList(),
+)
+
+@Serializable
+data class PairExchangeResponse(
+    val environmentId: String,
+    val hostname: String,
+    val deviceId: String,
+    val label: String,
+    val accessToken: String,
+)
+
+@Immutable
+@Serializable
+data class ProjectRecord(
+    val id: String,
+    val name: String,
+    val rootPath: String,
+    val defaultProvider: String? = null,
+    val defaultModelId: String? = null,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class TodoSummary(
+    val total: Int = 0,
+    val completed: Int = 0,
+    val activeSubject: String? = null,
+)
+
+@Serializable
+data class PendingUiRequest(
+    val id: String,
+    val threadId: String,
+    val method: String,
+    val title: String,
+    val message: String? = null,
+    val options: List<String> = emptyList(),
+    val placeholder: String? = null,
+    val prefill: String? = null,
+    val createdAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class ThreadSummary(
+    val id: String,
+    val projectId: String? = null,
+    val projectName: String? = null,
+    val title: String,
+    val cwd: String,
+    val worktreePath: String? = null,
+    val branch: String? = null,
+    val status: String = "idle",
+    val isCompacting: Boolean = false,
+    val provider: String? = null,
+    val modelId: String? = null,
+    val thinkingLevel: String = "medium",
+    val lastError: String? = null,
+    val latestAssistantPreview: String? = null,
+    val pendingRequest: PendingUiRequest? = null,
+    val todoSummary: TodoSummary = TodoSummary(),
+    val contextPercent: Double = 0.0,
+    val cacheHitRate: Double = 0.0,
+    val pinnedAt: String? = null,
+    val archivedAt: String? = null,
+    val updatedAt: String = "",
+    val createdAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class ModelDescriptor(
+    val provider: String,
+    val id: String,
+    val name: String,
+    val reasoning: Boolean = false,
+    val supportsImage: Boolean = false,
+    val contextWindow: Int = 128_000,
+    val maxTokens: Int = 8192,
+)
+
+@Immutable
+@Serializable
+data class SlashCommandDescriptor(
+    val name: String,
+    val description: String = "",
+    val source: String = "extension",
+)
+
+@Serializable
+data class BootstrapResponse(
+    val environmentId: String,
+    val hostname: String,
+    val homeDir: String = "",
+    val projects: List<ProjectRecord> = emptyList(),
+    val threads: List<ThreadSummary> = emptyList(),
+    val models: List<ModelDescriptor> = emptyList(),
+    val commands: List<SlashCommandDescriptor> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class ToolCallRecord(
+    val toolCallId: String,
+    val toolName: String,
+    val argsSummary: String = "",
+    val argsJson: String = "",
+    val status: String = "running",
+    val resultText: String? = null,
+    val durationMs: Long? = null,
+)
+
+@Immutable
+@Serializable
+data class AttachmentRef(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long = 0,
+    val path: String = "",
+)
+
+@Immutable
+@Serializable
+data class MessageUsage(
+    val inputTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val costUsd: Double = 0.0,
+)
+
+@Immutable
+@Serializable
+data class ThreadMessage(
+    val id: String,
+    val threadId: String,
+    val role: String,
+    val text: String = "",
+    val thinking: String? = null,
+    val toolCalls: List<ToolCallRecord> = emptyList(),
+    val attachments: List<AttachmentRef> = emptyList(),
+    val usage: MessageUsage? = null,
+    val createdAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class TodoItem(
+    val id: Int,
+    val subject: String,
+    val description: String = "",
+    val activeForm: String = "",
+    val status: String = "pending",
+)
+
+@Immutable
+@Serializable
+data class ContextStats(
+    val contextTokens: Int = 0,
+    val contextWindow: Int = 128_000,
+    val contextPercent: Double = 0.0,
+    val turnInputTokens: Int = 0,
+    val turnCachedTokens: Int = 0,
+    val turnCacheHitRate: Double = 0.0,
+    val totalInputTokens: Int = 0,
+    val totalCachedTokens: Int = 0,
+    val totalOutputTokens: Int = 0,
+    val cumulativeCacheHitRate: Double = 0.0,
+    val totalCostUsd: Double = 0.0,
+)
+
+@Immutable
+@Serializable
+data class LiveStreamState(
+    val activeMessageId: String? = null,
+    val text: String = "",
+    val thinking: String = "",
+    val toolCalls: List<ToolCallRecord> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class ThreadDetail(
+    val thread: ThreadSummary,
+    val messages: List<ThreadMessage> = emptyList(),
+    val todos: List<TodoItem> = emptyList(),
+    val contextStats: ContextStats = ContextStats(),
+    val liveStream: LiveStreamState? = null,
+    val availableThinkingLevels: List<String> = emptyList(),
+)
+
+@Serializable
+data class HostFolderEntry(
+    val name: String,
+    val fullPath: String,
+    val isGitRepo: Boolean = false,
+)
+
+@Serializable
+data class BrowseFoldersResponse(
+    val currentPath: String,
+    val parentPath: String? = null,
+    val entries: List<HostFolderEntry> = emptyList(),
+)
+
+@Serializable
+data class FileEntry(
+    val name: String,
+    val relativePath: String,
+    val kind: String,
+    val sizeBytes: Long = 0,
+)
+
+@Serializable
+data class FileTreeResponse(
+    val root: String,
+    val path: String = "",
+    val entries: List<FileEntry> = emptyList(),
+)
+
+@Serializable
+data class FilePreviewResponse(
+    val relativePath: String,
+    val name: String,
+    val isBinary: Boolean = false,
+    val truncated: Boolean = false,
+    val sizeBytes: Long = 0,
+    val content: String? = null,
+)
+
+@Serializable
+data class GitFileChange(
+    val path: String,
+    val status: String,
+    val staged: Boolean = false,
+    val unstaged: Boolean = false,
+    val insertions: Int = 0,
+    val deletions: Int = 0,
+)
+
+@Serializable
+data class GitStatusReport(
+    val isRepo: Boolean = false,
+    val repoRoot: String? = null,
+    val branch: String? = null,
+    val isWorktree: Boolean = false,
+    val ahead: Int = 0,
+    val behind: Int = 0,
+    val files: List<GitFileChange> = emptyList(),
+)
+
+@Serializable
+data class GitStatusResponse(
+    val status: GitStatusReport = GitStatusReport(),
+    val branches: List<String> = emptyList(),
+)
+
+@Serializable
+data class GitDiffFile(
+    val path: String,
+    val status: String = "modified",
+    val patch: String = "",
+    val insertions: Int = 0,
+    val deletions: Int = 0,
+)
+
+@Serializable
+data class GitDiffResponse(
+    val files: List<GitDiffFile> = emptyList(),
+)
+
+@Serializable
+data class GitCommitResponse(
+    val ok: Boolean = false,
+    val hash: String = "",
+    val summary: String = "",
+)
+
+@Serializable
+data class BashResponse(
+    val output: String = "",
+    val exitCode: Int = 0,
+)
+
+@Serializable
+data class SettledAlertEvent(
+    val threadId: String,
+    val kind: String,
+    val title: String,
+    val body: String,
+)

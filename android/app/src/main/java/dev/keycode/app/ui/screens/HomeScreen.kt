@@ -1,0 +1,885 @@
+package dev.keycode.app.ui.screens
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Source
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.keycode.app.data.BrowseFoldersResponse
+import dev.keycode.app.data.ConnectionState
+import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.ProjectRecord
+import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.KeyCodeSearchField
+import dev.keycode.app.ui.components.MetaLabel
+import dev.keycode.app.ui.components.StatusDot
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
+import androidx.compose.animation.core.tween
+import dev.keycode.app.ui.components.GlassActionButton
+import dev.keycode.app.ui.components.GradientVectorIcon
+import androidx.compose.material.icons.rounded.Analytics
+import dev.keycode.app.ui.components.ReconnectionBanner
+import dev.keycode.app.ui.components.UsageQuerySheet
+import dev.keycode.app.ui.components.springPress
+import androidx.compose.ui.res.painterResource
+import dev.keycode.app.R
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    store: KeyCodeStore,
+    onOpenThread: (String) -> Unit,
+    onOpenBrowser: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val state by store.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    var searchQuery by remember { mutableStateOf("") }
+    var showNewThreadSheet by remember { mutableStateOf(false) }
+    var newThreadPresetProjectId by remember { mutableStateOf<String?>(null) }
+    var showAddProjectSheet by remember { mutableStateOf(false) }
+    var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
+    var showUsageSheet by remember { mutableStateOf(false) }
+
+    val sourceList = if (state.showArchived) state.archivedThreads else state.threads
+    val filteredThreads = remember(sourceList, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) sourceList
+        else sourceList.filter {
+            it.title.lowercase().contains(q) ||
+                (it.projectName?.lowercase()?.contains(q) == true) ||
+                (it.branch?.lowercase()?.contains(q) == true)
+        }
+    }
+
+    val workingThreads = remember(filteredThreads, state.showArchived) {
+        if (state.showArchived) emptyList()
+        else filteredThreads.filter { it.status == "running" || it.status == "waiting" }
+    }
+    val workingIds = remember(workingThreads) { workingThreads.mapTo(hashSetOf()) { it.id } }
+
+    val groupedByProject = remember(filteredThreads, workingIds, state.projects) {
+        val remaining = filteredThreads.filterNot { it.id in workingIds }
+        val byProj = remaining.groupBy { it.projectId }
+        val sections = mutableListOf<Pair<ProjectRecord?, List<ThreadSummary>>>()
+        for (proj in state.projects) {
+            val list = byProj[proj.id].orEmpty()
+            sections += proj to list
+        }
+        val ungrouped = byProj[null].orEmpty()
+        if (ungrouped.isNotEmpty() || state.projects.isEmpty()) {
+            sections += null to ungrouped
+        }
+        sections
+    }
+
+    Scaffold(
+        topBar = {
+            val palette = LocalKeyCodePalette.current
+            Column {
+                KeyCodeHeader(
+                    title = "KeyCode",
+                    showLogo = true,
+                    subtitleContent = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            val latency = state.latencyMs
+                            val isConnected = state.connectionState == ConnectionState.CONNECTED
+                            val dotColor = when {
+                                !isConnected -> palette.danger
+                                latency == null -> palette.mutedText
+                                latency < 80L -> palette.success
+                                latency < 250L -> palette.warning
+                                else -> palette.danger
+                            }
+                            StatusDot(dotColor)
+                            val hostText = buildString {
+                                append(state.hostname.ifBlank { "hina-SER" })
+                                if (isConnected && latency != null) {
+                                    append(" · ${latency}ms")
+                                } else if (!isConnected) {
+                                    append(" · 未连接")
+                                }
+                            }
+                            Text(
+                                hostText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    actions = {
+                        GlassActionButton(
+                            iconRes = R.drawable.ic_browser_globe,
+                            contentDescription = "内置浏览器",
+                            onClick = onOpenBrowser,
+                            size = 36.dp,
+                        )
+                        GlassActionButton(
+                            icon = Icons.Rounded.Analytics,
+                            contentDescription = "用量查询",
+                            onClick = { showUsageSheet = true },
+                            size = 36.dp,
+                        )
+                        GlassActionButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "刷新",
+                            onClick = { scope.launch { store.refreshBootstrap() } },
+                            size = 36.dp,
+                        )
+                        GlassActionButton(
+                            icon = Icons.Rounded.CreateNewFolder,
+                            contentDescription = "添加项目",
+                            onClick = { showAddProjectSheet = true },
+                            size = 36.dp,
+                        )
+                        GlassActionButton(
+                            icon = Icons.Rounded.Settings,
+                            contentDescription = "设置",
+                            onClick = onOpenSettings,
+                            size = 36.dp,
+                        )
+                    },
+                )
+                ReconnectionBanner(
+                    connectionState = state.connectionState,
+                    connectionError = state.connectionError,
+                    onRetry = { scope.launch { store.refreshBootstrap() } },
+                )
+            }
+        },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    newThreadPresetProjectId = state.projects.firstOrNull()?.id
+                    showNewThreadSheet = true
+                },
+                shape = RoundedCornerShape(16.dp),
+                containerColor = LocalKeyCodePalette.current.prominentAction,
+                contentColor = LocalKeyCodePalette.current.onProminentAction,
+                modifier = Modifier.springPress(targetScale = 0.93f),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    GradientVectorIcon(
+                        iconRes = R.drawable.ic_sparkles_gradient,
+                        contentDescription = null,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    Text("新建会话", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            // Search & Active/Archived toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KeyCodeSearchField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = "搜索会话、项目或分支…",
+                    modifier = Modifier.weight(1f),
+                )
+                FilterChip(
+                    selected = state.showArchived,
+                    onClick = { store.setShowArchived(!state.showArchived) },
+                    label = { Text(if (state.showArchived) "已归档" else "活跃") },
+                )
+            }
+
+            if (filteredThreads.isEmpty() && state.projects.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = if (state.showArchived) "暂无已归档会话" else "还没有项目和会话",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            text = "先添加一个电脑上的代码文件夹作为项目，或者直接点右下角「+」开始对话。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(onClick = { showAddProjectSheet = true }) {
+                                Text("添加项目")
+                            }
+                            Button(onClick = { showNewThreadSheet = true }) {
+                                Text("新建会话")
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (workingThreads.isNotEmpty()) {
+                        item(key = "header-working") {
+                            Text(
+                                text = "进行中（${workingThreads.size}）",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        items(workingThreads, key = { "working-${it.id}" }) { thread ->
+                            ThreadCard(
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(150),
+                                    placementSpec = MotionTokens.PlacementSpring,
+                                    fadeOutSpec = tween(120),
+                                ),
+                                thread = thread,
+                                onClick = { onOpenThread(thread.id) },
+                                onRename = { renamingThread = thread },
+                                onTogglePin = {
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        runCatching {
+                                            store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null)
+                                        }
+                                    }
+                                },
+                                onToggleArchive = {
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        runCatching {
+                                            store.api.patchThread(creds, thread.id, archived = thread.archivedAt == null)
+                                            store.refreshBootstrap()
+                                        }
+                                    }
+                                },
+                                onDelete = {
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        runCatching { store.api.deleteThread(creds, thread.id) }
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    for ((proj, items) in groupedByProject) {
+                        item(key = "proj-header-${proj?.id ?: "none"}") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = proj?.name ?: "独立会话",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    )
+                                    if (proj != null) {
+                                        Text(
+                                            text = proj.rootPath,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (proj != null && !state.showArchived) {
+                                    TextButton(
+                                        onClick = {
+                                            newThreadPresetProjectId = proj.id
+                                            showNewThreadSheet = true
+                                        },
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(2.dp))
+                                        Text("新会话")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (items.isEmpty() && proj != null && !state.showArchived) {
+                            item(key = "empty-${proj.id}") {
+                                Text(
+                                    text = "暂无会话，点击右侧「新会话」开始。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                            }
+                        } else {
+                            items(items, key = { it.id }) { thread ->
+                                ThreadCard(
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = tween(150),
+                                        placementSpec = MotionTokens.PlacementSpring,
+                                        fadeOutSpec = tween(120),
+                                    ),
+                                    thread = thread,
+                                    onClick = { onOpenThread(thread.id) },
+                                    onRename = { renamingThread = thread },
+                                    onTogglePin = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching {
+                                                store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null)
+                                            }
+                                        }
+                                    },
+                                    onToggleArchive = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching {
+                                                store.api.patchThread(creds, thread.id, archived = thread.archivedAt == null)
+                                                store.refreshBootstrap()
+                                            }
+                                        }
+                                    },
+                                    onDelete = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching { store.api.deleteThread(creds, thread.id) }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewThreadSheet) {
+        NewThreadSheet(
+            store = store,
+            projects = state.projects,
+            presetProjectId = newThreadPresetProjectId,
+            onDismiss = { showNewThreadSheet = false },
+            onCreated = { thread ->
+                showNewThreadSheet = false
+                onOpenThread(thread.id)
+            },
+        )
+    }
+
+    if (showAddProjectSheet) {
+        AddProjectSheet(
+            store = store,
+            initialPath = state.homeDir,
+            onDismiss = { showAddProjectSheet = false },
+            onAdded = {
+                showAddProjectSheet = false
+                scope.launch { store.refreshBootstrap() }
+                Toast.makeText(context, "已添加项目：${it.name}", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
+    renamingThread?.let { target ->
+        var nextTitle by remember(target.id) { mutableStateOf(target.title) }
+        AlertDialog(
+            onDismissRequest = { renamingThread = null },
+            title = { Text("重命名会话") },
+            text = {
+                OutlinedTextField(
+                    value = nextTitle,
+                    onValueChange = { nextTitle = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = nextTitle.trim()
+                        if (trimmed.isNotEmpty()) {
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                runCatching { store.api.patchThread(creds, target.id, title = trimmed) }
+                            }
+                        }
+                        renamingThread = null
+                    },
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingThread = null }) { Text("取消") }
+            },
+        )
+    }
+
+        if (showUsageSheet) {
+            UsageQuerySheet(
+                threads = state.threads,
+                archivedThreads = state.archivedThreads,
+                activeContextStats = state.activeThreadDetail?.contextStats,
+                hostname = state.hostname,
+                latencyMs = state.latencyMs,
+                onOpenThread = { tid ->
+                    showUsageSheet = false
+                    onOpenThread(tid)
+                },
+                onRefresh = { scope.launch { store.refreshBootstrap() } },
+                onDismiss = { showUsageSheet = false },
+            )
+        }
+}
+
+@Composable
+private fun ThreadCard(
+    modifier: Modifier = Modifier,
+    thread: ThreadSummary,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleArchive: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val palette = LocalKeyCodePalette.current
+    val isRunning = thread.status == "running"
+    val isWaiting = thread.status == "waiting"
+    val isError = thread.status == "error"
+    val shape = RoundedCornerShape(12.dp)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .springPress(targetScale = 0.98f)
+            .clip(shape)
+            .background(if (isWaiting) palette.dangerSoft else palette.card)
+            .border(1.dp, palette.separator, shape)
+            .clickable(onClick = onClick)
+            .padding(start = 13.dp, end = 6.dp, top = 11.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                isRunning -> CircularProgressIndicator(
+                    strokeWidth = 1.8.dp,
+                    modifier = Modifier.size(14.dp),
+                    color = palette.accent,
+                )
+                isWaiting -> StatusDot(palette.danger)
+                thread.pinnedAt != null -> Icon(
+                    Icons.Rounded.PushPin,
+                    contentDescription = "已置顶",
+                    tint = palette.accent,
+                    modifier = Modifier.size(13.dp),
+                )
+                else -> StatusDot(if (isError) palette.danger else palette.mutedText)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = thread.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "操作",
+                        modifier = Modifier.size(17.dp),
+                        tint = palette.mutedText,
+                    )
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (thread.pinnedAt != null) "取消置顶" else "置顶会话") },
+                        onClick = { menuOpen = false; onTogglePin() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("重命名") },
+                        onClick = { menuOpen = false; onRename() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (thread.archivedAt != null) "恢复会话" else "归档会话") },
+                        onClick = { menuOpen = false; onToggleArchive() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除会话", color = palette.danger) },
+                        onClick = { menuOpen = false; onDelete() },
+                    )
+                }
+            }
+        }
+
+        val preview = when {
+            isWaiting && thread.pendingRequest != null -> "等待处理：${thread.pendingRequest.title}"
+            isError && !thread.lastError.isNullOrBlank() -> thread.lastError
+            else -> thread.latestAssistantPreview
+        }
+        if (!preview.isNullOrBlank()) {
+            Text(
+                text = preview,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isWaiting || isError) palette.danger else palette.secondaryText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!thread.branch.isNullOrBlank()) {
+                MetaLabel(
+                    text = if (thread.worktreePath != null) "WT:${thread.branch}" else thread.branch,
+                    color = if (thread.worktreePath != null) palette.accent else palette.mutedText,
+                )
+            }
+            if (thread.todoSummary.total > 0) {
+                MetaLabel(
+                    text = "待办 ${thread.todoSummary.completed}/${thread.todoSummary.total}",
+                    color = palette.success,
+                )
+            }
+            if (thread.contextPercent > 0) {
+                MetaLabel(
+                    text = String.format(Locale.US, "%.0f%% · %.0f%%缓存", thread.contextPercent, thread.cacheHitRate),
+                    color = palette.mutedText,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NewThreadSheet(
+    store: KeyCodeStore,
+    projects: List<ProjectRecord>,
+    presetProjectId: String?,
+    onDismiss: () -> Unit,
+    onCreated: (ThreadSummary) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    var selectedProjectId by remember { mutableStateOf(presetProjectId) }
+    var title by remember { mutableStateOf("") }
+    val isDefaultWorktree = store.state.value.preferences.defaultWorkspaceMode == "worktree"
+    var worktreeBranch by remember { mutableStateOf(if (isDefaultWorktree) "feat-${(System.currentTimeMillis() / 1000) % 10000}" else "") }
+    var creating by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "新建会话",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            )
+
+            if (projects.isNotEmpty()) {
+                Text("所属项目", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = selectedProjectId == null,
+                        onClick = { selectedProjectId = null },
+                        label = { Text("主目录（无项目）") },
+                    )
+                    for (p in projects.take(4)) {
+                        FilterChip(
+                            selected = selectedProjectId == p.id,
+                            onClick = { selectedProjectId = p.id },
+                            label = { Text(p.name) },
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("会话标题（可留空，发送首条消息自动命名）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = worktreeBranch,
+                onValueChange = { worktreeBranch = it },
+                label = { Text("可选：在新 Git Worktree 分支中隔离运行") },
+                placeholder = { Text("例如 feat/mobile-refactor（留空则直接用当前目录）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Button(
+                onClick = {
+                    scope.launch {
+                        creating = true
+                        val creds = store.currentCreds()
+                        if (creds == null) {
+                            creating = false
+                            return@launch
+                        }
+                        runCatching {
+                            store.api.createThread(
+                                creds = creds,
+                                projectId = selectedProjectId,
+                                title = title.trim().ifBlank { null },
+                                createWorktreeBranch = worktreeBranch.trim().ifBlank { null },
+                            )
+                        }.onSuccess { created ->
+                            creating = false
+                            onCreated(created)
+                        }.onFailure { err ->
+                            creating = false
+                            Toast.makeText(context, err.message ?: "创建失败", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                enabled = !creating,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (creating) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text("创建并进入会话")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddProjectSheet(
+    store: KeyCodeStore,
+    initialPath: String,
+    onDismiss: () -> Unit,
+    onAdded: (ProjectRecord) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    var folderData by remember { mutableStateOf<BrowseFoldersResponse?>(null) }
+    var customName by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+
+    fun loadDir(path: String?) {
+        scope.launch {
+            loading = true
+            val creds = store.currentCreds() ?: return@launch
+            runCatching { store.api.browseHostFolders(creds, path) }
+                .onSuccess { folderData = it }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        loadDir(initialPath.ifBlank { null })
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp)
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "添加电脑主机项目",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            )
+            Text(
+                text = folderData?.currentPath ?: "正在浏览主机目录…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+
+            OutlinedTextField(
+                value = customName,
+                onValueChange = { customName = it },
+                label = { Text("项目名称（可留空自动取目录名）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val parent = folderData?.parentPath
+                OutlinedButton(
+                    onClick = { if (parent != null) loadDir(parent) },
+                    enabled = parent != null && !loading,
+                ) {
+                    Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("上一级")
+                }
+                Button(
+                    onClick = {
+                        val currentPath = folderData?.currentPath ?: return@Button
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            runCatching {
+                                store.api.createProject(creds, currentPath, customName.trim().ifBlank { null })
+                            }.onSuccess { onAdded(it) }
+                                .onFailure { Toast.makeText(context, it.message ?: "添加失败", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                    enabled = folderData != null,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("使用当前目录")
+                }
+            }
+
+            HorizontalDivider()
+
+            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                items(folderData?.entries.orEmpty(), key = { it.fullPath }) { entry ->
+                    ListItem(
+                        headlineContent = { Text(entry.name) },
+                        supportingContent = if (entry.isGitRepo) {
+                            { Text("Git 仓库", color = MaterialTheme.colorScheme.secondary) }
+                        } else null,
+                        leadingContent = {
+                            Icon(
+                                if (entry.isGitRepo) Icons.Rounded.Source else Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = if (entry.isGitRepo) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { loadDir(entry.fullPath) },
+                    )
+                }
+            }
+        }
+    }
+}

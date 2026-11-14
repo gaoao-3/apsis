@@ -1,0 +1,934 @@
+package dev.keycode.app.ui.components
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
+import android.util.Base64
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import dev.keycode.app.ui.theme.MotionTokens
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.keycode.app.data.AttachmentRef
+import dev.keycode.app.data.ContextStats
+import dev.keycode.app.data.ModelDescriptor
+import dev.keycode.app.data.SlashCommandDescriptor
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+private val THINKING_LABELS = mapOf(
+    "off" to "无",
+    "minimal" to "极低",
+    "low" to "低",
+    "medium" to "中",
+    "high" to "高",
+    "xhigh" to "极高",
+    "max" to "最大",
+)
+
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+)
+@Composable
+fun ThreeTierComposer(
+    text: String,
+    onTextChange: (String) -> Unit,
+    isRunning: Boolean,
+    provider: String?,
+    modelId: String?,
+    thinkingLevel: String,
+    availableThinkingLevels: List<String>,
+    models: List<ModelDescriptor>,
+    commands: List<SlashCommandDescriptor>,
+    contextStats: ContextStats,
+    pendingAttachments: List<AttachmentRef>,
+    onUploadAttachment: suspend (name: String, mime: String, base64: String) -> AttachmentRef?,
+    onAddAttachment: (AttachmentRef) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onSelectModel: (ModelDescriptor) -> Unit,
+    onSelectThinking: (String) -> Unit,
+    onOpenContextSheet: () -> Unit,
+    onSearchFiles: suspend (String) -> List<String>,
+    onSend: (mode: String) -> Unit,
+    onAbort: () -> Unit,
+    enterBehavior: String = "send",
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var showModelPicker by remember { mutableStateOf(false) }
+    var showThinkingMenu by remember { mutableStateOf(false) }
+    var showAttachMenu by remember { mutableStateOf(false) }
+    var atSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showSlashMenu by remember { mutableStateOf(false) }
+    var uploading by remember { mutableStateOf(false) }
+
+    val handleUriPicked: (Uri?) -> Unit = { uri ->
+        if (uri != null) {
+            scope.launch {
+                uploading = true
+                runCatching {
+                    val cr = context.contentResolver
+                    val mime = cr.getType(uri) ?: "application/octet-stream"
+                    var name = "attachment"
+                    cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) name = c.getString(0) ?: name
+                    }
+                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    if (bytes.size > 12 * 1024 * 1024) {
+                        Toast.makeText(context, "单个附件不能超过 12MB", Toast.LENGTH_SHORT).show()
+                    } else if (bytes.isNotEmpty()) {
+                        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        val ref = onUploadAttachment(name, mime, b64)
+                        if (ref != null) onAddAttachment(ref)
+                    }
+                }.onFailure {
+                    Toast.makeText(context, "读取附件失败", Toast.LENGTH_SHORT).show()
+                }
+                uploading = false
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent(), handleUriPicked)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
+    val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                val joined = if (text.isBlank()) spoken else "${text.trimEnd()} $spoken"
+                onTextChange(joined)
+            }
+        }
+    }
+
+    // Detect '/' or '@' trigger at tail of input
+    val slashQuery = remember(text) {
+        if (text.startsWith("/") && !text.contains(' ') && !text.contains('\n')) {
+            text.drop(1).lowercase()
+        } else {
+            null
+        }
+    }
+    val matchedCommands = remember(slashQuery, commands) {
+        if (slashQuery == null && !showSlashMenu) emptyList()
+        else {
+            val q = slashQuery.orEmpty()
+            val builtIns = listOf(
+                SlashCommandDescriptor("compact", "压缩当前上下文并生成摘要", "builtin"),
+                SlashCommandDescriptor("clear", "开启全新会话上下文", "builtin"),
+                SlashCommandDescriptor("git", "查看当前 Git 状态与分支更改", "builtin"),
+                SlashCommandDescriptor("search", "在工作区中搜索文件与符号", "builtin"),
+            )
+            (builtIns + commands)
+                .filter { q.isEmpty() || it.name.lowercase().contains(q) }
+                .take(8)
+        }
+    }
+
+    val currentModelObj = remember(provider, modelId, models) {
+        models.find { it.provider == provider && it.id == modelId }
+    }
+    val cleanModelTitle = remember(currentModelObj, provider, modelId) {
+        when {
+            currentModelObj != null -> formatCleanModelName(currentModelObj.name, currentModelObj.id)
+            !modelId.isNullOrBlank() -> formatCleanModelName(modelId, modelId)
+            else -> "选择模型"
+        }
+    }
+
+    val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.18f
+    val surfaceAlpha = if (isDark) 0.88f else 0.94f
+
+    Surface(
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        color = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, top = 0.dp, end = 10.dp, bottom = 6.dp)
+            .liquidGlass(
+                shape = RoundedCornerShape(22.dp),
+                baseColor = palette.chrome,
+                dark = isDark,
+                shadowElevation = 6.dp,
+                surfaceAlpha = surfaceAlpha,
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Slash / @ Autocomplete overlay above composer
+            if (matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)) {
+                AutocompleteCard(
+                    items = matchedCommands.map { "/${it.name}" to it.description },
+                    onPick = { picked ->
+                        showSlashMenu = false
+                        onTextChange("$picked ")
+                    },
+                    onDismiss = { showSlashMenu = false },
+                )
+            } else if (atSuggestions.isNotEmpty()) {
+                AutocompleteCard(
+                    items = atSuggestions.map { it to "工作区文件" },
+                    onPick = { picked ->
+                        val lastAt = text.lastIndexOf('@')
+                        val next = if (lastAt != -1) {
+                            "${text.substring(0, lastAt)}@$picked "
+                        } else {
+                            "$text@$picked "
+                        }
+                        onTextChange(next)
+                        atSuggestions = emptyList()
+                    },
+                    onDismiss = { atSuggestions = emptyList() },
+                )
+            }
+
+            // Tier 1: Top Meta Row (Model + Reasoning + Context/Cache Pill)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Model Pill
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.groupedCard)
+                        .clickable { showModelPicker = true }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PiBrandBadge(
+                        size = 18.dp,
+                        containerColor = palette.accentSoft,
+                        contentColor = palette.accent,
+                    )
+                    Text(
+                        text = cleanModelTitle,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "选择模型",
+                        modifier = Modifier.size(16.dp),
+                        tint = palette.mutedText,
+                    )
+                }
+
+                // Independent Reasoning Tier Pill
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.groupedCard)
+                            .clickable { showThinkingMenu = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Psychology,
+                            contentDescription = "思考档位：${THINKING_LABELS[thinkingLevel] ?: thinkingLevel}",
+                            modifier = Modifier.size(17.dp),
+                            tint = if (thinkingLevel == "off") {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                        if (thinkingLevel != "off") {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 5.dp, bottom = 5.dp)
+                                    .size(4.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showThinkingMenu,
+                        onDismissRequest = { showThinkingMenu = false },
+                    ) {
+                        Text(
+                            "选择思考档位",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                        val levels = availableThinkingLevels.ifEmpty {
+                            listOf("off", "minimal", "low", "medium", "high")
+                        }
+                        for (lv in levels) {
+                            DropdownMenuItem(
+                                text = { Text(THINKING_LABELS[lv] ?: lv) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Psychology,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (lv == thinkingLevel) {
+                                        Icon(
+                                            Icons.Rounded.Check,
+                                            contentDescription = "当前档位",
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    showThinkingMenu = false
+                                    onSelectThinking(lv)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Context & Cache Pill
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.groupedCard)
+                        .clickable { onOpenContextSheet() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val pctColor = if (contextStats.contextPercent >= 85.0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    Text(
+                        text = String.format(Locale.US, "%.0f%%", contextStats.contextPercent),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = pctColor,
+                    )
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.0f%%缓存", contextStats.turnCacheHitRate),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.success,
+                    )
+                }
+            }
+
+            // Tier 2: Attachment Strip + Input Card
+            val inputFocus = remember { FocusRequester() }
+            val keyboard = LocalSoftwareKeyboardController.current
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.composer.copy(alpha = 0.44f))
+                    .border(
+                        width = 0.75.dp,
+                        color = palette.border.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        inputFocus.requestFocus()
+                        keyboard?.show()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (pendingAttachments.isNotEmpty() || uploading) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (uploading) {
+                            Text(
+                                text = "正在上传附件…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        for (att in pendingAttachments) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = att.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "移除附件",
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable { onRemoveAttachment(att.id) },
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 28.dp)
+                        .heightIn(max = 140.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            inputFocus.requestFocus()
+                            keyboard?.show()
+                        },
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    val canSend = text.isNotBlank() || pendingAttachments.isNotEmpty()
+                    val isSendOnEnter = enterBehavior == "send"
+                    val haptic = LocalHapticFeedback.current
+
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { next ->
+                            onTextChange(next)
+                            val atIdx = next.lastIndexOf('@')
+                            if (atIdx != -1 && (atIdx == 0 || next[atIdx - 1].isWhitespace())) {
+                                val after = next.substring(atIdx + 1)
+                                if (!after.contains(' ') && !after.contains('\n')) {
+                                    scope.launch {
+                                        atSuggestions = onSearchFiles(after).take(8)
+                                    }
+                                } else {
+                                    atSuggestions = emptyList()
+                                }
+                            } else {
+                                atSuggestions = emptyList()
+                            }
+                        },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 28.dp)
+                            .focusRequester(inputFocus)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                                    if (isSendOnEnter) {
+                                        if (event.isShiftPressed) {
+                                            false
+                                        } else {
+                                            if (canSend) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onSend(if (isRunning) "steer" else "auto")
+                                            }
+                                            true
+                                        }
+                                    } else {
+                                        if (event.isCtrlPressed || event.isMetaPressed) {
+                                            if (canSend) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onSend(if (isRunning) "steer" else "auto")
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    false
+                                }
+                            },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            autoCorrectEnabled = true,
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Default,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (canSend) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onSend(if (isRunning) "steer" else "auto")
+                                }
+                            },
+                        ),
+                        decorationBox = { innerTextField ->
+                            if (text.isEmpty()) {
+                                Text(
+                                    text = if (isRunning) "输入指令引导当前任务…" else "随便问点什么…（支持 / 指令与 @ 文件）",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            innerTextField()
+                        },
+                    )
+                }
+            }
+
+            // Tier 3: Bottom Quick Actions + Voice + Send/Abort
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box {
+                        QuickChip(icon = Icons.Rounded.Add, label = "附件") {
+                            showAttachMenu = true
+                        }
+                        DropdownMenu(
+                            expanded = showAttachMenu,
+                            onDismissRequest = { showAttachMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("相册图片") },
+                                onClick = {
+                                    showAttachMenu = false
+                                    imagePicker.launch("image/*")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("选择文件") },
+                                onClick = {
+                                    showAttachMenu = false
+                                    filePicker.launch(arrayOf("*/*"))
+                                },
+                            )
+                        }
+                    }
+
+                    QuickChip(icon = Icons.Rounded.Terminal, label = "/") {
+                        if (!text.startsWith("/")) onTextChange("/$text")
+                        showSlashMenu = !showSlashMenu
+                    }
+
+                    QuickChip(icon = Icons.Rounded.AlternateEmail, label = "@") {
+                        onTextChange("$text@")
+                        scope.launch {
+                            atSuggestions = onSearchFiles("").take(8)
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(palette.cardAlt.copy(alpha = 0.44f)),
+                        onClick = {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话，识别后将填入输入框")
+                            }
+                            runCatching { speechLauncher.launch(intent) }.onFailure {
+                                Toast.makeText(context, "当前系统未安装语音识别服务", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Rounded.Mic,
+                            contentDescription = "语音输入",
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    if (isRunning && text.isBlank() && pendingAttachments.isEmpty()) {
+                        ComposerSendButton(
+                            icon = Icons.Rounded.Stop,
+                            contentDescription = "停止",
+                            onClick = onAbort,
+                            containerColor = palette.danger,
+                            contentColor = palette.canvas,
+                        )
+                    } else {
+                        val canSend = text.isNotBlank() || pendingAttachments.isNotEmpty()
+                        ComposerSendButton(
+                            icon = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = if (isRunning) "引导发送" else "发送",
+                            onClick = { if (canSend) onSend(if (isRunning) "steer" else "auto") },
+                            enabled = canSend,
+                            containerColor = if (canSend) palette.prominentAction else palette.groupedCard,
+                            contentColor = if (canSend) palette.onProminentAction else palette.mutedText,
+                        )
+                    }
+                }
+            }
+        }
+
+    if (showModelPicker) {
+        ModelPickerSheet(
+            models = models,
+            selectedProvider = provider,
+            selectedModelId = modelId,
+            onPick = { m ->
+                showModelPicker = false
+                onSelectModel(m)
+            },
+            onDismiss = { showModelPicker = false },
+        )
+    }
+}
+}
+
+@Composable
+private fun QuickChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.cardAlt.copy(alpha = 0.40f))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            modifier = Modifier.size(15.dp),
+            tint = palette.secondaryText,
+        )
+        if (label != "/" && label != "@") {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.secondaryText,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutocompleteCard(
+    items: List<Pair<String, String>>,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 200.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), RoundedCornerShape(14.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("快捷补全", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Text(
+                "收起",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.clickable(onClick = onDismiss),
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        LazyColumn {
+            items(items) { (title, sub) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPick(title) }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (sub.isNotBlank()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = sub,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelPickerSheet(
+    models: List<ModelDescriptor>,
+    selectedProvider: String?,
+    selectedModelId: String?,
+    onPick: (ModelDescriptor) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var search by remember { mutableStateOf("") }
+    val filtered = remember(models, search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) models
+        else models.filter {
+            it.name.lowercase().contains(q) ||
+                it.id.lowercase().contains(q) ||
+                it.provider.lowercase().contains(q)
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .padding(horizontal = 16.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "选择模型（共 ${models.size} 个）",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            )
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("搜索模型或供应商…") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                items(filtered, key = { "${it.provider}:${it.id}" }) { m ->
+                    val isSelected = m.provider == selectedProvider && m.id == selectedModelId
+                    val palette = LocalKeyCodePalette.current
+                    ListItem(
+                        leadingContent = {
+                            PiBrandBadge(
+                                size = 28.dp,
+                                containerColor = if (isSelected) palette.accentSoft else palette.groupedCard,
+                                contentColor = if (isSelected) palette.accent else palette.secondaryText,
+                            )
+                        },
+                        headlineContent = {
+                            Text(
+                                formatCleanModelName(m.name, m.id),
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        },
+                        supportingContent = {
+                            val cap = buildString {
+                                append("${m.contextWindow / 1000}K 上下文")
+                                if (m.reasoning) append(" · 思考推理")
+                                if (m.supportsImage) append(" · 识图")
+                            }
+                            Text(cap, style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                        },
+                        trailingContent = {
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = "当前选择",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onPick(m) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PiBrandBadge(
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 18.dp,
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    contentColor: Color = MaterialTheme.colorScheme.primary,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(containerColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "π",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = (size.value * 0.65f).sp,
+                lineHeight = (size.value * 0.70f).sp,
+            ),
+            color = contentColor,
+        )
+    }
+}
+
+fun formatCleanModelName(name: String?, id: String?): String {
+    val raw = name?.takeIf { it.isNotBlank() } ?: id ?: return "选择模型"
+    val trimmed = raw.substringAfterLast('/')
+    return trimmed
+        .replace("deepseek-ai/", "")
+        .replace("google/", "")
+        .replace("anthropic/", "")
+        .replace("meta-llama/", "")
+        .replace("-", " ")
+        .replace("_", " ")
+        .replace("  ", " ")
+        .trim()
+}

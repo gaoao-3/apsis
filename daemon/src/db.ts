@@ -1,0 +1,716 @@
+import crypto from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import type {
+  AttachmentRef,
+  ContextStats,
+  PendingUiRequest,
+  ProjectRecord,
+  ThinkingLevel,
+  ThreadMessage,
+  ThreadStatus,
+  ThreadSummary,
+  TodoItem,
+  ToolCallRecord,
+} from "./types.ts";
+
+export interface DeviceRecord {
+  readonly id: string;
+  readonly label: string;
+  readonly createdAt: string;
+  readonly lastSeenAt: string;
+}
+
+export const EMPTY_CONTEXT_STATS: ContextStats = {
+  contextTokens: 0,
+  contextWindow: 128_000,
+  contextPercent: 0,
+  turnInputTokens: 0,
+  turnCachedTokens: 0,
+  turnCacheHitRate: 0,
+  totalInputTokens: 0,
+  totalCachedTokens: 0,
+  totalOutputTokens: 0,
+  cumulativeCacheHitRate: 0,
+  totalCostUsd: 0,
+};
+
+interface ThreadRow {
+  id: string;
+  project_id: string | null;
+  project_name: string | null;
+  title: string;
+  cwd: string;
+  worktree_path: string | null;
+  branch: string | null;
+  status: string;
+  is_compacting: number;
+  pi_session_file: string | null;
+  provider: string | null;
+  model_id: string | null;
+  thinking_level: string;
+  last_error: string | null;
+  latest_assistant_preview: string | null;
+  pinned_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  context_json: string | null;
+}
+
+export class KeyCodeDatabase {
+  readonly sqlite: DatabaseSync;
+
+  constructor(dbPath: string) {
+    this.sqlite = new DatabaseSync(dbPath);
+    this.sqlite.exec("PRAGMA journal_mode = WAL;");
+    this.sqlite.exec("PRAGMA foreign_keys = ON;");
+    this.migrate();
+  }
+
+  private migrate(): void {
+    this.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS pairing_tokens (
+        token_hash TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS devices (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        push_token TEXT,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL UNIQUE,
+        default_provider TEXT,
+        default_model_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS threads (
+        id TEXT PRIMARY KEY,
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        worktree_path TEXT,
+        branch TEXT,
+        status TEXT NOT NULL DEFAULT 'idle',
+        is_compacting INTEGER NOT NULL DEFAULT 0,
+        pi_session_file TEXT,
+        provider TEXT,
+        model_id TEXT,
+        thinking_level TEXT NOT NULL DEFAULT 'medium',
+        last_error TEXT,
+        latest_assistant_preview TEXT,
+        pinned_at TEXT,
+        archived_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        text TEXT NOT NULL,
+        thinking TEXT,
+        tool_calls_json TEXT NOT NULL DEFAULT '[]',
+        attachments_json TEXT NOT NULL DEFAULT '[]',
+        usage_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS thread_todos (
+        thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+        todos_json TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS thread_context_stats (
+        thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+        context_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS pending_requests (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        method TEXT NOT NULL,
+        title TEXT NOT NULL,
+        message TEXT,
+        options_json TEXT NOT NULL DEFAULT '[]',
+        placeholder TEXT,
+        prefill TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  getOrCreateEnvironmentId(): string {
+    const row = this.sqlite
+      .prepare("SELECT value FROM meta WHERE key = 'environment_id'")
+      .get() as { value: string } | undefined;
+    if (row) return row.value;
+    const id = crypto.randomUUID();
+    this.sqlite
+      .prepare("INSERT INTO meta (key, value) VALUES ('environment_id', ?)")
+      .run(id);
+    return id;
+  }
+
+  // --- Pairing & Auth ---
+
+  createPairingToken(tokenHash: string, label: string, expiresAt: string): void {
+    this.sqlite
+      .prepare("INSERT INTO pairing_tokens (token_hash, label, expires_at) VALUES (?, ?, ?)")
+      .run(tokenHash, label, expiresAt);
+  }
+
+  consumePairingToken(tokenHash: string): { label: string } | null {
+    const now = new Date().toISOString();
+    const row = this.sqlite
+      .prepare(
+        "SELECT label, expires_at, used_at FROM pairing_tokens WHERE token_hash = ?",
+      )
+      .get(tokenHash) as { label: string; expires_at: string; used_at: string | null } | undefined;
+    if (!row || row.used_at !== null || row.expires_at < now) {
+      return null;
+    }
+    this.sqlite
+      .prepare("UPDATE pairing_tokens SET used_at = ? WHERE token_hash = ?")
+      .run(now, tokenHash);
+    return { label: row.label };
+  }
+
+  registerDevice(id: string, label: string, tokenHash: string): DeviceRecord {
+    const now = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        "INSERT INTO devices (id, label, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(id, label, tokenHash, now, now);
+    return { id, label, createdAt: now, lastSeenAt: now };
+  }
+
+  findDeviceByTokenHash(tokenHash: string): DeviceRecord | null {
+    const row = this.sqlite
+      .prepare("SELECT id, label, created_at, last_seen_at FROM devices WHERE token_hash = ?")
+      .get(tokenHash) as
+      | { id: string; label: string; created_at: string; last_seen_at: string }
+      | undefined;
+    if (!row) return null;
+    const now = new Date().toISOString();
+    this.sqlite.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(now, row.id);
+    return {
+      id: row.id,
+      label: row.label,
+      createdAt: row.created_at,
+      lastSeenAt: now,
+    };
+  }
+
+  // --- Projects ---
+
+  listProjects(): ProjectRecord[] {
+    const rows = this.sqlite
+      .prepare(
+        "SELECT id, name, root_path, default_provider, default_model_id, created_at, updated_at FROM projects ORDER BY updated_at DESC",
+      )
+      .all() as Array<{
+      id: string;
+      name: string;
+      root_path: string;
+      default_provider: string | null;
+      default_model_id: string | null;
+      created_at: string;
+      updated_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      rootPath: r.root_path,
+      defaultProvider: r.default_provider,
+      defaultModelId: r.default_model_id,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  getProject(id: string): ProjectRecord | null {
+    const r = this.sqlite
+      .prepare(
+        "SELECT id, name, root_path, default_provider, default_model_id, created_at, updated_at FROM projects WHERE id = ?",
+      )
+      .get(id) as
+      | {
+          id: string;
+          name: string;
+          root_path: string;
+          default_provider: string | null;
+          default_model_id: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      name: r.name,
+      rootPath: r.root_path,
+      defaultProvider: r.default_provider,
+      defaultModelId: r.default_model_id,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  upsertProject(input: {
+    readonly id?: string;
+    readonly name: string;
+    readonly rootPath: string;
+    readonly defaultProvider?: string | null;
+    readonly defaultModelId?: string | null;
+  }): ProjectRecord {
+    const now = new Date().toISOString();
+    const existing = this.sqlite
+      .prepare("SELECT id, created_at FROM projects WHERE root_path = ?")
+      .get(input.rootPath) as { id: string; created_at: string } | undefined;
+    if (existing) {
+      this.sqlite
+        .prepare(
+          "UPDATE projects SET name = ?, default_provider = COALESCE(?, default_provider), default_model_id = COALESCE(?, default_model_id), updated_at = ? WHERE id = ?",
+        )
+        .run(
+          input.name,
+          input.defaultProvider ?? null,
+          input.defaultModelId ?? null,
+          now,
+          existing.id,
+        );
+      return this.getProject(existing.id)!;
+    }
+    const id = input.id ?? crypto.randomUUID();
+    this.sqlite
+      .prepare(
+        "INSERT INTO projects (id, name, root_path, default_provider, default_model_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        id,
+        input.name,
+        input.rootPath,
+        input.defaultProvider ?? null,
+        input.defaultModelId ?? null,
+        now,
+        now,
+      );
+    return this.getProject(id)!;
+  }
+
+  deleteProject(id: string): void {
+    this.sqlite.prepare("DELETE FROM projects WHERE id = ?").run(id);
+  }
+
+  // --- Threads ---
+
+  createThread(input: {
+    readonly id?: string;
+    readonly projectId: string | null;
+    readonly title: string;
+    readonly cwd: string;
+    readonly worktreePath?: string | null;
+    readonly branch?: string | null;
+    readonly provider?: string | null;
+    readonly modelId?: string | null;
+    readonly thinkingLevel?: ThinkingLevel;
+  }): ThreadSummary {
+    const now = new Date().toISOString();
+    const id = input.id ?? crypto.randomUUID();
+    this.sqlite
+      .prepare(
+        `INSERT INTO threads (
+          id, project_id, title, cwd, worktree_path, branch,
+          status, is_compacting, provider, model_id, thinking_level,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.projectId,
+        input.title,
+        input.cwd,
+        input.worktreePath ?? null,
+        input.branch ?? null,
+        input.provider ?? null,
+        input.modelId ?? null,
+        input.thinkingLevel ?? "medium",
+        now,
+        now,
+      );
+    return this.getThreadSummary(id)!;
+  }
+
+  getThreadRaw(id: string): { piSessionFile: string | null } | null {
+    const row = this.sqlite
+      .prepare("SELECT pi_session_file FROM threads WHERE id = ?")
+      .get(id) as { pi_session_file: string | null } | undefined;
+    return row ? { piSessionFile: row.pi_session_file } : null;
+  }
+
+  updateThread(
+    id: string,
+    patch: Partial<{
+      title: string;
+      cwd: string;
+      worktreePath: string | null;
+      branch: string | null;
+      status: ThreadStatus;
+      isCompacting: boolean;
+      piSessionFile: string | null;
+      provider: string | null;
+      modelId: string | null;
+      thinkingLevel: ThinkingLevel;
+      lastError: string | null;
+      latestAssistantPreview: string | null;
+      pinnedAt: string | null;
+      archivedAt: string | null;
+    }>,
+  ): void {
+    const sets: string[] = [];
+    const values: Array<string | number | null> = [];
+    const mapField = (col: string, val: string | number | null | undefined) => {
+      if (val !== undefined) {
+        sets.push(`${col} = ?`);
+        values.push(val);
+      }
+    };
+    mapField("title", patch.title);
+    mapField("cwd", patch.cwd);
+    mapField("worktree_path", patch.worktreePath);
+    mapField("branch", patch.branch);
+    mapField("status", patch.status);
+    if (patch.isCompacting !== undefined) {
+      mapField("is_compacting", patch.isCompacting ? 1 : 0);
+    }
+    mapField("pi_session_file", patch.piSessionFile);
+    mapField("provider", patch.provider);
+    mapField("model_id", patch.modelId);
+    mapField("thinking_level", patch.thinkingLevel);
+    mapField("last_error", patch.lastError);
+    mapField("latest_assistant_preview", patch.latestAssistantPreview);
+    mapField("pinned_at", patch.pinnedAt);
+    mapField("archived_at", patch.archivedAt);
+
+    if (sets.length === 0) return;
+    sets.push("updated_at = ?");
+    values.push(new Date().toISOString());
+    values.push(id);
+
+    this.sqlite.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values);
+  }
+
+  deleteThread(id: string): void {
+    this.sqlite.prepare("DELETE FROM threads WHERE id = ?").run(id);
+  }
+
+  listThreadSummaries(includeArchived = false): ThreadSummary[] {
+    const where = includeArchived ? "" : "WHERE t.archived_at IS NULL";
+    const rows = this.sqlite
+      .prepare(
+        `SELECT t.*, p.name AS project_name, c.context_json
+         FROM threads t
+         LEFT JOIN projects p ON t.project_id = p.id
+         LEFT JOIN thread_context_stats c ON t.id = c.thread_id
+         ${where}
+         ORDER BY (t.pinned_at IS NOT NULL) DESC, t.updated_at DESC`,
+      )
+      .all() as unknown as ThreadRow[];
+
+    return rows.map((row) => this.hydrateSummary(row));
+  }
+
+  getThreadSummary(id: string): ThreadSummary | null {
+    const row = this.sqlite
+      .prepare(
+        `SELECT t.*, p.name AS project_name, c.context_json
+         FROM threads t
+         LEFT JOIN projects p ON t.project_id = p.id
+         LEFT JOIN thread_context_stats c ON t.id = c.thread_id
+         WHERE t.id = ?`,
+      )
+      .get(id) as unknown as ThreadRow | undefined;
+    return row ? this.hydrateSummary(row) : null;
+  }
+
+  private hydrateSummary(row: ThreadRow): ThreadSummary {
+    const todos = this.getTodos(row.id);
+    const activeTodo = todos.find((t) => t.status === "in_progress") ?? null;
+    const completedTodos = todos.filter((t) => t.status === "completed").length;
+    const pendingRequest = this.getLatestPendingRequest(row.id);
+
+    let contextPercent = 0;
+    let cacheHitRate = 0;
+    if (row.context_json) {
+      try {
+        const parsed = JSON.parse(row.context_json) as ContextStats;
+        contextPercent = parsed.contextPercent ?? 0;
+        cacheHitRate = parsed.turnCacheHitRate || parsed.cumulativeCacheHitRate || 0;
+      } catch {
+        // ignore malformed cache
+      }
+    }
+
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      projectName: row.project_name,
+      title: row.title,
+      cwd: row.cwd,
+      worktreePath: row.worktree_path,
+      branch: row.branch,
+      status: row.status as ThreadStatus,
+      isCompacting: row.is_compacting === 1,
+      provider: row.provider,
+      modelId: row.model_id,
+      thinkingLevel: (row.thinking_level || "medium") as ThinkingLevel,
+      lastError: row.last_error,
+      latestAssistantPreview: row.latest_assistant_preview,
+      pendingRequest,
+      todoSummary: {
+        total: todos.length,
+        completed: completedTodos,
+        activeSubject: activeTodo?.activeForm || activeTodo?.subject || null,
+      },
+      contextPercent,
+      cacheHitRate,
+      pinnedAt: row.pinned_at,
+      archivedAt: row.archived_at,
+      updatedAt: row.updated_at,
+      createdAt: row.created_at,
+    };
+  }
+
+  // --- Messages ---
+
+  appendMessage(msg: ThreadMessage): void {
+    this.sqlite
+      .prepare(
+        `INSERT OR REPLACE INTO messages (
+          id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        msg.id,
+        msg.threadId,
+        msg.role,
+        msg.text,
+        msg.thinking,
+        JSON.stringify(msg.toolCalls),
+        JSON.stringify(msg.attachments),
+        msg.usage ? JSON.stringify(msg.usage) : null,
+        msg.createdAt,
+      );
+  }
+
+  listMessages(threadId: string): ThreadMessage[] {
+    const rows = this.sqlite
+      .prepare(
+        "SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
+      )
+      .all(threadId) as Array<{
+      id: string;
+      thread_id: string;
+      role: "user" | "assistant" | "system";
+      text: string;
+      thinking: string | null;
+      tool_calls_json: string;
+      attachments_json: string;
+      usage_json: string | null;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      threadId: r.thread_id,
+      role: r.role,
+      text: r.text,
+      thinking: r.thinking,
+      toolCalls: JSON.parse(r.tool_calls_json) as ToolCallRecord[],
+      attachments: JSON.parse(r.attachments_json) as AttachmentRef[],
+      usage: r.usage_json ? (JSON.parse(r.usage_json) as ThreadMessage["usage"]) : null,
+      createdAt: r.created_at,
+    }));
+  }
+
+  clearMessages(threadId: string): void {
+    this.sqlite.prepare("DELETE FROM messages WHERE thread_id = ?").run(threadId);
+    this.sqlite.prepare("DELETE FROM thread_todos WHERE thread_id = ?").run(threadId);
+    this.sqlite.prepare("DELETE FROM thread_context_stats WHERE thread_id = ?").run(threadId);
+  }
+
+  // --- Todos ---
+
+  getTodos(threadId: string): TodoItem[] {
+    const row = this.sqlite
+      .prepare("SELECT todos_json FROM thread_todos WHERE thread_id = ?")
+      .get(threadId) as { todos_json: string } | undefined;
+    if (!row) return [];
+    try {
+      return JSON.parse(row.todos_json) as TodoItem[];
+    } catch {
+      return [];
+    }
+  }
+
+  setTodos(threadId: string, todos: readonly TodoItem[]): void {
+    const now = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        "INSERT OR REPLACE INTO thread_todos (thread_id, todos_json, updated_at) VALUES (?, ?, ?)",
+      )
+      .run(threadId, JSON.stringify(todos), now);
+  }
+
+  // --- Context Stats ---
+
+  getContextStats(threadId: string): ContextStats {
+    const row = this.sqlite
+      .prepare("SELECT context_json FROM thread_context_stats WHERE thread_id = ?")
+      .get(threadId) as { context_json: string } | undefined;
+    if (!row) return EMPTY_CONTEXT_STATS;
+    try {
+      return JSON.parse(row.context_json) as ContextStats;
+    } catch {
+      return EMPTY_CONTEXT_STATS;
+    }
+  }
+
+  setContextStats(threadId: string, stats: ContextStats): void {
+    const now = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        "INSERT OR REPLACE INTO thread_context_stats (thread_id, context_json, updated_at) VALUES (?, ?, ?)",
+      )
+      .run(threadId, JSON.stringify(stats), now);
+  }
+
+  // --- Pending UI Requests ---
+
+  savePendingRequest(req: PendingUiRequest): void {
+    this.sqlite
+      .prepare(
+        `INSERT OR REPLACE INTO pending_requests (
+          id, thread_id, method, title, message, options_json, placeholder, prefill, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        req.id,
+        req.threadId,
+        req.method,
+        req.title,
+        req.message,
+        JSON.stringify(req.options),
+        req.placeholder,
+        req.prefill,
+        req.createdAt,
+      );
+  }
+
+  getLatestPendingRequest(threadId: string): PendingUiRequest | null {
+    const row = this.sqlite
+      .prepare(
+        "SELECT id, thread_id, method, title, message, options_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(threadId) as
+      | {
+          id: string;
+          thread_id: string;
+          method: PendingUiRequest["method"];
+          title: string;
+          message: string | null;
+          options_json: string;
+          placeholder: string | null;
+          prefill: string | null;
+          created_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      threadId: row.thread_id,
+      method: row.method,
+      title: row.title,
+      message: row.message,
+      options: JSON.parse(row.options_json) as string[],
+      placeholder: row.placeholder,
+      prefill: row.prefill,
+      createdAt: row.created_at,
+    };
+  }
+
+  deletePendingRequest(id: string): void {
+    this.sqlite.prepare("DELETE FROM pending_requests WHERE id = ?").run(id);
+  }
+
+  clearPendingRequestsForThread(threadId: string): void {
+    this.sqlite.prepare("DELETE FROM pending_requests WHERE thread_id = ?").run(threadId);
+  }
+
+  // --- Attachments ---
+
+  saveAttachment(att: AttachmentRef): void {
+    this.sqlite
+      .prepare(
+        "INSERT INTO attachments (id, name, mime_type, size_bytes, path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(att.id, att.name, att.mimeType, att.sizeBytes, att.path, new Date().toISOString());
+  }
+
+  getAttachment(id: string): AttachmentRef | null {
+    const row = this.sqlite
+      .prepare("SELECT id, name, mime_type, size_bytes, path FROM attachments WHERE id = ?")
+      .get(id) as
+      | { id: string; name: string; mime_type: string; size_bytes: number; path: string }
+      | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      mimeType: row.mime_type,
+      sizeBytes: row.size_bytes,
+      path: row.path,
+    };
+  }
+
+  resetStaleRunningThreads(): void {
+    const now = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        "UPDATE threads SET status = 'interrupted', is_compacting = 0, updated_at = ? WHERE status IN ('running', 'waiting') OR is_compacting = 1",
+      )
+      .run(now);
+    this.sqlite.prepare("DELETE FROM pending_requests").run();
+  }
+}

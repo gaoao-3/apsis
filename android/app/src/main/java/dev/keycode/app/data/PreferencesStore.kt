@@ -1,0 +1,223 @@
+package dev.keycode.app.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.keyCodeDataStore by preferencesDataStore(name = "keycode_prefs")
+
+data class ConnectionCredentials(
+    val baseUrl: String,
+    val accessToken: String,
+    val environmentId: String,
+    val hostname: String,
+)
+
+enum class ThemeMode { SYSTEM, DARK, LIGHT }
+enum class ToolDisplayMode { ALL, HIDE_SUCCESS, MINIMAL }
+
+data class AppPreferences(
+    val credentials: ConnectionCredentials? = null,
+    val backgroundNotificationsEnabled: Boolean = true,
+    val notifyOnComplete: Boolean = true,
+    val notifyOnError: Boolean = true,
+    val notifyOnApproval: Boolean = true,
+    val notifySound: Boolean = true,
+    val notifyVibration: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themePreset: ThemePreset = ThemePreset.T3_CODE,
+    val dynamicColors: Boolean = true,
+    val toolDisplayMode: ToolDisplayMode = ToolDisplayMode.ALL,
+    val showThinking: Boolean = true,
+    val chatFontSize: String = "medium",
+    val hapticFeedbackEnabled: Boolean = true,
+    val codeBlockWrap: Boolean = false,
+    val keepScreenOnWhileStreaming: Boolean = true,
+    val composerEnterBehavior: String = "send",
+    val defaultWorkspaceMode: String = "root",
+    val defaultRuntimeMode: String = "full-access",
+    val responseStreamingMode: String = "stream",
+    val autoArchiveInactive: Boolean = true,
+    val inactiveDays: Int = 7,
+)
+
+class PreferencesStore(private val context: Context) {
+    private object Keys {
+        val BASE_URL = stringPreferencesKey("base_url")
+        val ACCESS_TOKEN = stringPreferencesKey("access_token")
+        val ENV_ID = stringPreferencesKey("env_id")
+        val HOSTNAME = stringPreferencesKey("hostname")
+        val BG_NOTIFICATIONS = booleanPreferencesKey("bg_notifications")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val THEME_PRESET = stringPreferencesKey("theme_preset")
+        val DYNAMIC_COLORS = booleanPreferencesKey("dynamic_colors")
+        val TOOL_DISPLAY = stringPreferencesKey("tool_display")
+        val SHOW_THINKING = booleanPreferencesKey("show_thinking")
+        val NOTIFY_COMPLETE = booleanPreferencesKey("notify_complete")
+        val NOTIFY_ERROR = booleanPreferencesKey("notify_error")
+        val NOTIFY_APPROVAL = booleanPreferencesKey("notify_approval")
+        val NOTIFY_SOUND = booleanPreferencesKey("notify_sound")
+        val NOTIFY_VIBRATION = booleanPreferencesKey("notify_vibration")
+        val CHAT_FONT_SIZE = stringPreferencesKey("chat_font_size")
+        val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
+        val CODE_BLOCK_WRAP = booleanPreferencesKey("code_block_wrap")
+        val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        val COMPOSER_ENTER_BEHAVIOR = stringPreferencesKey("composer_enter_behavior")
+        val DEFAULT_WORKSPACE_MODE = stringPreferencesKey("default_workspace_mode")
+        val DEFAULT_RUNTIME_MODE = stringPreferencesKey("default_runtime_mode")
+        val RESPONSE_STREAMING_MODE = stringPreferencesKey("response_streaming_mode")
+        val AUTO_ARCHIVE_INACTIVE = booleanPreferencesKey("auto_archive_inactive")
+        val INACTIVE_DAYS = intPreferencesKey("inactive_days")
+    }
+
+    val flow: Flow<AppPreferences> = context.keyCodeDataStore.data.map { prefs ->
+        val url = prefs[Keys.BASE_URL]?.trim().orEmpty()
+        val token = prefs[Keys.ACCESS_TOKEN]?.trim().orEmpty()
+        val creds = if (url.isNotEmpty() && token.isNotEmpty()) {
+            ConnectionCredentials(
+                baseUrl = url,
+                accessToken = token,
+                environmentId = prefs[Keys.ENV_ID].orEmpty(),
+                hostname = prefs[Keys.HOSTNAME].orEmpty(),
+            )
+        } else {
+            null
+        }
+        AppPreferences(
+            credentials = creds,
+            backgroundNotificationsEnabled = prefs[Keys.BG_NOTIFICATIONS] ?: true,
+            notifyOnComplete = prefs[Keys.NOTIFY_COMPLETE] ?: true,
+            notifyOnError = prefs[Keys.NOTIFY_ERROR] ?: true,
+            notifyOnApproval = prefs[Keys.NOTIFY_APPROVAL] ?: true,
+            notifySound = prefs[Keys.NOTIFY_SOUND] ?: true,
+            notifyVibration = prefs[Keys.NOTIFY_VIBRATION] ?: true,
+            themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+                ?: ThemeMode.SYSTEM,
+            themePreset = prefs[Keys.THEME_PRESET]?.let {
+                runCatching { ThemePreset.valueOf(it) }.getOrNull()
+            } ?: ThemePreset.T3_CODE,
+            dynamicColors = prefs[Keys.DYNAMIC_COLORS] ?: true,
+            toolDisplayMode = prefs[Keys.TOOL_DISPLAY]?.let {
+                runCatching { ToolDisplayMode.valueOf(it) }.getOrNull()
+            } ?: ToolDisplayMode.ALL,
+            showThinking = prefs[Keys.SHOW_THINKING] ?: true,
+            chatFontSize = prefs[Keys.CHAT_FONT_SIZE] ?: "medium",
+            hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
+            codeBlockWrap = prefs[Keys.CODE_BLOCK_WRAP] ?: false,
+            keepScreenOnWhileStreaming = prefs[Keys.KEEP_SCREEN_ON] ?: true,
+            composerEnterBehavior = prefs[Keys.COMPOSER_ENTER_BEHAVIOR] ?: "send",
+            defaultWorkspaceMode = prefs[Keys.DEFAULT_WORKSPACE_MODE] ?: "root",
+            defaultRuntimeMode = prefs[Keys.DEFAULT_RUNTIME_MODE] ?: "full-access",
+            responseStreamingMode = prefs[Keys.RESPONSE_STREAMING_MODE] ?: "stream",
+            autoArchiveInactive = prefs[Keys.AUTO_ARCHIVE_INACTIVE] ?: true,
+            inactiveDays = prefs[Keys.INACTIVE_DAYS] ?: 7,
+        )
+    }
+
+    suspend fun saveCredentials(creds: ConnectionCredentials) {
+        context.keyCodeDataStore.edit { prefs ->
+            prefs[Keys.BASE_URL] = creds.baseUrl.trimEnd('/')
+            prefs[Keys.ACCESS_TOKEN] = creds.accessToken
+            prefs[Keys.ENV_ID] = creds.environmentId
+            prefs[Keys.HOSTNAME] = creds.hostname
+        }
+    }
+
+    suspend fun clearCredentials() {
+        context.keyCodeDataStore.edit { prefs ->
+            prefs.remove(Keys.BASE_URL)
+            prefs.remove(Keys.ACCESS_TOKEN)
+            prefs.remove(Keys.ENV_ID)
+            prefs.remove(Keys.HOSTNAME)
+        }
+    }
+
+    suspend fun setBackgroundNotifications(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.BG_NOTIFICATIONS] = enabled }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setThemePreset(preset: ThemePreset) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PRESET] = preset.name }
+    }
+
+    suspend fun setDynamicColors(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.DYNAMIC_COLORS] = enabled }
+    }
+
+    suspend fun setToolDisplayMode(mode: ToolDisplayMode) {
+        context.keyCodeDataStore.edit { it[Keys.TOOL_DISPLAY] = mode.name }
+    }
+
+    suspend fun setShowThinking(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.SHOW_THINKING] = enabled }
+    }
+
+    suspend fun setNotifyOnComplete(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.NOTIFY_COMPLETE] = enabled }
+    }
+
+    suspend fun setNotifyOnError(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.NOTIFY_ERROR] = enabled }
+    }
+
+    suspend fun setNotifyOnApproval(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.NOTIFY_APPROVAL] = enabled }
+    }
+
+    suspend fun setNotifySound(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.NOTIFY_SOUND] = enabled }
+    }
+
+    suspend fun setNotifyVibration(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.NOTIFY_VIBRATION] = enabled }
+    }
+
+    suspend fun setChatFontSize(size: String) {
+        context.keyCodeDataStore.edit { it[Keys.CHAT_FONT_SIZE] = size }
+    }
+
+    suspend fun setHapticFeedback(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
+    }
+
+    suspend fun setCodeBlockWrap(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.CODE_BLOCK_WRAP] = enabled }
+    }
+
+    suspend fun setKeepScreenOnWhileStreaming(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
+    }
+
+    suspend fun setComposerEnterBehavior(behavior: String) {
+        context.keyCodeDataStore.edit { it[Keys.COMPOSER_ENTER_BEHAVIOR] = behavior }
+    }
+
+    suspend fun setDefaultWorkspaceMode(mode: String) {
+        context.keyCodeDataStore.edit { it[Keys.DEFAULT_WORKSPACE_MODE] = mode }
+    }
+
+    suspend fun setDefaultRuntimeMode(mode: String) {
+        context.keyCodeDataStore.edit { it[Keys.DEFAULT_RUNTIME_MODE] = mode }
+    }
+
+    suspend fun setResponseStreamingMode(mode: String) {
+        context.keyCodeDataStore.edit { it[Keys.RESPONSE_STREAMING_MODE] = mode }
+    }
+
+    suspend fun setAutoArchiveInactive(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.AUTO_ARCHIVE_INACTIVE] = enabled }
+    }
+
+    suspend fun setInactiveDays(days: Int) {
+        context.keyCodeDataStore.edit { it[Keys.INACTIVE_DAYS] = days.coerceIn(1, 90) }
+    }
+}

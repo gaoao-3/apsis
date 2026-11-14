@@ -1,0 +1,79 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export interface DaemonConfig {
+  readonly dataDir: string;
+  readonly dbPath: string;
+  readonly sessionsDir: string;
+  readonly worktreesDir: string;
+  readonly uploadsDir: string;
+  readonly host: string;
+  readonly port: number;
+  readonly piBin: string;
+}
+
+export function loadConfig(): DaemonConfig {
+  const dataDir = process.env.KEYCODE_HOME
+    ? path.resolve(process.env.KEYCODE_HOME)
+    : path.join(os.homedir(), ".keycode");
+
+  const dbPath = path.join(dataDir, "keycode.sqlite");
+  const sessionsDir = path.join(dataDir, "sessions");
+  const worktreesDir = path.join(dataDir, "worktrees");
+  const uploadsDir = path.join(dataDir, "uploads");
+
+  for (const dir of [dataDir, sessionsDir, worktreesDir, uploadsDir]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const portRaw = Number.parseInt(process.env.KEYCODE_PORT ?? "3888", 10);
+  const port = Number.isFinite(portRaw) && portRaw > 0 && portRaw < 65536 ? portRaw : 3888;
+  const host = process.env.KEYCODE_HOST?.trim() || "0.0.0.0";
+  const piBin = process.env.KEYCODE_PI_BIN?.trim() || "pi";
+
+  return {
+    dataDir,
+    dbPath,
+    sessionsDir,
+    worktreesDir,
+    uploadsDir,
+    host,
+    port,
+    piBin,
+  };
+}
+
+export function detectAdvertiseUrls(port: number): string[] {
+  const urls: string[] = [];
+
+  try {
+    const tsIp = execFileSync("tailscale", ["ip", "-4"], {
+      timeout: 1500,
+      encoding: "utf8",
+    })
+      .trim()
+      .split(/\r?\n/)[0];
+    if (tsIp) {
+      urls.push(`http://${tsIp}:${port}`);
+    }
+  } catch {
+    // tailscale optional
+  }
+
+  const ifaces = os.networkInterfaces();
+  for (const [name, list] of Object.entries(ifaces)) {
+    if (!list) continue;
+    if (name.startsWith("docker") || name.startsWith("br-") || name.startsWith("veth")) continue;
+    for (const addr of list) {
+      if (addr.family === "IPv4" && !addr.internal) {
+        const candidate = `http://${addr.address}:${port}`;
+        if (!urls.includes(candidate)) urls.push(candidate);
+      }
+    }
+  }
+
+  urls.push(`http://127.0.0.1:${port}`);
+  return urls;
+}

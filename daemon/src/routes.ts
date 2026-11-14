@@ -1,0 +1,486 @@
+import { Hono } from "hono";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { exchangePairingCode, mintPairingToken, sha256 } from "./auth.ts";
+import { detectAdvertiseUrls, type DaemonConfig } from "./config.ts";
+import type { KeyCodeDatabase } from "./db.ts";
+import {
+  browseHostFolders,
+  listWorkspaceDirectory,
+  readWorkspaceFilePreview,
+  saveUploadedAttachment,
+  searchWorkspaceFiles,
+} from "./files/FileService.ts";
+import {
+  commitChanges,
+  createWorktree,
+  getGitStatus,
+  getWorkingTreeDiff,
+  listBranches,
+} from "./git/GitService.ts";
+import type { PiSessionManager } from "./pi/PiSessionManager.ts";
+import type { ThinkingLevel, ThreadDetail } from "./types.ts";
+import type { WsHub } from "./ws.ts";
+
+export interface AppContext {
+  readonly config: DaemonConfig;
+  readonly db: KeyCodeDatabase;
+  readonly pi: PiSessionManager;
+  readonly wsHub: WsHub;
+  readonly environmentId: string;
+}
+
+export function extractBearerToken(headerValue: string | undefined): string | null {
+  if (!headerValue) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(headerValue.trim());
+  return match?.[1]?.trim() || null;
+}
+
+export function createApiRouter(ctx: AppContext): Hono {
+  const app = new Hono();
+
+  app.get("/health", (c) => {
+    return c.json({
+      ok: true,
+      name: "keycode-daemon",
+      version: "0.1.0",
+      environmentId: ctx.environmentId,
+      hostname: os.hostname(),
+      urls: detectAdvertiseUrls(ctx.config.port),
+    });
+  });
+
+  app.post("/api/pair/exchange", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      code?: string;
+      deviceLabel?: string;
+    };
+    const code = body.code?.trim() ?? "";
+    if (!code) {
+      return c.json({ error: "缺少配对码" }, 400);
+    }
+    const exchanged = exchangePairingCode(ctx.db, code, body.deviceLabel);
+    if (!exchanged) {
+      return c.json({ error: "配对码无效或已过期" }, 401);
+    }
+    return c.json({
+      environmentId: ctx.environmentId,
+      hostname: os.hostname(),
+      deviceId: exchanged.deviceId,
+      label: exchanged.label,
+      accessToken: exchanged.accessToken,
+    });
+  });
+
+  // Auth middleware for all remaining /api/* routes
+  app.use("/api/*", async (c, next) => {
+    const token =
+      extractBearerToken(c.req.header("authorization")) ??
+      c.req.query("token")?.trim() ??
+      null;
+    if (!token) {
+      return c.json({ error: "未提供认证令牌" }, 401);
+    }
+    const device = ctx.db.findDeviceByTokenHash(sha256(token));
+    if (!device) {
+      return c.json({ error: "认证令牌无效" }, 401);
+    }
+    await next();
+  });
+
+  // Create additional pairing link from an already authenticated client
+  app.post("/api/pair/create", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { label?: string };
+    const { code, expiresAt } = mintPairingToken(ctx.db, body.label?.trim() || "Android 设备", 30);
+    const urls = detectAdvertiseUrls(ctx.config.port);
+    return c.json({
+      code,
+      expiresAt,
+      urls,
+      pairLink: `keycode://pair?url=${encodeURIComponent(urls[0] ?? "")}&code=${encodeURIComponent(code)}`,
+    });
+  });
+
+  app.get("/api/bootstrap", (c) => {
+    const includeArchived = c.req.query("archived") === "1";
+    const catalog = ctx.pi.getCachedCatalog();
+    return c.json({
+      environmentId: ctx.environmentId,
+      hostname: os.hostname(),
+      homeDir: os.homedir(),
+      projects: ctx.db.listProjects(),
+      threads: ctx.db.listThreadSummaries(includeArchived),
+      models: catalog.models,
+      commands: catalog.commands,
+    });
+  });
+
+  app.post("/api/catalog/refresh", async (c) => {
+    await ctx.pi.warmCatalog(os.homedir());
+    return c.json(ctx.pi.getCachedCatalog());
+  });
+
+  // --- Host folder browser & projects ---
+
+  app.get("/api/fs/browse", (c) => {
+    const dir = c.req.query("path");
+    return c.json(browseHostFolders(dir));
+  });
+
+  app.post("/api/projects", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      rootPath?: string;
+      defaultProvider?: string | null;
+      defaultModelId?: string | null;
+    };
+    const rootPath = body.rootPath?.trim() ? path.resolve(body.rootPath.trim()) : "";
+    if (!rootPath || !fs.existsSync(rootPath)) {
+      return c.json({ error: "目录不存在" }, 400);
+    }
+    const name = body.name?.trim() || path.basename(rootPath);
+    const project = ctx.db.upsertProject({
+      name,
+      rootPath,
+      defaultProvider: body.defaultProvider,
+      defaultModelId: body.defaultModelId,
+    });
+    return c.json({ project });
+  });
+
+  app.delete("/api/projects/:id", (c) => {
+    ctx.db.deleteProject(c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
+  // --- Threads ---
+
+  app.post("/api/threads", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      projectId?: string | null;
+      title?: string;
+      cwd?: string;
+      createWorktreeBranch?: string | null;
+      baseRef?: string;
+      provider?: string | null;
+      modelId?: string | null;
+      thinkingLevel?: ThinkingLevel;
+    };
+
+    const project = body.projectId ? ctx.db.getProject(body.projectId) : null;
+    let cwd = body.cwd?.trim() || project?.rootPath || os.homedir();
+    let worktreePath: string | null = null;
+    let branch: string | null = null;
+
+    if (!fs.existsSync(cwd)) {
+      return c.json({ error: "工作目录不存在" }, 400);
+    }
+
+    const tempId = crypto.randomUUID();
+    if (body.createWorktreeBranch?.trim()) {
+      const wt = await createWorktree({
+        repoCwd: cwd,
+        worktreesBaseDir: ctx.config.worktreesDir,
+        threadId: tempId,
+        branchName: body.createWorktreeBranch.trim(),
+        baseRef: body.baseRef,
+      });
+      if (!wt.ok) {
+        return c.json({ error: wt.error }, 400);
+      }
+      worktreePath = wt.worktreePath;
+      branch = wt.branch;
+      cwd = wt.worktreePath;
+    } else {
+      const git = await getGitStatus(cwd);
+      branch = git.branch;
+    }
+
+    const thread = ctx.db.createThread({
+      id: tempId,
+      projectId: project?.id ?? null,
+      title: body.title?.trim() || "新会话",
+      cwd,
+      worktreePath,
+      branch,
+      provider: body.provider ?? project?.defaultProvider ?? null,
+      modelId: body.modelId ?? project?.defaultModelId ?? null,
+      thinkingLevel: body.thinkingLevel ?? "medium",
+    });
+
+    ctx.wsHub.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: ctx.db.listThreadSummaries(false) },
+    });
+
+    return c.json({ thread });
+  });
+
+  app.get("/api/threads/:id", (c) => {
+    const id = c.req.param("id");
+    const thread = ctx.db.getThreadSummary(id);
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const detail: ThreadDetail = {
+      thread,
+      messages: ctx.db.listMessages(id),
+      todos: ctx.db.getTodos(id),
+      contextStats: ctx.db.getContextStats(id),
+      liveStream: ctx.pi.getLiveStream(id),
+      availableThinkingLevels: ctx.pi.getAvailableThinkingLevels(id),
+    };
+    return c.json(detail);
+  });
+
+  app.patch("/api/threads/:id", async (c) => {
+    const id = c.req.param("id");
+    const existing = ctx.db.getThreadSummary(id);
+    if (!existing) return c.json({ error: "会话不存在" }, 404);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      title?: string;
+      pinned?: boolean;
+      archived?: boolean;
+    };
+    const now = new Date().toISOString();
+    ctx.db.updateThread(id, {
+      title: body.title?.trim() || undefined,
+      pinnedAt: body.pinned === undefined ? undefined : body.pinned ? now : null,
+      archivedAt: body.archived === undefined ? undefined : body.archived ? now : null,
+    });
+    const updated = ctx.db.getThreadSummary(id)!;
+    ctx.wsHub.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: ctx.db.listThreadSummaries(false) },
+    });
+    return c.json({ thread: updated });
+  });
+
+  app.delete("/api/threads/:id", (c) => {
+    const id = c.req.param("id");
+    ctx.pi.disposeSession(id);
+    ctx.db.deleteThread(id);
+    ctx.wsHub.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: ctx.db.listThreadSummaries(false) },
+    });
+    return c.json({ ok: true });
+  });
+
+  // --- Messaging & Session Controls ---
+
+  app.post("/api/threads/:id/messages", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      text?: string;
+      mode?: "auto" | "steer" | "follow_up";
+      attachmentIds?: string[];
+    };
+    try {
+      const result = await ctx.pi.sendMessage({
+        threadId: id,
+        text: body.text ?? "",
+        mode: body.mode ?? "auto",
+        attachmentIds: body.attachmentIds,
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "发送失败" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/threads/:id/abort", async (c) => {
+    await ctx.pi.abortThread(c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/threads/:id/compact", async (c) => {
+    try {
+      await ctx.pi.compactThread(c.req.param("id"));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "压缩失败" }, 400);
+    }
+  });
+
+  app.post("/api/threads/:id/clear", async (c) => {
+    try {
+      await ctx.pi.clearThreadContext(c.req.param("id"));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "清空失败" }, 400);
+    }
+  });
+
+  app.post("/api/threads/:id/model", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      provider?: string;
+      modelId?: string;
+      thinkingLevel?: ThinkingLevel;
+    };
+    try {
+      const res = await ctx.pi.updateModelAndThinking({
+        threadId: id,
+        provider: body.provider,
+        modelId: body.modelId,
+        thinkingLevel: body.thinkingLevel,
+      });
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "切换模型失败" }, 400);
+    }
+  });
+
+  app.post("/api/threads/:id/ui-response", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      requestId?: string;
+      value?: string;
+      confirmed?: boolean;
+      cancelled?: boolean;
+    };
+    if (!body.requestId) return c.json({ error: "缺少 requestId" }, 400);
+    await ctx.pi.respondUiRequest({
+      threadId: id,
+      requestId: body.requestId,
+      value: body.value,
+      confirmed: body.confirmed,
+      cancelled: body.cancelled,
+    });
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/threads/:id/bash", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { command?: string };
+    const command = body.command?.trim() ?? "";
+    if (!command) return c.json({ error: "命令不能为空" }, 400);
+    try {
+      const result = await ctx.pi.runBashCommand(id, command);
+      return c.json(result);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "命令执行失败" }, 400);
+    }
+  });
+
+  // --- Git & Worktree ---
+
+  app.get("/api/threads/:id/git/status", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const [status, branches] = await Promise.all([getGitStatus(cwd), listBranches(cwd)]);
+    return c.json({ status, branches });
+  });
+
+  app.get("/api/threads/:id/git/diff", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const files = await getWorkingTreeDiff(cwd);
+    return c.json({ files });
+  });
+
+  app.post("/api/threads/:id/git/worktree", async (c) => {
+    const id = c.req.param("id");
+    const thread = ctx.db.getThreadSummary(id);
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      branchName?: string;
+      baseRef?: string;
+    };
+    const res = await createWorktree({
+      repoCwd: thread.cwd,
+      worktreesBaseDir: ctx.config.worktreesDir,
+      threadId: id,
+      branchName: body.branchName ?? "",
+      baseRef: body.baseRef,
+    });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+
+    ctx.pi.disposeSession(id);
+    ctx.db.updateThread(id, {
+      cwd: res.worktreePath,
+      worktreePath: res.worktreePath,
+      branch: res.branch,
+    });
+    ctx.wsHub.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: ctx.db.listThreadSummaries(false) },
+    });
+    return c.json({ thread: ctx.db.getThreadSummary(id) });
+  });
+
+  app.post("/api/threads/:id/git/commit", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      message?: string;
+      files?: string[];
+    };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await commitChanges({
+      cwd,
+      message: body.message ?? "",
+      files: body.files,
+    });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    return c.json(res);
+  });
+
+  // --- Workspace Files & Attachments ---
+
+  app.get("/api/threads/:id/files/tree", (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const root = thread.worktreePath || thread.cwd;
+    const relPath = c.req.query("path") ?? "";
+    const entries = listWorkspaceDirectory(root, relPath);
+    if (!entries) return c.json({ error: "目录不存在或无权限" }, 404);
+    return c.json({ root, path: relPath, entries });
+  });
+
+  app.get("/api/threads/:id/files/content", (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const root = thread.worktreePath || thread.cwd;
+    const relPath = c.req.query("path") ?? "";
+    if (!relPath) return c.json({ error: "缺少 path 参数" }, 400);
+    const preview = readWorkspaceFilePreview(root, relPath);
+    if (!preview) return c.json({ error: "文件不存在" }, 404);
+    return c.json(preview);
+  });
+
+  app.get("/api/threads/:id/files/search", (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const root = thread.worktreePath || thread.cwd;
+    const q = c.req.query("q") ?? "";
+    return c.json({ files: searchWorkspaceFiles(root, q, 30) });
+  });
+
+  app.post("/api/attachments", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      mimeType?: string;
+      dataBase64?: string;
+    };
+    if (!body.name || !body.dataBase64) {
+      return c.json({ error: "缺少附件内容" }, 400);
+    }
+    const attachment = saveUploadedAttachment({
+      uploadsDir: ctx.config.uploadsDir,
+      name: body.name,
+      mimeType: body.mimeType ?? "application/octet-stream",
+      dataBase64: body.dataBase64,
+    });
+    ctx.db.saveAttachment(attachment);
+    return c.json({ attachment });
+  });
+
+  return app;
+}

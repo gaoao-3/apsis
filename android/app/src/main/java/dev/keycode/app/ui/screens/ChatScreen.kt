@@ -24,6 +24,16 @@ import dev.keycode.app.ui.components.formatCleanModelName
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlin.math.min
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
@@ -177,28 +187,85 @@ fun ChatScreen(
     val messages = detail?.messages.orEmpty()
     val liveStream = detail?.liveStream
     val todos = detail?.todos.orEmpty()
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
 
-    var hasInitialScrolled by remember(threadId) { mutableStateOf(false) }
-    LaunchedEffect(messages.size) {
-        if (!hasInitialScrolled && messages.isNotEmpty()) {
-            hasInitialScrolled = true
-            listState.scrollToItem(messages.lastIndex)
+    var visiblePageSize by remember(threadId) { mutableIntStateOf(30) }
+    var forceScrollTrigger by remember { mutableLongStateOf(0L) }
+
+    val cleanMessages = remember(messages) {
+        messages.filterNot { msg ->
+            msg.role == "assistant" && msg.text.isBlank() && msg.toolCalls.isEmpty()
         }
     }
+
+    val visibleMessages = remember(cleanMessages, visiblePageSize) {
+        if (cleanMessages.size <= visiblePageSize) {
+            cleanMessages
+        } else {
+            cleanMessages.takeLast(visiblePageSize)
+        }
+    }
+
+    val hasMoreHistory = remember(cleanMessages, visiblePageSize) {
+        cleanMessages.size > visiblePageSize
+    }
+
+    var hasInitialScrolled by remember(threadId) { mutableStateOf(false) }
+    LaunchedEffect(cleanMessages.size) {
+        if (!hasInitialScrolled && cleanMessages.isNotEmpty()) {
+            hasInitialScrolled = true
+            listState.scrollToItem(cleanMessages.lastIndex)
+        }
+    }
+
+    // Force scroll when sending a message or triggering response
+    LaunchedEffect(forceScrollTrigger) {
+        if (forceScrollTrigger > 0L) {
+            kotlinx.coroutines.delay(40)
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.animateScrollToItem(total - 1)
+            }
+        }
+    }
+
+    // Follow live streaming (thinking, tool execution, and text generation)
     LaunchedEffect(threadId) {
         var lastAutoScrollAt = 0L
-        snapshotFlow { messages.size to (liveStream?.text?.length ?: 0) }
+        snapshotFlow {
+            Triple(
+                cleanMessages.size,
+                liveStream != null,
+                (liveStream?.text?.length ?: 0) + (liveStream?.thinking?.length ?: 0) + (liveStream?.toolCalls?.size ?: 0)
+            )
+        }
             .conflate()
-            .collect {
+            .collect { (_, isStreaming, _) ->
                 val layout = listState.layoutInfo
                 val total = layout.totalItemsCount
                 if (total == 0) return@collect
                 val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-                val nearBottom = total <= 2 || lastVisible >= total - 2
+                val nearBottom = total <= 2 || lastVisible >= total - 3 || isStreaming
                 val now = SystemClock.uptimeMillis()
-                if (nearBottom && !listState.isScrollInProgress && now - lastAutoScrollAt >= 120L) {
+                if (nearBottom && !listState.isScrollInProgress && now - lastAutoScrollAt >= 90L) {
                     listState.scrollToItem(total - 1)
                     lastAutoScrollAt = now
+                }
+            }
+    }
+
+    // Auto-expand older messages when scrolling to top
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { index ->
+                if (index == 0 && hasMoreHistory) {
+                    val oldIndex = listState.firstVisibleItemIndex
+                    val oldOffset = listState.firstVisibleItemScrollOffset
+                    val added = min(30, cleanMessages.size - visiblePageSize)
+                    visiblePageSize += 30
+                    listState.scrollToItem(oldIndex + added, oldOffset)
                 }
             }
     }
@@ -314,11 +381,6 @@ fun ChatScreen(
                     }
                 }
             } else {
-                val visibleMessages = remember(messages) {
-                    messages.filterNot { msg ->
-                        msg.role == "assistant" && msg.text.isBlank() && msg.toolCalls.isEmpty()
-                    }
-                }
 
                 LazyColumn(
                     state = listState,
@@ -335,6 +397,50 @@ fun ChatScreen(
                     contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (hasMoreHistory) {
+                        item(key = "load-more-history") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = palette.groupedCard,
+                                    border = BorderStroke(0.5.dp, palette.separator),
+                                    modifier = Modifier.clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val oldIndex = listState.firstVisibleItemIndex
+                                        val oldOffset = listState.firstVisibleItemScrollOffset
+                                        val added = min(30, cleanMessages.size - visiblePageSize)
+                                        visiblePageSize += 30
+                                        scope.launch {
+                                            listState.scrollToItem(oldIndex + added, oldOffset)
+                                        }
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.History,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = "加载更早的 ${cleanMessages.size - visiblePageSize} 条历史消息",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = palette.accent,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(visibleMessages, key = { it.id }) { msg ->
                         MessageItem(
                             message = msg,
@@ -377,6 +483,50 @@ fun ChatScreen(
                     }
                 }
             }
+
+                // Floating Scroll-to-Bottom Arrow Button
+                val showScrollToBottom by remember {
+                    derivedStateOf {
+                        val layout = listState.layoutInfo
+                        val total = layout.totalItemsCount
+                        val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        total > 2 && lastVisible < total - 1
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showScrollToBottom,
+                    enter = fadeIn(tween(180)) + scaleIn(tween(180)),
+                    exit = fadeOut(tween(140)) + scaleOut(tween(140)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(palette.cardAlt.copy(alpha = 0.94f))
+                            .border(1.dp, palette.separator.copy(alpha = 0.7f), CircleShape)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    val total = listState.layoutInfo.totalItemsCount
+                                    if (total > 0) {
+                                        listState.animateScrollToItem(total - 1)
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "回到底部",
+                            tint = palette.accent,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
             }
                 if (todos.isNotEmpty()) {
                     TodoListCard(
@@ -486,6 +636,7 @@ fun ChatScreen(
 
                         inputText = ""
                         pendingAttachments.clear()
+                        forceScrollTrigger = SystemClock.uptimeMillis()
                         scope.launch {
                             val creds = store.currentCreds() ?: return@launch
                             runCatching {

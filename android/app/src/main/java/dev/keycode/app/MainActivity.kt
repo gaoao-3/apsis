@@ -29,6 +29,7 @@ import dev.keycode.app.ui.screens.HomeScreen
 import dev.keycode.app.ui.screens.PairingScreen
 import dev.keycode.app.ui.screens.SettingsScreen
 import dev.keycode.app.ui.screens.WorkspaceFilesScreen
+import dev.keycode.app.ui.screens.WorktreesScreen
 import dev.keycode.app.ui.theme.KeyCodeTheme
 import dev.keycode.app.ui.components.LiquidGlassBackdrop
 
@@ -157,6 +158,13 @@ class MainActivity : ComponentActivity() {
                         }
                         composable("settings") {
                             SettingsScreen(
+                                store = store,
+                                onBack = { navController.popBackStack() },
+                                onNavigateToWorktrees = { navController.navigate("worktrees") },
+                            )
+                        }
+                        composable("worktrees") {
+                            WorktreesScreen(
                                 store = store,
                                 onBack = { navController.popBackStack() },
                             )

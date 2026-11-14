@@ -96,6 +96,7 @@ private enum class SettingsTab(val title: String, val icon: ImageVector) {
 fun SettingsScreen(
     store: KeyCodeStore,
     onBack: () -> Unit,
+    onNavigateToWorktrees: () -> Unit = {},
 ) {
     val state by store.state.collectAsState()
     val prefs = state.preferences
@@ -200,7 +201,7 @@ fun SettingsScreen(
                     AppearanceTab(prefs, scope, store)
                 }
                 SettingsTab.CHAT -> {
-                    ChatTab(prefs, scope, store)
+                    ChatTab(prefs, scope, store, onNavigateToWorktrees)
                 }
                 SettingsTab.NOTIFICATIONS -> {
                     NotificationsTab(
@@ -325,6 +326,7 @@ private fun ChatTab(
     prefs: dev.keycode.app.data.AppPreferences,
     scope: CoroutineScope,
     store: KeyCodeStore,
+    onNavigateToWorktrees: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -458,6 +460,38 @@ private fun ChatTab(
                             scope.launch { store.prefs.setDefaultWorkspaceMode("worktree") }
                         },
                         colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
+                    )
+                }
+
+                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onNavigateToWorktrees()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Worktrees 高级设置",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                        )
+                        Text(
+                            text = "远端基线跟踪、子模块策略、分支命名前缀规范",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = palette.accent,
                     )
                 }
             }

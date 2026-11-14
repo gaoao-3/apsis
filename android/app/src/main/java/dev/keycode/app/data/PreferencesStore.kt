@@ -44,6 +44,10 @@ data class AppPreferences(
     val responseStreamingMode: String = "stream",
     val autoArchiveInactive: Boolean = true,
     val inactiveDays: Int = 7,
+    val worktreeStartFromOrigin: Boolean = true,
+    val worktreeSubmodulePolicy: String = "inherit",
+    val worktreeBranchNamingStrategy: String = "static",
+    val worktreeBranchPrefix: String = "t3",
 )
 
 class PreferencesStore(private val context: Context) {
@@ -73,6 +77,10 @@ class PreferencesStore(private val context: Context) {
         val RESPONSE_STREAMING_MODE = stringPreferencesKey("response_streaming_mode")
         val AUTO_ARCHIVE_INACTIVE = booleanPreferencesKey("auto_archive_inactive")
         val INACTIVE_DAYS = intPreferencesKey("inactive_days")
+        val WORKTREE_START_FROM_ORIGIN = booleanPreferencesKey("worktree_start_from_origin")
+        val WORKTREE_SUBMODULE_POLICY = stringPreferencesKey("worktree_submodule_policy")
+        val WORKTREE_BRANCH_NAMING_STRATEGY = stringPreferencesKey("worktree_branch_naming_strategy")
+        val WORKTREE_BRANCH_PREFIX = stringPreferencesKey("worktree_branch_prefix")
     }
 
     val flow: Flow<AppPreferences> = context.keyCodeDataStore.data.map { prefs ->
@@ -116,6 +124,10 @@ class PreferencesStore(private val context: Context) {
             responseStreamingMode = prefs[Keys.RESPONSE_STREAMING_MODE] ?: "stream",
             autoArchiveInactive = prefs[Keys.AUTO_ARCHIVE_INACTIVE] ?: true,
             inactiveDays = prefs[Keys.INACTIVE_DAYS] ?: 7,
+            worktreeStartFromOrigin = prefs[Keys.WORKTREE_START_FROM_ORIGIN] ?: true,
+            worktreeSubmodulePolicy = prefs[Keys.WORKTREE_SUBMODULE_POLICY] ?: "inherit",
+            worktreeBranchNamingStrategy = prefs[Keys.WORKTREE_BRANCH_NAMING_STRATEGY] ?: "static",
+            worktreeBranchPrefix = prefs[Keys.WORKTREE_BRANCH_PREFIX] ?: "t3",
         )
     }
 
@@ -219,5 +231,21 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setInactiveDays(days: Int) {
         context.keyCodeDataStore.edit { it[Keys.INACTIVE_DAYS] = days.coerceIn(1, 90) }
+    }
+
+    suspend fun setWorktreeStartFromOrigin(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.WORKTREE_START_FROM_ORIGIN] = enabled }
+    }
+
+    suspend fun setWorktreeSubmodulePolicy(policy: String) {
+        context.keyCodeDataStore.edit { it[Keys.WORKTREE_SUBMODULE_POLICY] = policy }
+    }
+
+    suspend fun setWorktreeBranchNamingStrategy(strategy: String) {
+        context.keyCodeDataStore.edit { it[Keys.WORKTREE_BRANCH_NAMING_STRATEGY] = strategy }
+    }
+
+    suspend fun setWorktreeBranchPrefix(prefix: String) {
+        context.keyCodeDataStore.edit { it[Keys.WORKTREE_BRANCH_PREFIX] = prefix }
     }
 }

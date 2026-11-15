@@ -14,6 +14,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +57,15 @@ import com.kyant.backdrop.shadow.Shadow
 
 val LocalLiquidBackdrop = compositionLocalOf<Backdrop?> { null }
 
+/**
+ * Screen transitions redraw every glass surface per frame, and each one runs a blur plus a
+ * chromatic-aberration lens pass. Stepping those effects down while the UI is animating keeps
+ * the transition on budget; the full material returns the moment it settles.
+ */
+object GlassMotion {
+    val reduced = mutableStateOf(false)
+}
+
 @Composable
 fun LiquidGlassBackdrop(content: @Composable () -> Unit) {
     val palette = LocalKeyCodePalette.current
@@ -94,6 +104,7 @@ fun Modifier.liquidGlass(
     surfaceAlpha: Float? = null,
 ): Modifier {
     val backdrop = LocalLiquidBackdrop.current
+    val reduced = GlassMotion.reduced.value
     if (backdrop != null) {
         val targetAlpha = surfaceAlpha ?: if (dark) 0.20f else 0.14f
         return this.drawBackdrop(
@@ -102,11 +113,15 @@ fun Modifier.liquidGlass(
             effects = {
                 vibrancy()
                 blur(if (shadowElevation > 3.dp) 8.dp.toPx() else 4.dp.toPx())
-                lens(
-                    if (shadowElevation > 3.dp) 10.dp.toPx() else 5.dp.toPx(),
-                    if (shadowElevation > 3.dp) 16.dp.toPx() else 8.dp.toPx(),
-                    chromaticAberration = true,
-                )
+                // The lens pass (three colour samples + aberration) dominates the cost while the
+                // screen is sliding, so it only runs once the UI is still.
+                if (!reduced) {
+                    lens(
+                        if (shadowElevation > 3.dp) 10.dp.toPx() else 5.dp.toPx(),
+                        if (shadowElevation > 3.dp) 16.dp.toPx() else 8.dp.toPx(),
+                        chromaticAberration = true,
+                    )
+                }
             },
             highlight = {
                 Highlight.Plain.copy(

@@ -43,6 +43,10 @@ fun PredictiveBackNavHost(
 
     LaunchedEffect(currentEntry?.id) {
         backProgress.snapTo(0f)
+        // Glass effects step down for the duration of the transition only.
+        GlassMotion.reduced.value = true
+        kotlinx.coroutines.delay(380)
+        GlassMotion.reduced.value = false
     }
 
     PredictiveBackHandler(enabled = canPop) { progressFlow ->

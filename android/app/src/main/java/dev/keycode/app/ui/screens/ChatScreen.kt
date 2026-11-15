@@ -138,6 +138,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.ui.res.painterResource
 import dev.keycode.app.R
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeNestedScroll
@@ -219,6 +220,17 @@ fun ChatScreen(
     val cleanMessages = remember(messages) {
         messages.filterNot { msg ->
             msg.role == "assistant" && msg.text.isBlank() && msg.toolCalls.isEmpty()
+        }
+    }
+
+    // Parse markdown off the main thread as soon as a thread's messages land, so the first
+    // frame of a newly opened conversation never pays for block splitting.
+    LaunchedEffect(threadId, cleanMessages.size) {
+        val texts = cleanMessages.mapNotNull { it.text.takeIf(String::isNotBlank) }
+        if (texts.isNotEmpty()) {
+            withContext(kotlinx.coroutines.Dispatchers.Default) {
+                texts.forEach { dev.keycode.app.ui.components.getCachedOrSplitBlocks(it) }
+            }
         }
     }
 

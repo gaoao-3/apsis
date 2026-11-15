@@ -41,6 +41,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         pendingDeepLink.value = intent?.dataString
 
+        // Chromium start-up is expensive and main-thread bound; do it once the UI is up.
+        window.decorView.postDelayed(
+            { dev.keycode.app.ui.components.EmbeddedWebWarmer.prepare(this) },
+            1200L,
+        )
+
         val store = (application as KeyCodeApp).store
         setContent {
             val state by store.state.collectAsState()

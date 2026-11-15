@@ -511,6 +511,13 @@ private suspend fun captureStillFrame(view: WebView): Bitmap? {
     val height = view.height
     if (width <= 0 || height <= 0) return null
 
+    val window = view.context.findActivity()?.window
+    if (window != null) {
+        val copied = runCatching { copyFromWindow(view, window) }.getOrNull()
+        if (copied != null) return copied
+    }
+
+    // Software fallback: renders the whole page on the CPU, so it stays last.
     val drawn = runCatching {
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
             view.draw(android.graphics.Canvas(bitmap))
@@ -518,18 +525,31 @@ private suspend fun captureStillFrame(view: WebView): Bitmap? {
     }.getOrNull()
     if (drawn != null && !isMostlyTransparent(drawn)) return drawn
     drawn?.recycle()
+    return null
+}
 
-    val window = view.context.findActivity()?.window ?: return null
-    return suspendCancellableCoroutine { continuation ->
+private suspend fun copyFromWindow(view: WebView, window: Window): Bitmap? =
+    suspendCancellableCoroutine { continuation ->
         val location = IntArray(2)
         view.getLocationInWindow(location)
-        val rect = Rect(location[0], location[1], location[0] + width, location[1] + height)
+        val rect = Rect(
+            location[0],
+            location[1],
+            location[0] + view.width,
+            location[1] + view.height,
+        )
         val windowRect = Rect(0, 0, window.decorView.width, window.decorView.height)
         if (!rect.intersect(windowRect) || rect.isEmpty) {
             continuation.resume(null)
             return@suspendCancellableCoroutine
         }
-        val bitmap = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
+        // 0.75x keeps text legible while cutting alloc, copy and upload by ~45%.
+        val scale = 0.75f
+        val bitmap = Bitmap.createBitmap(
+            (rect.width() * scale).toInt().coerceAtLeast(1),
+            (rect.height() * scale).toInt().coerceAtLeast(1),
+            Bitmap.Config.ARGB_8888,
+        )
         runCatching {
             PixelCopy.request(
                 window,
@@ -546,7 +566,6 @@ private suspend fun captureStillFrame(view: WebView): Bitmap? {
             if (continuation.isActive) continuation.resume(null)
         }
     }
-}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -556,41 +575,37 @@ private fun ChromiumWebViewContainer(
     modifier: Modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 400.dp),
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var playing by remember(html) { mutableStateOf(true) }
+    // Nothing mounts until asked: a live page costs a few hundred milliseconds to lay out.
+    var running by remember(html) { mutableStateOf(false) }
     var frozen by remember(html) { mutableStateOf(false) }
     var stillFrame by remember(html) { mutableStateOf(HtmlStillFrames.get(html)) }
     val scrolling = ChatScrollingBus.isScrolling.value
 
-    val showLivePage = playing || stillFrame == null
+    LaunchedEffect(scrolling) { if (scrolling) running = false }
 
-    // Autoplay once, then keep a still frame so the page can leave the view hierarchy.
-    LaunchedEffect(webViewRef) {
+    LaunchedEffect(webViewRef, running) {
         val view = webViewRef ?: return@LaunchedEffect
-        if (stillFrame != null) return@LaunchedEffect
-        playing = true
-        kotlinx.coroutines.delay(1800)
-        // Never capture while the list is moving: the snapshot is a full-page render.
+        if (!running) {
+            if (!frozen) {
+                view.evaluateJavascript(FREEZE_PAGE_JS, null)
+                frozen = true
+            }
+            return@LaunchedEffect
+        }
+        if (frozen) {
+            frozen = false
+            view.reload()
+        }
+        // Let the page settle, then keep a still frame and drop the live view again.
+        kotlinx.coroutines.delay(2600)
         while (ChatScrollingBus.isScrolling.value) kotlinx.coroutines.delay(200)
+        if (webViewRef !== view || !running) return@LaunchedEffect
         val captured = runCatching { captureStillFrame(view) }.getOrNull()
         if (captured != null) {
             HtmlStillFrames.put(html, captured)
             stillFrame = captured
         }
-        playing = false
-    }
-
-    LaunchedEffect(scrolling) { if (scrolling) playing = false }
-
-    // Only freezes while the live page stays mounted (capture unavailable).
-    LaunchedEffect(webViewRef, playing) {
-        val view = webViewRef ?: return@LaunchedEffect
-        if (!playing && !frozen) {
-            view.evaluateJavascript(FREEZE_PAGE_JS, null)
-            frozen = true
-        } else if (playing && frozen) {
-            frozen = false
-            view.reload()
-        }
+        running = false
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -606,13 +621,13 @@ private fun ChromiumWebViewContainer(
 
     Box(modifier = modifier) {
         val frame = stillFrame
-        if (showLivePage || frame == null) {
-            AndroidView(
+        when {
+            running -> AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx -> createEmbeddedPage(ctx, html) },
                 update = { wv ->
-                    if (wv.tag != html) {
-                        wv.tag = html
+                    if ((wv.tag as? PageTag)?.html != html) {
+                        wv.tag = PageTag(html)
                         wv.loadDataWithBaseURL("https://localhost/", html, "text/html", "utf-8", null)
                     }
                     wv.webChromeClient = createConsoleClient(onConsoleMessage)
@@ -625,23 +640,25 @@ private fun ChromiumWebViewContainer(
                     frozen = false
                 },
             )
-        } else {
-            androidx.compose.foundation.Image(
+
+            frame != null -> androidx.compose.foundation.Image(
                 bitmap = frame.asImageBitmap(),
                 contentDescription = "HTML 预览快照",
                 contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
                 modifier = Modifier.fillMaxSize(),
             )
+
+            else -> RunPreviewPlaceholder(onRun = { running = true })
         }
 
-        if (!playing && stillFrame != null) {
+        if (!running && frame != null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(8.dp)
                     .clip(RoundedCornerShape(50))
                     .background(Color.Black.copy(alpha = 0.55f))
-                    .clickable { playing = true }
+                    .clickable { running = true }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -663,6 +680,41 @@ private fun ChromiumWebViewContainer(
     }
 }
 
+@Composable
+private fun RunPreviewPlaceholder(onRun: () -> Unit) {
+    val palette = LocalKeyCodePalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.cardAlt.copy(alpha = 0.6f))
+            .clickable { onRun() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(26.dp),
+            )
+            Text(
+                text = "点击运行交互预览",
+                color = palette.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "运行后会自动生成静态快照，保持列表流畅",
+                color = palette.mutedText,
+                fontSize = 10.sp,
+            )
+        }
+    }
+}
+
 private fun createConsoleClient(onConsoleMessage: (String) -> Unit) = object : WebChromeClient() {
     override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
         cm?.message()?.let { message -> onConsoleMessage("[${cm.messageLevel()}] $message") }
@@ -670,7 +722,35 @@ private fun createConsoleClient(onConsoleMessage: (String) -> Unit) = object : W
     }
 }
 
-private fun createEmbeddedPage(context: Context, html: String): WebView = WebView(context).apply {
+/**
+ * Chromium initialisation costs a few hundred milliseconds and happens on the main thread.
+ * Preparing one instance right after app start keeps that cost out of the first thread opened.
+ */
+internal object EmbeddedWebWarmer {
+    private var warm: WebView? = null
+    private var started = false
+
+    fun prepare(context: Context) {
+        if (started || warm != null) return
+        started = true
+        val startedAt = android.os.SystemClock.uptimeMillis()
+        warm = runCatching { WebView(context.applicationContext) }.getOrNull()
+        android.util.Log.d(
+            "KeyCodePerf",
+            "webview warm-up took " + (android.os.SystemClock.uptimeMillis() - startedAt) + "ms",
+        )
+    }
+
+    fun take(): WebView? = warm.also { warm = null }
+}
+
+private class PageTag(val html: String) {
+    var loaded = false
+}
+
+private fun createEmbeddedPage(context: Context, html: String): WebView {
+    val page = EmbeddedWebWarmer.take() ?: WebView(context)
+    return page.apply {
     setLayerType(View.LAYER_TYPE_HARDWARE, null)
     setBackgroundColor(android.graphics.Color.TRANSPARENT)
 
@@ -709,8 +789,9 @@ private fun createEmbeddedPage(context: Context, html: String): WebView = WebVie
         }
     }
 
-    tag = html
+    tag = PageTag(html)
     loadDataWithBaseURL("https://localhost/", html, "text/html", "utf-8", null)
+    }
 }
 
 private fun launchExternalBrowser(context: Context, html: String) {

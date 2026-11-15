@@ -29,6 +29,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
-private sealed interface MdBlock {
+internal sealed interface MdBlock {
     data class TextBlock(val lines: List<String>) : MdBlock
     data class CodeBlock(val lang: String, val code: String) : MdBlock
     data class MathBlock(val formula: String) : MdBlock
@@ -62,7 +68,12 @@ private sealed interface MdBlock {
 private val blocksCache = LruCache<String, List<MdBlock>>(128)
 private val inlineCache = LruCache<String, AnnotatedString>(512)
 
-private fun getCachedOrSplitBlocks(markdown: String): List<MdBlock> {
+/** Frame-time cache probe: never parses on the calling thread. */
+internal fun peekCachedBlocks(markdown: String): List<MdBlock>? =
+    if (markdown.length < 8000) blocksCache.get(markdown) else null
+
+/** Parses off the main thread so opening a thread never blocks on markdown layout work. */
+internal fun getCachedOrSplitBlocks(markdown: String): List<MdBlock> {
     if (markdown.length < 8000) {
         val cached = blocksCache.get(markdown)
         if (cached != null) return cached
@@ -183,6 +194,18 @@ private fun splitBlocks(markdown: String): List<MdBlock> {
 }
 
 @Composable
+private fun rememberMarkdownBlocks(text: String): List<MdBlock>? {
+    val cached = remember(text) { peekCachedBlocks(text) }
+    var blocks by remember(text) { mutableStateOf(cached) }
+    LaunchedEffect(text) {
+        if (blocks == null) {
+            blocks = withContext(Dispatchers.Default) { getCachedOrSplitBlocks(text) }
+        }
+    }
+    return blocks
+}
+
+@Composable
 fun MarkdownView(
     text: String,
     modifier: Modifier = Modifier,
@@ -190,9 +213,21 @@ fun MarkdownView(
     fontSize: TextUnit = 15.sp,
     onRunCode: ((String, String) -> Unit)? = null,
 ) {
-    val blocks = remember(text) { getCachedOrSplitBlocks(text) }
+    val blocks = rememberMarkdownBlocks(text)
     val inlineBg = MaterialTheme.colorScheme.surfaceVariant
     val primary = MaterialTheme.colorScheme.primary
+
+    if (blocks == null) {
+        // First frame stays cheap: parse happens off the main thread and swaps in next frame.
+        Text(
+            text = text.trim(),
+            modifier = modifier,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = fontSize,
+            lineHeight = (fontSize.value * 1.5f).sp,
+        )
+        return
+    }
 
     SelectionContainer {
         Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {

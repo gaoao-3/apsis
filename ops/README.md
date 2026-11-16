@@ -33,3 +33,9 @@ systemctl --user enable --now keycode-logrotate.timer
 
 - `keycode.service` 里写死了 Node 路径（`~/.nvm/versions/node/vXX/bin/node`），换 Node 版本时记得同步 `Environment=PATH` 与 `ExecStart`。
 - 服务使用 `Restart=always`，崩溃后 2 秒自动重启；调参请看 `daemon.log` 的最近一次启动块。
+
+## 其它工具
+
+| 目录 | 说明 |
+|---|---|
+| `sl-mcp/` | SnowLuma（QQ 机器人）的 MCP 适配器：让 pi 会话能把构建产物/日志直接发到 QQ。见 [sl-mcp/README.md](sl-mcp/README.md) |

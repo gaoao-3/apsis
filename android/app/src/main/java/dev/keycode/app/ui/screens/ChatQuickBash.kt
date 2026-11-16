@@ -167,7 +167,7 @@ internal fun QuickBashSheet(
     var exitCode by remember { mutableStateOf<Int?>(null) }
     var running by remember { mutableStateOf(false) }
 
-    val sheetReveal = rememberSheetReveal()
+    val sheetReveal = rememberSheetReveal(sheetState)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier

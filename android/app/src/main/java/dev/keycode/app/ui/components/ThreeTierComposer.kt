@@ -831,7 +831,7 @@ private fun ModelPickerSheet(
         }
     }
 
-    val sheetReveal = rememberSheetReveal()
+    val sheetReveal = rememberSheetReveal(sheetState)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier

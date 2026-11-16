@@ -65,7 +65,7 @@ fun ContextDetailsSheet(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    val sheetReveal = rememberSheetReveal()
+    val sheetReveal = rememberSheetReveal(sheetState)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,

@@ -117,7 +117,7 @@ fun UsageQuerySheet(
             emptyList()
         }
     }
-    val sheetReveal = rememberSheetReveal()
+    val sheetReveal = rememberSheetReveal(sheetState)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,

@@ -47,6 +47,9 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import dev.keycode.app.ui.theme.MotionTokens
+import androidx.compose.foundation.overscroll
+import androidx.compose.foundation.rememberOverscrollEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -193,7 +196,13 @@ fun ChatScreen(
     }
 
     val detail = state.activeThreadDetail?.takeIf { it.thread.id == threadId }
-    val isPreloading = detail == null && loadingError == null
+    // 骨架最小显示时长：本地缓存命中时 detail 可能 30ms 就到位，直接切会闪一下。
+    var skeletonFloorPassed by remember(threadId) { mutableStateOf(false) }
+    LaunchedEffect(threadId) {
+        delay(260)
+        skeletonFloorPassed = true
+    }
+    val isPreloading = (detail == null || !skeletonFloorPassed) && loadingError == null
     // 骨架淡出的同时让内容轻微显影，避免「一帧硬切」。
     val contentReveal by animateFloatAsState(
         targetValue = if (isPreloading) 0f else 1f,
@@ -467,6 +476,7 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = contentReveal }
+                        .overscroll(rememberOverscrollEffect())
                         .pointerInput(Unit) {
                             detectTapGestures(
                                 onTap = {
@@ -557,6 +567,46 @@ fun ChatScreen(
                     }
                 }
             }
+
+                // 到顶/到底给一层很薄的渐隐边界提示，配合系统 stretch overscroll 的手感。
+                val topEdgeAlpha by animateFloatAsState(
+                    targetValue = if (listState.canScrollBackward) 1f else 0f,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "chat-edge-top",
+                )
+                val bottomEdgeAlpha by animateFloatAsState(
+                    targetValue = if (listState.canScrollForward) 1f else 0f,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "chat-edge-bottom",
+                )
+                if (topEdgeAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(18.dp)
+                            .align(Alignment.TopCenter)
+                            .graphicsLayer { alpha = topEdgeAlpha }
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(palette.canvas, palette.canvas.copy(alpha = 0f)),
+                                ),
+                            ),
+                    )
+                }
+                if (bottomEdgeAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(18.dp)
+                            .align(Alignment.BottomCenter)
+                            .graphicsLayer { alpha = bottomEdgeAlpha }
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(palette.canvas.copy(alpha = 0f), palette.canvas),
+                                ),
+                            ),
+                    )
+                }
 
                 // Scroll state lives inside this overlay, so the feed never recomposes while scrolling.
                 ChatScrollOverlay(

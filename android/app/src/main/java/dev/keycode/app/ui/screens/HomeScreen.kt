@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import dev.keycode.app.ui.components.rememberRevealProgress
+import dev.keycode.app.ui.components.revealProgress
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -124,6 +127,18 @@ fun HomeScreen(
     var newThreadPresetProjectId by remember { mutableStateOf<String?>(null) }
     var showAddProjectSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
+
+    // 展开项目分组时的一次性错峰显影（只在此刻播放，不绑列表滚动）。
+    var expandBurstGroup by remember { mutableStateOf<String?>(null) }
+    var previousCollapsedGroups by remember { mutableStateOf(collapsedProjects) }
+    LaunchedEffect(collapsedProjects) {
+        val newlyExpanded = previousCollapsedGroups - collapsedProjects
+        previousCollapsedGroups = collapsedProjects
+        val burstKey = newlyExpanded.firstOrNull() ?: return@LaunchedEffect
+        expandBurstGroup = burstKey
+        kotlinx.coroutines.delay(700)
+        if (expandBurstGroup == burstKey) expandBurstGroup = null
+    }
     var showUsageSheet by remember { mutableStateOf(false) }
     var activeOnly by rememberSaveable { mutableStateOf(false) }
 
@@ -480,13 +495,20 @@ fun HomeScreen(
                                 )
                             }
                         } else {
-                            items(items, key = { it.id }) { thread ->
+                            itemsIndexed(items, key = { _, thread -> thread.id }) { index, thread ->
+                                val staggerDelay =
+                                    if (expandBurstGroup == groupKeyForItems) index.coerceAtMost(6) * 26 else 0
+                                val cardReveal = rememberRevealProgress(
+                                    key = if (staggerDelay > 0) "$expandBurstGroup-${thread.id}" else null,
+                                    delayMs = staggerDelay,
+                                )
                                 ThreadCard(
                                     modifier = Modifier.animateItem(
                                         fadeInSpec = tween(150),
                                         placementSpec = MotionTokens.PlacementSpring,
                                         fadeOutSpec = tween(120),
-                                    ),
+                                    )
+                                        .revealProgress(cardReveal),
                                     thread = thread,
                                     onClick = { onOpenThread(thread.id) },
                                     onRename = { renamingThread = thread },
@@ -753,7 +775,7 @@ private fun NewThreadSheet(
     var worktreeBranch by remember { mutableStateOf(if (isDefaultWorktree) "feat-${(System.currentTimeMillis() / 1000) % 10000}" else "") }
     var creating by remember { mutableStateOf(false) }
 
-    val sheetReveal = rememberSheetReveal()
+    val sheetReveal = rememberSheetReveal(sheetState)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
@@ -875,7 +897,7 @@ private fun AddProjectSheet(
         loadDir(initialPath.ifBlank { null })
     }
 
-    val sheetReveal = rememberSheetReveal()
+    val sheetReveal = rememberSheetReveal(sheetState)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier

@@ -263,7 +263,7 @@ ls ~/.keycode/logs/                                # 归档（保留最近 10 �
 
 ## 版本与发布
 
-- 客户端当前版本：`versionName 0.9.1` / `versionCode 41`
+- 客户端当前版本：`versionName 0.9.2` / `versionCode 42`
 - 版本号在 `android/app/build.gradle.kts` 的 `defaultConfig` 中维护
 - 提交信息遵循 `type(scope): 摘要` 风格（`feat` / `fix` / `perf` / `refactor`），并在摘要中写清用户可见的变化
 - 历史 APK 归档不进入 Git，仓库保持轻量

@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -57,6 +58,7 @@ data class AppPreferences(
     val worktreeBranchPrefix: String = "kc",
     val savedHosts: List<ConnectionCredentials> = emptyList(),
     val renderMath: Boolean = true,
+    val collapsedProjects: Set<String> = emptySet(),
 )
 
 class PreferencesStore(private val context: Context) {
@@ -92,6 +94,7 @@ class PreferencesStore(private val context: Context) {
         val WORKTREE_BRANCH_PREFIX = stringPreferencesKey("worktree_branch_prefix")
         val SAVED_HOSTS = stringPreferencesKey("saved_hosts")
         val RENDER_MATH = booleanPreferencesKey("render_math")
+        val COLLAPSED_PROJECTS = stringSetPreferencesKey("collapsed_projects")
     }
 
     val flow: Flow<AppPreferences> = context.keyCodeDataStore.data.map { prefs ->
@@ -155,6 +158,7 @@ class PreferencesStore(private val context: Context) {
             worktreeBranchNamingStrategy = prefs[Keys.WORKTREE_BRANCH_NAMING_STRATEGY] ?: "static",
             worktreeBranchPrefix = prefs[Keys.WORKTREE_BRANCH_PREFIX] ?: "kc",
             savedHosts = allHosts,
+            collapsedProjects = prefs[Keys.COLLAPSED_PROJECTS] ?: emptySet(),
             renderMath = prefs[Keys.RENDER_MATH] ?: true,
         )
     }
@@ -227,6 +231,10 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setRenderMath(enabled: Boolean) {
         context.keyCodeDataStore.edit { it[Keys.RENDER_MATH] = enabled }
+    }
+
+    suspend fun setCollapsedProjects(ids: Set<String>) {
+        context.keyCodeDataStore.edit { it[Keys.COLLAPSED_PROJECTS] = ids }
     }
 
     suspend fun setBackgroundNotifications(enabled: Boolean) {

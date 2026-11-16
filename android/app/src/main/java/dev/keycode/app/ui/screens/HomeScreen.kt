@@ -30,6 +30,8 @@ import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -68,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,6 +111,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
 ) {
     val state by store.state.collectAsState()
+    val collapsedProjects = state.preferences.collapsedProjects
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -117,6 +121,7 @@ fun HomeScreen(
     var showAddProjectSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
     var showUsageSheet by remember { mutableStateOf(false) }
+    var activeOnly by rememberSaveable { mutableStateOf(false) }
 
     val sourceList = if (state.showArchived) state.archivedThreads else state.threads
     val filteredThreads = remember(sourceList, searchQuery) {
@@ -134,8 +139,16 @@ fun HomeScreen(
         else filteredThreads.filter { it.status == "running" || it.status == "waiting" }
     }
 
-    val groupedByProject = remember(filteredThreads, state.projects, searchQuery) {
-        val byProj = filteredThreads.groupBy { it.projectId }
+    // 「只看进行中」只收窄展示范围，项目分组逻辑保持不变。
+    LaunchedEffect(workingThreads.isEmpty()) {
+        if (workingThreads.isEmpty()) activeOnly = false
+    }
+    val visibleThreads = remember(filteredThreads, workingThreads, activeOnly) {
+        if (activeOnly) workingThreads else filteredThreads
+    }
+
+    val groupedByProject = remember(visibleThreads, state.projects, searchQuery, activeOnly) {
+        val byProj = visibleThreads.groupBy { it.projectId }
 
         // 进行中/等待中的会话必须留在各自项目里（并排在最前）：
         // 之前把它们抽到「进行中」区块后，项目就只剩下「暂无会话」，看起来像 bug。
@@ -155,8 +168,8 @@ fun HomeScreen(
             sections += null to ungrouped
         }
 
-        // 搜索时只保留真正命中的项目，避免满屏「暂无会话」。
-        if (searchQuery.isBlank()) sections else sections.filter { it.second.isNotEmpty() }
+        // 搜索或「只看进行中」时只保留有内容的项目，避免满屏「暂无会话」。
+        if (searchQuery.isBlank() && !activeOnly) sections else sections.filter { it.second.isNotEmpty() }
     }
 
     Scaffold(
@@ -331,7 +344,9 @@ fun HomeScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 4.dp),
+                                    .padding(top = 4.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { activeOnly = !activeOnly },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
@@ -341,11 +356,21 @@ fun HomeScreen(
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
-                                    text = "${workingThreads.size} 个会话进行中",
+                                    text = if (activeOnly) {
+                                        "只看进行中（${workingThreads.size}）"
+                                    } else {
+                                        "${workingThreads.size} 个会话进行中"
+                                    },
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    text = if (activeOnly) "显示全部" else "只看这些",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -353,13 +378,38 @@ fun HomeScreen(
 
                     for ((proj, items) in groupedByProject) {
                         item(key = "proj-header-${proj?.id ?: "none"}") {
+                            val groupKey = proj?.id ?: "none"
+                            val isCollapsed =
+                                groupKey in collapsedProjects && searchQuery.isBlank() && !activeOnly
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 8.dp),
+                                    .padding(top = 8.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        scope.launch {
+                                            val next = if (groupKey in collapsedProjects) {
+                                                collapsedProjects - groupKey
+                                            } else {
+                                                collapsedProjects + groupKey
+                                            }
+                                            store.prefs.setCollapsedProjects(next)
+                                        }
+                                    }
+                                    .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
+                                Icon(
+                                    imageVector = if (isCollapsed) {
+                                        Icons.Rounded.ExpandMore
+                                    } else {
+                                        Icons.Rounded.ExpandLess
+                                    },
+                                    contentDescription = if (isCollapsed) "展开项目" else "折叠项目",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = proj?.name ?: "独立会话",
@@ -382,6 +432,7 @@ fun HomeScreen(
                                             text = buildString {
                                                 append("${items.size} 个会话")
                                                 if (runningCount > 0) append(" · $runningCount 进行中")
+                                                if (isCollapsed) append(" · 已折叠")
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (runningCount > 0) {
@@ -407,7 +458,12 @@ fun HomeScreen(
                             }
                         }
 
-                        if (items.isEmpty() && proj != null && !state.showArchived) {
+                        val groupKeyForItems = proj?.id ?: "none"
+                        val collapsedForItems =
+                            groupKeyForItems in collapsedProjects && searchQuery.isBlank() && !activeOnly
+                        if (collapsedForItems) {
+                            // 折叠中：只保留标题行。
+                        } else if (items.isEmpty() && proj != null && !state.showArchived) {
                             item(key = "empty-${proj.id}") {
                                 Text(
                                     text = "暂无会话，点击右侧「新会话」开始。",

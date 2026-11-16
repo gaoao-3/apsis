@@ -36,6 +36,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
@@ -407,13 +409,24 @@ fun ThreeTierComposer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    // 数字滚动：百分比变化时平滑过渡，而不是直接跳数。
+                    val animatedContextPct by animateFloatAsState(
+                        targetValue = contextStats.contextPercent.toFloat(),
+                        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+                        label = "ctx-percent",
+                    )
+                    val animatedCachePct by animateFloatAsState(
+                        targetValue = contextStats.turnCacheHitRate.toFloat(),
+                        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+                        label = "cache-percent",
+                    )
                     val pctColor = if (contextStats.contextPercent >= 85.0) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.onSurface
                     }
                     Text(
-                        text = String.format(Locale.US, "%.0f%%", contextStats.contextPercent),
+                        text = String.format(Locale.US, "%.0f%%", animatedContextPct),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = pctColor,
                     )
@@ -423,7 +436,7 @@ fun ThreeTierComposer(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = String.format(Locale.US, "%.0f%%缓存", contextStats.turnCacheHitRate),
+                        text = String.format(Locale.US, "%.0f%%缓存", animatedCachePct),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = palette.success,
                     )

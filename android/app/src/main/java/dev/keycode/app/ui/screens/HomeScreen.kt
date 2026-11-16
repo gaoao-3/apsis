@@ -4,6 +4,13 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import dev.keycode.app.ui.components.RunningPulse
+import dev.keycode.app.ui.components.highlightMatches
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -149,7 +156,9 @@ fun HomeScreen(
         else sourceList.filter {
             it.title.lowercase().contains(q) ||
                 (it.projectName?.lowercase()?.contains(q) == true) ||
-                (it.branch?.lowercase()?.contains(q) == true)
+                (it.branch?.lowercase()?.contains(q) == true) ||
+                (it.latestAssistantPreview?.lowercase()?.contains(q) == true) ||
+                (it.pendingRequest?.title?.lowercase()?.contains(q) == true)
         }
     }
 
@@ -369,10 +378,9 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 1.6.dp,
-                                    modifier = Modifier.size(12.dp),
+                                RunningPulse(
                                     color = MaterialTheme.colorScheme.primary,
+                                    size = 12.dp,
                                 )
                                 Text(
                                     text = if (activeOnly) {
@@ -432,14 +440,30 @@ fun HomeScreen(
                                         .graphicsLayer { rotationZ = chevronRotation },
                                 )
                                 Spacer(Modifier.width(4.dp))
+                                val searchHighlightColor = MaterialTheme.colorScheme.primary
+                                val searchHighlightBackground = LocalKeyCodePalette.current.accentSoft
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = proj?.name ?: "独立会话",
+                                        text = remember(searchQuery) {
+                                            highlightMatches(
+                                                proj?.name ?: "独立会话",
+                                                searchQuery,
+                                                searchHighlightColor,
+                                                searchHighlightBackground,
+                                            )
+                                        },
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     )
                                     if (proj != null) {
                                         Text(
-                                            text = proj.rootPath,
+                                            text = remember(searchQuery) {
+                                                highlightMatches(
+                                                    proj.rootPath,
+                                                    searchQuery,
+                                                    searchHighlightColor,
+                                                    searchHighlightBackground,
+                                                )
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -512,6 +536,7 @@ fun HomeScreen(
                                     thread = thread,
                                     onClick = { onOpenThread(thread.id) },
                                     onRename = { renamingThread = thread },
+                                    highlight = searchQuery,
                                     onTogglePin = {
                                         scope.launch {
                                             val creds = store.currentCreds() ?: return@launch
@@ -633,8 +658,21 @@ private fun ThreadCard(
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onDelete: () -> Unit,
+    highlight: String = "",
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    // 菜单弹簧入场：只在打开时播一次，关闭交给 DropdownMenu 自己的淡出。
+    val menuScale = remember { Animatable(0.88f) }
+    val menuAlpha = remember { Animatable(0f) }
+    LaunchedEffect(menuOpen) {
+        if (menuOpen) {
+            menuScale.snapTo(0.88f)
+            menuAlpha.snapTo(0f)
+            launch { menuAlpha.animateTo(1f, animationSpec = tween(durationMillis = 110)) }
+            menuScale.animateTo(1f, animationSpec = spring(dampingRatio = 0.55f, stiffness = 620f))
+        }
+    }
     val palette = LocalKeyCodePalette.current
     val isRunning = thread.status == "running"
     val isWaiting = thread.status == "waiting"
@@ -648,7 +686,13 @@ private fun ThreadCard(
             .clip(shape)
             .background(if (isWaiting) palette.dangerSoft else palette.card)
             .border(1.dp, palette.separator, shape)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menuOpen = true
+                },
+            )
             .padding(start = 13.dp, end = 6.dp, top = 11.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -657,11 +701,7 @@ private fun ThreadCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when {
-                isRunning -> CircularProgressIndicator(
-                    strokeWidth = 1.8.dp,
-                    modifier = Modifier.size(14.dp),
-                    color = palette.accent,
-                )
+                isRunning -> RunningPulse(color = palette.accent, size = 14.dp)
                 isWaiting -> StatusDot(palette.danger)
                 thread.pinnedAt != null -> Icon(
                     Icons.Rounded.PushPin,
@@ -673,7 +713,9 @@ private fun ThreadCard(
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                text = thread.title,
+                text = remember(thread.title, highlight) {
+                    highlightMatches(thread.title, highlight, palette.accent, palette.accentSoft)
+                },
                 style = MaterialTheme.typography.titleSmall,
                 color = palette.foreground,
                 maxLines = 1,
@@ -689,7 +731,15 @@ private fun ThreadCard(
                         tint = palette.mutedText,
                     )
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = menuScale.value
+                        scaleY = menuScale.value
+                        alpha = menuAlpha.value
+                    },
+                ) {
                     DropdownMenuItem(
                         text = { Text(if (thread.pinnedAt != null) "取消置顶" else "置顶会话") },
                         onClick = { menuOpen = false; onTogglePin() },
@@ -717,7 +767,9 @@ private fun ThreadCard(
         }
         if (!preview.isNullOrBlank()) {
             Text(
-                text = preview,
+                text = remember(preview, highlight) {
+                    highlightMatches(preview, highlight, palette.accent, palette.accentSoft)
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (isWaiting || isError) palette.danger else palette.secondaryText,
                 maxLines = 2,

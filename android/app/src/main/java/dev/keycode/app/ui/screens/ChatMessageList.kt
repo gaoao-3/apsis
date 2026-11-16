@@ -45,6 +45,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.foundation.background
@@ -334,16 +335,32 @@ internal fun MessageItem(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         message.usage?.let { u ->
+                            // token 数首次出现时滚动到位，避免成品文本「啪」地冒出来。
+                            val animInput by animateIntAsState(
+                                u.inputTokens,
+                                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+                                label = "usage-input",
+                            )
+                            val animCached by animateIntAsState(
+                                u.cachedTokens,
+                                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+                                label = "usage-cached",
+                            )
+                            val animOutput by animateIntAsState(
+                                u.outputTokens,
+                                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+                                label = "usage-output",
+                            )
                             val denom = u.inputTokens + u.cachedTokens
-                            val hitRate = if (denom > 0) (u.cachedTokens * 100.0 / denom) else 0.0
+                            val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
                             Text(
                                 text = String.format(
                                     Locale.US,
                                     "输入 %s · 缓存 %s (%.0f%%) · 输出 %s",
-                                    fmtTokenNum(u.inputTokens),
-                                    fmtTokenNum(u.cachedTokens),
+                                    fmtTokenNum(animInput),
+                                    fmtTokenNum(animCached),
                                     hitRate,
-                                    fmtTokenNum(u.outputTokens),
+                                    fmtTokenNum(animOutput),
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.mutedText,

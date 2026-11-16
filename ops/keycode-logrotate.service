@@ -1,0 +1,6 @@
+[Unit]
+Description=Rotate KeyCode daemon log (copytruncate, no restart)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/keycode-logrotate.sh

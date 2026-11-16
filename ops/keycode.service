@@ -1,0 +1,17 @@
+[Unit]
+Description=KeyCode Daemon Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hina/数据盘/projects/keycode/daemon
+Environment=PATH=/home/hina/.nvm/versions/node/v26.10.0/bin:/home/hina/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/home/hina
+ExecStart=/home/hina/.nvm/versions/node/v26.10.0/bin/node src/index.ts serve
+Restart=always
+RestartSec=2
+StandardOutput=append:/home/hina/.keycode/daemon.log
+StandardError=append:/home/hina/.keycode/daemon.log
+
+[Install]
+WantedBy=default.target

@@ -46,6 +46,7 @@ fun MessageActionSheet(
     onDismiss: () -> Unit,
     onSelectText: (() -> Unit)? = null,
     onCopyCode: (() -> Unit)? = null,
+    selecting: Boolean = false,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val reveal = rememberSheetReveal(sheetState)
@@ -84,8 +85,12 @@ fun MessageActionSheet(
             if (onSelectText != null) {
                 ActionRow(
                     icon = Icons.Rounded.TextFields,
-                    label = "选择文字",
-                    hint = "进入系统选择模式，可只复制一段",
+                    label = if (selecting) "关闭文字选择" else "选择文字",
+                    hint = if (selecting) {
+                        "当前已开启：长按文字可挑选片段"
+                    } else {
+                        "临时开启系统选择，点一下消息即可退出"
+                    },
                     onClick = {
                         onSelectText()
                         onDismiss()

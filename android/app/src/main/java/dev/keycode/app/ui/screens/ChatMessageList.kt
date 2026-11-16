@@ -350,7 +350,7 @@ internal fun MessageItem(
                     modifier = Modifier
                         .weight(1f)
                         .combinedClickable(
-                            onClick = {},
+                            onClick = { if (selectableText) selectableText = false },
                             onLongClick = { showActions = true },
                         ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -437,11 +437,23 @@ internal fun MessageItem(
             if (showActions) {
                 MessageActionSheet(
                     subtitle = "助手回复",
+                    selecting = selectableText,
                     onCopyText = {
                         clipboard.setText(AnnotatedString(message.text))
                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                     },
-                    onSelectText = { selectableText = true },
+                    onSelectText = {
+                        selectableText = !selectableText
+                        Toast.makeText(
+                            context,
+                            if (selectableText) {
+                                "已开启文本选择：长按文字选段，点一下消息退出"
+                            } else {
+                                "已关闭文本选择"
+                            },
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    },
                     onCopyCode = firstCodeBlock(message.text)?.let { code ->
                         {
                             clipboard.setText(AnnotatedString(code))

@@ -84,6 +84,8 @@ import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ProjectRecord
 import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.ui.components.rememberSheetReveal
+import dev.keycode.app.ui.components.sheetReveal
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.KeyCodeSearchField
 import dev.keycode.app.ui.components.MetaLabel
@@ -751,10 +753,12 @@ private fun NewThreadSheet(
     var worktreeBranch by remember { mutableStateOf(if (isDefaultWorktree) "feat-${(System.currentTimeMillis() / 1000) % 10000}" else "") }
     var creating by remember { mutableStateOf(false) }
 
+    val sheetReveal = rememberSheetReveal()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
@@ -871,10 +875,12 @@ private fun AddProjectSheet(
         loadDir(initialPath.ifBlank { null })
     }
 
+    val sheetReveal = rememberSheetReveal()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .heightIn(max = 580.dp)
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()

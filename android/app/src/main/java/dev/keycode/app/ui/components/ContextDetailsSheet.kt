@@ -65,6 +65,7 @@ fun ContextDetailsSheet(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
+    val sheetReveal = rememberSheetReveal()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -72,6 +73,7 @@ fun ContextDetailsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()

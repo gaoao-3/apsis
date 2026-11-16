@@ -255,7 +255,7 @@ internal fun ToolCallList(
 
         AnimatedVisibility(
             visible = groupExpanded,
-            enter = expandVertically(animationSpec = tween(MotionTokens.PageDurationMs, easing = FastOutSlowInEasing)) + fadeIn(tween(MotionTokens.FadeDurationMs)),
+            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(tween(MotionTokens.FadeDurationMs)),
             exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs, easing = FastOutSlowInEasing)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
         ) {
             Column(
@@ -370,7 +370,7 @@ internal fun SingleToolItem(tc: ToolCallRecord) {
 
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(animationSpec = tween(MotionTokens.PageDurationMs, easing = FastOutSlowInEasing)) + fadeIn(tween(MotionTokens.FadeDurationMs)),
+            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(tween(MotionTokens.FadeDurationMs)),
             exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs, easing = FastOutSlowInEasing)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
         ) {
             Column(

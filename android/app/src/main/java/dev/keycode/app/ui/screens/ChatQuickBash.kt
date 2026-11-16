@@ -3,6 +3,8 @@ package dev.keycode.app.ui.screens
 import android.widget.Toast
 import android.app.Activity
 import android.view.WindowManager
+import dev.keycode.app.ui.components.rememberSheetReveal
+import dev.keycode.app.ui.components.sheetReveal
 import dev.keycode.app.ui.components.ReconnectionBanner
 import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.ConversationScrollbar
@@ -165,10 +167,12 @@ internal fun QuickBashSheet(
     var exitCode by remember { mutableStateOf<Int?>(null) }
     var running by remember { mutableStateOf(false) }
 
+    val sheetReveal = rememberSheetReveal()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

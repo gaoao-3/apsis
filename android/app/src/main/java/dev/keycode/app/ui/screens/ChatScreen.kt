@@ -523,6 +523,11 @@ fun ChatScreen(
                     }
                     items(visibleMessages, key = { it.id }) { msg ->
                         MessageItem(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 180),
+                                placementSpec = MotionTokens.PlacementSpring,
+                                fadeOutSpec = tween(durationMillis = 120),
+                            ),
                             message = msg,
                             toolDisplayMode = state.preferences.toolDisplayMode,
                             showThinking = state.preferences.showThinking,

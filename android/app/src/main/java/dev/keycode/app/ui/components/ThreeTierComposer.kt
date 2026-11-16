@@ -829,10 +829,12 @@ private fun ModelPickerSheet(
         }
     }
 
+    val sheetReveal = rememberSheetReveal()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .heightIn(max = 560.dp)
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding(),

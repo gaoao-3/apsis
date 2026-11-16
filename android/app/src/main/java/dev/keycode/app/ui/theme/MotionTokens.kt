@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 
 object MotionTokens {
     val MicroSpring = spring<Float>(
@@ -21,6 +22,12 @@ object MotionTokens {
     val PlacementSpring = spring<IntOffset>(
         dampingRatio = 0.82f,
         stiffness = 450f,
+    )
+
+    /** 展开/收起内容用的弹簧：比 tween 更「有重量」，但不会弹得过头。 */
+    val ExpandSpring = spring<IntSize>(
+        dampingRatio = 0.84f,
+        stiffness = 420f,
     )
 
     val BackSpring = spring<Float>(

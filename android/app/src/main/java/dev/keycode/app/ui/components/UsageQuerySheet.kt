@@ -117,6 +117,7 @@ fun UsageQuerySheet(
             emptyList()
         }
     }
+    val sheetReveal = rememberSheetReveal()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -124,6 +125,7 @@ fun UsageQuerySheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()

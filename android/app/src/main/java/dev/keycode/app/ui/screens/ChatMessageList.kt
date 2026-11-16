@@ -16,6 +16,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -57,6 +58,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -213,6 +215,7 @@ internal fun MessageItem(
     codeBlockWrap: Boolean = false,
     modelName: String? = null,
     onRunCode: ((String, String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
     val clipboard = LocalClipboardManager.current
@@ -222,15 +225,17 @@ internal fun MessageItem(
         "large" -> 17.sp
         else -> 15.sp
     }
+    // 气泡自适应：内容短就收紧，长到上限再换行（上限＝屏宽 86%，最多 520dp）。
+    val bubbleMaxWidth = minOf((LocalConfiguration.current.screenWidthDp * 0.86f).dp, 520.dp)
 
     when (message.role) {
         "user" -> {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 Surface(
                     color = palette.userBubble,
                     shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
                     border = androidx.compose.foundation.BorderStroke(1.dp, palette.separator.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth(0.88f),
+                    modifier = Modifier.widthIn(max = bubbleMaxWidth),
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -270,7 +275,7 @@ internal fun MessageItem(
         }
 
         "system" -> {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     text = message.text,
                     style = MaterialTheme.typography.labelSmall,
@@ -285,7 +290,7 @@ internal fun MessageItem(
 
         else -> {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(modifier = Modifier.padding(top = 2.dp)) {

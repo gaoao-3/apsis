@@ -38,9 +38,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -387,6 +392,8 @@ fun ComposerSendButton(
 ) {
     val haptic = LocalHapticFeedback.current
     val interactionSource = rememberPressSource()
+    val scope = rememberCoroutineScope()
+    val bounce = remember { Animatable(1f) }
     Box(
         modifier = modifier
             .size(38.dp)
@@ -398,6 +405,13 @@ fun ComposerSendButton(
                 indication = LocalIndication.current,
                 enabled = enabled,
                 onClick = {
+                    scope.launch {
+                        bounce.snapTo(0.80f)
+                        bounce.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(dampingRatio = 0.42f, stiffness = 620f),
+                        )
+                    }
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onClick()
                 },
@@ -408,7 +422,12 @@ fun ComposerSendButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = contentColor,
-            modifier = Modifier.size(17.dp),
+            modifier = Modifier
+                .size(17.dp)
+                .graphicsLayer {
+                    scaleX = bounce.value
+                    scaleY = bounce.value
+                },
         )
     }
 }

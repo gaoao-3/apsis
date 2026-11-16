@@ -23,6 +23,8 @@ export interface ManagedSession {
   readonly threadId: string;
   readonly proc: PiRpcProcess;
   cwd: string;
+  /** pi 汇报的真实上下文窗口（get_state.model.contextWindow），0 表示未知。 */
+  contextWindow: number;
   activeTurn: ActiveTurnState | null;
   availableThinkingLevels: ThinkingLevel[];
   lastActivityAt: number;

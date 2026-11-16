@@ -1,6 +1,7 @@
 import type { ContextStats, ThreadMessage } from "../types.ts";
 import type { PiEventRuntime } from "./runtime.ts";
 import type { ManagedSession } from "./sessionState.ts";
+import { resolveContextWindow } from "./modelCatalog.ts";
 
 /**
  * 唯一的用量入口。
@@ -28,11 +29,18 @@ export function ingestUsage(
   if (totalTokens === 0 && !commitToTotals) return null;
 
   const summary = rt.db.getThreadSummary(managed.threadId);
-  const modelMeta = rt
-    .getCachedModels()
-    .find((m) => m.provider === summary?.provider && m.id === summary?.modelId);
-  const contextWindow = modelMeta?.contextWindow ?? 128_000;
   const prev = rt.db.getContextStats(managed.threadId);
+  // 窗口以 pi 汇报的真实值（get_state）为准，其次查模型目录，最后沿用上一次已知值。
+  // 绝不把「未知」直接当 128k——那会把 21.8% 的占用画成 100%。
+  const resolved =
+    managed.contextWindow > 0
+      ? managed.contextWindow
+      : resolveContextWindow(rt.getCachedModels(), summary?.provider, summary?.modelId);
+  const contextWindow =
+    resolved > 0 ? resolved : prev.contextWindow > 0 ? prev.contextWindow : 128_000;
+  if (resolved > 0 && managed.contextWindow !== resolved) {
+    managed.contextWindow = resolved;
+  }
 
   const turnInputTokens = input + cacheWrite;
   const turnCachedTokens = cacheRead;

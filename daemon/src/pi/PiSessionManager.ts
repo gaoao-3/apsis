@@ -17,6 +17,7 @@ import type { ManagedSession } from "./sessionState.ts";
 import { flushStreamNow, scheduleStreamFlush } from "./streamFlush.ts";
 import { commitActiveAssistantTurn } from "./turnCommit.ts";
 import { ingestUsage } from "./usageTracker.ts";
+import { resolveContextWindow } from "./modelCatalog.ts";
 
 
 export class PiSessionManager {
@@ -28,6 +29,7 @@ export class PiSessionManager {
   private cachedModels: ModelDescriptor[] = [];
   private cachedCommands: SlashCommandDescriptor[] = [];
   private catalogLoaded = false;
+  private catalogRefreshing = false;
   private reaperTimer: ReturnType<typeof setInterval>;
 
   constructor(config: DaemonConfig, db: KeyCodeDatabase, bus: DaemonEventBus) {
@@ -79,28 +81,43 @@ export class PiSessionManager {
 
   async warmCatalog(cwd: string): Promise<void> {
     if (this.catalogLoaded && this.cachedModels.length > 0) return;
-    const proc = new PiRpcProcess();
+    const effectiveCwd = fs.existsSync(cwd) ? cwd : process.cwd();
+
+    // pi 冷启动要加载全部扩展，15s 可能不够。超时后必须重试，否则模型目录
+    // 会永久为空，上下文窗口只能退回 128k 兜底（表现为占用永远 100%）。
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const proc = new PiRpcProcess();
+      try {
+        proc.start({ piBin: this.config.piBin, cwd: effectiveCwd, ephemeral: true });
+        await this.refreshCatalogFromProc(proc, 15_000 * attempt);
+      } catch (err) {
+        console.warn(`[PiSessionManager] warmCatalog attempt ${attempt} failed:`, err);
+      } finally {
+        proc.stop();
+      }
+      if (this.cachedModels.length > 0) break;
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 1_500 * attempt));
+    }
+
+    this.catalogLoaded = this.cachedModels.length > 0;
+  }
+
+  private async refreshCatalogFromProc(proc: PiRpcProcess, timeoutMs = 15_000): Promise<void> {
+    if (this.catalogRefreshing) return;
+    this.catalogRefreshing = true;
     try {
-      proc.start({
-        piBin: this.config.piBin,
-        cwd: fs.existsSync(cwd) ? cwd : process.cwd(),
-        ephemeral: true,
-      });
-      await this.refreshCatalogFromProc(proc);
-      this.catalogLoaded = true;
-    } catch (err) {
-      console.warn("[PiSessionManager] warmCatalog warning:", err);
+      await this.readCatalog(proc, timeoutMs);
     } finally {
-      proc.stop();
+      this.catalogRefreshing = false;
     }
   }
 
-  private async refreshCatalogFromProc(proc: PiRpcProcess): Promise<void> {
+  private async readCatalog(proc: PiRpcProcess, timeoutMs: number): Promise<void> {
     try {
       const modelsRes = (await proc.call<{ models?: Array<Record<string, unknown>> }>(
         "get_available_models",
         {},
-        15_000,
+        timeoutMs,
       )) ?? {};
       if (Array.isArray(modelsRes.models)) {
         this.cachedModels = modelsRes.models.map((m) => ({
@@ -121,7 +138,7 @@ export class PiSessionManager {
       const cmdRes = (await proc.call<{ commands?: Array<Record<string, unknown>> }>(
         "get_commands",
         {},
-        10_000,
+        timeoutMs,
       )) ?? {};
       if (Array.isArray(cmdRes.commands)) {
         this.cachedCommands = cmdRes.commands.map((c) => ({
@@ -181,6 +198,7 @@ export class PiSessionManager {
       threadId,
       proc,
       cwd: fs.existsSync(effectiveCwd) ? effectiveCwd : process.cwd(),
+      contextWindow: 0,
       activeTurn: null,
       availableThinkingLevels: ["off", "minimal", "low", "medium", "high"],
       lastActivityAt: Date.now(),
@@ -249,6 +267,13 @@ export class PiSessionManager {
         thinkingLevel,
       });
 
+      if (typeof model?.contextWindow === "number" && model.contextWindow > 0) {
+        managed.contextWindow = model.contextWindow;
+      } else {
+        const resolved = resolveContextWindow(this.cachedModels, summary.provider, summary.modelId);
+        if (resolved > 0) managed.contextWindow = resolved;
+      }
+
       const levelsRes = (await proc.call<{ levels?: string[] }>(
         "get_available_thinking_levels",
         {},
@@ -258,9 +283,9 @@ export class PiSessionManager {
         managed.availableThinkingLevels = levelsRes.levels as ThinkingLevel[];
       }
 
-      if (!this.catalogLoaded) {
+      if (!this.catalogLoaded || this.cachedModels.length === 0) {
         void this.refreshCatalogFromProc(proc).then(() => {
-          this.catalogLoaded = true;
+          this.catalogLoaded = this.cachedModels.length > 0;
         });
       }
     } catch (err) {
@@ -405,6 +430,8 @@ export class PiSessionManager {
         provider: input.provider,
         modelId: input.modelId,
       });
+      const resolvedWindow = resolveContextWindow(this.cachedModels, input.provider, input.modelId);
+      if (resolvedWindow > 0) managed.contextWindow = resolvedWindow;
       const levelsRes = (await managed.proc.call<{ levels?: string[] }>(
         "get_available_thinking_levels",
         {},

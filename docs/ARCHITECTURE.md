@@ -142,7 +142,7 @@ POST /api/threads/:id/messages
 
 - `commitToTotals=false`（流式中间态）：只更新当前上下文占用与缓存命中率，不累加总量与成本。
 - `commitToTotals=true`（`message_end` 带 usage）：累加线程总量、成本，并写入 `thread_context_stats`；同一份用量同时挂到这条 assistant 消息上，供气泡内展示 token 与成本。
-- `contextWindow` 取自模型目录（`get_available_models`），缺失时默认 128k。
+- `contextWindow` 的解析顺序：`get_state.model.contextWindow`（pi 汇报的真实值，会话建立时与切换模型时刷新）→ 模型目录按 provider+id / id / 后缀 / 名称匹配 → 上一次已知值 → 128k 最后兜底。**未知绝不直接当 128k**，否则 1M 窗口的模型会把 24% 占用画成 100%。
 - 缓存命中率 = `cacheRead / (input + cacheWrite + cacheRead)`，保留 3 位小数；累计值用累计分母重算，避免逐轮平均的偏差。
 
 ---

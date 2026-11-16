@@ -86,6 +86,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -123,6 +125,7 @@ fun HomeScreen(
     onOpenThread: (String) -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenWorkspace: (String) -> Unit,
 ) {
     val state by store.state.collectAsState()
     val collapsedProjects = state.preferences.collapsedProjects
@@ -146,6 +149,18 @@ fun HomeScreen(
         kotlinx.coroutines.delay(700)
         if (expandBurstGroup == burstKey) expandBurstGroup = null
     }
+
+    // 首屏骨架：启动瞬间列表还是空的，先占位 260ms，避免闪一下空状态文案。
+    var homeSkeletonPassed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(260)
+        homeSkeletonPassed = true
+    }
+    val showHomeSkeleton =
+        state.threads.isEmpty() &&
+            state.projects.isEmpty() &&
+            !homeSkeletonPassed &&
+            state.connectionState != ConnectionState.DISCONNECTED
     var showUsageSheet by remember { mutableStateOf(false) }
     var activeOnly by rememberSaveable { mutableStateOf(false) }
 
@@ -331,7 +346,9 @@ fun HomeScreen(
                 )
             }
 
-            if (filteredThreads.isEmpty() && state.projects.isEmpty()) {
+            if (showHomeSkeleton) {
+                HomePreloadSkeleton(modifier = Modifier.fillMaxSize())
+            } else if (filteredThreads.isEmpty() && state.projects.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -537,6 +554,7 @@ fun HomeScreen(
                                     onClick = { onOpenThread(thread.id) },
                                     onRename = { renamingThread = thread },
                                     highlight = searchQuery,
+                                    onOpenWorkspace = onOpenWorkspace,
                                     onTogglePin = {
                                         scope.launch {
                                             val creds = store.currentCreds() ?: return@launch
@@ -658,10 +676,13 @@ private fun ThreadCard(
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onDelete: () -> Unit,
+    onOpenWorkspace: (String) -> Unit,
     highlight: String = "",
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     // 菜单弹簧入场：只在打开时播一次，关闭交给 DropdownMenu 自己的淡出。
     val menuScale = remember { Animatable(0.88f) }
     val menuAlpha = remember { Animatable(0f) }
@@ -684,7 +705,13 @@ private fun ThreadCard(
             .fillMaxWidth()
             .springPress(targetScale = 0.98f)
             .clip(shape)
-            .background(if (isWaiting) palette.dangerSoft else palette.card)
+            .background(
+                when {
+                    isWaiting -> palette.warning.copy(alpha = 0.13f)
+                    isError -> palette.danger.copy(alpha = 0.10f)
+                    else -> palette.card
+                },
+            )
             .border(1.dp, palette.separator, shape)
             .combinedClickable(
                 onClick = onClick,
@@ -702,7 +729,8 @@ private fun ThreadCard(
         ) {
             when {
                 isRunning -> RunningPulse(color = palette.accent, size = 14.dp)
-                isWaiting -> StatusDot(palette.danger)
+                // 等待用户处理：琥珀色脉冲，和 running 的强调色区分开。
+                isWaiting -> RunningPulse(color = palette.warning, size = 14.dp)
                 thread.pinnedAt != null -> Icon(
                     Icons.Rounded.PushPin,
                     contentDescription = "已置顶",
@@ -749,6 +777,18 @@ private fun ThreadCard(
                         onClick = { menuOpen = false; onRename() },
                     )
                     DropdownMenuItem(
+                        text = { Text("打开工作区") },
+                        onClick = { menuOpen = false; onOpenWorkspace(thread.id) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("复制会话 ID") },
+                        onClick = {
+                            menuOpen = false
+                            clipboard.setText(AnnotatedString(thread.id))
+                            Toast.makeText(context, "会话 ID 已复制", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text(if (thread.archivedAt != null) "恢复会话" else "归档会话") },
                         onClick = { menuOpen = false; onToggleArchive() },
                     )
@@ -771,7 +811,11 @@ private fun ThreadCard(
                     highlightMatches(preview, highlight, palette.accent, palette.accentSoft)
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = if (isWaiting || isError) palette.danger else palette.secondaryText,
+                color = when {
+                    isWaiting -> palette.warning
+                    isError -> palette.danger
+                    else -> palette.secondaryText
+                },
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(end = 8.dp),

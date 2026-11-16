@@ -21,6 +21,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -180,6 +185,19 @@ fun ThemePresetSettings(
     }
 }
 
+/** 选中确认：轻轻缩一下再弹回，给「这次真的生效了」一个物理反馈。 */
+@Composable
+private fun rememberSelectionBump(selected: Boolean): Float {
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(selected) {
+        if (selected) {
+            scale.snapTo(0.94f)
+            scale.animateTo(1f, animationSpec = spring(dampingRatio = 0.4f, stiffness = 520f))
+        }
+    }
+    return scale.value
+}
+
 @Composable
 private fun ColorSchemeCard(
     title: String,
@@ -190,10 +208,15 @@ private fun ColorSchemeCard(
 ) {
     val palette = LocalKeyCodePalette.current
     val shape = RoundedCornerShape(16.dp)
+    val bump = rememberSelectionBump(selected)
     val borderColor = if (selected) palette.accent else palette.separator.copy(alpha = 0.5f)
 
     Column(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = bump
+                scaleY = bump
+            }
             .clip(shape)
             .background(if (selected) palette.accentSoft else palette.groupedCard)
             .border(if (selected) 2.dp else 1.dp, borderColor, shape)
@@ -276,10 +299,15 @@ private fun ThemeVisualCard(
 ) {
     val palette = LocalKeyCodePalette.current
     val shape = RoundedCornerShape(16.dp)
+    val bump = rememberSelectionBump(selected)
     val borderColor = if (selected) palette.accent else palette.separator.copy(alpha = 0.5f)
 
     Column(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = bump
+                scaleY = bump
+            }
             .clip(shape)
             .background(if (selected) palette.accentSoft else palette.groupedCard)
             .border(if (selected) 2.dp else 1.dp, borderColor, shape)

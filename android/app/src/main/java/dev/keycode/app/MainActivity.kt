@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenThread = { tid -> navController.navigate("chat/$tid") },
                                 onOpenBrowser = { navController.navigate("browser") },
                                 onOpenSettings = { navController.navigate("settings") },
+                                onOpenWorkspace = { tid -> navController.navigate("files/$tid") },
                             )
                         }
                         composable(

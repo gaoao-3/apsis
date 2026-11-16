@@ -1,0 +1,95 @@
+import type { ThinkingLevel, ToolCallRecord } from "../types.ts";
+import type { PiRpcProcess } from "./PiRpcProcess.ts";
+
+/** 一个用户回合内累积的 assistant 输出（提交前只存在于内存）。 */
+export interface ActiveTurnState {
+  messageId: string;
+  text: string;
+  thinking: string;
+  toolCalls: Map<string, ToolCallRecord>;
+  toolArgsRaw: Map<string, Record<string, unknown>>;
+  lastUsage: {
+    input: number;
+    cacheRead: number;
+    cacheWrite: number;
+    output: number;
+    totalTokens: number;
+    costUsd: number;
+  } | null;
+}
+
+/** 一条线程当前绑定的 pi 子进程及其瞬时状态。 */
+export interface ManagedSession {
+  readonly threadId: string;
+  readonly proc: PiRpcProcess;
+  cwd: string;
+  activeTurn: ActiveTurnState | null;
+  availableThinkingLevels: ThinkingLevel[];
+  lastActivityAt: number;
+  streamFlushTimer: ReturnType<typeof setTimeout> | null;
+  lastStderr: string | null;
+}
+
+export function createActiveTurn(): ActiveTurnState {
+  return {
+    messageId: crypto.randomUUID(),
+    text: "",
+    thinking: "",
+    toolCalls: new Map(),
+    toolArgsRaw: new Map(),
+    lastUsage: null,
+  };
+}
+
+/** 幂等地保证当前会话存在一个进行中的回合。 */
+export function ensureActiveTurn(managed: ManagedSession): ActiveTurnState {
+  if (!managed.activeTurn) {
+    managed.activeTurn = createActiveTurn();
+  }
+  return managed.activeTurn;
+}
+
+export function summarizeArgs(args: unknown): string {
+  if (typeof args !== "object" || args === null) return "";
+  const obj = args as Record<string, unknown>;
+  if (typeof obj.command === "string") return obj.command.slice(0, 120);
+  if (typeof obj.path === "string") return obj.path;
+  if (typeof obj.pattern === "string") return `/${obj.pattern}/`;
+  if (typeof obj.query === "string") return obj.query.slice(0, 80);
+  if (typeof obj.action === "string") {
+    const subj = typeof obj.subject === "string" ? `: ${obj.subject}` : "";
+    return `${obj.action}${subj}`;
+  }
+  const keys = Object.keys(obj);
+  return keys.slice(0, 4).join(", ");
+}
+
+export function extractResultText(result: unknown): string {
+  if (typeof result === "string") return result;
+  if (typeof result !== "object" || result === null) return "";
+  const obj = result as Record<string, unknown>;
+  if (Array.isArray(obj.content)) {
+    const chunks: string[] = [];
+    for (const part of obj.content) {
+      if (typeof part === "object" && part !== null) {
+        const text = (part as { text?: unknown }).text;
+        if (typeof text === "string") chunks.push(text);
+      }
+    }
+    return chunks.join("\n").slice(0, 8000);
+  }
+  return JSON.stringify(result).slice(0, 4000);
+}
+
+/** 列表/通知用的一行纯文本预览（去掉代码块与 Markdown 标记）。 */
+export function cleanPreview(text: string): string | null {
+  const flat = text
+    .replace(/```[\s\S]*?```/g, " [代码] ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/[*_~]{1,2}([^*_~]+)[*_~]{1,2}/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!flat) return null;
+  return flat.length > 140 ? `${flat.slice(0, 139)}…` : flat;
+}

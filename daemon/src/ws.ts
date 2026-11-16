@@ -1,5 +1,5 @@
 import type { WSContext } from "hono/ws";
-import type { DaemonEventBus } from "./pi/PiSessionManager.ts";
+import type { DaemonEventBus } from "./pi/runtime.ts";
 
 interface ClientSocket {
   readonly ws: WSContext;

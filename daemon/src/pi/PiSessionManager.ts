@@ -4,100 +4,27 @@ import type { DaemonConfig } from "../config.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import type {
   AttachmentRef,
-  ContextStats,
   LiveStreamState,
   ModelDescriptor,
-  PendingUiRequest,
   SlashCommandDescriptor,
   ThinkingLevel,
   ThreadMessage,
-  ThreadSummary,
-  ToolCallRecord,
 } from "../types.ts";
 import { PiRpcProcess } from "./PiRpcProcess.ts";
-import { applyTodoToolCall } from "./todoProjector.ts";
+import { PI_EVENT_HANDLERS } from "./handlers/index.ts";
+import type { DaemonEventBus, PiEventRuntime } from "./runtime.ts";
+import type { ManagedSession } from "./sessionState.ts";
+import { flushStreamNow, scheduleStreamFlush } from "./streamFlush.ts";
+import { commitActiveAssistantTurn } from "./turnCommit.ts";
+import { ingestUsage } from "./usageTracker.ts";
 
-export interface DaemonEventBus {
-  broadcastAll(event: { readonly type: string; readonly payload: unknown }): void;
-  broadcastThread(threadId: string, event: { readonly type: string; readonly payload: unknown }): void;
-}
-
-interface ActiveTurnState {
-  messageId: string;
-  text: string;
-  thinking: string;
-  toolCalls: Map<string, ToolCallRecord>;
-  toolArgsRaw: Map<string, Record<string, unknown>>;
-  lastUsage: {
-    input: number;
-    cacheRead: number;
-    cacheWrite: number;
-    output: number;
-    totalTokens: number;
-    costUsd: number;
-  } | null;
-}
-
-interface ManagedSession {
-  readonly threadId: string;
-  readonly proc: PiRpcProcess;
-  cwd: string;
-  activeTurn: ActiveTurnState | null;
-  availableThinkingLevels: ThinkingLevel[];
-  lastActivityAt: number;
-  streamFlushTimer: ReturnType<typeof setTimeout> | null;
-  lastStderr: string | null;
-}
-
-function summarizeArgs(args: unknown): string {
-  if (typeof args !== "object" || args === null) return "";
-  const obj = args as Record<string, unknown>;
-  if (typeof obj.command === "string") return obj.command.slice(0, 120);
-  if (typeof obj.path === "string") return obj.path;
-  if (typeof obj.pattern === "string") return `/${obj.pattern}/`;
-  if (typeof obj.query === "string") return obj.query.slice(0, 80);
-  if (typeof obj.action === "string") {
-    const subj = typeof obj.subject === "string" ? `: ${obj.subject}` : "";
-    return `${obj.action}${subj}`;
-  }
-  const keys = Object.keys(obj);
-  return keys.slice(0, 4).join(", ");
-}
-
-function extractResultText(result: unknown): string {
-  if (typeof result === "string") return result;
-  if (typeof result !== "object" || result === null) return "";
-  const obj = result as Record<string, unknown>;
-  if (Array.isArray(obj.content)) {
-    const chunks: string[] = [];
-    for (const part of obj.content) {
-      if (typeof part === "object" && part !== null) {
-        const text = (part as { text?: unknown }).text;
-        if (typeof text === "string") chunks.push(text);
-      }
-    }
-    return chunks.join("\n").slice(0, 8000);
-  }
-  return JSON.stringify(result).slice(0, 4000);
-}
-
-function cleanPreview(text: string): string | null {
-  const flat = text
-    .replace(/```[\s\S]*?```/g, " [代码] ")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
-    .replace(/[*_~]{1,2}([^*_~]+)[*_~]{1,2}/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!flat) return null;
-  return flat.length > 140 ? `${flat.slice(0, 139)}…` : flat;
-}
 
 export class PiSessionManager {
   private readonly config: DaemonConfig;
   private readonly db: KeyCodeDatabase;
   private readonly bus: DaemonEventBus;
   private readonly sessions = new Map<string, ManagedSession>();
+  private readonly runtime: PiEventRuntime;
   private cachedModels: ModelDescriptor[] = [];
   private cachedCommands: SlashCommandDescriptor[] = [];
   private catalogLoaded = false;
@@ -107,6 +34,20 @@ export class PiSessionManager {
     this.config = config;
     this.db = db;
     this.bus = bus;
+    this.runtime = {
+      db: this.db,
+      bus: this.bus,
+      getCachedModels: () => this.cachedModels,
+      scheduleStreamFlush: (managed) => scheduleStreamFlush(this.runtime, managed),
+      flushStreamNow: (managed) => flushStreamNow(this.runtime, managed),
+      commitActiveAssistantTurn: (managed, errorMessage) =>
+        commitActiveAssistantTurn(this.runtime, managed, errorMessage),
+      ingestUsage: (managed, usage, commitToTotals) =>
+        ingestUsage(this.runtime, managed, usage, commitToTotals),
+      broadcastShellSnapshot: () => this.broadcastShellSnapshot(),
+      emitSnapshotAndSettled: (threadId, kind, body) =>
+        this.emitSnapshotAndSettled(threadId, kind, body),
+    };
 
     // Reap idle Pi child processes after 20 minutes to keep host memory lean.
     this.reaperTimer = setInterval(() => {
@@ -529,424 +470,11 @@ export class PiSessionManager {
   private handlePiEvent(managed: ManagedSession, ev: Record<string, unknown>): void {
     managed.lastActivityAt = Date.now();
     const type = typeof ev.type === "string" ? ev.type : "";
-    const threadId = managed.threadId;
-
-    if (type === "agent_start") {
-      this.db.updateThread(threadId, { status: "running", lastError: null });
-      this.broadcastShellSnapshot();
-      return;
-    }
-
-    if (type === "message_start") {
-      const msg = (ev.message as Record<string, unknown> | undefined) ?? {};
-      if (msg.role === "assistant") {
-        if (!managed.activeTurn) {
-          managed.activeTurn = {
-            messageId: crypto.randomUUID(),
-            text: "",
-            thinking: "",
-            toolCalls: new Map(),
-            toolArgsRaw: new Map(),
-            lastUsage: null,
-          };
-        }
-        this.scheduleStreamFlush(managed);
-      }
-      return;
-    }
-
-    if (type === "message_update") {
-      if (!managed.activeTurn) {
-        managed.activeTurn = {
-          messageId: crypto.randomUUID(),
-          text: "",
-          thinking: "",
-          toolCalls: new Map(),
-          toolArgsRaw: new Map(),
-          lastUsage: null,
-        };
-      }
-      const sub = (ev.assistantMessageEvent as Record<string, unknown> | undefined) ?? {};
-      const subType = typeof sub.type === "string" ? sub.type : "";
-      if (subType === "text_delta" && typeof sub.delta === "string") {
-        managed.activeTurn.text += sub.delta;
-      } else if (subType === "thinking_delta" && typeof sub.delta === "string") {
-        managed.activeTurn.thinking += sub.delta;
-      }
-
-      if (typeof ev.usage === "object" && ev.usage !== null) {
-        this.ingestUsage(managed, ev.usage as Record<string, unknown>, false);
-      }
-      this.scheduleStreamFlush(managed);
-      return;
-    }
-
-    if (type === "tool_execution_start") {
-      const toolCallId = String(ev.toolCallId ?? crypto.randomUUID());
-      const toolName = String(ev.toolName ?? "tool");
-      const argsObj =
-        typeof ev.args === "object" && ev.args !== null
-          ? (ev.args as Record<string, unknown>)
-          : {};
-      if (!managed.activeTurn) {
-        managed.activeTurn = {
-          messageId: crypto.randomUUID(),
-          text: "",
-          thinking: "",
-          toolCalls: new Map(),
-          toolArgsRaw: new Map(),
-          lastUsage: null,
-        };
-      }
-      managed.activeTurn.toolArgsRaw.set(toolCallId, argsObj);
-      managed.activeTurn.toolCalls.set(toolCallId, {
-        toolCallId,
-        toolName,
-        argsSummary: summarizeArgs(argsObj),
-        argsJson: JSON.stringify(argsObj, null, 2).slice(0, 4000),
-        status: "running",
-        resultText: null,
-        durationMs: null,
-      });
-      this.flushStreamNow(managed);
-      return;
-    }
-
-    if (type === "tool_execution_update") {
-      const toolCallId = String(ev.toolCallId ?? "");
-      const existing = managed.activeTurn?.toolCalls.get(toolCallId);
-      if (existing && managed.activeTurn) {
-        managed.activeTurn.toolCalls.set(toolCallId, {
-          ...existing,
-          resultText: extractResultText(ev.partialResult),
-        });
-        this.scheduleStreamFlush(managed);
-      }
-      return;
-    }
-
-    if (type === "tool_execution_end") {
-      const toolCallId = String(ev.toolCallId ?? "");
-      const toolName = String(ev.toolName ?? "");
-      const resultText = extractResultText(ev.result);
-      const isError = ev.isError === true;
-      const durationMs = typeof ev.durationMs === "number" ? ev.durationMs : null;
-
-      if (managed.activeTurn) {
-        const existing = managed.activeTurn.toolCalls.get(toolCallId);
-        if (existing) {
-          managed.activeTurn.toolCalls.set(toolCallId, {
-            ...existing,
-            status: isError ? "error" : "completed",
-            resultText,
-            durationMs,
-          });
-        }
-        if (toolName === "todo") {
-          const argsObj = managed.activeTurn.toolArgsRaw.get(toolCallId) ?? {};
-          const nextTodos = applyTodoToolCall(this.db.getTodos(threadId), argsObj, resultText);
-          this.db.setTodos(threadId, nextTodos);
-          this.bus.broadcastThread(threadId, {
-            type: "todos.updated",
-            payload: { threadId, todos: nextTodos },
-          });
-          this.broadcastShellSnapshot();
-        }
-        this.flushStreamNow(managed);
-      }
-      return;
-    }
-
-    if (type === "message_end") {
-      const msg = (ev.message as Record<string, unknown> | undefined) ?? {};
-      if (msg.role === "assistant") {
-        if (managed.streamFlushTimer) {
-          clearTimeout(managed.streamFlushTimer);
-          managed.streamFlushTimer = null;
-        }
-
-        const stopReason = typeof msg.stopReason === "string" ? msg.stopReason : "";
-        const errorMessage = typeof msg.errorMessage === "string" ? msg.errorMessage : "";
-        if (stopReason === "error" && errorMessage) {
-          this.db.updateThread(threadId, { lastError: errorMessage });
-        }
-
-        if (Array.isArray(msg.content) && managed.activeTurn) {
-          const textParts: string[] = [];
-          const thinkingParts: string[] = [];
-          for (const part of msg.content) {
-            if (typeof part !== "object" || part === null) continue;
-            const p = part as Record<string, unknown>;
-            if (p.type === "text" && typeof p.text === "string") textParts.push(p.text);
-            else if (p.type === "thinking" && typeof p.thinking === "string")
-              thinkingParts.push(p.thinking);
-          }
-          if (textParts.length > 0) {
-            const joinedText = textParts.join("");
-            if (!managed.activeTurn.text.includes(joinedText)) {
-              managed.activeTurn.text = (managed.activeTurn.text ? managed.activeTurn.text + "\n" : "") + joinedText;
-            }
-          }
-          if (thinkingParts.length > 0) {
-            const joinedThinking = thinkingParts.join("\n\n---\n\n");
-            if (!managed.activeTurn.thinking.includes(joinedThinking)) {
-              managed.activeTurn.thinking = (managed.activeTurn.thinking ? managed.activeTurn.thinking + "\n\n---\n\n" : "") + joinedThinking;
-            }
-          }
-        }
-
-        const usageObj =
-          typeof msg.usage === "object" && msg.usage !== null
-            ? (msg.usage as Record<string, unknown>)
-            : null;
-        if (usageObj) {
-          this.ingestUsage(managed, usageObj, true);
-        }
-
-        // If the model stopped to call tools, DO NOT commit early!
-        // The assistant turn is still running tool executions.
-        if (stopReason === "tool_use" || stopReason === "tool_calls") {
-          this.flushStreamNow(managed);
-          return;
-        }
-
-        // Otherwise, the assistant response has concluded. Commit the unified message.
-        this.commitActiveAssistantTurn(managed, errorMessage);
-      }
-      return;
-    }
-
-    if (type === "agent_end" || type === "agent_settled") {
-      if (managed.activeTurn) {
-        this.commitActiveAssistantTurn(managed);
-      }
-      this.db.updateThread(threadId, { status: "idle" });
-      this.broadcastShellSnapshot();
-      return;
-    }
-
-    if (type === "extension_ui_request") {
-      const method = String(ev.method ?? "");
-      if (method === "select" || method === "confirm" || method === "input" || method === "editor") {
-        const req: PendingUiRequest = {
-          id: String(ev.id ?? crypto.randomUUID()),
-          threadId,
-          method,
-          title: String(ev.title ?? "需要你的确认"),
-          message: typeof ev.message === "string" ? ev.message : null,
-          options: Array.isArray(ev.options) ? ev.options.map((o) => String(o)) : [],
-          placeholder: typeof ev.placeholder === "string" ? ev.placeholder : null,
-          prefill: typeof ev.prefill === "string" ? ev.prefill : null,
-          createdAt: new Date().toISOString(),
-        };
-        this.db.savePendingRequest(req);
-        this.db.updateThread(threadId, { status: "waiting" });
-        this.bus.broadcastThread(threadId, {
-          type: "ui.request",
-          payload: { threadId, request: req },
-        });
-        this.emitSnapshotAndSettled(threadId, "needs-input", req.title);
-      }
-      return;
-    }
-
-    if (type === "compaction_start") {
-      this.db.updateThread(threadId, { isCompacting: true });
-      this.broadcastShellSnapshot();
-      return;
-    }
-
-    if (type === "compaction_end") {
-      this.db.updateThread(threadId, { isCompacting: false });
-      const result = ev.result as Record<string, unknown> | undefined;
-      if (result) {
-        const before = typeof result.tokensBefore === "number" ? result.tokensBefore : 0;
-        const after =
-          typeof result.estimatedTokensAfter === "number" ? result.estimatedTokensAfter : 0;
-        const sysMsg: ThreadMessage = {
-          id: crypto.randomUUID(),
-          threadId,
-          role: "system",
-          text: `上下文已压缩（${before.toLocaleString()} → ${after.toLocaleString()} tokens）`,
-          thinking: null,
-          toolCalls: [],
-          attachments: [],
-          usage: null,
-          createdAt: new Date().toISOString(),
-        };
-        this.db.appendMessage(sysMsg);
-        this.bus.broadcastThread(threadId, {
-          type: "message.committed",
-          payload: { threadId, message: sysMsg },
-        });
-      }
-      this.broadcastShellSnapshot();
-      return;
-    }
-
-    if (type === "thinking_level_changed" && typeof ev.level === "string") {
-      this.db.updateThread(threadId, { thinkingLevel: ev.level as ThinkingLevel });
-      this.broadcastShellSnapshot();
-      return;
-    }
-
-    if (type === "agent_settled") {
-      const aborted = ev.aborted === true;
-      const cur = this.db.getThreadSummary(threadId);
-      const nextStatus = aborted ? "interrupted" : cur?.lastError ? "error" : "idle";
-      this.db.updateThread(threadId, { status: nextStatus, isCompacting: false });
-      const kind = aborted || nextStatus === "error" ? "failed" : "completed";
-      const detail =
-        kind === "failed"
-          ? cur?.lastError || "运行已中断"
-          : cur?.latestAssistantPreview || "已完成，点击查看结果";
-      this.emitSnapshotAndSettled(threadId, kind, detail);
-    }
+    const handler = PI_EVENT_HANDLERS[type];
+    if (handler) handler(this.runtime, managed, ev);
   }
 
-  private commitActiveAssistantTurn(managed: ManagedSession, errorMessage?: string): void {
-    const turn = managed.activeTurn;
-    if (!turn) return;
-    managed.activeTurn = null;
 
-    const threadId = managed.threadId;
-    const finalText = turn.text.trim();
-    const finalThinking = turn.thinking.trim();
-    const toolCalls = [...turn.toolCalls.values()];
-
-    const committed: ThreadMessage = {
-      id: turn.messageId,
-      threadId,
-      role: "assistant",
-      text: finalText || (errorMessage ? `⚠️ ${errorMessage}` : ""),
-      thinking: finalThinking || null,
-      toolCalls,
-      attachments: [],
-      usage: turn.lastUsage
-        ? {
-            inputTokens: turn.lastUsage.input,
-            cachedTokens: turn.lastUsage.cacheRead,
-            outputTokens: turn.lastUsage.output,
-            costUsd: turn.lastUsage.costUsd,
-          }
-        : null,
-      createdAt: new Date().toISOString(),
-    };
-
-    if (committed.text || committed.thinking || committed.toolCalls.length > 0) {
-      this.db.appendMessage(committed);
-      const preview = cleanPreview(committed.text);
-      if (preview) {
-        this.db.updateThread(threadId, { latestAssistantPreview: preview });
-      }
-      this.bus.broadcastThread(threadId, {
-        type: "message.committed",
-        payload: { threadId, message: committed },
-      });
-    }
-
-    this.bus.broadcastThread(threadId, {
-      type: "stream.delta",
-      payload: { threadId, liveStream: null },
-    });
-  }
-  private ingestUsage(
-    managed: ManagedSession,
-    usage: Record<string, unknown>,
-    commitToTotals: boolean,
-  ): ThreadMessage["usage"] {
-    const input = typeof usage.input === "number" ? usage.input : 0;
-    const cacheRead = typeof usage.cacheRead === "number" ? usage.cacheRead : 0;
-    const cacheWrite = typeof usage.cacheWrite === "number" ? usage.cacheWrite : 0;
-    const output = typeof usage.output === "number" ? usage.output : 0;
-    const totalTokens =
-      typeof usage.totalTokens === "number" && usage.totalTokens > 0
-        ? usage.totalTokens
-        : input + cacheRead + cacheWrite + output;
-    const costObj = (usage.cost as Record<string, unknown> | undefined) ?? {};
-    const costUsd = typeof costObj.total === "number" ? costObj.total : 0;
-
-    if (totalTokens === 0 && !commitToTotals) return null;
-
-    const summary = this.db.getThreadSummary(managed.threadId);
-    const modelMeta = this.cachedModels.find(
-      (m) => m.provider === summary?.provider && m.id === summary?.modelId,
-    );
-    const contextWindow = modelMeta?.contextWindow ?? 128_000;
-    const prev = this.db.getContextStats(managed.threadId);
-
-    const turnInputTokens = input + cacheWrite;
-    const turnCachedTokens = cacheRead;
-    const turnDenom = turnInputTokens + turnCachedTokens;
-    const turnCacheHitRate = turnDenom > 0 ? Math.round((turnCachedTokens / turnDenom) * 1000) / 10 : prev.turnCacheHitRate;
-
-    const nextTotalInput = commitToTotals ? prev.totalInputTokens + turnInputTokens : prev.totalInputTokens;
-    const nextTotalCached = commitToTotals ? prev.totalCachedTokens + turnCachedTokens : prev.totalCachedTokens;
-    const nextTotalOutput = commitToTotals ? prev.totalOutputTokens + output : prev.totalOutputTokens;
-    const nextTotalCost = commitToTotals ? prev.totalCostUsd + costUsd : prev.totalCostUsd;
-    const cumDenom = nextTotalInput + nextTotalCached;
-    const cumulativeCacheHitRate = cumDenom > 0 ? Math.round((nextTotalCached / cumDenom) * 1000) / 10 : 0;
-
-    const contextTokens = totalTokens > 0 ? totalTokens : prev.contextTokens;
-    const contextPercent = contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 1000) / 10) : 0;
-
-    const stats: ContextStats = {
-      contextTokens,
-      contextWindow,
-      contextPercent,
-      turnInputTokens: turnInputTokens || prev.turnInputTokens,
-      turnCachedTokens: turnCachedTokens || prev.turnCachedTokens,
-      turnCacheHitRate,
-      totalInputTokens: nextTotalInput,
-      totalCachedTokens: nextTotalCached,
-      totalOutputTokens: nextTotalOutput,
-      cumulativeCacheHitRate,
-      totalCostUsd: Math.round(nextTotalCost * 10_000) / 10_000,
-    };
-
-    this.db.setContextStats(managed.threadId, stats);
-    this.bus.broadcastThread(managed.threadId, {
-      type: "context.updated",
-      payload: { threadId: managed.threadId, contextStats: stats },
-    });
-
-    if (!commitToTotals) return null;
-    return {
-      inputTokens: turnInputTokens,
-      cachedTokens: turnCachedTokens,
-      outputTokens: output,
-      costUsd,
-    };
-  }
-
-  private scheduleStreamFlush(managed: ManagedSession): void {
-    if (managed.streamFlushTimer) return;
-    managed.streamFlushTimer = setTimeout(() => {
-      managed.streamFlushTimer = null;
-      this.flushStreamNow(managed);
-    }, 65);
-  }
-
-  private flushStreamNow(managed: ManagedSession): void {
-    if (managed.streamFlushTimer) {
-      clearTimeout(managed.streamFlushTimer);
-      managed.streamFlushTimer = null;
-    }
-    const turn = managed.activeTurn;
-    if (!turn) return;
-    this.bus.broadcastThread(managed.threadId, {
-      type: "stream.delta",
-      payload: {
-        threadId: managed.threadId,
-        liveStream: {
-          activeMessageId: turn.messageId,
-          text: turn.text,
-          thinking: turn.thinking,
-          toolCalls: [...turn.toolCalls.values()],
-        },
-      },
-    });
-  }
 
   private broadcastShellSnapshot(): void {
     this.bus.broadcastAll({

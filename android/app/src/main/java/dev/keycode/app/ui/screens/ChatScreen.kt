@@ -26,6 +26,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.ui.components.PiBrandBadge
 import dev.keycode.app.ui.components.formatCleanModelName
+import dev.keycode.app.ui.components.springPress
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -489,7 +490,9 @@ fun ChatScreen(
                                     shape = RoundedCornerShape(16.dp),
                                     color = palette.groupedCard,
                                     border = BorderStroke(0.5.dp, palette.separator),
-                                    modifier = Modifier.clickable {
+                                    modifier = Modifier
+                                        .springPress(targetScale = 0.97f)
+                                        .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         val oldIndex = listState.firstVisibleItemIndex
                                         val oldOffset = listState.firstVisibleItemScrollOffset

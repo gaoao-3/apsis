@@ -1,0 +1,431 @@
+package dev.keycode.app.ui.screens
+
+import android.widget.Toast
+import android.app.Activity
+import android.view.WindowManager
+import dev.keycode.app.ui.components.ReconnectionBanner
+import dev.keycode.app.ui.components.ChatScrollingBus
+import dev.keycode.app.ui.components.ConversationScrollbar
+import dev.keycode.app.ui.components.isConversationAtBottom
+import dev.keycode.app.ui.components.scrollToConversationBottom
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.sp
+import dev.keycode.app.ui.components.PiBrandBadge
+import dev.keycode.app.ui.components.formatCleanModelName
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlin.math.min
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import dev.keycode.app.ui.theme.MotionTokens
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Difference
+import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
+import dev.keycode.app.data.AttachmentRef
+import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.PendingUiRequest
+import dev.keycode.app.data.ThreadMessage
+import dev.keycode.app.data.ToolCallRecord
+import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.ui.components.ContextDetailsSheet
+import dev.keycode.app.ui.components.MarkdownView
+import dev.keycode.app.ui.components.ThreeTierComposer
+import dev.keycode.app.ui.components.TodoListCard
+import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.components.GlassActionButton
+import dev.keycode.app.ui.components.LocalLiquidBackdrop
+import androidx.compose.runtime.CompositionLocalProvider
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.ui.res.painterResource
+import dev.keycode.app.R
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeNestedScroll
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import kotlinx.coroutines.delay
+import android.os.SystemClock
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.conflate
+import java.util.Locale
+
+@Composable
+internal fun ToolCallList(
+    toolCalls: List<ToolCallRecord>,
+    mode: ToolDisplayMode,
+    isStreaming: Boolean = false,
+) {
+    if (toolCalls.isEmpty()) return
+
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+
+    val hasRunning = toolCalls.any { it.status == "running" }
+    val hasError = toolCalls.any { it.status == "error" }
+    val allCompleted = toolCalls.all { it.status == "completed" }
+
+    if (mode == ToolDisplayMode.ZEN && !hasError && !hasRunning) return
+
+    val defaultExpanded = when (mode) {
+        ToolDisplayMode.ALL -> isStreaming || hasRunning || hasError
+        ToolDisplayMode.HIDE_SUCCESS -> hasError || hasRunning
+        ToolDisplayMode.MINIMAL -> isStreaming && hasRunning
+        ToolDisplayMode.ZEN -> false
+    }
+
+    var groupExpanded by remember(toolCalls.size, mode) {
+        mutableStateOf(defaultExpanded)
+    }
+
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (groupExpanded) 180f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "tools-chevron",
+    )
+
+    val shape = RoundedCornerShape(12.dp)
+    val totalDuration = toolCalls.mapNotNull { it.durationMs }.sum()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.cardAlt.copy(alpha = 0.55f))
+            .border(1.dp, palette.separator.copy(alpha = 0.5f), shape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    groupExpanded = !groupExpanded
+                }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                when {
+                    hasRunning -> CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp), color = palette.accent)
+                    hasError -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
+                    else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(16.dp))
+                }
+
+                Text(
+                    text = buildString {
+                        append("工具调用 (${toolCalls.size})")
+                        if (allCompleted) append(" · 全部完成")
+                        else if (hasRunning) append(" · 执行中…")
+                        else if (hasError) append(" · 执行出错")
+                        if (totalDuration > 0) append(" · ${totalDuration}ms")
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = if (groupExpanded) "收起" else "展开",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = palette.mutedText,
+                    modifier = Modifier
+                        .size(17.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = groupExpanded,
+            enter = expandVertically(animationSpec = tween(MotionTokens.PageDurationMs, easing = FastOutSlowInEasing)) + fadeIn(tween(MotionTokens.FadeDurationMs)),
+            exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs, easing = FastOutSlowInEasing)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                for (tc in toolCalls) {
+                    SingleToolItem(tc)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SingleToolItem(tc: ToolCallRecord) {
+    var expanded by remember(tc.toolCallId) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+
+    val toolIcon = when (tc.toolName.lowercase()) {
+        "bash", "sh", "terminal", "zsh" -> "💻"
+        "read", "read_file", "view" -> "📄"
+        "write", "edit", "replace", "insert" -> "✏️"
+        "grep", "search", "find" -> "🔍"
+        "todo" -> "📋"
+        "git" -> "🌿"
+        else -> "🛠️"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.groupedCard)
+            .border(1.dp, palette.separator.copy(alpha = 0.4f), shape)
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                expanded = !expanded
+            }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                when (tc.status) {
+                    "running" -> CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                    "error" -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(15.dp))
+                    else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
+                }
+                Text(
+                    text = "$toolIcon ${tc.toolName}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = palette.foreground,
+                )
+                if (tc.argsSummary.isNotBlank()) {
+                    Text(
+                        text = tc.argsSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (tc.durationMs != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.chrome)
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "${tc.durationMs}ms",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = palette.mutedText,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = palette.mutedText,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(MotionTokens.PageDurationMs, easing = FastOutSlowInEasing)) + fadeIn(tween(MotionTokens.FadeDurationMs)),
+            exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs, easing = FastOutSlowInEasing)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
+        ) {
+            Column(
+                modifier = Modifier.padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (tc.argsJson.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.chrome)
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = "调用参数：\n${tc.argsJson}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = palette.secondaryText,
+                        )
+                    }
+                }
+                if (!tc.resultText.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.codeBackground)
+                            .padding(8.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("执行输出：", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = palette.mutedText)
+                                Text(
+                                    text = "复制",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accent,
+                                    modifier = Modifier.clickable {
+                                        clipboard.setText(AnnotatedString(tc.resultText))
+                                        Toast.makeText(context, "输出已复制", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            }
+                            Text(
+                                text = tc.resultText.take(2000),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 17.sp),
+                                color = palette.codeText,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,412 @@
+package dev.keycode.app.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.keycode.app.BuildConfig
+import dev.keycode.app.data.ConnectionState
+import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.service.NotificationHelper
+import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.StatusDot
+import dev.keycode.app.ui.components.UsageQuerySheet
+import dev.keycode.app.ui.theme.KeyCodePalette
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun HostTab(
+    state: dev.keycode.app.data.KeyCodeUiState,
+    store: KeyCodeStore,
+    onOpenUsage: () -> Unit,
+    onDisconnectClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val creds = state.preferences.credentials
+    val latency = state.latencyMs
+    val isConnected = state.connectionState == ConnectionState.CONNECTED
+    val status = state.hostStatus
+    val dotColor = when {
+        !isConnected -> palette.danger
+        latency == null -> palette.mutedText
+        latency < 80L -> palette.success
+        latency < 250L -> palette.warning
+        else -> palette.danger
+    }
+
+    var showAddHostDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // Section 1: 当前活跃主机状态与操作
+        SectionCard("当前活跃主机") {
+            ListItem(
+                headlineContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatusDot(dotColor)
+                        Text(
+                            text = creds?.hostname?.let { it.ifBlank { "开发主机" } } ?: "未配对",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = palette.foreground,
+                        )
+                        if (isConnected && latency != null) {
+                            Text(
+                                text = "${latency}ms",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = dotColor,
+                            )
+                        }
+                    }
+                },
+                supportingContent = {
+                    Text(
+                        text = creds?.baseUrl ?: "—",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                },
+                trailingContent = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                store.triggerManualPing()
+                                Toast.makeText(context, "正在测试 RTT 延迟…", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.chrome),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("测速", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                        }
+                    }
+                },
+            )
+
+            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+            ListItem(
+                headlineContent = { Text("用量查询仪表盘") },
+                supportingContent = { Text("查看全局 Token 消耗、缓存节省率与会话排行") },
+                leadingContent = { Icon(Icons.Rounded.Analytics, contentDescription = null, tint = palette.accent) },
+                trailingContent = { Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.mutedText) },
+                modifier = Modifier.clickable(onClick = onOpenUsage),
+            )
+        }
+
+        // Section 2: 主机系统硬件规格与监控
+        if (status != null) {
+            SectionCard("主机硬件与系统监控") {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HostSpecRow("系统内核", "${status.platform} · ${status.release} (${status.arch})")
+                    HostSpecRow("CPU 处理器", "${status.cpuCount} 核心 · ${status.cpuModel}")
+                    val usedMb = status.memory.usedBytes / (1024 * 1024)
+                    val totalMb = status.memory.totalBytes / (1024 * 1024)
+                    val memPercent = if (totalMb > 0) (usedMb * 100 / totalMb).toInt() else 0
+                    HostSpecRow("系统物理内存", "${usedMb / 1024}GB / ${totalMb / 1024}GB ($memPercent%)")
+                    val rssMb = status.memory.processRssBytes / (1024 * 1024)
+                    HostSpecRow("守护进程占用", "Node ${status.nodeVersion} · ${rssMb}MB RSS")
+                    val sysHours = status.systemUptimeSeconds / 3600
+                    val daemonHours = status.daemonUptimeSeconds / 3600
+                    HostSpecRow("运行时长", "系统已运行 ${sysHours}小时 · 守护进程已运行 ${daemonHours}小时")
+                    HostSpecRow("会话与项目数", "${status.threadsCount} 个活跃会话 · ${status.projectsCount} 个项目")
+
+                    if (status.advertiseUrls.isNotEmpty()) {
+                        Text("可用网络访问入口:", style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            status.advertiseUrls.take(3).forEach { url ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("URL", url))
+                                        Toast.makeText(context, "已复制地址", Toast.LENGTH_SHORT).show()
+                                    },
+                                    label = { Text(url.removePrefix("http://"), style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 3: 已保存主机列表与多主机切换 (Multi-Host Switcher)
+        SectionCard("已配对主机列表 (${state.preferences.savedHosts.size})") {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                state.preferences.savedHosts.forEachIndexed { index, host ->
+                    val isCurrent = host.environmentId == creds?.environmentId || host.baseUrl == creds?.baseUrl
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (!isCurrent) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch {
+                                        store.prefs.switchHost(host)
+                                        Toast.makeText(context, "已切换到主机 ${host.hostname}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = host.hostname.ifBlank { "开发主机" },
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.foreground,
+                                )
+                                if (isCurrent) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.success.copy(alpha = 0.15f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("当前使用", style = MaterialTheme.typography.labelSmall, color = palette.success)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = host.baseUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                            )
+                        }
+
+                        if (!isCurrent) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        store.prefs.removeHost(host.environmentId)
+                                        Toast.makeText(context, "已移除主机", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            ) {
+                                Text("移除", style = MaterialTheme.typography.labelMedium, color = palette.danger)
+                            }
+                        }
+                    }
+                    if (index < state.preferences.savedHosts.lastIndex) {
+                        HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    }
+                }
+
+                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAddHostDialog = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                    Text("添加 / 配对新主机…", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.accent)
+                }
+            }
+        }
+
+        // Section 4: 断开配对操作
+        SectionCard("危险操作") {
+            OutlinedButton(
+                onClick = onDisconnectClick,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Icon(Icons.Rounded.LinkOff, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("断开并清除当前配对")
+            }
+        }
+
+        SectionCard("关于 KeyCode") {
+            ListItem(
+                headlineContent = { Text("版本") },
+                trailingContent = { Text("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodyMedium) },
+            )
+            ListItem(
+                headlineContent = { Text("构建环境") },
+                trailingContent = { Text(if (BuildConfig.DEBUG) "Debug 开发版" else "Release 旗舰高刷版", style = MaterialTheme.typography.bodyMedium) },
+            )
+            ListItem(
+                headlineContent = { Text("设备引擎") },
+                supportingContent = { Text("${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})") },
+            )
+        }
+    }
+
+    if (showAddHostDialog) {
+        AddHostDialog(
+            store = store,
+            onDismiss = { showAddHostDialog = false },
+        )
+    }
+    }
+
+@Composable
+internal fun AddHostDialog(
+    store: KeyCodeStore,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var url by remember { mutableStateOf("http://192.168.1.141:3888") }
+    var code by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("配对新主机") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("输入新主机的访问地址与 30 分钟配对码：", style = MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("主机地址") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it.uppercase() },
+                    label = { Text("12 位配对码") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanUrl = url.trim().trimEnd('/')
+                    val cleanCode = code.trim().uppercase()
+                    if (cleanUrl.isBlank() || cleanCode.isBlank()) return@Button
+                    loading = true
+                    scope.launch {
+                        runCatching {
+                            val res = store.api.exchangePair(cleanUrl, cleanCode, "Pixel 9 Pro")
+                            val creds = dev.keycode.app.data.ConnectionCredentials(
+                                baseUrl = cleanUrl,
+                                accessToken = res.accessToken,
+                                environmentId = res.environmentId,
+                                hostname = res.hostname,
+                            )
+                            store.prefs.saveCredentials(creds)
+                            Toast.makeText(context, "配对新主机成功并已切换", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }.onFailure { err ->
+                            loading = false
+                            Toast.makeText(context, err.message ?: "配对失败", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                enabled = !loading,
+            ) {
+                Text(if (loading) "配对中…" else "确认配对")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
+}

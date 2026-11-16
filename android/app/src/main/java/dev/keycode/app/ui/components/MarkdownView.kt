@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -212,6 +213,7 @@ fun MarkdownView(
     wrapCode: Boolean = false,
     fontSize: TextUnit = 15.sp,
     onRunCode: ((String, String) -> Unit)? = null,
+    selectable: Boolean = false,
 ) {
     val blocks = rememberMarkdownBlocks(text)
     val inlineBg = MaterialTheme.colorScheme.surfaceVariant
@@ -229,7 +231,9 @@ fun MarkdownView(
         return
     }
 
-    SelectionContainer {
+    // 默认不进入系统文本选择：长按消息改由我们自己的动作面板接管，
+    // 需要挑选片段时再单独打开（系统那套「翻译/全选/朗读」工具条太吵）。
+    val renderBlocks: @Composable () -> Unit = {
         Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for (block in blocks) {
                 when (block) {
@@ -315,6 +319,7 @@ fun MarkdownView(
             }
         }
     }
+    if (selectable) SelectionContainer { renderBlocks() } else renderBlocks()
 }
 
 @Composable
@@ -415,6 +420,8 @@ private fun CodeFenceBox(
     onRunCode: ((String, String) -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
+    var showPreview by remember { mutableStateOf(false) }
+    val lineCount = remember(code) { code.lines().size }
     val isShellCmd = lang.lowercase().let { it == "bash" || it == "sh" || it == "zsh" || it == "shell" }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -437,7 +444,7 @@ private fun CodeFenceBox(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = lang.ifEmpty { "代码" }.uppercase(),
+                text = "${lang.ifEmpty { "代码" }.uppercase()} · $lineCount 行",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
@@ -461,6 +468,22 @@ private fun CodeFenceBox(
                             contentDescription = "在终端中运行",
                             tint = palette.accent,
                             modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                if (lineCount > 8) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showPreview = true
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = "代码预览",
+                            tint = palette.mutedText,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
@@ -497,6 +520,9 @@ private fun CodeFenceBox(
                 softWrap = wrapCode,
             )
         }
+    }
+    if (showPreview) {
+        CodePreviewSheet(lang = lang, code = code, onDismiss = { showPreview = false })
     }
 }
 

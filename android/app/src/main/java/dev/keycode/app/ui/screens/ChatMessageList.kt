@@ -51,6 +51,10 @@ import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import dev.keycode.app.ui.components.AttachmentPreviewSheet
+import dev.keycode.app.ui.components.MessageActionSheet
+import dev.keycode.app.ui.components.formatBytes
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -231,33 +235,55 @@ internal fun MessageItem(
 
     when (message.role) {
         "user" -> {
+            var showActions by remember { mutableStateOf(false) }
+            var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
             Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 Surface(
                     color = palette.userBubble,
                     shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
                     border = androidx.compose.foundation.BorderStroke(1.dp, palette.separator.copy(alpha = 0.5f)),
-                    modifier = Modifier.widthIn(max = bubbleMaxWidth),
+                    modifier = Modifier
+                        .widthIn(max = bubbleMaxWidth)
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = { showActions = true },
+                        ),
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (message.attachments.isNotEmpty()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    Icons.Rounded.AttachFile,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = message.attachments.joinToString("、") { it.name },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.accent,
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (attachment in message.attachments) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { previewAttachment = attachment }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.AttachFile,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = attachment.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accent,
+                                        )
+                                        if (attachment.sizeBytes > 0) {
+                                            Text(
+                                                text = formatBytes(attachment.sizeBytes),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.mutedText,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                         if (message.text.isNotBlank()) {
@@ -272,6 +298,22 @@ internal fun MessageItem(
                         }
                     }
                 }
+            }
+            if (showActions) {
+                MessageActionSheet(
+                    subtitle = "你说的话",
+                    onCopyText = {
+                        clipboard.setText(AnnotatedString(message.text))
+                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    },
+                    onDismiss = { showActions = false },
+                )
+            }
+            previewAttachment?.let { attachment ->
+                AttachmentPreviewSheet(
+                    attachment = attachment,
+                    onDismiss = { previewAttachment = null },
+                )
             }
         }
 
@@ -290,6 +332,8 @@ internal fun MessageItem(
         }
 
         else -> {
+            var showActions by remember { mutableStateOf(false) }
+            var selectableText by remember { mutableStateOf(false) }
             Row(
                 modifier = modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -303,7 +347,12 @@ internal fun MessageItem(
                 }
 
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = { showActions = true },
+                        ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
@@ -324,6 +373,7 @@ internal fun MessageItem(
                             wrapCode = codeBlockWrap,
                             fontSize = fontSize,
                             onRunCode = onRunCode,
+                            selectable = selectableText,
                         )
                     }
 
@@ -383,6 +433,23 @@ internal fun MessageItem(
                         }
                     }
                 }
+            }
+            if (showActions) {
+                MessageActionSheet(
+                    subtitle = "助手回复",
+                    onCopyText = {
+                        clipboard.setText(AnnotatedString(message.text))
+                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    },
+                    onSelectText = { selectableText = true },
+                    onCopyCode = firstCodeBlock(message.text)?.let { code ->
+                        {
+                            clipboard.setText(AnnotatedString(code))
+                            Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onDismiss = { showActions = false },
+                )
             }
         }
     }
@@ -511,4 +578,15 @@ internal fun fmtTokenNum(num: Number): String {
         n >= 1_000 -> String.format(Locale.US, "%.1fK", n / 1000.0)
         else -> n.toString()
     }
+}
+
+/** 取消息里第一段围栏代码，用于「复制代码块」。 */
+internal fun firstCodeBlock(markdown: String): String? {
+    val start = markdown.indexOf("```")
+    if (start < 0) return null
+    val afterFence = markdown.indexOf('\n', start)
+    if (afterFence < 0) return null
+    val end = markdown.indexOf("\n```", afterFence)
+    if (end < 0) return null
+    return markdown.substring(afterFence + 1, end).trimEnd()
 }

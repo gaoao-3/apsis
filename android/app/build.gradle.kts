@@ -13,8 +13,8 @@ android {
         applicationId = "dev.keycode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 48
-        versionName = "0.9.8"
+        versionCode = 49
+        versionName = "0.9.9"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -56,6 +56,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

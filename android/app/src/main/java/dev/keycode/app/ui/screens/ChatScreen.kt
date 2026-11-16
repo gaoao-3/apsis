@@ -192,6 +192,7 @@ fun ChatScreen(
     }
 
     val detail = state.activeThreadDetail?.takeIf { it.thread.id == threadId }
+    val isPreloading = detail == null && loadingError == null
     val thread = detail?.thread ?: state.threads.find { it.id == threadId }
     val messages = detail?.messages.orEmpty()
     val liveStream = detail?.liveStream
@@ -417,7 +418,9 @@ fun ChatScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-            if (loadingError != null && detail == null) {
+            if (isPreloading) {
+                // 预加载占位由下方覆盖层绘制，这里保持空白，避免闪出「开始新的对话」。
+            } else if (loadingError != null && detail == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(loadingError!!, color = MaterialTheme.colorScheme.error)
                 }
@@ -543,6 +546,14 @@ fun ChatScreen(
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isPreloading,
+                    enter = fadeIn(animationSpec = tween(durationMillis = 120)),
+                    exit = fadeOut(animationSpec = tween(durationMillis = 220)),
+                    label = "chat-preload",
+                ) {
+                    ChatPreloadSkeleton(modifier = Modifier.fillMaxSize())
+                }
             }
                 if (todos.isNotEmpty()) {
                     TodoListCard(

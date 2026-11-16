@@ -133,21 +133,30 @@ fun HomeScreen(
         if (state.showArchived) emptyList()
         else filteredThreads.filter { it.status == "running" || it.status == "waiting" }
     }
-    val workingIds = remember(workingThreads) { workingThreads.mapTo(hashSetOf()) { it.id } }
 
-    val groupedByProject = remember(filteredThreads, workingIds, state.projects) {
-        val remaining = filteredThreads.filterNot { it.id in workingIds }
-        val byProj = remaining.groupBy { it.projectId }
+    val groupedByProject = remember(filteredThreads, state.projects, searchQuery) {
+        val byProj = filteredThreads.groupBy { it.projectId }
+
+        // 进行中/等待中的会话必须留在各自项目里（并排在最前）：
+        // 之前把它们抽到「进行中」区块后，项目就只剩下「暂无会话」，看起来像 bug。
+        fun rank(thread: ThreadSummary): Int = when {
+            thread.status == "running" || thread.status == "waiting" -> 0
+            thread.pinnedAt != null -> 1
+            else -> 2
+        }
+        val order = compareBy<ThreadSummary> { rank(it) }.thenByDescending { it.updatedAt }
+
         val sections = mutableListOf<Pair<ProjectRecord?, List<ThreadSummary>>>()
         for (proj in state.projects) {
-            val list = byProj[proj.id].orEmpty()
-            sections += proj to list
+            sections += proj to byProj[proj.id].orEmpty().sortedWith(order)
         }
-        val ungrouped = byProj[null].orEmpty()
+        val ungrouped = byProj[null].orEmpty().sortedWith(order)
         if (ungrouped.isNotEmpty() || state.projects.isEmpty()) {
             sections += null to ungrouped
         }
-        sections
+
+        // 搜索时只保留真正命中的项目，避免满屏「暂无会话」。
+        if (searchQuery.isBlank()) sections else sections.filter { it.second.isNotEmpty() }
     }
 
     Scaffold(
@@ -319,47 +328,26 @@ fun HomeScreen(
                 ) {
                     if (workingThreads.isNotEmpty()) {
                         item(key = "header-working") {
-                            Text(
-                                text = "进行中（${workingThreads.size}）",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        }
-                        items(workingThreads, key = { "working-${it.id}" }) { thread ->
-                            ThreadCard(
-                                modifier = Modifier.animateItem(
-                                    fadeInSpec = tween(150),
-                                    placementSpec = MotionTokens.PlacementSpring,
-                                    fadeOutSpec = tween(120),
-                                ),
-                                thread = thread,
-                                onClick = { onOpenThread(thread.id) },
-                                onRename = { renamingThread = thread },
-                                onTogglePin = {
-                                    scope.launch {
-                                        val creds = store.currentCreds() ?: return@launch
-                                        runCatching {
-                                            store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null)
-                                        }
-                                    }
-                                },
-                                onToggleArchive = {
-                                    scope.launch {
-                                        val creds = store.currentCreds() ?: return@launch
-                                        runCatching {
-                                            store.api.patchThread(creds, thread.id, archived = thread.archivedAt == null)
-                                            store.refreshBootstrap()
-                                        }
-                                    }
-                                },
-                                onDelete = {
-                                    scope.launch {
-                                        val creds = store.currentCreds() ?: return@launch
-                                        runCatching { store.api.deleteThread(creds, thread.id) }
-                                    }
-                                },
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.6.dp,
+                                    modifier = Modifier.size(12.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "${workingThreads.size} 个会话进行中",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                     }
 
@@ -384,6 +372,23 @@ fun HomeScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    val runningCount = items.count {
+                                        it.status == "running" || it.status == "waiting"
+                                    }
+                                    if (items.isNotEmpty()) {
+                                        Text(
+                                            text = buildString {
+                                                append("${items.size} 个会话")
+                                                if (runningCount > 0) append(" · $runningCount 进行中")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (runningCount > 0) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
                                         )
                                     }
                                 }

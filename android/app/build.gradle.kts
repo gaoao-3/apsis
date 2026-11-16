@@ -13,8 +13,8 @@ android {
         applicationId = "dev.keycode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "0.9.2"
+        versionCode = 43
+        versionName = "0.9.3"
         vectorDrawables { useSupportLibrary = true }
     }
 

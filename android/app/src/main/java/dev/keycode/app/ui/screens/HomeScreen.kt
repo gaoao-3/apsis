@@ -91,6 +91,8 @@ import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import dev.keycode.app.ui.components.GlassActionButton
 import dev.keycode.app.ui.components.GradientVectorIcon
 import androidx.compose.material.icons.rounded.Analytics
@@ -399,15 +401,18 @@ fun HomeScreen(
                                     .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                val chevronRotation by animateFloatAsState(
+                                    targetValue = if (isCollapsed) 0f else 180f,
+                                    animationSpec = MotionTokens.MicroSpring,
+                                    label = "project-chevron",
+                                )
                                 Icon(
-                                    imageVector = if (isCollapsed) {
-                                        Icons.Rounded.ExpandMore
-                                    } else {
-                                        Icons.Rounded.ExpandLess
-                                    },
+                                    imageVector = Icons.Rounded.ExpandMore,
                                     contentDescription = if (isCollapsed) "展开项目" else "折叠项目",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .graphicsLayer { rotationZ = chevronRotation },
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Column(modifier = Modifier.weight(1f)) {

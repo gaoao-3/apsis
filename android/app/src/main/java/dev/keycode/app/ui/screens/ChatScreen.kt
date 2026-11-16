@@ -193,6 +193,12 @@ fun ChatScreen(
 
     val detail = state.activeThreadDetail?.takeIf { it.thread.id == threadId }
     val isPreloading = detail == null && loadingError == null
+    // 骨架淡出的同时让内容轻微显影，避免「一帧硬切」。
+    val contentReveal by animateFloatAsState(
+        targetValue = if (isPreloading) 0f else 1f,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "chat-content-reveal",
+    )
     val thread = detail?.thread ?: state.threads.find { it.id == threadId }
     val messages = detail?.messages.orEmpty()
     val liveStream = detail?.liveStream
@@ -421,13 +427,19 @@ fun ChatScreen(
             if (isPreloading) {
                 // 预加载占位由下方覆盖层绘制，这里保持空白，避免闪出「开始新的对话」。
             } else if (loadingError != null && detail == null) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = contentReveal },
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(loadingError!!, color = MaterialTheme.colorScheme.error)
                 }
             } else if (messages.isEmpty() && liveStream == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer { alpha = contentReveal }
                         .padding(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -453,6 +465,7 @@ fun ChatScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .graphicsLayer { alpha = contentReveal }
                         .pointerInput(Unit) {
                             detectTapGestures(
                                 onTap = {

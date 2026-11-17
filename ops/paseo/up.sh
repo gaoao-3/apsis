@@ -20,12 +20,18 @@ if [ ! -f "$CREDS" ]; then
     chmod 600 "$CREDS"
     echo "已生成密码：$CREDS"
 fi
-password=$(grep -oP '(?<=^PASEO_PASSWORD=).+' "$CREDS")
+password=$(grep -oP '(?<=^PASEO_PASSWORD=).+' "$CREDS" || true)
+
+# PASEO_NO_PASSWORD=1 → 不设口令（配合 ufw 只放行 tailscale0，手机端免密直连）。
+password_env=(-e "PASEO_PASSWORD=$password")
+if [ "${PASEO_NO_PASSWORD:-0}" = "1" ]; then
+    password_env=()
+fi
 
 docker rm -f paseo >/dev/null 2>&1 || true
 docker run -d --name paseo --restart unless-stopped \
     -p "$PORT:6767" \
-    -e PASEO_PASSWORD="$password" \
+    "${password_env[@]}" \
     -e PASEO_WEB_UI_ENABLED=true \
     -v "$HOME_DIR:/home/paseo" \
     -v "$WORKSPACE:/workspace" \

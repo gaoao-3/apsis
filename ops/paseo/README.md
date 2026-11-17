@@ -10,8 +10,9 @@ Paseo 是一个 agent 开发环境（Claude Code / Codex / Copilot / OpenCode / 
 | 镜像 | `ghcr.io/getpaseo/paseo:latest`（v0.16.0） |
 | 容器 | `paseo`，`--restart unless-stopped`，健康检查通过 |
 | 端口 | `6767`（宿主 → 容器） |
-| Web UI | `http://127.0.0.1:6767/`，首次进入用密码登录 |
-| 密码 | `~/.paseo/credentials.txt`（chmod 600） |
+| Web UI | `http://127.0.0.1:6767/`，**当前免密**（`PASEO_PASSWORD` 已移除） |
+| 防火墙 | ufw 只放行 `tailscale0` 上的 6767（局域网不可达） |
+| 旧口令 | 仍留在 `~/.paseo/credentials.txt`，重启密码模式时复用 |
 | 配置卷 | `~/paseo-home` → `/home/paseo` |
 | 工作区 | `~/数据盘/projects` → `/workspace` |
 | agent CLI | 镜像自带 0 个；已额外安装 `pi 1.5.2` |
@@ -27,15 +28,24 @@ ops/paseo/up.sh          # 幂等：复用已有密码、重建容器、补装 p
 ## 访问
 
 - 本机：`http://127.0.0.1:6767`
-- 局域网：`http://<LAN IP>:6767`（注意 ufw 默认只放行 22/2225/2666 与 tailscale0）
+- 局域网：**默认不可达**（ufw 只放行 tailscale0）。需要时执行
+  `sudo ufw allow from 192.168.1.0/24 to any port 6767 proto tcp`
 - Tailscale：`http://100.120.121.32:6767`（`tailscale0` 已放行，无需改 ufw）
 - Android 调试机：`adb reverse tcp:6767 tcp:6767` 后用 `http://127.0.0.1:6767`
 
-## 登录凭据
+## 鉴权
+
+现在是**免密模式**，安全边界靠 ufw：只有 Tailscale 网内的设备能连 6767。
+
+要恢复口令模式：
 
 ```bash
-cat ~/.paseo/credentials.txt
+PASEO_NO_PASSWORD=0 ops/paseo/up.sh   # 复用 credentials.txt 里的口令
+cat ~/.paseo/credentials.txt          # 客户端里填这个
 ```
+
+> 注意：客户端（手机 App）连上后如果是 4401 `Password required`，就是这条。
+> 换模式后 App 里要删掉旧服务器记录再重新添加，否则会一直带旧凭据重试。
 
 ## 接 agent
 

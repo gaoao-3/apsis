@@ -11,6 +11,9 @@ HOME_DIR="${PASEO_HOME_DIR:-$HOME/paseo-home}"
 WORKSPACE="${PASEO_WORKSPACE:-$HOME/数据盘/projects}"
 CREDS="${PASEO_CREDS:-$HOME/.paseo/credentials.txt}"
 PI_PKG="${PI_PKG:-@earendil-works/pi-coding-agent@1.5.2}"
+# 宿主 pi 的配置目录：容器里 pi 的 auth/models 默认是空的，
+# 不同步过来 Paseo 的 pi provider 就没有任何模型可选。
+PI_CONFIG_SRC="${PI_CONFIG_SRC:-$HOME/.pi/agent}"
 # 宿主机上的 HTTP 代理：容器用 host 网络后可以直接走 127.0.0.1:7890。
 # 直连 GitHub 拉插件仓库要 200s+（Paseo 的 git 超时是 120s），走代理 4s。
 PROXY="${PASEO_PROXY:-http://127.0.0.1:7890}"
@@ -56,6 +59,32 @@ docker exec paseo npm install -g "$PI_PKG" >/dev/null
 # 装插件时 npm 会 EACCES —— 装完统一 chown 回 1000。
 docker exec -u root paseo chown -R 1000:1000 /home/paseo/.npm /home/paseo/.cache 2>/dev/null || true
 docker exec paseo pi --version
+
+echo "同步 pi 配置（auth/models/settings）…"
+if [ -d "$PI_CONFIG_SRC" ]; then
+    for f in auth.json models.json models-store.json; do
+        if [ -f "$PI_CONFIG_SRC/$f" ]; then
+            docker cp "$PI_CONFIG_SRC/$f" "paseo:/home/paseo/.pi/agent/$f"
+        fi
+    done
+    if [ -f "$PI_CONFIG_SRC/settings.json" ] && command -v node >/dev/null; then
+        trimmed=$(mktemp)
+        node -e '
+const fs = require("fs");
+const src = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const keep = {};
+for (const k of ["defaultModel", "defaultProvider", "httpProxy"]) if (k in src) keep[k] = src[k];
+process.stdout.write(JSON.stringify(keep, null, 2));
+' "$PI_CONFIG_SRC/settings.json" >"$trimmed" || true
+        if [ -s "$trimmed" ]; then
+            docker cp "$trimmed" paseo:/home/paseo/.pi/agent/settings.json
+        fi
+        rm -f "$trimmed"
+    fi
+    docker exec -u root paseo chown -R 1000:1000 /home/paseo/.pi/agent 2>/dev/null || true
+    docker restart paseo >/dev/null
+    echo "pi 配置已同步并重启 daemon"
+fi
 
 echo
 echo "Web UI: http://<本机 IP>:$PORT"

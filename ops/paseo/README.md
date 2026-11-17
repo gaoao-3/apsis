@@ -72,6 +72,27 @@ cat ~/.paseo/credentials.txt          # 客户端里填这个
 
 验证：`paseo plugin ls` 应显示 `better-paseo  running  yes`。
 
+## pi 的模型列表刷新不出来
+
+现象：Paseo 里 pi provider 刷新后模型列表是空的。
+
+原因：容器里 `~/.pi/agent/auth.json` 是空对象、也没有 `models.json`，
+pi 自己没有任何 provider/模型，Paseo 自然拿不到 catalog。
+
+解决（已内置到 `up.sh`）：把宿主 `~/.pi/agent` 的
+`auth.json` / `models.json` / `models-store.json` 拷进容器，并写一份
+**精简版** `settings.json`（只保留 `defaultModel` / `defaultProvider` / `httpProxy`，
+避免容器里去装一堆宿主才有的扩展），最后重启 daemon。
+
+> 依赖 `--network host`：宿主自建 provider 的 `baseUrl` 是 `http://127.0.0.1:3425/v1`，
+> 只有共享宿主网络栈时容器才够得着。
+
+验证：
+
+```bash
+docker exec paseo sh -c 'pi -p --provider magpie --model deepseek-v4.1-flash "只回复 ok"'
+```
+
 ## 常用排查
 
 ```bash

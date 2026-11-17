@@ -1,117 +1,67 @@
-# Paseo 无界面 daemon（Docker）
+# Paseo 无界面 daemon（宿主机原生）
 
-Paseo 是一个 agent 开发环境（Claude Code / Codex / Copilot / OpenCode / Pi 的统一前端），
-这里只部署**服务端**：daemon + 内置 Web UI，浏览器直接连自己的 daemon，不依赖 app.paseo.sh。
+> 目前跑在**宿主机原生**（npm 全局包 + systemd --user），不再是容器。
+> 之前用 Docker 是为了「隔离」，结果踩了一串只有容器才会有的坑
+> （模型列表为空、工作区看不见、插件 npm EACCES、git clone 超时），
+> 换回原生后这些问题全部消失 —— 详见文末「为什么不再用 Docker」。
 
 ## 现状
 
 | 项 | 值 |
 |---|---|
-| 镜像 | `ghcr.io/getpaseo/paseo:latest`（v0.16.0） |
-| 容器 | `paseo`，`--restart unless-stopped`，健康检查通过 |
-| 网络 | `--network host`（bridge NAT 下 git clone 会卡死，见下） |
-| 端口 | 6767 直接监听在宿主上 |
-| Web UI | `http://127.0.0.1:6767/`，**当前免密**（`PASEO_PASSWORD` 已移除） |
-| 防火墙 | ufw 只放行 `tailscale0` 上的 6767（局域网不可达） |
-| 旧口令 | 仍留在 `~/.paseo/credentials.txt`，重启密码模式时复用 |
-| 配置卷 | `~/paseo-home` → `/home/paseo` |
-| 工作区 | `~/数据盘/projects` → `/workspace` **和** `/home/paseo/projects`（见下） |
-| agent CLI | 镜像自带 0 个；已额外安装 `pi 1.5.2` |
-| 出站代理 | `HTTP(S)_PROXY=http://127.0.0.1:7890`（`NO_PROXY` 排除 loopback/tailnet/内网） |
+| 安装 | `npm i -g @getpaseo/cli`（0.16.0，装在 `~/.local/share/pi-node/current/bin/paseo`） |
+| 服务 | `systemd --user` 单元 `paseo.service`（`paseo daemon run`，开机自启、崩溃自动重启） |
+| 监听 | `0.0.0.0:6767`（`daemon.listen`），ufw 只放行 tailscale0 |
+| 访问 | 本机 `http://127.0.0.1:6767`；Tailscale `http://100.120.121.32:6767` |
+| 鉴权 | 免密（安全边界＝ufw + tailnet） |
+| 工作区 | 直接用宿主路径，例如 `/home/hina/数据盘/projects/keycode` |
+| agent | 宿主已装 `pi`；`claude`/`codex`/`opencode` 未装，Paseo 里显示 unavailable 属正常 |
+| 插件 | `pluginsEnabled: true`，已装 `better-paseo`（running） |
+| 代理 | 单元里注入 `HTTP(S)_PROXY=127.0.0.1:7890`（git/npm 需要） |
 
-## 重建
+## 常用命令
 
 ```bash
-ops/paseo/up.sh          # 幂等：复用已有密码、重建容器、补装 pi
+systemctl --user status paseo.service
+systemctl --user restart paseo.service
+paseo provider ls                 # pi 应为 available
+paseo provider models pi          # 43 个模型
+paseo workspace ls
+paseo plugin ls
+journalctl --user -u paseo.service -f
 ```
 
-`docker rm` 之后容器可写层丢失，`pi` 需要重装 —— `up.sh` 已经代劳。
+## 回滚到 Docker
 
-## 访问
-
-- 本机：`http://127.0.0.1:6767`
-- 局域网：**默认不可达**（ufw 只放行 tailscale0）。需要时执行
-  `sudo ufw allow from 192.168.1.0/24 to any port 6767 proto tcp`
-- Tailscale：`http://100.120.121.32:6767`（`tailscale0` 已放行，无需改 ufw）
-- Android 调试机：`adb reverse tcp:6767 tcp:6767` 后用 `http://127.0.0.1:6767`
-
-## 鉴权
-
-现在是**免密模式**，安全边界靠 ufw：只有 Tailscale 网内的设备能连 6767。
-
-要恢复口令模式：
+容器还留着（已 `--restart no` 并停止），先停原生再起容器：
 
 ```bash
-PASEO_NO_PASSWORD=0 ops/paseo/up.sh   # 复用 credentials.txt 里的口令
-cat ~/.paseo/credentials.txt          # 客户端里填这个
+systemctl --user disable --now paseo.service
+docker start paseo            # 端口会冲突，原生必须先停
 ```
 
-> 注意：客户端（手机 App）连上后如果是 4401 `Password required`，就是这条。
-> 换模式后 App 里要删掉旧服务器记录再重新添加，否则会一直带旧凭据重试。
+彻底清理：`docker rm paseo`（配置卷 `~/paseo-home` 可保留）。
 
-## 接 agent
+---
 
-镜像里没有任何 agent CLI。已装 `pi`，但 pi 需要一个模型 provider 配置才能真正跑：
+## 为什么不再用 Docker（四个坑）
 
-- 方案 A：在 Paseo 的 Web UI 里配置 provider / API key（推荐，隔离干净）
-- 方案 B：把宿主的 `~/.pi` 挂进容器（`-v ~/.pi:/root/.pi`），直接复用现有配置
+最初用容器是为了隔离，结果每个坑都来自「容器 ≠ 宿主机」：
 
-改完挂载后记得 `ops/paseo/up.sh` 重建，并同步更新本文件的「配置卷」一行。
+1. **pi 模型列表永远是空的** —— 容器的 `~/.pi/agent` 里只有空 `auth.json`，
+   宿主的 `models.json`（magpie provider、43 个模型）根本不在里面。
+2. **建不了工作区** —— App 的目录选择器从容器 `$HOME` 起浏览，
+   项目挂在 `/workspace`（home 之外），点不到。
+3. **插件装不上** —— 容器网桥下 `git clone` 要 **223s**（Paseo 超时 120s），
+   走宿主代理 **4s**；另外用 root 执行 npm 把 `/home/paseo/.npm` 变成 root 所有，
+   daemon（uid 1000）再跑 npm 直接 `EACCES`。
+4. **每次都要手动同步** —— pi 配置、代理、npm 权限、挂载路径，重建一次补一次。
 
-## 插件安装踩过的坑
+换成宿主机原生后：pi 的 provider/模型/凭据直接可用，工作区就是真实宿主路径，
+git/npm 走宿主已有的代理，没有 uid 与挂载的错位。
 
-装插件（`设置 → 插件 → 插件来源` 或 `paseo plugin add`）时报
-`Git command timed out after 120000ms`，有两个叠加原因：
+## 附：旧 Docker 资产
 
-1. **bridge 网络下 git clone 会卡死/极慢**：同一仓库直连 **223s**，走宿主代理 **4s**，
-   而 Paseo 的 git 超时是 120s → 必然失败。
-   解决：容器改用 `--network host` + 注入 `HTTP(S)_PROXY`。
-2. **npm 缓存被 root 污染**：用 `docker exec`（root）装过全局包后，
-   `/home/paseo/.npm` 变成 root 所有，daemon（uid 1000）装插件时 `npm` 报 `EACCES`。
-   解决：`docker exec -u root paseo chown -R 1000:1000 /home/paseo/.npm /home/paseo/.cache`。
-
-验证：`paseo plugin ls` 应显示 `better-paseo  running  yes`。
-
-## pi 的模型列表刷新不出来
-
-现象：Paseo 里 pi provider 刷新后模型列表是空的。
-
-原因：容器里 `~/.pi/agent/auth.json` 是空对象、也没有 `models.json`，
-pi 自己没有任何 provider/模型，Paseo 自然拿不到 catalog。
-
-解决（已内置到 `up.sh`）：把宿主 `~/.pi/agent` 的
-`auth.json` / `models.json` / `models-store.json` 拷进容器，并写一份
-**精简版** `settings.json`（只保留 `defaultModel` / `defaultProvider` / `httpProxy`，
-避免容器里去装一堆宿主才有的扩展），最后重启 daemon。
-
-> 依赖 `--network host`：宿主自建 provider 的 `baseUrl` 是 `http://127.0.0.1:3425/v1`，
-> 只有共享宿主网络栈时容器才够得着。
-
-验证：
-
-```bash
-docker exec paseo sh -c 'pi -p --provider magpie --model deepseek-v4.1-flash "只回复 ok"'
-```
-
-## 「建不了工作区」
-
-daemon 本身没坏——CLI 实测两条路都通：
-
-```bash
-docker exec paseo paseo workspace create --isolation local --path /workspace/keycode --title KeyCode
-docker exec paseo paseo workspace create --isolation worktree --path /workspace/keycode --title "KeyCode WT"
-```
-
-真正的原因在 **App 的目录选择器**：它从容器内的 `$HOME` 开始浏览，
-而项目最早只挂在 `/workspace`（home 之外），列表里根本点不到 → 看起来像「建不了」。
-
-修法：同一个宿主目录再挂一份到 `$HOME` 下（`/home/paseo/projects`），
-这样选择器里直接能看到 `projects/...`。`up.sh` 已经带上这条挂载。
-
-## 常用排查
-
-```bash
-docker logs --tail 50 paseo
-docker exec paseo pi --version
-curl -sI http://127.0.0.1:6767/
-```
+`ops/paseo/up.sh` 仍保留（`--network host` + 代理注入 + pi 配置同步 + npm 缓存 chown），
+需要回滚或参考时可用；运行前记得 `PASEO_NO_PASSWORD=1`（当前是免密模式）。
+容器卷 `~/paseo-home` 里存着容器版的插件与配置。

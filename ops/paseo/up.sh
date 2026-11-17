@@ -11,6 +11,10 @@ HOME_DIR="${PASEO_HOME_DIR:-$HOME/paseo-home}"
 WORKSPACE="${PASEO_WORKSPACE:-$HOME/数据盘/projects}"
 CREDS="${PASEO_CREDS:-$HOME/.paseo/credentials.txt}"
 PI_PKG="${PI_PKG:-@earendil-works/pi-coding-agent@1.5.2}"
+# 宿主机上的 HTTP 代理：容器用 host 网络后可以直接走 127.0.0.1:7890。
+# 直连 GitHub 拉插件仓库要 200s+（Paseo 的 git 超时是 120s），走代理 4s。
+PROXY="${PASEO_PROXY:-http://127.0.0.1:7890}"
+NO_PROXY_LIST="${PASEO_NO_PROXY:-localhost,127.0.0.1,::1,100.64.0.0/10,192.168.0.0/16,.local}"
 
 mkdir -p "$HOME_DIR" "$(dirname "$CREDS")"
 if [ ! -f "$CREDS" ]; then
@@ -30,7 +34,10 @@ fi
 
 docker rm -f paseo >/dev/null 2>&1 || true
 docker run -d --name paseo --restart unless-stopped \
-    -p "$PORT:6767" \
+    --network host \
+    -e "HTTP_PROXY=$PROXY" -e "HTTPS_PROXY=$PROXY" -e "ALL_PROXY=$PROXY" \
+    -e "http_proxy=$PROXY" -e "https_proxy=$PROXY" -e "all_proxy=$PROXY" \
+    -e "NO_PROXY=$NO_PROXY_LIST" -e "no_proxy=$NO_PROXY_LIST" \
     "${password_env[@]}" \
     -e PASEO_WEB_UI_ENABLED=true \
     -v "$HOME_DIR:/home/paseo" \
@@ -45,6 +52,9 @@ done
 
 echo "安装 agent CLI：$PI_PKG"
 docker exec paseo npm install -g "$PI_PKG" >/dev/null
+# 上面是以 root 装的，npm 缓存会变成 root 所有，daemon（用户 paseo）之后
+# 装插件时 npm 会 EACCES —— 装完统一 chown 回 1000。
+docker exec -u root paseo chown -R 1000:1000 /home/paseo/.npm /home/paseo/.cache 2>/dev/null || true
 docker exec paseo pi --version
 
 echo

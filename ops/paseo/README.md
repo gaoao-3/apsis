@@ -9,13 +9,15 @@ Paseo 是一个 agent 开发环境（Claude Code / Codex / Copilot / OpenCode / 
 |---|---|
 | 镜像 | `ghcr.io/getpaseo/paseo:latest`（v0.16.0） |
 | 容器 | `paseo`，`--restart unless-stopped`，健康检查通过 |
-| 端口 | `6767`（宿主 → 容器） |
+| 网络 | `--network host`（bridge NAT 下 git clone 会卡死，见下） |
+| 端口 | 6767 直接监听在宿主上 |
 | Web UI | `http://127.0.0.1:6767/`，**当前免密**（`PASEO_PASSWORD` 已移除） |
 | 防火墙 | ufw 只放行 `tailscale0` 上的 6767（局域网不可达） |
 | 旧口令 | 仍留在 `~/.paseo/credentials.txt`，重启密码模式时复用 |
 | 配置卷 | `~/paseo-home` → `/home/paseo` |
 | 工作区 | `~/数据盘/projects` → `/workspace` |
 | agent CLI | 镜像自带 0 个；已额外安装 `pi 1.5.2` |
+| 出站代理 | `HTTP(S)_PROXY=http://127.0.0.1:7890`（`NO_PROXY` 排除 loopback/tailnet/内网） |
 
 ## 重建
 
@@ -55,6 +57,20 @@ cat ~/.paseo/credentials.txt          # 客户端里填这个
 - 方案 B：把宿主的 `~/.pi` 挂进容器（`-v ~/.pi:/root/.pi`），直接复用现有配置
 
 改完挂载后记得 `ops/paseo/up.sh` 重建，并同步更新本文件的「配置卷」一行。
+
+## 插件安装踩过的坑
+
+装插件（`设置 → 插件 → 插件来源` 或 `paseo plugin add`）时报
+`Git command timed out after 120000ms`，有两个叠加原因：
+
+1. **bridge 网络下 git clone 会卡死/极慢**：同一仓库直连 **223s**，走宿主代理 **4s**，
+   而 Paseo 的 git 超时是 120s → 必然失败。
+   解决：容器改用 `--network host` + 注入 `HTTP(S)_PROXY`。
+2. **npm 缓存被 root 污染**：用 `docker exec`（root）装过全局包后，
+   `/home/paseo/.npm` 变成 root 所有，daemon（uid 1000）装插件时 `npm` 报 `EACCES`。
+   解决：`docker exec -u root paseo chown -R 1000:1000 /home/paseo/.npm /home/paseo/.cache`。
+
+验证：`paseo plugin ls` 应显示 `better-paseo  running  yes`。
 
 ## 常用排查
 

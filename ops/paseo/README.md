@@ -15,7 +15,7 @@ Paseo 是一个 agent 开发环境（Claude Code / Codex / Copilot / OpenCode / 
 | 防火墙 | ufw 只放行 `tailscale0` 上的 6767（局域网不可达） |
 | 旧口令 | 仍留在 `~/.paseo/credentials.txt`，重启密码模式时复用 |
 | 配置卷 | `~/paseo-home` → `/home/paseo` |
-| 工作区 | `~/数据盘/projects` → `/workspace` |
+| 工作区 | `~/数据盘/projects` → `/workspace` **和** `/home/paseo/projects`（见下） |
 | agent CLI | 镜像自带 0 个；已额外安装 `pi 1.5.2` |
 | 出站代理 | `HTTP(S)_PROXY=http://127.0.0.1:7890`（`NO_PROXY` 排除 loopback/tailnet/内网） |
 
@@ -92,6 +92,21 @@ pi 自己没有任何 provider/模型，Paseo 自然拿不到 catalog。
 ```bash
 docker exec paseo sh -c 'pi -p --provider magpie --model deepseek-v4.1-flash "只回复 ok"'
 ```
+
+## 「建不了工作区」
+
+daemon 本身没坏——CLI 实测两条路都通：
+
+```bash
+docker exec paseo paseo workspace create --isolation local --path /workspace/keycode --title KeyCode
+docker exec paseo paseo workspace create --isolation worktree --path /workspace/keycode --title "KeyCode WT"
+```
+
+真正的原因在 **App 的目录选择器**：它从容器内的 `$HOME` 开始浏览，
+而项目最早只挂在 `/workspace`（home 之外），列表里根本点不到 → 看起来像「建不了」。
+
+修法：同一个宿主目录再挂一份到 `$HOME` 下（`/home/paseo/projects`），
+这样选择器里直接能看到 `projects/...`。`up.sh` 已经带上这条挂载。
 
 ## 常用排查
 

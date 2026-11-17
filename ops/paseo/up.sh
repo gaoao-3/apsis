@@ -45,11 +45,12 @@ docker run -d --name paseo --restart unless-stopped \
     -e PASEO_WEB_UI_ENABLED=true \
     -v "$HOME_DIR:/home/paseo" \
     -v "$WORKSPACE:/workspace" \
+    -v "$WORKSPACE:/home/paseo/projects" \
     ghcr.io/getpaseo/paseo:latest >/dev/null
 
 echo "等待 daemon 起来…"
 for _ in $(seq 1 30); do
-    if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/"; then break; fi
+    if curl -fsS --noproxy "*" -o /dev/null "http://127.0.0.1:$PORT/"; then break; fi
     sleep 2
 done
 

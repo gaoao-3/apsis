@@ -54,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,41 +67,62 @@ fun KeyCodeHeader(
     subtitle: String? = null,
     subtitleContent: (@Composable () -> Unit)? = null,
     showLogo: Boolean = false,
+    scrolled: Boolean = false,
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val palette = LocalKeyCodePalette.current
-    Surface(color = palette.chrome, shadowElevation = 0.dp) {
+    val isDark = palette.canvas.luminance() < 0.18f
+    val separatorAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (scrolled) 0.75f else 0.32f,
+        animationSpec = MotionTokens.FadeTween,
+        label = "header-sep-alpha",
+    )
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .liquidGlassBar(
+                    baseColor = palette.chrome,
+                    dark = isDark,
+                    scrolled = scrolled,
+                ),
+    ) {
         Column(modifier = Modifier.statusBarsPadding()) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .padding(horizontal = 6.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when {
-                    onBack != null -> IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回",
-                            tint = palette.foreground,
-                        )
-                    }
+                    onBack != null ->
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "返回",
+                                tint = palette.foreground,
+                            )
+                        }
+
                     showLogo -> {
+                        Spacer(Modifier.width(6.dp))
                         GradientVectorIcon(
                             iconRes = R.drawable.ic_launcher_foreground,
                             contentDescription = null,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(30.dp),
                         )
                         Spacer(Modifier.width(7.dp))
                     }
+
                     else -> Spacer(Modifier.width(10.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -124,10 +146,19 @@ fun KeyCodeHeader(
                 )
             }
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(palette.separator),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(0.75.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    palette.separator.copy(alpha = separatorAlpha),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
             )
         }
     }

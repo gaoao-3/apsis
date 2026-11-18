@@ -69,6 +69,10 @@ val LocalLiquidBackdrop = compositionLocalOf<Backdrop?> { null }
  */
 object GlassMotion {
     val reduced = mutableStateOf(false)
+    val gestureActive = mutableStateOf(false)
+
+    val isReduced: Boolean
+        get() = reduced.value || gestureActive.value
 }
 
 @Composable
@@ -107,20 +111,23 @@ fun Modifier.liquidGlass(
     dark: Boolean,
     shadowElevation: Dp = 5.dp,
     surfaceAlpha: Float? = null,
+    blurRadius: Dp? = null,
+    enableLens: Boolean = true,
 ): Modifier {
     val backdrop = LocalLiquidBackdrop.current
-    val reduced = GlassMotion.reduced.value
+    val reduced = GlassMotion.isReduced
     if (backdrop != null) {
         val targetAlpha = surfaceAlpha ?: if (dark) 0.20f else 0.14f
+        val resolvedBlur = blurRadius ?: if (shadowElevation > 3.dp) 10.dp else 5.dp
         return this.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
                 vibrancy()
-                blur(if (shadowElevation > 3.dp) 8.dp.toPx() else 4.dp.toPx())
+                blur(resolvedBlur.toPx())
                 // The lens pass (three colour samples + aberration) dominates the cost while the
                 // screen is sliding, so it only runs once the UI is still.
-                if (!reduced) {
+                if (enableLens && !reduced) {
                     lens(
                         if (shadowElevation > 3.dp) 10.dp.toPx() else 5.dp.toPx(),
                         if (shadowElevation > 3.dp) 16.dp.toPx() else 8.dp.toPx(),
@@ -155,58 +162,80 @@ fun Modifier.liquidGlass(
         )
         .clip(shape)
         .background(baseColor.copy(alpha = fallbackAlpha))
-    .drawWithCache {
-        val sheen = Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = if (dark) 0.075f else 0.38f),
-                Color.White.copy(alpha = 0.012f),
-                Color.Transparent,
-            ),
-        )
-        val rim = Brush.linearGradient(
-            if (dark) {
+        .drawWithCache {
+            val sheen = Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.23f),
-                    Color.White.copy(alpha = 0.045f),
-                    Color.White.copy(alpha = 0.13f),
-                )
-            } else {
-                listOf(
-                    Color.White.copy(alpha = 0.85f),
-                    Color.Black.copy(alpha = 0.065f),
-                    Color.White.copy(alpha = 0.45f),
-                )
-            },
-        )
-        val topHighlight = Brush.horizontalGradient(
-            listOf(
-                Color.Transparent,
-                Color.White.copy(alpha = if (dark) 0.34f else 0.86f),
-                Color.Transparent,
-            ),
-        )
-        onDrawWithContent {
-            drawRect(sheen)
-            drawContent()
-            drawLine(
-                brush = topHighlight,
-                start = Offset(size.width * 0.12f, 0.5.dp.toPx()),
-                end = Offset(size.width * 0.88f, 0.5.dp.toPx()),
-                strokeWidth = 1.dp.toPx(),
+                    Color.White.copy(alpha = if (dark) 0.075f else 0.38f),
+                    Color.White.copy(alpha = 0.012f),
+                    Color.Transparent,
+                ),
             )
+            val topHighlight = Brush.horizontalGradient(
+                listOf(
+                    Color.Transparent,
+                    Color.White.copy(alpha = if (dark) 0.34f else 0.86f),
+                    Color.Transparent,
+                ),
+            )
+            onDrawWithContent {
+                drawRect(sheen)
+                drawContent()
+                drawLine(
+                    brush = topHighlight,
+                    start = Offset(size.width * 0.12f, 0.5.dp.toPx()),
+                    end = Offset(size.width * 0.88f, 0.5.dp.toPx()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
         }
-    }
-    .border(
-        width = 0.75.dp,
-        brush = Brush.linearGradient(
-            if (dark) {
-                listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.055f))
-            } else {
-                listOf(Color.White.copy(alpha = 0.85f), Color.Black.copy(alpha = 0.075f))
+        .border(
+            width = 0.75.dp,
+            brush = Brush.linearGradient(
+                if (dark) {
+                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.055f))
+                } else {
+                    listOf(Color.White.copy(alpha = 0.85f), Color.Black.copy(alpha = 0.075f))
+                },
+            ),
+            shape = shape,
+        )
+}
+
+/**
+ * 全宽顶栏/底栏专用的液态玻璃条：保留实时模糊与色彩通透感，去掉厚重外阴影与强色散，
+ * 保证标题与操作按钮在滚动内容之上始终清晰可读。
+ */
+@Composable
+fun Modifier.liquidGlassBar(
+    baseColor: Color,
+    dark: Boolean,
+    scrolled: Boolean = false,
+): Modifier {
+    val backdrop = LocalLiquidBackdrop.current
+    val targetAlpha by animateFloatAsState(
+        targetValue =
+            when {
+                backdrop == null -> if (scrolled) 0.96f else 0.92f
+                scrolled -> if (dark) 0.95f else 0.94f
+                else -> if (dark) 0.91f else 0.90f
             },
-        ),
-        shape = shape,
+        animationSpec = MotionTokens.FadeTween,
+        label = "glass-bar-alpha",
     )
+    if (backdrop != null) {
+        return this.drawBackdrop(
+            backdrop = backdrop,
+            shape = { androidx.compose.ui.graphics.RectangleShape },
+            effects = {
+                vibrancy()
+                blur(28.dp.toPx())
+            },
+            onDrawSurface = {
+                drawRect(baseColor.copy(alpha = targetAlpha))
+            },
+        )
+    }
+    return this.background(baseColor.copy(alpha = targetAlpha))
 }
 
 @Composable

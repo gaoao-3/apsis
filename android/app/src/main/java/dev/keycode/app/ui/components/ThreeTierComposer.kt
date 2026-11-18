@@ -33,6 +33,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -242,7 +249,7 @@ fun ThreeTierComposer(
 
     val palette = LocalKeyCodePalette.current
     val isDark = palette.canvas.luminance() < 0.18f
-    val surfaceAlpha = if (isDark) 0.88f else 0.94f
+    val surfaceAlpha = if (isDark) 0.68f else 0.76f
 
     Surface(
         tonalElevation = 0.dp,
@@ -257,39 +264,48 @@ fun ThreeTierComposer(
                 dark = isDark,
                 shadowElevation = 6.dp,
                 surfaceAlpha = surfaceAlpha,
+                blurRadius = 14.dp,
             ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
+            val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
             // Slash / @ Autocomplete overlay above composer
-            if (matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)) {
-                AutocompleteCard(
-                    items = matchedCommands.map { "/${it.name}" to it.description },
-                    onPick = { picked ->
-                        showSlashMenu = false
-                        onTextChange("$picked ")
-                    },
-                    onDismiss = { showSlashMenu = false },
-                )
-            } else if (atSuggestions.isNotEmpty()) {
-                AutocompleteCard(
-                    items = atSuggestions.map { it to "工作区文件" },
-                    onPick = { picked ->
-                        val lastAt = text.lastIndexOf('@')
-                        val next = if (lastAt != -1) {
-                            "${text.substring(0, lastAt)}@$picked "
-                        } else {
-                            "$text@$picked "
-                        }
-                        onTextChange(next)
-                        atSuggestions = emptyList()
-                    },
-                    onDismiss = { atSuggestions = emptyList() },
-                )
+            AnimatedVisibility(
+                visible = showSlashAutocomplete || showAtAutocomplete,
+                enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
+                exit = shrinkVertically(animationSpec = tween(140)) + fadeOut(MotionTokens.ExitFadeTween),
+            ) {
+                if (showSlashAutocomplete) {
+                    AutocompleteCard(
+                        items = matchedCommands.map { "/${it.name}" to it.description },
+                        onPick = { picked ->
+                            showSlashMenu = false
+                            onTextChange("$picked ")
+                        },
+                        onDismiss = { showSlashMenu = false },
+                    )
+                } else if (showAtAutocomplete) {
+                    AutocompleteCard(
+                        items = atSuggestions.map { it to "工作区文件" },
+                        onPick = { picked ->
+                            val lastAt = text.lastIndexOf('@')
+                            val next = if (lastAt != -1) {
+                                "${text.substring(0, lastAt)}@$picked "
+                            } else {
+                                "$text@$picked "
+                            }
+                            onTextChange(next)
+                            atSuggestions = emptyList()
+                        },
+                        onDismiss = { atSuggestions = emptyList() },
+                    )
+                }
             }
 
             // Tier 1: Top Meta Row (Model + Reasoning + Context/Cache Pill)
@@ -454,10 +470,10 @@ fun ThreeTierComposer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(palette.composer.copy(alpha = 0.44f))
+                    .background(palette.composer.copy(alpha = 0.36f))
                     .border(
                         width = 0.75.dp,
-                        color = palette.border.copy(alpha = 0.55f),
+                        color = palette.border.copy(alpha = 0.50f),
                         shape = RoundedCornerShape(14.dp),
                     )
                     .clickable(
@@ -467,8 +483,8 @@ fun ThreeTierComposer(
                         inputFocus.requestFocus()
                         keyboard?.show()
                     }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (pendingAttachments.isNotEmpty() || uploading) {
                     Row(
@@ -668,6 +684,7 @@ fun ThreeTierComposer(
                     IconButton(
                         modifier = Modifier
                             .size(36.dp)
+                            .springPress(targetScale = 0.91f)
                             .clip(CircleShape)
                             .background(palette.cardAlt.copy(alpha = 0.44f)),
                         onClick = {
@@ -736,15 +753,21 @@ private fun QuickChip(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
+            .springPress(targetScale = 0.93f, interactionSource = interactionSource)
             .clip(RoundedCornerShape(10.dp))
-            .background(palette.cardAlt.copy(alpha = 0.40f))
-            .clickable {
+            .background(palette.cardAlt.copy(alpha = 0.44f))
+            .border(0.5.dp, palette.separator.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
+            ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -770,13 +793,14 @@ private fun AutocompleteCard(
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val palette = LocalKeyCodePalette.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 200.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), RoundedCornerShape(14.dp)),
+            .background(palette.cardAlt.copy(alpha = 0.92f))
+            .border(0.75.dp, palette.separator.copy(alpha = 0.75f), RoundedCornerShape(14.dp)),
     ) {
         Row(
             modifier = Modifier
@@ -785,15 +809,15 @@ private fun AutocompleteCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("快捷补全", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Text("快捷补全", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.accent)
             Text(
                 "收起",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = palette.mutedText,
                 modifier = Modifier.clickable(onClick = onDismiss),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        HorizontalDivider(color = palette.separator.copy(alpha = 0.45f))
         LazyColumn {
             items(items) { (title, sub) ->
                 Row(
@@ -807,7 +831,7 @@ private fun AutocompleteCard(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = palette.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -817,7 +841,7 @@ private fun AutocompleteCard(
                         Text(
                             text = sub,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = palette.mutedText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -826,6 +850,11 @@ private fun AutocompleteCard(
             }
         }
     }
+}
+
+private fun modelGroupKey(model: ModelDescriptor): String {
+    val slash = model.id.indexOf('/')
+    return if (slash > 0) "${model.provider}/${model.id.substring(0, slash)}" else model.provider
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -840,18 +869,35 @@ private fun ModelPickerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var search by remember { mutableStateOf("") }
+    var selectedGroup by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
-    val filtered = remember(models, search) {
+    val palette = LocalKeyCodePalette.current
+
+    val groups = remember(models) {
+        models
+            .groupingBy { modelGroupKey(it) }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
+    }
+
+    val filtered = remember(models, search, selectedGroup, selectedProvider, selectedModelId) {
         val q = search.trim().lowercase()
-        if (q.isEmpty()) models
-        else models.filter {
-            it.name.lowercase().contains(q) ||
-                it.id.lowercase().contains(q) ||
-                it.provider.lowercase().contains(q)
-        }
+        models
+            .filter { m ->
+                val groupOk = selectedGroup == null || modelGroupKey(m) == selectedGroup
+                val queryOk =
+                    q.isEmpty() ||
+                        m.name.lowercase().contains(q) ||
+                        m.id.lowercase().contains(q) ||
+                        m.provider.lowercase().contains(q)
+                groupOk && queryOk
+            }
+            .sortedByDescending { it.provider == selectedProvider && it.id == selectedModelId }
     }
 
     val sheetReveal = rememberSheetReveal(sheetState)
@@ -860,7 +906,7 @@ private fun ModelPickerSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .sheetReveal(sheetReveal)
-                .heightIn(max = 560.dp)
+                .heightIn(max = 580.dp)
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -924,10 +970,41 @@ private fun ModelPickerSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+            if (groups.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = selectedGroup == null,
+                        onClick = { selectedGroup = null },
+                        label = { Text("全部 (${models.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = palette.accentSoft,
+                            selectedLabelColor = palette.accent,
+                        ),
+                    )
+                    for ((group, count) in groups) {
+                        FilterChip(
+                            selected = selectedGroup == group,
+                            onClick = { selectedGroup = if (selectedGroup == group) null else group },
+                            label = { Text("$group ($count)") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = palette.accentSoft,
+                                selectedLabelColor = palette.accent,
+                            ),
+                        )
+                    }
+                }
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 items(filtered, key = { "${it.provider}:${it.id}" }) { m ->
                     val isSelected = m.provider == selectedProvider && m.id == selectedModelId
-                    val palette = LocalKeyCodePalette.current
                     ListItem(
                         leadingContent = {
                             PiBrandBadge(
@@ -940,13 +1017,14 @@ private fun ModelPickerSheet(
                             Text(
                                 formatCleanModelName(m.name, m.id),
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                color = if (isSelected) palette.accent else palette.foreground,
                             )
                         },
                         supportingContent = {
                             val cap = buildString {
-                                append("${m.contextWindow / 1000}K 上下文")
-                                if (m.reasoning) append(" · 思考推理")
+                                append(modelGroupKey(m))
+                                append(" · ${m.contextWindow / 1000}K")
+                                if (m.reasoning) append(" · 推理")
                                 if (m.supportsImage) append(" · 识图")
                             }
                             Text(cap, style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
@@ -956,13 +1034,22 @@ private fun ModelPickerSheet(
                                 Icon(
                                     Icons.Rounded.Check,
                                     contentDescription = "当前选择",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = palette.accent,
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
                         },
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
+                            .then(
+                                if (isSelected) {
+                                    Modifier
+                                        .background(palette.accentSoft.copy(alpha = 0.35f))
+                                        .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clickable { onPick(m) },
                     )
                 }

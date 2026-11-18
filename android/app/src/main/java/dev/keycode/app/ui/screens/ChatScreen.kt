@@ -139,6 +139,7 @@ import dev.keycode.app.ui.components.LocalLiquidBackdrop
 import androidx.compose.runtime.CompositionLocalProvider
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
 import dev.keycode.app.R
 import kotlinx.coroutines.launch
@@ -380,66 +381,38 @@ fun ChatScreen(
         }
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            Column {
-                KeyCodeHeader(
-                    title = thread?.title ?: "会话详情",
-                    subtitle = buildString {
-                        if (!thread?.projectName.isNullOrBlank()) append(thread?.projectName)
-                        if (!thread?.branch.isNullOrBlank()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
-                        }
-                    }.ifBlank { null },
-                    onBack = onBack,
-                    actions = {
-                        GlassActionButton(
-                            iconRes = R.drawable.ic_terminal_prompt,
-                            contentDescription = "交互终端",
-                            onClick = { onOpenTerminal(threadId) },
-                            size = 36.dp,
-                        )
-                        GlassActionButton(
-                            icon = Icons.Rounded.FolderOpen,
-                            contentDescription = "工作区文件",
-                            onClick = { onOpenFiles(threadId) },
-                            size = 36.dp,
-                        )
-                        GlassActionButton(
-                            icon = Icons.Rounded.Difference,
-                            contentDescription = "Git 与 Diff",
-                            onClick = { onOpenGit(threadId) },
-                            size = 36.dp,
-                        )
-                    },
-                )
-                ReconnectionBanner(
-                    connectionState = state.connectionState,
-                    connectionError = state.connectionError,
-                    onRetry = { scope.launch { store.refreshBootstrap() } },
-                )
-            }
-        },
-    ) { padding ->
-        Column(
+    val chatBackdrop = rememberLayerBackdrop()
+    var topBarHeightPx by remember { mutableIntStateOf(0) }
+    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    val topBarHeightDp = with(density) { if (topBarHeightPx > 0) topBarHeightPx.toDp() else 84.dp }
+    val bottomBarHeightDp = with(density) { if (bottomBarHeightPx > 0) bottomBarHeightPx.toDp() else 148.dp }
+
+    LaunchedEffect(bottomBarHeightPx) {
+        if (bottomBarHeightPx > 0 && stickToBottom) {
+            withFrameNanos { }
+            alignConversationToBottom()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.canvas),
+    ) {
+        // 底层内容区：被 chatBackdrop 捕获，供顶栏与底部输入框实时模糊折射。
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .layerBackdrop(chatBackdrop)
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
             if (isPreloading) {
                 // 预加载占位由下方覆盖层绘制，这里保持空白，避免闪出「开始新的对话」。
             } else if (loadingError != null && detail == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
                         .graphicsLayer { alpha = contentReveal },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -449,6 +422,7 @@ fun ChatScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
                         .graphicsLayer { alpha = contentReveal }
                         .padding(32.dp),
                     contentAlignment = Alignment.Center,
@@ -470,7 +444,6 @@ fun ChatScreen(
                     }
                 }
             } else {
-
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -485,7 +458,12 @@ fun ChatScreen(
                                 },
                             )
                         },
-                    contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 8.dp),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        top = topBarHeightDp + 10.dp,
+                        end = 14.dp,
+                        bottom = bottomBarHeightDp + 10.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (hasMoreHistory) {
@@ -503,15 +481,15 @@ fun ChatScreen(
                                     modifier = Modifier
                                         .springPress(targetScale = 0.97f)
                                         .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        val oldIndex = listState.firstVisibleItemIndex
-                                        val oldOffset = listState.firstVisibleItemScrollOffset
-                                        val added = min(30, cleanMessages.size - visiblePageSize)
-                                        visiblePageSize += 30
-                                        scope.launch {
-                                            listState.scrollToItem(oldIndex + added, oldOffset)
-                                        }
-                                    },
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val oldIndex = listState.firstVisibleItemIndex
+                                            val oldOffset = listState.firstVisibleItemScrollOffset
+                                            val added = min(30, cleanMessages.size - visiblePageSize)
+                                            visiblePageSize += 30
+                                            scope.launch {
+                                                listState.scrollToItem(oldIndex + added, oldOffset)
+                                            }
+                                        },
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -573,64 +551,86 @@ fun ChatScreen(
                 }
             }
 
-                // 到顶/到底给一层很薄的渐隐边界提示，配合系统 stretch overscroll 的手感。
-                val topEdgeAlpha by animateFloatAsState(
-                    targetValue = if (listState.canScrollBackward) 1f else 0f,
-                    animationSpec = tween(durationMillis = 180),
-                    label = "chat-edge-top",
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isPreloading,
+                enter = fadeIn(animationSpec = tween(durationMillis = 120)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 220)),
+                label = "chat-preload",
+            ) {
+                ChatPreloadSkeleton(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
                 )
-                val bottomEdgeAlpha by animateFloatAsState(
-                    targetValue = if (listState.canScrollForward) 1f else 0f,
-                    animationSpec = tween(durationMillis = 180),
-                    label = "chat-edge-bottom",
-                )
-                if (topEdgeAlpha > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(18.dp)
-                            .align(Alignment.TopCenter)
-                            .graphicsLayer { alpha = topEdgeAlpha }
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(palette.canvas, palette.canvas.copy(alpha = 0f)),
-                                ),
-                            ),
-                    )
-                }
-                if (bottomEdgeAlpha > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(18.dp)
-                            .align(Alignment.BottomCenter)
-                            .graphicsLayer { alpha = bottomEdgeAlpha }
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(palette.canvas.copy(alpha = 0f), palette.canvas),
-                                ),
-                            ),
-                    )
-                }
-
-                // Scroll state lives inside this overlay, so the feed never recomposes while scrolling.
-                ChatScrollOverlay(
-                    state = listState,
-                    onJumpToBottom = {
-                        stickToBottom = true
-                        scope.launch { alignConversationToBottom(animate = true) }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = isPreloading,
-                    enter = fadeIn(animationSpec = tween(durationMillis = 120)),
-                    exit = fadeOut(animationSpec = tween(durationMillis = 220)),
-                    label = "chat-preload",
-                ) {
-                    ChatPreloadSkeleton(modifier = Modifier.fillMaxSize())
-                }
             }
+        }
+
+        // 上层玻璃悬浮层：消费 chatBackdrop，实现顶栏、回到底部按钮与输入框的实时模糊折射。
+        CompositionLocalProvider(LocalLiquidBackdrop provides chatBackdrop) {
+            ChatScrollOverlay(
+                state = listState,
+                onJumpToBottom = {
+                    stickToBottom = true
+                    scope.launch { alignConversationToBottom(animate = true) }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                    .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
+            )
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { topBarHeightPx = it.height },
+            ) {
+                KeyCodeHeader(
+                    title = thread?.title ?: "会话详情",
+                    subtitle = buildString {
+                        if (!thread?.projectName.isNullOrBlank()) append(thread?.projectName)
+                        if (!thread?.branch.isNullOrBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
+                        }
+                    }.ifBlank { null },
+                    scrolled = listState.canScrollBackward,
+                    onBack = onBack,
+                    actions = {
+                        GlassActionButton(
+                            iconRes = R.drawable.ic_terminal_prompt,
+                            contentDescription = "交互终端",
+                            onClick = { onOpenTerminal(threadId) },
+                            size = 36.dp,
+                        )
+                        GlassActionButton(
+                            icon = Icons.Rounded.FolderOpen,
+                            contentDescription = "工作区文件",
+                            onClick = { onOpenFiles(threadId) },
+                            size = 36.dp,
+                        )
+                        GlassActionButton(
+                            icon = Icons.Rounded.Difference,
+                            contentDescription = "Git 与 Diff",
+                            onClick = { onOpenGit(threadId) },
+                            size = 36.dp,
+                        )
+                    },
+                )
+                ReconnectionBanner(
+                    connectionState = state.connectionState,
+                    connectionError = state.connectionError,
+                    onRetry = { scope.launch { store.refreshBootstrap() } },
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                    .onSizeChanged { bottomBarHeightPx = it.height },
+            ) {
                 if (todos.isNotEmpty()) {
                     TodoListCard(
                         todos = todos,
@@ -756,6 +756,7 @@ fun ChatScreen(
                     },
                     enterBehavior = state.preferences.composerEnterBehavior,
                 )
+            }
         }
     }
 

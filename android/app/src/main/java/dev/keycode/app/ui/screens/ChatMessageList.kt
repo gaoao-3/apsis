@@ -8,6 +8,9 @@ import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.ConversationScrollbar
 import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.scrollToConversationBottom
+import androidx.compose.ui.graphics.luminance
+import dev.keycode.app.ui.components.liquidGlass
+import dev.keycode.app.ui.components.springPress
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -191,12 +194,19 @@ internal fun ChatScrollOverlay(
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 12.dp),
         ) {
+            val isDark = palette.canvas.luminance() < 0.18f
             Box(
                 modifier = Modifier
                     .size(42.dp)
-                    .clip(CircleShape)
-                    .background(palette.cardAlt.copy(alpha = 0.94f))
-                    .border(1.dp, palette.separator.copy(alpha = 0.7f), CircleShape)
+                    .springPress(targetScale = 0.90f)
+                    .liquidGlass(
+                        shape = CircleShape,
+                        baseColor = palette.cardAlt,
+                        dark = isDark,
+                        shadowElevation = 4.dp,
+                        surfaceAlpha = if (isDark) 0.62f else 0.72f,
+                        blurRadius = 10.dp,
+                    )
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onJumpToBottom()
@@ -598,6 +608,7 @@ internal fun LiveStreamItem(
                         wrapCode = codeBlockWrap,
                         fontSize = fontSize,
                         onRunCode = onRunCode,
+                        isStreaming = true,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     StreamingCursor()

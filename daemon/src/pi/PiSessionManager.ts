@@ -79,40 +79,51 @@ export class PiSessionManager {
     return { models: this.cachedModels, commands: this.cachedCommands };
   }
 
-  async warmCatalog(cwd: string): Promise<void> {
-    if (this.catalogLoaded && this.cachedModels.length > 0) return;
+  /**
+   * 预热模型/命令目录。
+   *
+   * `force: true` 时忽略「已加载」短路，强制重新问一次 pi —— /api/catalog/refresh
+   * 必须走这条路，否则手机端刷新永远是空转（models.json 改了也看不到）。
+   * 刷新失败时保留旧缓存：宁可显示旧目录，也不要让模型选择器变成空的。
+   */
+  async warmCatalog(cwd: string, opts: { readonly force?: boolean } = {}): Promise<void> {
+    const force = opts.force === true;
+    if (!force && this.catalogLoaded && this.cachedModels.length > 0) return;
     const effectiveCwd = fs.existsSync(cwd) ? cwd : process.cwd();
 
     // pi 冷启动要加载全部扩展，15s 可能不够。超时后必须重试，否则模型目录
     // 会永久为空，上下文窗口只能退回 128k 兜底（表现为占用永远 100%）。
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const proc = new PiRpcProcess();
+      let read = false;
       try {
         proc.start({ piBin: this.config.piBin, cwd: effectiveCwd, ephemeral: true });
-        await this.refreshCatalogFromProc(proc, 15_000 * attempt);
+        read = await this.refreshCatalogFromProc(proc, 15_000 * attempt);
       } catch (err) {
         console.warn(`[PiSessionManager] warmCatalog attempt ${attempt} failed:`, err);
       } finally {
         proc.stop();
       }
-      if (this.cachedModels.length > 0) break;
+      // 只有本轮真的读到了目录才算成功；旧缓存非空不代表本次刷新成功。
+      if (read) break;
       if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 1_500 * attempt));
     }
 
     this.catalogLoaded = this.cachedModels.length > 0;
   }
 
-  private async refreshCatalogFromProc(proc: PiRpcProcess, timeoutMs = 15_000): Promise<void> {
-    if (this.catalogRefreshing) return;
+  private async refreshCatalogFromProc(proc: PiRpcProcess, timeoutMs = 15_000): Promise<boolean> {
+    if (this.catalogRefreshing) return false;
     this.catalogRefreshing = true;
     try {
-      await this.readCatalog(proc, timeoutMs);
+      return await this.readCatalog(proc, timeoutMs);
     } finally {
       this.catalogRefreshing = false;
     }
   }
 
-  private async readCatalog(proc: PiRpcProcess, timeoutMs: number): Promise<void> {
+  private async readCatalog(proc: PiRpcProcess, timeoutMs: number): Promise<boolean> {
+    let modelsRead = false;
     try {
       const modelsRes = (await proc.call<{ models?: Array<Record<string, unknown>> }>(
         "get_available_models",
@@ -129,11 +140,11 @@ export class PiSessionManager {
           contextWindow: typeof m.contextWindow === "number" ? m.contextWindow : 128_000,
           maxTokens: typeof m.maxTokens === "number" ? m.maxTokens : 8192,
         }));
+        modelsRead = true;
       }
     } catch {
       // ignore catalog errors
     }
-
     try {
       const cmdRes = (await proc.call<{ commands?: Array<Record<string, unknown>> }>(
         "get_commands",
@@ -150,6 +161,8 @@ export class PiSessionManager {
     } catch {
       // ignore command discovery errors
     }
+
+    return modelsRead;
   }
 
   getLiveStream(threadId: string): LiveStreamState | null {

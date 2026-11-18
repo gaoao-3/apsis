@@ -141,7 +141,8 @@ export function createApiRouter(ctx: AppContext): Hono {
   });
 
   app.post("/api/catalog/refresh", async (c) => {
-    await ctx.pi.warmCatalog(os.homedir());
+    // force：目录已加载时也要重新问一次 pi，否则这个端点等于空转。
+    await ctx.pi.warmCatalog(os.homedir(), { force: true });
     return c.json(ctx.pi.getCachedCatalog());
   });
 

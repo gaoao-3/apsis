@@ -136,6 +136,7 @@ import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.components.GlassActionButton
 import dev.keycode.app.ui.components.LocalLiquidBackdrop
+import dev.keycode.app.ui.components.ambientCanvas
 import androidx.compose.runtime.CompositionLocalProvider
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -404,6 +405,7 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(chatBackdrop)
+                .ambientCanvas(palette)
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
             if (isPreloading) {

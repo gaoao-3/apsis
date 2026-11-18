@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -49,6 +50,7 @@ import kotlinx.coroutines.launch
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.KeyCodePalette
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import com.kyant.backdrop.Backdrop
@@ -202,8 +204,34 @@ fun Modifier.liquidGlass(
 }
 
 /**
- * 全宽顶栏/底栏专用的液态玻璃条：保留实时模糊与色彩通透感，去掉厚重外阴影与强色散，
- * 保证标题与操作按钮在滚动内容之上始终清晰可读。
+ * 为使用 layerBackdrop 的页面底层画布铺上柔和的氛围光晕，让顶栏毛玻璃与玻璃按钮在静止时
+ * 也能折射出通透的层次感，而不是死黑底上的灰框。
+ */
+fun Modifier.ambientCanvas(palette: KeyCodePalette): Modifier =
+    this
+        .background(palette.canvas)
+        .drawWithCache {
+            val topGlow = Brush.radialGradient(
+                listOf(palette.accent.copy(alpha = 0.18f), Color.Transparent),
+                center = Offset(size.width * 0.14f, size.height * 0.10f),
+                radius = size.maxDimension * 0.68f,
+            )
+            val bottomGlow = Brush.radialGradient(
+                listOf(palette.accentSoft.copy(alpha = 0.14f), Color.Transparent),
+                center = Offset(size.width * 0.88f, size.height * 0.88f),
+                radius = size.maxDimension * 0.62f,
+            )
+            onDrawBehind {
+                drawRect(topGlow)
+                drawRect(bottomGlow)
+            }
+        }
+
+/**
+ * 全宽顶栏/底栏专用的高斯模糊毛玻璃条：
+ * - 32dp 高斯模糊把背后滚动的文字彻底化开成柔和光晕；
+ * - 顶部状态栏区域略稳重、标题栏区域更通透的垂直渐变着色，兼顾时间/标题可读性与毛玻璃质感；
+ * - 表面微弱环境反光 + 底边 0.75dp 玻璃高光棱线。
  */
 @Composable
 fun Modifier.liquidGlassBar(
@@ -212,15 +240,25 @@ fun Modifier.liquidGlassBar(
     scrolled: Boolean = false,
 ): Modifier {
     val backdrop = LocalLiquidBackdrop.current
-    val targetAlpha by animateFloatAsState(
+    val bottomAlpha by animateFloatAsState(
         targetValue =
             when {
                 backdrop == null -> if (scrolled) 0.96f else 0.92f
-                scrolled -> if (dark) 0.95f else 0.94f
-                else -> if (dark) 0.91f else 0.90f
+                scrolled -> if (dark) 0.60f else 0.68f
+                else -> if (dark) 0.52f else 0.60f
             },
         animationSpec = MotionTokens.FadeTween,
-        label = "glass-bar-alpha",
+        label = "glass-bar-bottom-alpha",
+    )
+    val topAlpha by animateFloatAsState(
+        targetValue =
+            when {
+                backdrop == null -> if (scrolled) 0.98f else 0.95f
+                scrolled -> if (dark) 0.90f else 0.92f
+                else -> if (dark) 0.86f else 0.88f
+            },
+        animationSpec = MotionTokens.FadeTween,
+        label = "glass-bar-top-alpha",
     )
     if (backdrop != null) {
         return this.drawBackdrop(
@@ -228,14 +266,42 @@ fun Modifier.liquidGlassBar(
             shape = { androidx.compose.ui.graphics.RectangleShape },
             effects = {
                 vibrancy()
-                blur(28.dp.toPx())
+                blur(24.dp.toPx(), if (dark) TileMode.Decal else TileMode.Mirror)
             },
             onDrawSurface = {
-                drawRect(baseColor.copy(alpha = targetAlpha))
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            baseColor.copy(alpha = topAlpha),
+                            baseColor.copy(alpha = bottomAlpha),
+                        ),
+                    ),
+                )
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (dark) 0.055f else 0.32f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
+                val edgeY = size.height - 0.5.dp.toPx()
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (dark) 0.04f else 0.20f),
+                            Color.White.copy(alpha = if (dark) 0.16f else 0.55f),
+                            Color.White.copy(alpha = if (dark) 0.04f else 0.20f),
+                        ),
+                    ),
+                    start = Offset(0f, edgeY),
+                    end = Offset(size.width, edgeY),
+                    strokeWidth = 0.75.dp.toPx(),
+                )
             },
         )
     }
-    return this.background(baseColor.copy(alpha = targetAlpha))
+    return this.background(baseColor.copy(alpha = bottomAlpha))
 }
 
 @Composable

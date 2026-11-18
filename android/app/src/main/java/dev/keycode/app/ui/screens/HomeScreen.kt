@@ -125,6 +125,9 @@ import androidx.compose.ui.platform.LocalDensity
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.keycode.app.ui.components.LocalLiquidBackdrop
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import dev.keycode.app.ui.components.ambientCanvas
 import androidx.compose.ui.res.painterResource
 import dev.keycode.app.R
 import kotlinx.coroutines.launch
@@ -234,15 +237,17 @@ fun HomeScreen(
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     val topBarHeightDp = with(density) { if (topBarHeightPx > 0) topBarHeightPx.toDp() else 84.dp }
     var isRefreshing by remember { mutableStateOf(false) }
+    val pullState = rememberPullToRefreshState()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvas),
     ) {
-        // 底层内容区：被 homeBackdrop 捕获，供顶栏与悬浮按钮实时模糊折射。
+        // 底层内容区：铺满全屏并带氛围光晕，被 homeBackdrop 捕获，供毛玻璃顶栏与悬浮按钮实时模糊折射。
         PullToRefreshBox(
             isRefreshing = isRefreshing,
+            state = pullState,
             onRefresh = {
                 scope.launch {
                     isRefreshing = true
@@ -253,42 +258,33 @@ fun HomeScreen(
                     }
                 }
             },
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = isRefreshing,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topBarHeightDp),
+                )
+            },
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(homeBackdrop),
+                .layerBackdrop(homeBackdrop)
+                .ambientCanvas(palette),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = topBarHeightDp),
-            ) {
-                // Search & Active/Archived toggle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    KeyCodeSearchField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = "搜索会话、项目或分支…",
-                        modifier = Modifier.weight(1f),
-                    )
-                    FilterChip(
-                        selected = state.showArchived,
-                        onClick = { store.setShowArchived(!state.showArchived) },
-                        label = { Text(if (state.showArchived) "已归档" else "活跃") },
-                    )
-                }
+            Column(modifier = Modifier.fillMaxSize()) {
 
                 if (showHomeSkeleton) {
-                    HomePreloadSkeleton(modifier = Modifier.fillMaxSize())
+                    HomePreloadSkeleton(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = topBarHeightDp),
+                    )
                 } else if (filteredThreads.isEmpty() && state.projects.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .padding(top = topBarHeightDp)
                             .padding(32.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -319,9 +315,35 @@ fun HomeScreen(
                     LazyColumn(
                         state = homeListState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = topBarHeightDp + 8.dp,
+                            bottom = 104.dp,
+                        ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        item(key = "search-bar") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KeyCodeSearchField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    placeholder = "搜索会话、项目或分支…",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                FilterChip(
+                                    selected = state.showArchived,
+                                    onClick = { store.setShowArchived(!state.showArchived) },
+                                    label = { Text(if (state.showArchived) "已归档" else "活跃") },
+                                )
+                            }
+                        }
                         if (workingThreads.isNotEmpty()) {
                             item(key = "header-working") {
                                 Row(

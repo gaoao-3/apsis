@@ -32,6 +32,10 @@ import dev.keycode.app.ui.screens.WorkspaceFilesScreen
 import dev.keycode.app.ui.screens.WorktreesScreen
 import dev.keycode.app.ui.theme.KeyCodeTheme
 import dev.keycode.app.ui.components.LiquidGlassBackdrop
+import coil3.ImageLoader
+import coil3.compose.setSingletonImageLoaderFactory
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = mutableStateOf<String?>(null)
@@ -49,6 +53,14 @@ class MainActivity : ComponentActivity() {
 
         val store = (application as KeyCodeApp).store
         setContent {
+            // Markdown 图片：Coil 需要显式注册 OkHttp 网络取数器，否则远程图片一律失败。
+            setSingletonImageLoaderFactory { ctx ->
+                ImageLoader
+                    .Builder(ctx)
+                    .components { add(OkHttpNetworkFetcherFactory()) }
+                    .crossfade(true)
+                    .build()
+            }
             val state by store.state.collectAsState()
             val navController = rememberNavController()
             var askedNotifOnce by remember { mutableStateOf(false) }

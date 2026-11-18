@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,6 +30,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -57,6 +66,14 @@ fun CodePreviewSheet(
     val lines = remember(code) { code.lines() }
     val vertical = rememberScrollState()
     val horizontal = rememberScrollState()
+    val highlightColors = rememberHighlightColors(palette)
+    val highlighted = remember(lang, code, highlightColors) { highlightCode(lang, code, highlightColors) }
+    val codeStyle =
+        MaterialTheme.typography.bodySmall.copy(
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+        )
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -106,40 +123,66 @@ fun CodePreviewSheet(
                         .clip(RoundedCornerShape(10.dp))
                         .background(palette.codeBackground),
             ) {
+                val density = LocalDensity.current
+                var codeLayout by remember(code) { mutableStateOf<TextLayoutResult?>(null) }
+                val gutterHeightDp = with(density) {
+                    val h = codeLayout?.size?.height ?: 0
+                    if (h > 0) h.toDp() else (lines.size * 18).dp
+                }
+                val gutterWidth = when {
+                    lines.size < 100 -> 32.dp
+                    lines.size < 1000 -> 40.dp
+                    else -> 48.dp
+                }
+                val gutterPaint = remember(palette, density) {
+                    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        textAlign = android.graphics.Paint.Align.RIGHT
+                        typeface = android.graphics.Typeface.MONOSPACE
+                        textSize = with(density) { 11.sp.toPx() }
+                        color = palette.mutedText.copy(alpha = 0.6f).toArgb()
+                    }
+                }
                 Row(
                     modifier =
                         Modifier
                             .verticalScroll(vertical)
                             .padding(vertical = 10.dp),
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 10.dp)) {
-                        for (index in lines.indices) {
-                            Text(
-                                text = "${index + 1}",
-                                style =
-                                    MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                    ),
-                                color = palette.mutedText,
-                            )
-                        }
-                    }
+                    Box(
+                        modifier =
+                            Modifier
+                                .width(gutterWidth)
+                                .height(gutterHeightDp)
+                                .drawBehind {
+                                    val layout = codeLayout ?: return@drawBehind
+                                    val rightX = size.width - 8.dp.toPx()
+                                    val count = minOf(lines.size, layout.lineCount)
+                                    for (i in 0 until count) {
+                                        drawContext.canvas.nativeCanvas.drawText(
+                                            "${i + 1}",
+                                            rightX,
+                                            layout.getLineBaseline(i),
+                                            gutterPaint,
+                                        )
+                                    }
+                                },
+                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .width(1.dp)
+                                .height(gutterHeightDp)
+                                .background(palette.separator.copy(alpha = 0.45f)),
+                    )
                     Box(modifier = Modifier.horizontalScroll(horizontal)) {
-                        Column(modifier = Modifier.padding(end = 12.dp)) {
-                            for (line in lines) {
-                                Text(
-                                    text = line.ifEmpty { " " },
-                                    style =
-                                        MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.5.sp,
-                                            lineHeight = 17.sp,
-                                        ),
-                                    color = palette.codeText,
-                                )
-                            }
-                        }
+                        Text(
+                            text = highlighted ?: AnnotatedString(code),
+                            style = codeStyle,
+                            color = palette.codeText,
+                            softWrap = false,
+                            onTextLayout = { codeLayout = it },
+                            modifier = Modifier.padding(start = 10.dp, end = 14.dp),
+                        )
                     }
                 }
             }

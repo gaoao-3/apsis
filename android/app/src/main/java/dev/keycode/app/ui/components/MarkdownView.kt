@@ -1,9 +1,9 @@
 package dev.keycode.app.ui.components
 
-import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,42 +11,53 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -56,7 +67,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -64,183 +75,706 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.commonmark.ext.gfm.strikethrough.Strikethrough
+import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.ext.gfm.tables.TableCell
+import org.commonmark.ext.gfm.tables.TableHead
+import org.commonmark.ext.gfm.tables.TableRow
+import org.commonmark.ext.gfm.tables.TablesExtension
+import org.commonmark.ext.task.list.items.TaskListItemMarker
+import org.commonmark.ext.task.list.items.TaskListItemsExtension
+import org.commonmark.node.BlockQuote
+import org.commonmark.node.BulletList
+import org.commonmark.node.Code
+import org.commonmark.node.Emphasis
+import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.HardLineBreak
+import org.commonmark.node.Heading
+import org.commonmark.node.HtmlBlock
+import org.commonmark.node.Image
+import org.commonmark.node.IndentedCodeBlock
+import org.commonmark.node.Link
+import org.commonmark.node.ListItem
+import org.commonmark.node.Node
+import org.commonmark.node.OrderedList
+import org.commonmark.node.Paragraph
+import org.commonmark.node.SoftLineBreak
+import org.commonmark.node.StrongEmphasis
+import org.commonmark.node.Text as CmText
+import org.commonmark.node.ThematicBreak
+import org.commonmark.node.HtmlInline
+import org.commonmark.parser.Parser
+
+// ---------------------------------------------------------------------------------------------
+// 文档模型：CommonMark/GFM AST 的轻量投影（只保留渲染需要的字段）
+// ---------------------------------------------------------------------------------------------
+
+internal sealed interface MdInline {
+    data class Plain(val text: String) : MdInline
+
+    data class CodeSpan(val text: String) : MdInline
+
+    data class Emph(val children: List<MdInline>) : MdInline
+
+    data class Strong(val children: List<MdInline>) : MdInline
+
+    data class Strike(val children: List<MdInline>) : MdInline
+
+    data class LinkSpan(val url: String, val children: List<MdInline>) : MdInline
+
+    /** 行内图片在纯文本流里无法真渲染，退化成「🖼 描述」样式的链接。 */
+    data class ImageSpan(val url: String, val alt: String) : MdInline
+
+    data class MathSpan(val formula: String) : MdInline
+
+    data object LineBreak : MdInline
+}
 
 internal sealed interface MdBlock {
-    data class TextBlock(val lines: List<String>) : MdBlock
-    data class CodeBlock(val lang: String, val code: String) : MdBlock
+    data class Heading(val level: Int, val inline: List<MdInline>) : MdBlock
+
+    data class Paragraph(val inline: List<MdInline>) : MdBlock
+
+    /** 有序 / 无序列表项；[marker] 是已经排好版的符号（`•`、`1.`、`a.`…）。 */
+    data class ListItemBlock(
+        val depth: Int,
+        val marker: String,
+        val inline: List<MdInline>,
+        val ordered: Boolean = false,
+    ) : MdBlock
+
+    data class TaskItem(
+        val depth: Int,
+        val done: Boolean,
+        val inline: List<MdInline>,
+    ) : MdBlock
+
+    data class CodeBlock(val lang: String, val code: String, val isClosed: Boolean = true) : MdBlock
+
     data class MathBlock(val formula: String) : MdBlock
-    data class QuoteBlock(val text: String) : MdBlock
-    data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MdBlock
-    data class MermaidBlock(val code: String) : MdBlock
+
+    data class QuoteBlock(val blocks: List<MdBlock>) : MdBlock
+
+    data class TableBlock(
+        val headers: List<List<MdInline>>,
+        val rows: List<List<List<MdInline>>>,
+    ) : MdBlock
+
+    data class ImageBlock(val url: String, val alt: String) : MdBlock
+
+    data class MermaidBlock(val code: String, val isClosed: Boolean = true) : MdBlock
+
     data object Divider : MdBlock
 }
 
-private val blocksCache = LruCache<String, List<MdBlock>>(128)
-private val inlineCache = LruCache<String, AnnotatedString>(512)
+// ---------------------------------------------------------------------------------------------
+// 解析：CommonMark + GFM（表格 / 删除线 / 任务列表），并保留流式围栏闭合状态
+// ---------------------------------------------------------------------------------------------
 
-/** Frame-time cache probe: never parses on the calling thread. */
-internal fun peekCachedBlocks(markdown: String): List<MdBlock>? =
-    if (markdown.length < 8000) blocksCache.get(markdown) else null
+private const val MAX_CACHEABLE_MARKDOWN_CHARS = 128_000
 
-/** Parses off the main thread so opening a thread never blocks on markdown layout work. */
-internal fun getCachedOrSplitBlocks(markdown: String): List<MdBlock> {
-    if (markdown.length < 8000) {
-        val cached = blocksCache.get(markdown)
-        if (cached != null) return cached
+private const val MAX_BLOCKS_CACHE_CHARS = 2_000_000
+private val blocksCacheLock = Any()
+private var blocksCacheChars = 0
+private val blocksCache = LinkedHashMap<String, List<MdBlock>>(64, 0.75f, true)
+
+private val mdParser: Parser =
+    Parser
+        .builder()
+        .extensions(
+            listOf(
+                TablesExtension.create(),
+                StrikethroughExtension.create(),
+                TaskListItemsExtension.create(),
+            ),
+        ).build()
+
+/** 占位符：把 `$...$` 从源码里摘出来，避免 CommonMark 把它们当普通美元符号。 */
+private const val MATH_OPEN = '\uE000'
+private const val MATH_CLOSE = '\uE001'
+private const val BLOCK_MATH_OPEN = '\uE002'
+private const val BLOCK_MATH_CLOSE = '\uE003'
+private val MATH_PLACEHOLDER = Regex("\uE000(\\d+)\uE001")
+private val BLOCK_MATH_PLACEHOLDER = Regex("^\uE002(\\d+)\uE003$")
+private val BARE_URL = Regex("""https?://[^\s<>()\[\]"'`]+""")
+private val MATH_HINT_CHARS = charArrayOf('\\', '^', '_', '{', '}', '=', '+', '*', '/', '<', '>')
+
+internal data class ExtractedMath(
+    val source: String,
+    val inlineFormulas: List<String>,
+    val blockFormulas: List<String>,
+)
+
+/**
+ * 逐行扫描围栏，返回「源码里最后一个代码围栏是否没有闭合」。
+ *
+ * 流式输出时正文就是半截 markdown：CommonMark 会把没闭合的围栏照样解析成代码块，但它不告诉我们
+ * 围栏有没有收尾。没有这个信息，渲染层就会在每次 token 落下时重建 WebView（Mermaid/HTML 卡片）。
+ */
+internal fun hasUnterminatedFence(markdown: String): Boolean {
+    var inFence = false
+    var fenceChar = '`'
+    var fenceLen = 0
+    for (line in markdown.split('\n')) {
+        val t = line.trimStart()
+        if (!inFence) {
+            val c = t.firstOrNull()
+            if (t.length >= 3 && (c == '`' || c == '~')) {
+                var run = 0
+                while (run < t.length && t[run] == c) run++
+                if (run >= 3) {
+                    inFence = true
+                    fenceChar = c
+                    fenceLen = run
+                }
+            }
+        } else {
+            val c = t.firstOrNull()
+            if (t.length >= fenceLen && c == fenceChar) {
+                var run = 0
+                while (run < t.length && t[run] == fenceChar) run++
+                if (run >= fenceLen && t.drop(run).isBlank()) {
+                    inFence = false
+                }
+            }
+        }
     }
-    val blocks = splitBlocks(markdown)
-    if (markdown.length < 8000) {
-        blocksCache.put(markdown, blocks)
-    }
-    return blocks
+    return inFence
 }
 
-private fun isTableRow(line: String): Boolean {
-    val s = line.trim()
-    return s.startsWith('|') && s.endsWith('|') && s.length > 2
-}
-
-private fun isTableSeparator(line: String): Boolean {
-    val s = line.trim()
-    if (!s.startsWith('|') || !s.endsWith('|')) return false
-    val parts = s.substring(1, s.length - 1).split('|').map { it.trim() }
-    return parts.isNotEmpty() && parts.all { p ->
-        p.isNotEmpty() && p.all { it == '-' || it == ':' || it == ' ' }
+private fun looksLikeInlineMath(raw: String): Boolean {
+    if (raw.isBlank() || raw.length > 200) return false
+    if (raw.first().isWhitespace() || raw.last().isWhitespace()) return false
+    // 避免把 "$100 和 $200" 这类货币金额误判成公式
+    if (raw.first().isDigit() && raw.any { it.isWhitespace() } && raw.none { it in MATH_HINT_CHARS }) {
+        return false
     }
-}
-
-/** `---` / `***` / `___` on its own line, i.e. a horizontal rule (table separators never reach here). */
-private fun isHorizontalRule(line: String): Boolean {
-    val s = line.trim()
-    if (s.length < 3) return false
-    val ch = s[0]
-    if (ch != '-' && ch != '*' && ch != '_') return false
-    return s.all { it == ch }
+    return true
 }
 
 /**
- * Parses a GitHub-style task item (`- [ ] todo` / `- [x] done`).
- * Returns done-flag to body, or null when the line isn't a task item.
+ * 把块级公式（`$$...$$` / `\[...\]`）与行内公式（`$x^2$` / `\(x^2\)`）替换成占位符，
+ * 避免 CommonMark 把下划线/星号/反斜杠吃掉。围栏代码块与行内代码里保持原样。
  */
-private fun parseTaskLine(line: String): Pair<Boolean, String>? {
-    val t = line.trimStart()
-    if (!(t.startsWith("- ") || t.startsWith("* ") || t.startsWith("+ "))) return null
-    val rest = t.drop(2)
-    if (rest.length < 4 || rest[0] != '[' || rest[2] != ']' || rest[3] != ' ') return null
-    val mark = rest[1]
-    val done = mark == 'x' || mark == 'X'
-    if (!done && mark != ' ') return null
-    return done to rest.drop(4)
-}
-
-/** Nested list items are indented by 2-4 spaces per level; mirror that as padding instead of dropping it. */
-private fun nestedIndent(rawLine: String): Dp {
-    val spaces = rawLine.takeWhile { it == ' ' || it == '\t' }.fold(0) { acc, c -> acc + if (c == '\t') 2 else 1 }
-    if (spaces < 2) return 0.dp
-    return (minOf(spaces, 8) * 5).dp
-}
-
-
-private fun splitBlocks(markdown: String): List<MdBlock> {
+internal fun extractMath(markdown: String): ExtractedMath {
+    val inlineFormulas = mutableListOf<String>()
+    val blockFormulas = mutableListOf<String>()
     val lines = markdown.split('\n')
-    val blocks = mutableListOf<MdBlock>()
-    var i = 0
+    val sb = StringBuilder(markdown.length)
+    var inFence = false
+    var fenceChar = '`'
+    var fenceLen = 0
+    var idx = 0
 
-    while (i < lines.size) {
-        val line = lines[i]
+    while (idx < lines.size) {
+        val line = lines[idx]
+        val t = line.trimStart()
+        val first = t.firstOrNull()
+        if (!inFence && t.length >= 3 && (first == '`' || first == '~')) {
+            var run = 0
+            while (run < t.length && t[run] == first) run++
+            if (run >= 3) {
+                inFence = true
+                fenceChar = first
+                fenceLen = run
+                if (sb.isNotEmpty()) sb.append('\n')
+                sb.append(line)
+                idx++
+                continue
+            }
+        } else if (inFence && t.length >= fenceLen && first == fenceChar) {
+            var run = 0
+            while (run < t.length && t[run] == fenceChar) run++
+            if (run >= fenceLen && t.drop(run).isBlank()) inFence = false
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(line)
+            idx++
+            continue
+        }
+        if (inFence) {
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(line)
+            idx++
+            continue
+        }
+
         val trimmed = line.trim()
-
-        when {
-            // Code block
-            trimmed.startsWith("```") -> {
-                val lang = trimmed.removePrefix("```").trim()
-                val code = mutableListOf<String>()
-                i++
-                while (i < lines.size && !lines[i].trim().startsWith("```")) {
-                    code += lines[i]
-                    i++
-                }
-                if (i < lines.size) i++ // consume closing ```
-                val body = code.joinToString("\n")
-                if (lang.equals("mermaid", ignoreCase = true)) {
-                    blocks += MdBlock.MermaidBlock(body)
-                } else {
-                    blocks += MdBlock.CodeBlock(lang, body)
-                }
+        // 块级公式：$$ ... $$ 或 \[ ... \]
+        val blockDelim =
+            when {
+                trimmed.startsWith("$$") -> "$$" to "$$"
+                trimmed.startsWith("\\[") -> "\\[" to "\\]"
+                else -> null
             }
-
-            // LaTeX Block Math $$ ... $$
-            trimmed.startsWith("$$") -> {
-                val rest = trimmed.removePrefix("$$").trim()
-                if (rest.endsWith("$$") && rest.length > 2) {
-                    blocks += MdBlock.MathBlock(rest.removeSuffix("$$").trim())
-                    i++
-                } else {
-                    val formula = mutableListOf<String>()
-                    if (rest.isNotEmpty()) formula += rest
-                    i++
-                    while (i < lines.size && !lines[i].trim().endsWith("$$")) {
-                        formula += lines[i]
-                        i++
-                    }
-                    if (i < lines.size) {
-                        val endLine = lines[i].trim().removeSuffix("$$").trim()
-                        if (endLine.isNotEmpty()) formula += endLine
-                        i++
-                    }
-                    blocks += MdBlock.MathBlock(formula.joinToString("\n").trim())
+        if (blockDelim != null) {
+            val (openDelim, closeDelim) = blockDelim
+            val rest = trimmed.removePrefix(openDelim).trim()
+            if (rest.endsWith(closeDelim) && rest.length > closeDelim.length) {
+                val formula = rest.removeSuffix(closeDelim).trim()
+                if (formula.isNotEmpty()) {
+                    blockFormulas += formula
+                    if (sb.isNotEmpty()) sb.append("\n\n")
+                    sb.append(BLOCK_MATH_OPEN).append(blockFormulas.lastIndex).append(BLOCK_MATH_CLOSE).append('\n')
+                    idx++
+                    continue
                 }
-            }
-
-            // Horizontal rule --- / *** / ___
-            isHorizontalRule(trimmed) -> {
-                blocks += MdBlock.Divider
-                i++
-            }
-            // Blockquote >
-            trimmed.startsWith(">") -> {
-                val quotes = mutableListOf<String>()
-                while (i < lines.size && lines[i].trim().startsWith(">")) {
-                    quotes += lines[i].trim().removePrefix(">").trimStart()
-                    i++
-                }
-                blocks += MdBlock.QuoteBlock(quotes.joinToString("\n"))
-            }
-
-            // Table | a | b |
-            isTableRow(line) && i + 1 < lines.size && isTableSeparator(lines[i + 1]) -> {
-                val headers = line.trim().let { it.substring(1, it.length - 1) }
-                    .split('|').map { it.trim() }
-                i += 2 // skip header and separator
-                val rows = mutableListOf<List<String>>()
-                while (i < lines.size && isTableRow(lines[i])) {
-                    val cells = lines[i].trim().let { it.substring(1, it.length - 1) }
-                        .split('|').map { it.trim() }
-                    rows += cells
-                    i++
-                }
-                blocks += MdBlock.TableBlock(headers, rows)
-            }
-
-            // Paragraph / text block
-            else -> {
-                val text = mutableListOf<String>()
-                while (i < lines.size) {
-                    val l = lines[i]
-                    val t = l.trim()
-                    if (t.startsWith("```") || t.startsWith("$$") || t.startsWith(">") ||
-                        isHorizontalRule(t) ||
-                        (isTableRow(l) && i + 1 < lines.size && isTableSeparator(lines[i + 1]))
-                    ) {
+            } else {
+                var endIdx = idx + 1
+                val collected = mutableListOf<String>()
+                if (rest.isNotEmpty()) collected += rest
+                var closed = false
+                while (endIdx < lines.size) {
+                    val curTrimmed = lines[endIdx].trim()
+                    if (curTrimmed.endsWith(closeDelim)) {
+                        val tail = curTrimmed.removeSuffix(closeDelim).trim()
+                        if (tail.isNotEmpty()) collected += tail
+                        closed = true
                         break
                     }
-                    text += l
-                    i++
+                    collected += lines[endIdx]
+                    endIdx++
                 }
-                if (text.any { it.isNotBlank() }) {
-                    blocks += MdBlock.TextBlock(text)
+                if (closed) {
+                    val formula = collected.joinToString("\n").trim()
+                    if (formula.isNotEmpty()) {
+                        blockFormulas += formula
+                        if (sb.isNotEmpty()) sb.append("\n\n")
+                        sb.append(BLOCK_MATH_OPEN).append(blockFormulas.lastIndex).append(BLOCK_MATH_CLOSE).append('\n')
+                        idx = endIdx + 1
+                        continue
+                    }
                 }
+            }
+        }
+
+        if (sb.isNotEmpty()) sb.append('\n')
+        var i = 0
+        var inCode = false
+        while (i < line.length) {
+            val c = line[i]
+            if (c == '`') {
+                inCode = !inCode
+                sb.append(c)
+                i++
+                continue
+            }
+            if (!inCode && c == '\\' && i + 1 < line.length && line[i + 1] == '(') {
+                val end = line.indexOf("\\)", i + 2)
+                if (end > i + 2) {
+                    val formula = line.substring(i + 2, end).trim()
+                    if (formula.isNotEmpty()) {
+                        inlineFormulas += formula
+                        sb.append(MATH_OPEN).append(inlineFormulas.lastIndex).append(MATH_CLOSE)
+                        i = end + 2
+                        continue
+                    }
+                }
+            }
+            if (!inCode && c == '$') {
+                // 跳过行内 $$（避免把未闭合的 $$ 拆成空公式）
+                if (i + 1 < line.length && line[i + 1] == '$') {
+                    sb.append("$$")
+                    i += 2
+                    continue
+                }
+                val end = line.indexOf('$', i + 1)
+                if (end > i + 1) {
+                    val raw = line.substring(i + 1, end)
+                    if (looksLikeInlineMath(raw)) {
+                        inlineFormulas += raw
+                        sb.append(MATH_OPEN).append(inlineFormulas.lastIndex).append(MATH_CLOSE)
+                        i = end + 1
+                        continue
+                    }
+                }
+            }
+            sb.append(c)
+            i++
+        }
+        idx++
+    }
+    return ExtractedMath(sb.toString(), inlineFormulas, blockFormulas)
+}
+
+private fun inlinesFrom(
+    node: Node?,
+    math: List<String>,
+    styles: InlineStyleRefs,
+): List<MdInline> {
+    val out = mutableListOf<MdInline>()
+    var child = node?.firstChild
+    while (child != null) {
+        when (child) {
+            is CmText -> out += plainWithMath(child.literal.orEmpty(), math)
+            is Code -> out += MdInline.CodeSpan(child.literal.orEmpty())
+            is Emphasis -> out += MdInline.Emph(inlinesFrom(child, math, styles))
+            is StrongEmphasis -> out += MdInline.Strong(inlinesFrom(child, math, styles))
+            is Strikethrough -> out += MdInline.Strike(inlinesFrom(child, math, styles))
+            is Link -> out += MdInline.LinkSpan(child.destination.orEmpty(), inlinesFrom(child, math, styles))
+            is Image -> {
+                val alt = child.title.orEmpty().ifBlank { collectText(child) }
+                out += MdInline.ImageSpan(child.destination.orEmpty(), alt)
+            }
+            is SoftLineBreak -> out += MdInline.LineBreak
+            is HardLineBreak -> out += MdInline.LineBreak
+            is HtmlInline -> out += MdInline.Plain(bareText(child.literal))
+            else -> out += inlinesFrom(child, math, styles)
+        }
+        child = child.next
+    }
+    return mergePlain(out)
+}
+
+/** 无参占位，避免 inlinesFrom 的签名被样式对象污染。 */
+private class InlineStyleRefs
+
+private fun bareText(html: String?): String = html.orEmpty()
+
+private fun collectText(node: Node): String {
+    val sb = StringBuilder()
+    var child = node.firstChild
+    while (child != null) {
+        if (child is CmText) sb.append(child.literal) else sb.append(collectText(child))
+        child = child.next
+    }
+    return sb.toString()
+}
+
+private fun plainWithMath(
+    text: String,
+    math: List<String>,
+): List<MdInline> {
+    if (math.isEmpty() || !text.contains(MATH_OPEN)) return listOf(MdInline.Plain(text))
+    val out = mutableListOf<MdInline>()
+    var last = 0
+    for (m in MATH_PLACEHOLDER.findAll(text)) {
+        if (m.range.first > last) out += MdInline.Plain(text.substring(last, m.range.first))
+        val idx = m.groupValues[1].toIntOrNull()
+        val formula = idx?.let { math.getOrNull(it) }
+        if (formula != null) out += MdInline.MathSpan(formula) else out += MdInline.Plain(m.value)
+        last = m.range.last + 1
+    }
+    if (last < text.length) out += MdInline.Plain(text.substring(last))
+    return out
+}
+
+private fun mergePlain(items: List<MdInline>): List<MdInline> {
+    if (items.size < 2) return items
+    val out = ArrayList<MdInline>(items.size)
+    for (item in items) {
+        val prev = out.lastOrNull()
+        if (item is MdInline.Plain && prev is MdInline.Plain) {
+            out[out.lastIndex] = MdInline.Plain(prev.text + item.text)
+        } else {
+            out += item
+        }
+    }
+    return out
+}
+
+/**
+ * 把通用块节点展开成渲染块列表。列表会带 [depth]，引用块会递归。
+ */
+private class BlockCollector(
+    private val math: List<String>,
+    private val blockMath: List<String>,
+    private val styles: InlineStyleRefs,
+) {
+    val blocks = mutableListOf<MdBlock>()
+    var codeBlocks = 0
+
+    fun walk(
+        node: Node,
+        depth: Int,
+    ) {
+        var child = node.firstChild
+        while (child != null) {
+            emit(child, depth)
+            child = child.next
+        }
+    }
+
+    private fun emit(
+        node: Node,
+        depth: Int,
+    ) {
+        when (node) {
+            is Paragraph -> emitParagraph(node, depth)
+            is Heading -> blocks += MdBlock.Heading(node.level, inlinesFrom(node, math, styles))
+            is FencedCodeBlock -> emitFence(node.literal.orEmpty(), node.info.orEmpty().trim(), depth)
+            is IndentedCodeBlock -> emitFence(node.literal.orEmpty(), "", depth)
+            is HtmlBlock -> emitHtmlBlock(node.literal.orEmpty())
+            is ThematicBreak -> blocks += MdBlock.Divider
+            is BlockQuote -> {
+                val inner = BlockCollector(math, blockMath, styles)
+                inner.walk(node, depth)
+                inner.codeBlocks = 0
+                blocks += MdBlock.QuoteBlock(inner.blocks)
+            }
+            is BulletList -> emitList(node, depth, ordered = false, start = 1)
+            is OrderedList -> emitList(node, depth, ordered = true, start = node.markerStartNumber ?: 1)
+            is TableBlock -> emitTable(node)
+            else -> walk(node, depth)
+        }
+    }
+
+    private fun emitHtmlBlock(raw: String) {
+        val body = raw.trim()
+        if (body.isEmpty()) return
+        // 忽略纯 HTML 注释，避免无端起 WebView 或渲染空块
+        if (body.startsWith("<!--") && body.endsWith("-->")) return
+        if (isHtmlOrSvgSnippet("", body)) {
+            blocks += MdBlock.CodeBlock("html", body)
+            codeBlocks++
+        } else {
+            blocks += MdBlock.Paragraph(listOf(MdInline.Plain(body)))
+        }
+    }
+
+    private fun emitFence(
+        code: String,
+        lang: String,
+        depth: Int,
+    ) {
+        val body = code.trimEnd('\n')
+        if (body.isEmpty() && lang.isEmpty()) return
+        val normalized = lang.substringBefore(' ').substringBefore(',').trim().lowercase()
+        blocks +=
+            if (normalized == "mermaid") {
+                MdBlock.MermaidBlock(body)
+            } else {
+                MdBlock.CodeBlock(normalized, body)
+            }
+        codeBlocks++
+    }
+
+    private fun emitParagraph(
+        node: Paragraph,
+        depth: Int,
+    ) {
+        // 独立块级公式占位符 → 还原成 MathBlock（走离线 KaTeX）
+        val first = node.firstChild
+        if (first is CmText && first.next == null) {
+            val match = BLOCK_MATH_PLACEHOLDER.matchEntire(first.literal.orEmpty().trim())
+            if (match != null) {
+                val formula = match.groupValues[1].toIntOrNull()?.let { blockMath.getOrNull(it) }
+                if (formula != null) {
+                    blocks += MdBlock.MathBlock(formula)
+                    return
+                }
+            }
+        }
+
+        // 段里只有一个图片（或若干个）→ 提升成图片块，让图片能占满宽度。
+        val images = mutableListOf<MdBlock.ImageBlock>()
+        var onlyImages = true
+        var child = node.firstChild
+        while (child != null) {
+            if (child is Image) {
+                images +=
+                    MdBlock.ImageBlock(
+                        url = child.destination.orEmpty(),
+                        alt = child.title.orEmpty().ifBlank { collectText(child) },
+                    )
+            } else if (child is CmText && child.literal.isBlank()) {
+                // 图片之间的空白忽略
+            } else if (child is SoftLineBreak || child is HardLineBreak) {
+                // 同上
+            } else {
+                onlyImages = false
+            }
+            child = child.next
+        }
+        if (onlyImages && images.isNotEmpty()) {
+            blocks += images
+            return
+        }
+
+        val inline = inlinesFrom(node, math, styles)
+        if (inline.isNotEmpty()) {
+            if (depth > 0) {
+                blocks += MdBlock.ListItemBlock(depth - 1, "•", inline)
+            } else {
+                blocks += MdBlock.Paragraph(inline)
+            }
+        }
+    }
+
+    private fun emitList(
+        node: Node,
+        depth: Int,
+        ordered: Boolean,
+        start: Int,
+    ) {
+        var index = start
+        var item = node.firstChild
+        while (item != null) {
+            if (item is ListItem) {
+                val task = taskState(item)
+                if (task != null) {
+                    blocks += MdBlock.TaskItem(depth, task, inlinesFromListItem(item))
+                } else {
+                    val marker = if (ordered) "$index." else "•"
+                    val inline = inlinesFromListItem(item)
+                    if (inline.isNotEmpty()) {
+                        blocks += MdBlock.ListItemBlock(depth, marker, inline, ordered)
+                    }
+                }
+                // 列表项里的嵌套列表、代码块、引用块、表格
+                var sub = item.firstChild
+                var skippedFirstParagraph = false
+                while (sub != null) {
+                    when (sub) {
+                        is Paragraph -> {
+                            if (!skippedFirstParagraph) {
+                                skippedFirstParagraph = true
+                            } else {
+                                emitParagraph(sub, depth + 1)
+                            }
+                            var inner = sub.firstChild
+                            while (inner != null) {
+                                if (inner is BulletList || inner is OrderedList) {
+                                    emitList(inner, depth + 1, inner is OrderedList, (inner as? OrderedList)?.markerStartNumber ?: 1)
+                                }
+                                inner = inner.next
+                            }
+                        }
+                        is BulletList, is OrderedList ->
+                            emitList(sub, depth + 1, sub is OrderedList, (sub as? OrderedList)?.markerStartNumber ?: 1)
+                        is FencedCodeBlock, is IndentedCodeBlock, is BlockQuote, is TableBlock ->
+                            emit(sub, depth + 1)
+                    }
+                    sub = sub.next
+                }
+                index++
+            }
+            item = item.next
+        }
+    }
+
+    private fun inlinesFromListItem(item: ListItem): List<MdInline> {
+        var paragraph = item.firstChild
+        while (paragraph != null && paragraph !is Paragraph) paragraph = paragraph.next
+        return if (paragraph != null) {
+            var child = paragraph.firstChild
+            while (child != null && child is TaskListItemMarker) child = child.next
+            if (child == null) emptyList() else inlinesFrom(paragraph, math, styles)
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun taskState(item: ListItem): Boolean? {
+        // CommonMark TaskListItemsExtension 把 TaskListItemMarker 挂在 ListItem 的直接子节点上（Paragraph 之前），
+        // 也兼容部分版本挂在首段子节点里的情况。
+        var child = item.firstChild
+        while (child != null) {
+            if (child is TaskListItemMarker) return child.isChecked
+            if (child is Paragraph) {
+                var inner = child.firstChild
+                while (inner != null) {
+                    if (inner is TaskListItemMarker) return inner.isChecked
+                    inner = inner.next
+                }
+                break
+            }
+            child = child.next
+        }
+        return null
+    }
+
+    private fun emitTable(node: TableBlock) {
+        var headerCells: List<List<MdInline>> = emptyList()
+        val rows = mutableListOf<List<List<MdInline>>>()
+
+        var section = node.firstChild
+        while (section != null) {
+            if (section is TableHead) {
+                var row = section.firstChild
+                while (row != null) {
+                    if (row is TableRow) headerCells = cells(row)
+                    row = row.next
+                }
+            } else if (section is TableRow) {
+                rows += cells(section)
+            } else {
+                var row = section.firstChild
+                while (row != null) {
+                    if (row is TableRow) {
+                        if (headerCells.isEmpty()) headerCells = cells(row) else rows += cells(row)
+                    }
+                    row = row.next
+                }
+            }
+            section = section.next
+        }
+        if (headerCells.isNotEmpty()) {
+            blocks += MdBlock.TableBlock(headerCells, rows)
+        }
+    }
+
+    private fun cells(row: TableRow): List<List<MdInline>> {
+        val out = mutableListOf<List<MdInline>>()
+        var cell = row.firstChild
+        while (cell != null) {
+            if (cell is TableCell) out += inlinesFrom(cell, math, styles)
+            cell = cell.next
+        }
+        return out
+    }
+}
+
+/** 解析入口：纯字符串 → 渲染块。 */
+internal fun splitBlocks(markdown: String): List<MdBlock> {
+    if (markdown.isBlank()) return emptyList()
+    val extracted = extractMath(markdown)
+    val styles = InlineStyleRefs()
+    val collector = BlockCollector(extracted.inlineFormulas, extracted.blockFormulas, styles)
+    val document = mdParser.parse(extracted.source)
+    collector.walk(document, 0)
+
+    // 流式：最后一个围栏没闭合时，把文档里最后那个代码/图表块标成「未收尾」。
+    if (collector.codeBlocks > 0 && hasUnterminatedFence(markdown)) {
+        val idx = collector.blocks.indexOfLast { it is MdBlock.CodeBlock || it is MdBlock.MermaidBlock }
+        if (idx >= 0) {
+            collector.blocks[idx] =
+                when (val blk = collector.blocks[idx]) {
+                    is MdBlock.CodeBlock -> blk.copy(isClosed = false)
+                    is MdBlock.MermaidBlock -> blk.copy(isClosed = false)
+                    else -> blk
+                }
+        }
+    }
+    return collector.blocks
+}
+internal fun peekCachedBlocks(markdown: String): List<MdBlock>? {
+    if (markdown.length > MAX_CACHEABLE_MARKDOWN_CHARS) return null
+    return synchronized(blocksCacheLock) { blocksCache[markdown] }
+}
+
+internal fun getCachedOrSplitBlocks(markdown: String): List<MdBlock> {
+    if (markdown.length <= MAX_CACHEABLE_MARKDOWN_CHARS) {
+        synchronized(blocksCacheLock) {
+            blocksCache[markdown]?.let { return it }
+        }
+    }
+    val blocks = runCatching { splitBlocks(markdown) }.getOrElse { emptyList() }
+    if (markdown.length <= MAX_CACHEABLE_MARKDOWN_CHARS) {
+        synchronized(blocksCacheLock) {
+            val prev = blocksCache.put(markdown, blocks)
+            if (prev == null) blocksCacheChars += markdown.length.coerceAtLeast(1)
+            val it = blocksCache.entries.iterator()
+            while (blocksCacheChars > MAX_BLOCKS_CACHE_CHARS && it.hasNext()) {
+                val eldest = it.next()
+                blocksCacheChars -= eldest.key.length.coerceAtLeast(1)
+                it.remove()
             }
         }
     }
@@ -250,14 +784,175 @@ private fun splitBlocks(markdown: String): List<MdBlock> {
 @Composable
 private fun rememberMarkdownBlocks(text: String): List<MdBlock>? {
     val cached = remember(text) { peekCachedBlocks(text) }
-    var blocks by remember(text) { mutableStateOf(cached) }
+    var parsedText by remember { mutableStateOf(if (cached != null) text else "") }
+    var parsedBlocks by remember { mutableStateOf(cached) }
+
     LaunchedEffect(text) {
-        if (blocks == null) {
-            blocks = withContext(Dispatchers.Default) { getCachedOrSplitBlocks(text) }
+        if (cached != null) {
+            parsedText = text
+            parsedBlocks = cached
+        } else {
+            val next = withContext(Dispatchers.Default) { getCachedOrSplitBlocks(text) }
+            parsedText = text
+            parsedBlocks = next
         }
     }
-    return blocks
+
+    if (cached != null) return cached
+    // 流式追加：上一帧的解析结果仍然是新文本的前缀时先顶着，避免逐字回落成纯文本。
+    return if (parsedBlocks != null && parsedText.isNotEmpty() && text.startsWith(parsedText)) {
+        parsedBlocks
+    } else {
+        null
+    }
 }
+
+// ---------------------------------------------------------------------------------------------
+// 行内渲染
+// ---------------------------------------------------------------------------------------------
+
+internal data class InlineColors(
+    val text: Color,
+    val link: Color,
+    val code: Color,
+    val codeBg: Color,
+    val math: Color,
+    val mathBg: Color,
+)
+
+private const val MAX_INLINE_CACHE_ENTRIES = 512
+private val inlineCacheLock = Any()
+private val inlineCache =
+    object : LinkedHashMap<String, AnnotatedString>(MAX_INLINE_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AnnotatedString>?): Boolean =
+            size > MAX_INLINE_CACHE_ENTRIES
+    }
+
+private fun inlineCacheKey(
+    inlines: List<MdInline>,
+    colors: InlineColors,
+): String =
+    buildString {
+        append(colors.text.value).append('|').append(colors.link.value).append('|')
+        append(colors.codeBg.value).append('|').append(colors.mathBg.value).append('|')
+        append(inlines.hashCode())
+        append('|').append(inlines.size)
+    }
+
+internal fun renderInline(
+    inlines: List<MdInline>,
+    colors: InlineColors,
+): AnnotatedString {
+    val key = inlineCacheKey(inlines, colors)
+    synchronized(inlineCacheLock) {
+        inlineCache[key]?.let { return it }
+    }
+    val rendered = buildAnnotatedString { appendInlines(inlines, colors) }
+    synchronized(inlineCacheLock) {
+        inlineCache[key] = rendered
+    }
+    return rendered
+}
+
+private fun AnnotatedString.Builder.appendInlines(
+    inlines: List<MdInline>,
+    colors: InlineColors,
+) {
+    for (node in inlines) {
+        when (node) {
+            is MdInline.Plain -> appendWithBareLinks(node.text, colors)
+            is MdInline.CodeSpan -> {
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        background = colors.codeBg,
+                        color = colors.code,
+                    ),
+                ) {
+                    append(" ")
+                    append(node.text)
+                    append(" ")
+                }
+            }
+
+            is MdInline.Emph -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInlines(node.children, colors) }
+            is MdInline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { appendInlines(node.children, colors) }
+            is MdInline.Strike ->
+                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                    appendInlines(node.children, colors)
+                }
+
+            is MdInline.LinkSpan -> {
+                val url = node.url
+                if (url.isBlank()) {
+                    appendInlines(node.children, colors)
+                } else {
+                    withLink(
+                        LinkAnnotation.Url(
+                            url,
+                            TextLinkStyles(SpanStyle(color = colors.link, fontWeight = FontWeight.Medium)),
+                        ),
+                    ) {
+                        appendInlines(node.children, colors)
+                    }
+                }
+            }
+
+            is MdInline.ImageSpan -> {
+                val label = node.alt.ifBlank { "图片" }
+                withLink(
+                    LinkAnnotation.Url(
+                        node.url,
+                        TextLinkStyles(SpanStyle(color = colors.link, fontWeight = FontWeight.Medium)),
+                    ),
+                ) {
+                    append("🖼 ")
+                    append(label)
+                }
+            }
+
+            is MdInline.MathSpan ->
+                withStyle(
+                    SpanStyle(
+                        fontStyle = FontStyle.Italic,
+                        fontFamily = FontFamily.Serif,
+                        color = colors.math,
+                        background = colors.mathBg,
+                    ),
+                ) {
+                    append(" ")
+                    append(node.formula)
+                    append(" ")
+                }
+
+            MdInline.LineBreak -> append('\n')
+        }
+    }
+}
+
+/** 裸链接（没有写成 `[text](url)` 的 URL）也变成可点链接。 */
+private fun AnnotatedString.Builder.appendWithBareLinks(
+    text: String,
+    colors: InlineColors,
+) {
+    var last = 0
+    for (m in BARE_URL.findAll(text)) {
+        if (m.range.first > last) append(text.substring(last, m.range.first))
+        val url = m.value.trimEnd('.', ',', ';', ':', ')', ']', '。', '，', '；')
+        withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = colors.link)))) {
+            append(url)
+        }
+        val consumed = m.range.first + url.length
+        if (consumed < m.range.last + 1) append(text.substring(consumed, m.range.last + 1))
+        last = m.range.last + 1
+    }
+    if (last < text.length) append(text.substring(last))
+}
+
+// ---------------------------------------------------------------------------------------------
+// 渲染
+// ---------------------------------------------------------------------------------------------
 
 @Composable
 fun MarkdownView(
@@ -267,202 +962,278 @@ fun MarkdownView(
     fontSize: TextUnit = 15.sp,
     onRunCode: ((String, String) -> Unit)? = null,
     selectable: Boolean = false,
+    isStreaming: Boolean = false,
 ) {
     val blocks = rememberMarkdownBlocks(text)
-    val inlineBg = MaterialTheme.colorScheme.surfaceVariant
-    val primary = MaterialTheme.colorScheme.primary
+    val palette = LocalKeyCodePalette.current
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val colors =
+        remember(palette, onSurface) {
+            InlineColors(
+                text = onSurface,
+                link = palette.accent,
+                code = palette.codeText,
+                codeBg = palette.groupedCard,
+                math = palette.accent,
+                mathBg = palette.accentSoft.copy(alpha = 0.45f),
+            )
+        }
 
     if (blocks == null) {
-        // First frame stays cheap: parse happens off the main thread and swaps in next frame.
+        // 首帧保持廉价：解析在后台线程进行，下一帧换成正版。
         Text(
             text = text.trim(),
             modifier = modifier,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = colors.text,
             fontSize = fontSize,
             lineHeight = (fontSize.value * 1.5f).sp,
         )
         return
     }
 
-    // 默认不进入系统文本选择：长按消息改由我们自己的动作面板接管，
-    // 需要挑选片段时再单独打开（系统那套「翻译/全选/朗读」工具条太吵）。
-    val renderBlocks: @Composable () -> Unit = {
+    val content: @Composable () -> Unit = {
         Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (block in blocks) {
-                when (block) {
-                    is MdBlock.CodeBlock -> {
-                        val isHtmlOrSvg = block.lang.equals("html", ignoreCase = true) ||
-                            block.lang.equals("svg", ignoreCase = true) ||
-                            block.code.trimStart().startsWith("<html", ignoreCase = true) ||
-                            block.code.trimStart().startsWith("<!DOCTYPE html", ignoreCase = true) ||
-                            (block.code.trimStart().startsWith("<svg", ignoreCase = true) && !block.code.contains("<html"))
-
-                        if (isHtmlOrSvg) {
-                            HtmlPreviewBox(code = block.code, lang = block.lang, wrapCode = wrapCode)
-                        } else {
-                            CodeFenceBox(lang = block.lang, code = block.code, wrapCode = wrapCode, onRunCode = onRunCode)
-                        }
-                    }
-
-                    is MdBlock.MermaidBlock -> {
-                        MermaidBox(code = block.code)
-                    }
-
-                    is MdBlock.Divider -> {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 4.dp),
-                            thickness = 0.8.dp,
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                        )
-                    }
-
-                    is MdBlock.MathBlock -> {
-                        MathFormulaBox(formula = block.formula, isDisplayMode = true)
-                    }
-
-                    is MdBlock.QuoteBlock -> {
-                        MarkdownQuoteBox(text = block.text)
-                    }
-
-                    is MdBlock.TableBlock -> {
-                        MarkdownTableBox(headers = block.headers, rows = block.rows)
-                    }
-
-                    is MdBlock.TextBlock -> {
-                        val content = block.lines.joinToString("\n").trimEnd()
-                        if (content.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                for (rawLine in content.split('\n')) {
-                                    val trimmed = rawLine.trimStart()
-                                    val headingLevel = when {
-                                        trimmed.startsWith("### ") -> 3
-                                        trimmed.startsWith("## ") -> 2
-                                        trimmed.startsWith("# ") -> 1
-                                        else -> 0
-                                    }
-                                    if (headingLevel > 0) {
-                                        val headingText = trimmed.drop(headingLevel + 1)
-                                        Text(
-                                            text = renderCachedInline(headingText, inlineBg, primary),
-                                            style = when (headingLevel) {
-                                                1 -> MaterialTheme.typography.titleMedium.copy(
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = (fontSize.value + 4f).sp,
-                                                )
-                                                2 -> MaterialTheme.typography.titleSmall.copy(
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = (fontSize.value + 2f).sp,
-                                                )
-                                                else -> MaterialTheme.typography.bodyLarge.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = (fontSize.value + 1f).sp,
-                                                )
-                                            },
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(top = 4.dp),
-                                        )
-                                    } else {
-                                        val task = parseTaskLine(trimmed)
-                                        if (task != null) {
-                                            MarkdownTaskRow(
-                                                done = task.first,
-                                                body = task.second,
-                                                inlineBg = inlineBg,
-                                                linkColor = primary,
-                                                fontSize = fontSize,
-                                            )
-                                        } else {
-                                            val isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ")
-                                            val displayLine = when {
-                                                trimmed.startsWith("- ") -> "•  ${trimmed.drop(2)}"
-                                                trimmed.startsWith("* ") -> "•  ${trimmed.drop(2)}"
-                                                else -> rawLine
-                                            }
-                                            Text(
-                                                text = renderCachedInline(displayLine, inlineBg, primary),
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontSize = fontSize,
-                                                    lineHeight = (fontSize.value * 1.45f).sp,
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = if (isBullet) {
-                                                    Modifier.padding(start = nestedIndent(rawLine))
-                                                } else {
-                                                    Modifier
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            MarkdownBlockList(
+                blocks = blocks,
+                fontSize = fontSize,
+                wrapCode = wrapCode,
+                onRunCode = onRunCode,
+                isStreaming = isStreaming,
+                colors = colors,
+            )
         }
     }
-    if (selectable) SelectionContainer { renderBlocks() } else renderBlocks()
+    if (selectable) SelectionContainer { content() } else content()
 }
 
 @Composable
+private fun MarkdownBlockList(
+    blocks: List<MdBlock>,
+    fontSize: TextUnit,
+    wrapCode: Boolean,
+    onRunCode: ((String, String) -> Unit)?,
+    isStreaming: Boolean,
+    colors: InlineColors,
+) {
+    for (block in blocks) {
+        when (block) {
+            is MdBlock.Heading ->
+                Text(
+                    text = renderInline(block.inline, colors),
+                    style =
+                        when (block.level) {
+                            1 -> MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = (fontSize.value + 4f).sp,
+                            )
+
+                            2 -> MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = (fontSize.value + 2f).sp,
+                            )
+
+                            else -> MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = (fontSize.value + 1f).sp,
+                            )
+                        },
+                    color = colors.text,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+
+            is MdBlock.Paragraph ->
+                Text(
+                    text = renderInline(block.inline, colors),
+                    style =
+                        MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = fontSize,
+                            lineHeight = (fontSize.value * 1.5f).sp,
+                        ),
+                    color = colors.text,
+                )
+
+            is MdBlock.ListItemBlock -> {
+                Row(
+                    modifier = Modifier.padding(start = (block.depth * 14).dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Text(
+                        text = block.marker,
+                        style =
+                            MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = fontSize,
+                                lineHeight = (fontSize.value * 1.45f).sp,
+                                fontFamily = if (block.ordered) FontFamily.Monospace else FontFamily.Default,
+                            ),
+                        color = colors.link,
+                        modifier = Modifier.widthIn(min = 14.dp),
+                        textAlign = TextAlign.End,
+                    )
+                    Text(
+                        text = renderInline(block.inline, colors),
+                        style =
+                            MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = fontSize,
+                                lineHeight = (fontSize.value * 1.45f).sp,
+                            ),
+                        color = colors.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            is MdBlock.TaskItem -> MarkdownTaskRow(
+                done = block.done,
+                inline = block.inline,
+                colors = colors,
+                fontSize = fontSize,
+                depth = block.depth,
+            )
+
+            is MdBlock.CodeBlock -> {
+                val isHtmlOrSvg = isHtmlOrSvgSnippet(block.lang, block.code)
+                if (isHtmlOrSvg && (!isStreaming || block.isClosed)) {
+                    HtmlPreviewBox(code = block.code, lang = block.lang, wrapCode = wrapCode)
+                } else {
+                    CodeFenceBox(lang = block.lang, code = block.code, wrapCode = wrapCode, onRunCode = onRunCode)
+                }
+            }
+
+            is MdBlock.MermaidBlock ->
+                if (!isStreaming || block.isClosed) {
+                    MermaidBox(code = block.code)
+                } else {
+                    CodeFenceBox(lang = "mermaid", code = block.code, wrapCode = wrapCode, onRunCode = onRunCode)
+                }
+
+            MdBlock.Divider ->
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 2.dp),
+                    thickness = 0.8.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                )
+
+            is MdBlock.MathBlock -> MathFormulaBox(formula = block.formula, isDisplayMode = true)
+
+            is MdBlock.QuoteBlock -> MarkdownQuoteBox(blocks = block.blocks, fontSize = fontSize, colors = colors)
+
+            is MdBlock.TableBlock -> MarkdownTableBox(block = block, colors = colors)
+
+            is MdBlock.ImageBlock -> MarkdownImageBlock(url = block.url, alt = block.alt)
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTaskRow(
+    done: Boolean,
+    inline: List<MdInline>,
+    colors: InlineColors,
+    fontSize: TextUnit,
+    depth: Int,
+) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = (depth * 14).dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(
+            imageVector = if (done) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+            contentDescription = if (done) "已完成" else "未完成",
+            tint = if (done) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier =
+                Modifier
+                    .padding(top = 2.dp)
+                    .size(16.dp),
+        )
+        Text(
+            text = renderInline(inline, colors),
+            style =
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = fontSize,
+                    lineHeight = (fontSize.value * 1.45f).sp,
+                ),
+            color = if (done) colors.text.copy(alpha = 0.55f) else colors.text,
+            textDecoration = if (done) TextDecoration.LineThrough else null,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** 引用块内部可以再放标题、列表、代码，所以递归渲染而不是压成一行字符串。 */
+@Composable
 private fun MarkdownQuoteBox(
-    text: String,
+    blocks: List<MdBlock>,
+    fontSize: TextUnit,
+    colors: InlineColors,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(10.dp)
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.accentSoft.copy(alpha = 0.22f))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.accentSoft.copy(alpha = 0.20f))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(24.dp)
-                .clip(CircleShape)
-                .background(palette.accent),
+            modifier =
+                Modifier
+                    .width(3.dp)
+                    .heightIn(min = 20.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = 0.85f)),
         )
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontStyle = FontStyle.Italic,
-                lineHeight = 22.sp,
-            ),
-            color = palette.foreground.copy(alpha = 0.92f),
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            MarkdownBlockList(
+                blocks = blocks,
+                fontSize = (fontSize.value - 0.5f).sp,
+                wrapCode = true,
+                onRunCode = null,
+                isStreaming = false,
+                colors = colors.copy(text = colors.text.copy(alpha = 0.94f)),
+            )
+        }
     }
 }
 
 @Composable
 private fun MarkdownTableBox(
-    headers: List<String>,
-    rows: List<List<String>>,
+    block: MdBlock.TableBlock,
+    colors: InlineColors,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
     val shape = RoundedCornerShape(10.dp)
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.groupedCard)
-            .border(1.dp, palette.separator, shape)
-            .horizontalScroll(rememberScrollState()),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.groupedCard)
+                .border(1.dp, palette.separator, shape)
+                .horizontalScroll(rememberScrollState()),
     ) {
-        // Table Header
         Row(
-            modifier = Modifier
-                .background(palette.cardAlt)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier =
+                Modifier
+                    .background(palette.cardAlt)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            headers.forEach { h ->
+            block.headers.forEach { cell ->
                 Text(
-                    text = h,
+                    text = renderInline(cell, colors.copy(text = palette.foreground)),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = palette.foreground,
                     modifier = Modifier.defaultMinSize(minWidth = 72.dp),
@@ -470,25 +1241,117 @@ private fun MarkdownTableBox(
             }
         }
         HorizontalDivider(color = palette.separator, thickness = 1.dp)
-        // Table Rows
-        rows.forEachIndexed { idx, row ->
+        block.rows.forEachIndexed { idx, row ->
             Row(
-                modifier = Modifier
-                    .background(if (idx % 2 == 1) palette.cardAlt.copy(alpha = 0.35f) else Color.Transparent)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier =
+                    Modifier
+                        .background(if (idx % 2 == 1) palette.cardAlt.copy(alpha = 0.35f) else Color.Transparent)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 row.forEach { cell ->
                     Text(
-                        text = cell,
+                        text = renderInline(cell, colors.copy(text = palette.secondaryText)),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondaryText,
                         modifier = Modifier.defaultMinSize(minWidth = 72.dp),
                     )
                 }
             }
-            if (idx < rows.lastIndex) {
+            if (idx < block.rows.lastIndex) {
                 HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+            }
+        }
+    }
+}
+
+/**
+ * Markdown 图片：走 Coil 异步加载，点开全屏查看。
+ * 失败时退化成一条带链接的提示，而不是留一块空白。
+ */
+@Composable
+private fun MarkdownImageBlock(
+    url: String,
+    alt: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(12.dp)
+    var showFull by remember(url) { mutableStateOf(false) }
+    var failed by remember(url) { mutableStateOf(false) }
+    var loading by remember(url) { mutableStateOf(true) }
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.groupedCard)
+                .border(1.dp, palette.separator, shape)
+                .clickable(enabled = !failed) { showFull = true }
+                .padding(if (failed) 12.dp else 0.dp),
+    ) {
+        if (failed) {
+            Text(
+                text = "🖼 图片加载失败 · $url",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        } else {
+            AsyncImage(
+                model = url,
+                contentDescription = alt.ifBlank { "图片" },
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxWidth(),
+                onLoading = { loading = true },
+                onSuccess = { loading = false },
+                onError = {
+                    loading = false
+                    failed = true
+                },
+            )
+            if (loading) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 72.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = palette.accent)
+                }
+            }
+        }
+    }
+
+    if (showFull) {
+        Dialog(
+            onDismissRequest = { showFull = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.94f))
+                        .clickable { showFull = false },
+                contentAlignment = Alignment.Center,
+            ) {
+                AsyncImage(
+                    model = url,
+                    contentDescription = alt.ifBlank { "图片" },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                )
+                IconButton(
+                    onClick = { showFull = false },
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                }
             }
         }
     }
@@ -503,34 +1366,46 @@ private fun CodeFenceBox(
 ) {
     val haptic = LocalHapticFeedback.current
     var showPreview by remember { mutableStateOf(false) }
-    val lineCount = remember(code) { code.lines().size }
+    val lines = remember(code) { code.lines() }
+    val lineCount = lines.size
     val isShellCmd = lang.lowercase().let { it == "bash" || it == "sh" || it == "zsh" || it == "shell" }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     val palette = LocalKeyCodePalette.current
 
+    val highlightColors = rememberHighlightColors(palette)
+    val highlighted = remember(lang, code, highlightColors) { highlightCode(lang, code, highlightColors) }
+    val codeStyle =
+        MaterialTheme.typography.bodySmall.copy(
+            fontFamily = FontFamily.Monospace,
+            lineHeight = 19.sp,
+        )
+
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.codeBackground)
-            .border(1.dp, palette.separator, shape),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.codeBackground)
+                .border(1.dp, palette.separator, shape),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.cardAlt)
-                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .background(palette.cardAlt)
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 text = "${lang.ifEmpty { "代码" }.uppercase()} · $lineCount 行",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                ),
+                style =
+                    MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
                 color = palette.mutedText,
             )
             Row(
@@ -553,7 +1428,7 @@ private fun CodeFenceBox(
                         )
                     }
                 }
-                if (lineCount > 8) {
+                if (lineCount > 8 || wrapCode) {
                     IconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -586,179 +1461,90 @@ private fun CodeFenceBox(
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (wrapCode) Modifier else Modifier.horizontalScroll(rememberScrollState()))
-                .padding(12.dp),
+
+        // 行号只在「不折行 + 足够长」时出现：折行会让行号与代码错位，不如不显示。
+        val showGutter = !wrapCode && lineCount >= 3
+        val scroll = rememberScrollState()
+        val density = LocalDensity.current
+        var codeLayout by remember(code, wrapCode) { mutableStateOf<TextLayoutResult?>(null) }
+        val gutterHeightDp = with(density) {
+            val h = codeLayout?.size?.height ?: 0
+            if (h > 0) h.toDp() else (lineCount * 19).dp
+        }
+        val gutterPaint = remember(palette, density) {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                textAlign = android.graphics.Paint.Align.RIGHT
+                typeface = android.graphics.Typeface.MONOSPACE
+                textSize = with(density) { 11.sp.toPx() }
+                color = palette.mutedText.copy(alpha = 0.55f).toArgb()
+            }
+        }
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (wrapCode) Modifier else Modifier.horizontalScroll(scroll))
+                    .padding(vertical = 10.dp),
         ) {
+            if (showGutter) {
+                val gutterWidth = when {
+                    lineCount < 100 -> 28.dp
+                    lineCount < 1000 -> 36.dp
+                    else -> 44.dp
+                }
+                Box(
+                    modifier =
+                        Modifier
+                            .width(gutterWidth)
+                            .height(gutterHeightDp)
+                            .drawBehind {
+                                val layout = codeLayout ?: return@drawBehind
+                                val rightX = size.width - 8.dp.toPx()
+                                val count = minOf(lineCount, layout.lineCount)
+                                for (i in 0 until count) {
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        "${i + 1}",
+                                        rightX,
+                                        layout.getLineBaseline(i),
+                                        gutterPaint,
+                                    )
+                                }
+                            },
+                )
+                Box(
+                    modifier =
+                        Modifier
+                            .width(1.dp)
+                            .height(gutterHeightDp)
+                            .background(palette.separator.copy(alpha = 0.5f)),
+                )
+            }
             Text(
-                text = code,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 19.sp,
-                ),
+                text = highlighted ?: AnnotatedString(code),
+                style = codeStyle,
                 color = palette.codeText,
                 softWrap = wrapCode,
+                onTextLayout = { codeLayout = it },
+                modifier =
+                    Modifier
+                        .padding(start = if (showGutter) 10.dp else 12.dp, end = 12.dp)
+                        .widthIn(min = 0.dp),
             )
         }
     }
+
     if (showPreview) {
         CodePreviewSheet(lang = lang, code = code, onDismiss = { showPreview = false })
     }
 }
 
-private fun renderCachedInline(
-    line: String,
-    inlineBg: Color,
-    linkColor: Color,
-): AnnotatedString {
-    val key = "${inlineBg.value}_${linkColor.value}_$line"
-    val cached = inlineCache.get(key)
-    if (cached != null) return cached
-    val rendered = renderInline(line, inlineBg, linkColor)
-    inlineCache.put(key, rendered)
-    return rendered
-}
-private fun renderInline(
-    line: String,
-    inlineBg: Color,
-    linkColor: Color,
-): AnnotatedString = buildAnnotatedString {
-    var i = 0
-    while (i < line.length) {
-        // Inline code `...`
-        if (line[i] == '`') {
-            val end = line.indexOf('`', i + 1)
-            if (end != -1) {
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        background = inlineBg,
-                        fontSize = 13.sp,
-                    ),
-                ) {
-                    append(" ${line.substring(i + 1, end)} ")
-                }
-                i = end + 1
-                continue
-            }
-        }
-
-        // Inline LaTeX formula $...$
-        if (line[i] == '$' && i + 1 < line.length && line[i + 1] != ' ' && line[i + 1] != '$') {
-            val end = line.indexOf('$', i + 1)
-            if (end != -1 && end > i + 1) {
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontStyle = FontStyle.Italic,
-                        color = linkColor,
-                    ),
-                ) {
-                    append(line.substring(i + 1, end))
-                }
-                i = end + 1
-                continue
-            }
-        }
-
-        // Bold **...**
-        if (line.startsWith("**", i)) {
-            val end = line.indexOf("**", i + 2)
-            if (end != -1) {
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    append(line.substring(i + 2, end))
-                }
-                i = end + 2
-                continue
-            }
-        }
-
-        // Italic *...*
-        if (line[i] == '*' && i + 1 < line.length && line[i + 1] != ' ') {
-            val end = line.indexOf('*', i + 1)
-            if (end != -1) {
-                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    append(line.substring(i + 1, end))
-                }
-                i = end + 1
-                continue
-            }
-        }
-
-        // Link [label](url)
-        if (line[i] == '[') {
-            val closeBracket = line.indexOf(']', i + 1)
-            if (closeBracket != -1 && closeBracket + 1 < line.length && line[closeBracket + 1] == '(') {
-                val closeParen = line.indexOf(')', closeBracket + 2)
-                if (closeParen != -1) {
-                    val label = line.substring(i + 1, closeBracket)
-                    val url = line.substring(closeBracket + 2, closeParen).trim()
-                    withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)))) {
-                        append(label)
-                    }
-                    i = closeParen + 1
-                    continue
-                }
-            }
-        }
-
-        append(line[i])
-        i += 1
-    }
-}
-
 /**
- * Read-only task item (`- [ ]` / `- [x]`): a checkbox glyph plus the body. Tapping does nothing —
- * the markdown is the agent's content, not a local checklist, so mutating it would be a lie.
- */
-@Composable
-private fun MarkdownTaskRow(
-    done: Boolean,
-    body: String,
-    inlineBg: Color,
-    linkColor: Color,
-    fontSize: TextUnit,
-) {
-    val palette = LocalKeyCodePalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(
-            imageVector = if (done) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-            contentDescription = if (done) "已完成" else "未完成",
-            tint = if (done) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .size(16.dp),
-        )
-        Text(
-            text = renderCachedInline(body, inlineBg, linkColor),
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = fontSize,
-                lineHeight = (fontSize.value * 1.45f).sp,
-            ),
-            color = if (done) {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            textDecoration = if (done) TextDecoration.LineThrough else null,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-/**
- * ```mermaid fence. Rendering needs mermaid.js inside a WebView, so it goes through the existing
- * HTML preview card: tap to run, and the list stays cheap until the user actually wants the chart.
+ * ```mermaid 围栏：真正的图形渲染交给共享的 HTML 预览卡（池化 WebView + 运行时 shim）。
  */
 @Composable
 private fun MermaidBox(code: String) {
     val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.18f
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -776,21 +1562,27 @@ private fun MermaidBox(code: String) {
                 color = palette.mutedText,
             )
         }
-        // mermaid.js comes from a CDN (≈3 MB), so give the page longer to try mirrors before capturing a still frame.
-        HtmlPreviewBox(code = mermaidDocument(code), lang = "mermaid", settleDelayMs = 20_000L)
+        HtmlPreviewBox(
+            code = mermaidDocument(code, isDark = isDark),
+            lang = "mermaid",
+            sourceCode = code,
+        )
     }
 }
 
 /** Minimal HTML shell that boots mermaid.js and swaps the SVG in; failures fall back to a message. */
-private fun mermaidDocument(source: String): String {
-    // Must be a single-quoted JS string literal: escape backslashes, quotes and newlines.
-    val escaped = source
-        .replace("\\", "\\\\")
-        .replace("</", "<\\/")
-        .replace("'", "\\'")
-        .replace("\r\n", "\\n")
-        .replace("\n", "\\n")
-        .replace("\r", "\\n")
+private fun mermaidDocument(
+    source: String,
+    isDark: Boolean,
+): String {
+    val escaped =
+        source
+            .replace("\\", "\\\\")
+            .replace("</", "<\\/")
+            .replace("'", "\\'")
+            .replace("\r\n", "\\n")
+            .replace("\n", "\\n")
+            .replace("\r", "\\n")
     return """
 <!DOCTYPE html>
 <html>
@@ -837,7 +1629,7 @@ private fun mermaidDocument(source: String): String {
     if (!window.mermaid) { tryNext(src); return; }
     settled = true;
     try {
-      mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
+      mermaid.initialize({ startOnLoad: false, theme: '${if (isDark) "dark" else "default"}', securityLevel: 'loose' });
       mermaid.render('kcmd', src).then(function (res) {
         setHint('');
         document.getElementById('out').innerHTML = res.svg;

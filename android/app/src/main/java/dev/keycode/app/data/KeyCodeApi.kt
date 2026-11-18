@@ -60,6 +60,9 @@ class KeyCodeApi {
     suspend fun bootstrap(creds: ConnectionCredentials, archived: Boolean = false): BootstrapResponse =
         request(creds.baseUrl, creds.accessToken, "GET", "/api/bootstrap${if (archived) "?archived=1" else ""}")
 
+    suspend fun refreshCatalog(creds: ConnectionCredentials): CatalogResponse =
+        request(creds.baseUrl, creds.accessToken, "POST", "/api/catalog/refresh", "{}")
+
     suspend fun browseHostFolders(creds: ConnectionCredentials, path: String?): BrowseFoldersResponse {
         val q = if (path.isNullOrBlank()) "" else "?path=${enc(path)}"
         return request(creds.baseUrl, creds.accessToken, "GET", "/api/fs/browse$q")

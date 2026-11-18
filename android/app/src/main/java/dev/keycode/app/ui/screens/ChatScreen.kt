@@ -751,6 +751,9 @@ fun ChatScreen(
                             runCatching { store.api.abortThread(creds, threadId) }
                         }
                     },
+                    onRefreshModels = {
+                        store.refreshCatalog().map { it.models.size }
+                    },
                     enterBehavior = state.preferences.composerEnterBehavior,
                 )
         }

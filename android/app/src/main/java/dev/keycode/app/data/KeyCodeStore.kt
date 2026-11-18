@@ -588,5 +588,20 @@ class KeyCodeStore(private val appContext: Context) {
         dropped.forEach { localModes.remove(it) }
     }
 
+    /** Ask the daemon to re-probe `pi` for updated models and slash commands, then sync UI state. */
+    suspend fun refreshCatalog(): Result<CatalogResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val catalog = api.refreshCatalog(creds)
+            _state.update {
+                it.copy(
+                    models = catalog.models,
+                    commands = catalog.commands,
+                )
+            }
+            catalog
+        }
+    }
+
     fun currentCreds(): ConnectionCredentials? = activeCredentials
 }

@@ -70,12 +70,15 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -147,6 +150,7 @@ fun ThreeTierComposer(
     onSearchFiles: suspend (String) -> List<String>,
     onSend: (mode: String) -> Unit,
     onAbort: () -> Unit,
+    onRefreshModels: (suspend () -> Result<Int>)? = null,
     enterBehavior: String = "send",
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
@@ -717,6 +721,7 @@ fun ThreeTierComposer(
                 showModelPicker = false
                 onSelectModel(m)
             },
+            onRefreshModels = onRefreshModels,
             onDismiss = { showModelPicker = false },
         )
     }
@@ -831,9 +836,14 @@ private fun ModelPickerSheet(
     selectedModelId: String?,
     onPick: (ModelDescriptor) -> Unit,
     onDismiss: () -> Unit,
+    onRefreshModels: (suspend () -> Result<Int>)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var search by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
     val filtered = remember(models, search) {
         val q = search.trim().lowercase()
         if (q.isEmpty()) models
@@ -855,10 +865,57 @@ private fun ModelPickerSheet(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "选择模型（共 ${models.size} 个）",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "选择模型（共 ${models.size} 个）",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                )
+                if (onRefreshModels != null) {
+                    TextButton(
+                        enabled = !refreshing,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch {
+                                refreshing = true
+                                try {
+                                    onRefreshModels()
+                                        .onSuccess { count ->
+                                            Toast.makeText(context, "已刷新模型目录（共 $count 个）", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { err ->
+                                            if (err !is kotlinx.coroutines.CancellationException) {
+                                                Toast.makeText(context, err.message ?: "刷新模型目录失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                } finally {
+                                    refreshing = false
+                                }
+                            }
+                        },
+                    ) {
+                        if (refreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("刷新中…")
+                        } else {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "刷新模型列表",
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("刷新")
+                        }
+                    }
+                }
+            }
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },

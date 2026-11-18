@@ -186,6 +186,12 @@ data class BootstrapResponse(
     val commands: List<SlashCommandDescriptor> = emptyList(),
 )
 
+@Serializable
+data class CatalogResponse(
+    val models: List<ModelDescriptor> = emptyList(),
+    val commands: List<SlashCommandDescriptor> = emptyList(),
+)
+
 @Immutable
 @Serializable
 data class ToolCallRecord(

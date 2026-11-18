@@ -56,6 +56,9 @@ class KeyCodeStore(private val appContext: Context) {
     private val _state = MutableStateFlow(KeyCodeUiState())
     val state: StateFlow<KeyCodeUiState> = _state.asStateFlow()
 
+    /** Mode ("auto"/"steer"/"follow_up") used for each optimistic bubble, so a retry resends the same way. */
+    private val localModes = mutableMapOf<String, String>()
+
     private var webSocket: WebSocket? = null
     private var reconnectJob: Job? = null
     private var subscribedThreadId: String? = null
@@ -362,6 +365,7 @@ class KeyCodeStore(private val appContext: Context) {
                 val msgEl = payload["message"] ?: return
                 val msg = KeyCodeJson.instance.decodeFromJsonElement(ThreadMessage.serializer(), msgEl)
                 scope.launch {
+                    reconcileOptimisticMessages(tid, msg)
                     _state.update { st ->
                         val cur = st.activeThreadDetail
                         if (cur?.thread?.id == tid) {
@@ -466,7 +470,22 @@ class KeyCodeStore(private val appContext: Context) {
         NotificationHelper.visibleThreadId = threadId
         webSocket?.send("""{"type":"subscribe","threadId":"$threadId"}""")
         val detail = api.getThreadDetail(creds, threadId)
-        _state.update { it.copy(activeThreadDetail = detail) }
+        // Keep bubbles the daemon hasn't acknowledged yet, so a reload doesn't lose them. A "sending"
+        // bubble older than 5 minutes is a dead request, so it's dropped instead of lingering forever.
+        val cutoff = java.time.Instant.now().minusSeconds(300).toString()
+        val pending = _state.value.activeThreadDetail?.let { cur ->
+            if (cur.thread.id != threadId) {
+                emptyList()
+            } else {
+                cur.messages.filter { m ->
+                    m.status == "failed" || (m.status == "sending" && m.createdAt > cutoff)
+                }
+            }
+        } ?: emptyList()
+        localModes.keys.retainAll(pending.map { it.id }.toSet())
+        _state.update {
+            it.copy(activeThreadDetail = detail.copy(messages = detail.messages + pending))
+        }
         detail
     }
 
@@ -481,6 +500,92 @@ class KeyCodeStore(private val appContext: Context) {
         _state.update {
             if (it.activeThreadDetail?.thread?.id == threadId) it.copy(activeThreadDetail = null) else it
         }
+    }
+
+    /**
+     * Send with an optimistic bubble: the user's message appears immediately, then the daemon's
+     * broadcast reconciles it. Without this the bubble only shows up after the full round trip
+     * (HTTP → daemon → pi → WS), which is what made sending feel unresponsive.
+     */
+    fun sendOptimistic(
+        threadId: String,
+        text: String,
+        mode: String,
+        attachments: List<AttachmentRef>,
+        onFailure: (String) -> Unit,
+    ) {
+        val creds = activeCredentials ?: return
+        val localId = "local-${java.util.UUID.randomUUID()}"
+        localModes[localId] = mode
+        val local = ThreadMessage(
+            id = localId,
+            threadId = threadId,
+            role = "user",
+            text = text,
+            attachments = attachments,
+            createdAt = java.time.Instant.now().toString(),
+            status = "sending",
+        )
+        _state.update { st ->
+            val cur = st.activeThreadDetail
+            if (cur?.thread?.id == threadId) {
+                st.copy(activeThreadDetail = cur.copy(messages = cur.messages + local))
+            } else st
+        }
+        scope.launch {
+            runCatching {
+                api.sendMessage(creds, threadId, text, mode, attachments.map { it.id })
+            }.onFailure { err ->
+                markLocalMessage(threadId, localId, "failed")
+                onFailure(err.message ?: "发送失败")
+            }
+        }
+    }
+
+    /** Retry a bubble that failed to send: same content, a fresh optimistic id. */
+    fun retryLocalMessage(threadId: String, messageId: String, onFailure: (String) -> Unit) {
+        val cur = _state.value.activeThreadDetail ?: return
+        if (cur.thread.id != threadId) return
+        val failed = cur.messages.firstOrNull { it.id == messageId && it.status == "failed" } ?: return
+        _state.update { st ->
+            val detail = st.activeThreadDetail
+            if (detail?.thread?.id == threadId) {
+                st.copy(activeThreadDetail = detail.copy(messages = detail.messages.filterNot { it.id == messageId }))
+            } else st
+        }
+        sendOptimistic(threadId, failed.text, localModes.remove(messageId) ?: "auto", failed.attachments, onFailure)
+    }
+
+    private fun markLocalMessage(threadId: String, messageId: String, status: String?) {
+        _state.update { st ->
+            val cur = st.activeThreadDetail
+            if (cur?.thread?.id != threadId) return@update st
+            st.copy(
+                activeThreadDetail = cur.copy(
+                    messages = cur.messages.map { if (it.id == messageId) it.copy(status = status) else it },
+                ),
+            )
+        }
+    }
+
+    /** Drop the optimistic bubble once the daemon has committed the real user message. */
+    private fun reconcileOptimisticMessages(threadId: String, committed: ThreadMessage) {
+        if (committed.role != "user") return
+        var dropped: List<String> = emptyList()
+        _state.update { st ->
+            val cur = st.activeThreadDetail
+            if (cur?.thread?.id != threadId) return@update st
+            // The daemon never echoes our local id back, so text + attachment count is the only
+            // handle. Drop the first match only, so a repeated identical message doesn't vanish twice.
+            val drop = cur.messages.firstOrNull { local ->
+                local.status != null && local.role == "user" &&
+                    local.text == committed.text && local.attachments.size == committed.attachments.size
+            }
+            if (drop == null) return@update st
+            dropped = listOf(drop.id)
+            st.copy(activeThreadDetail = cur.copy(messages = cur.messages.filterNot { it.id == drop.id }))
+        }
+        dropped.forEach { localModes.remove(it) }
     }
 
     fun currentCreds(): ConnectionCredentials? = activeCredentials

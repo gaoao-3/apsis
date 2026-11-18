@@ -229,6 +229,8 @@ data class ThreadMessage(
     val attachments: List<AttachmentRef> = emptyList(),
     val usage: MessageUsage? = null,
     val createdAt: String = "",
+    /** Local-only delivery state: "sending" / "failed" for optimistic bubbles, null once the daemon owns it. */
+    val status: String? = null,
 )
 
 @Immutable

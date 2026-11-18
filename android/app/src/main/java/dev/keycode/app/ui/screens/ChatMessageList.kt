@@ -35,6 +35,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -137,6 +138,7 @@ import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.TodoListCard
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.components.GlassActionButton
 import dev.keycode.app.ui.components.LocalLiquidBackdrop
 import androidx.compose.runtime.CompositionLocalProvider
@@ -220,6 +222,8 @@ internal fun MessageItem(
     codeBlockWrap: Boolean = false,
     modelName: String? = null,
     onRunCode: ((String, String) -> Unit)? = null,
+    /** Tap a failed optimistic bubble to send it again. Null when there's nothing to retry. */
+    onRetryMessage: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -295,6 +299,9 @@ internal fun MessageItem(
                                 ),
                                 color = palette.userBubbleText,
                             )
+                        }
+                        if (message.status != null) {
+                            DeliveryStatusRow(message.status, message.id, onRetryMessage, palette)
                         }
                     }
                 }
@@ -483,6 +490,58 @@ internal fun rememberThrottled(value: String, intervalMs: Long = 80L): String {
         }
     }
     return displayed
+}
+
+/**
+ * Delivery state under a user bubble: a small spinner while the daemon hasn't acknowledged, and a
+ * tappable "failed, tap to retry" row when it didn't go through.
+ */
+@Composable
+private fun DeliveryStatusRow(
+    status: String,
+    messageId: String,
+    onRetryMessage: ((String) -> Unit)?,
+    palette: KeyCodePalette,
+) {
+    val failed = status == "failed"
+    Row(
+        modifier = Modifier
+            .padding(top = 2.dp)
+            .then(
+                if (failed && onRetryMessage != null) {
+                    Modifier.clickable { onRetryMessage(messageId) }
+                } else Modifier,
+            ),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (failed) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = "发送失败",
+                tint = palette.danger,
+                modifier = Modifier.size(13.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "发送失败 · 点按重试",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.danger,
+            )
+        } else {
+            androidx.compose.material3.CircularProgressIndicator(
+                modifier = Modifier.size(11.dp),
+                strokeWidth = 1.5.dp,
+                color = palette.userBubbleText.copy(alpha = 0.6f),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "发送中",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.userBubbleText.copy(alpha = 0.6f),
+            )
+        }
+    }
 }
 
 @Composable

@@ -548,6 +548,11 @@ fun ChatScreen(
                             codeBlockWrap = state.preferences.codeBlockWrap,
                             modelName = thread?.modelId,
                             onRunCode = runCodeOnHost,
+                            onRetryMessage = { messageId ->
+                                store.retryLocalMessage(threadId, messageId) { err ->
+                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                }
+                            },
                         )
                     }
                     if (liveStream != null) {
@@ -712,7 +717,7 @@ fun ChatScreen(
                     },
                     onSend = { mode ->
                         val outgoing = inputText.value.trim()
-                        val attIds = pendingAttachments.map { it.id }
+                        val pendingAttachmentsSnapshot = pendingAttachments.toList()
                         if (outgoing == "/compact") {
                             inputText.value = ""
                             scope.launch {
@@ -736,14 +741,8 @@ fun ChatScreen(
                         pendingAttachments.clear()
                         stickToBottom = true
                         forceScrollTrigger = SystemClock.uptimeMillis()
-                        scope.launch {
-                            val creds = store.currentCreds() ?: return@launch
-                            runCatching {
-                                store.api.sendMessage(creds, threadId, outgoing, mode, attIds)
-                            }.onFailure {
-                                inputText.value = outgoing
-                                Toast.makeText(context, it.message ?: "发送失败", Toast.LENGTH_SHORT).show()
-                            }
+                        store.sendOptimistic(threadId, outgoing, mode, pendingAttachmentsSnapshot) { err ->
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                         }
                     },
                     onAbort = {

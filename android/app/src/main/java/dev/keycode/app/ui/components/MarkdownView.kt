@@ -21,6 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.OpenInFull
@@ -46,13 +49,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,6 +72,8 @@ internal sealed interface MdBlock {
     data class MathBlock(val formula: String) : MdBlock
     data class QuoteBlock(val text: String) : MdBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MdBlock
+    data class MermaidBlock(val code: String) : MdBlock
+    data object Divider : MdBlock
 }
 
 private val blocksCache = LruCache<String, List<MdBlock>>(128)
@@ -100,6 +110,38 @@ private fun isTableSeparator(line: String): Boolean {
     }
 }
 
+/** `---` / `***` / `___` on its own line, i.e. a horizontal rule (table separators never reach here). */
+private fun isHorizontalRule(line: String): Boolean {
+    val s = line.trim()
+    if (s.length < 3) return false
+    val ch = s[0]
+    if (ch != '-' && ch != '*' && ch != '_') return false
+    return s.all { it == ch }
+}
+
+/**
+ * Parses a GitHub-style task item (`- [ ] todo` / `- [x] done`).
+ * Returns done-flag to body, or null when the line isn't a task item.
+ */
+private fun parseTaskLine(line: String): Pair<Boolean, String>? {
+    val t = line.trimStart()
+    if (!(t.startsWith("- ") || t.startsWith("* ") || t.startsWith("+ "))) return null
+    val rest = t.drop(2)
+    if (rest.length < 4 || rest[0] != '[' || rest[2] != ']' || rest[3] != ' ') return null
+    val mark = rest[1]
+    val done = mark == 'x' || mark == 'X'
+    if (!done && mark != ' ') return null
+    return done to rest.drop(4)
+}
+
+/** Nested list items are indented by 2-4 spaces per level; mirror that as padding instead of dropping it. */
+private fun nestedIndent(rawLine: String): Dp {
+    val spaces = rawLine.takeWhile { it == ' ' || it == '\t' }.fold(0) { acc, c -> acc + if (c == '\t') 2 else 1 }
+    if (spaces < 2) return 0.dp
+    return (minOf(spaces, 8) * 5).dp
+}
+
+
 private fun splitBlocks(markdown: String): List<MdBlock> {
     val lines = markdown.split('\n')
     val blocks = mutableListOf<MdBlock>()
@@ -120,7 +162,12 @@ private fun splitBlocks(markdown: String): List<MdBlock> {
                     i++
                 }
                 if (i < lines.size) i++ // consume closing ```
-                blocks += MdBlock.CodeBlock(lang, code.joinToString("\n"))
+                val body = code.joinToString("\n")
+                if (lang.equals("mermaid", ignoreCase = true)) {
+                    blocks += MdBlock.MermaidBlock(body)
+                } else {
+                    blocks += MdBlock.CodeBlock(lang, body)
+                }
             }
 
             // LaTeX Block Math $$ ... $$
@@ -146,6 +193,11 @@ private fun splitBlocks(markdown: String): List<MdBlock> {
                 }
             }
 
+            // Horizontal rule --- / *** / ___
+            isHorizontalRule(trimmed) -> {
+                blocks += MdBlock.Divider
+                i++
+            }
             // Blockquote >
             trimmed.startsWith(">") -> {
                 val quotes = mutableListOf<String>()
@@ -178,6 +230,7 @@ private fun splitBlocks(markdown: String): List<MdBlock> {
                     val l = lines[i]
                     val t = l.trim()
                     if (t.startsWith("```") || t.startsWith("$$") || t.startsWith(">") ||
+                        isHorizontalRule(t) ||
                         (isTableRow(l) && i + 1 < lines.size && isTableSeparator(lines[i + 1]))
                     ) {
                         break
@@ -251,6 +304,18 @@ fun MarkdownView(
                         }
                     }
 
+                    is MdBlock.MermaidBlock -> {
+                        MermaidBox(code = block.code)
+                    }
+
+                    is MdBlock.Divider -> {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            thickness = 0.8.dp,
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                        )
+                    }
+
                     is MdBlock.MathBlock -> {
                         MathFormulaBox(formula = block.formula, isDisplayMode = true)
                     }
@@ -297,19 +362,36 @@ fun MarkdownView(
                                             modifier = Modifier.padding(top = 4.dp),
                                         )
                                     } else {
-                                        val displayLine = when {
-                                            trimmed.startsWith("- ") -> "•  ${trimmed.drop(2)}"
-                                            trimmed.startsWith("* ") -> "•  ${trimmed.drop(2)}"
-                                            else -> rawLine
-                                        }
-                                        Text(
-                                            text = renderCachedInline(displayLine, inlineBg, primary),
-                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                        val task = parseTaskLine(trimmed)
+                                        if (task != null) {
+                                            MarkdownTaskRow(
+                                                done = task.first,
+                                                body = task.second,
+                                                inlineBg = inlineBg,
+                                                linkColor = primary,
                                                 fontSize = fontSize,
-                                                lineHeight = (fontSize.value * 1.45f).sp,
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
+                                            )
+                                        } else {
+                                            val isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ")
+                                            val displayLine = when {
+                                                trimmed.startsWith("- ") -> "•  ${trimmed.drop(2)}"
+                                                trimmed.startsWith("* ") -> "•  ${trimmed.drop(2)}"
+                                                else -> rawLine
+                                            }
+                                            Text(
+                                                text = renderCachedInline(displayLine, inlineBg, primary),
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontSize = fontSize,
+                                                    lineHeight = (fontSize.value * 1.45f).sp,
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = if (isBullet) {
+                                                    Modifier.padding(start = nestedIndent(rawLine))
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -612,7 +694,8 @@ private fun renderInline(
                 val closeParen = line.indexOf(')', closeBracket + 2)
                 if (closeParen != -1) {
                     val label = line.substring(i + 1, closeBracket)
-                    withStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)) {
+                    val url = line.substring(closeBracket + 2, closeParen).trim()
+                    withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)))) {
                         append(label)
                     }
                     i = closeParen + 1
@@ -624,4 +707,187 @@ private fun renderInline(
         append(line[i])
         i += 1
     }
+}
+
+/**
+ * Read-only task item (`- [ ]` / `- [x]`): a checkbox glyph plus the body. Tapping does nothing —
+ * the markdown is the agent's content, not a local checklist, so mutating it would be a lie.
+ */
+@Composable
+private fun MarkdownTaskRow(
+    done: Boolean,
+    body: String,
+    inlineBg: Color,
+    linkColor: Color,
+    fontSize: TextUnit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(
+            imageVector = if (done) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+            contentDescription = if (done) "已完成" else "未完成",
+            tint = if (done) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(16.dp),
+        )
+        Text(
+            text = renderCachedInline(body, inlineBg, linkColor),
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = fontSize,
+                lineHeight = (fontSize.value * 1.45f).sp,
+            ),
+            color = if (done) {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            textDecoration = if (done) TextDecoration.LineThrough else null,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/**
+ * ```mermaid fence. Rendering needs mermaid.js inside a WebView, so it goes through the existing
+ * HTML preview card: tap to run, and the list stays cheap until the user actually wants the chart.
+ */
+@Composable
+private fun MermaidBox(code: String) {
+    val palette = LocalKeyCodePalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AccountTree,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = "Mermaid 图表",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+            )
+        }
+        // mermaid.js comes from a CDN (≈3 MB), so give the page longer to try mirrors before capturing a still frame.
+        HtmlPreviewBox(code = mermaidDocument(code), lang = "mermaid", settleDelayMs = 20_000L)
+    }
+}
+
+/** Minimal HTML shell that boots mermaid.js and swaps the SVG in; failures fall back to a message. */
+private fun mermaidDocument(source: String): String {
+    // Must be a single-quoted JS string literal: escape backslashes, quotes and newlines.
+    val escaped = source
+        .replace("\\", "\\\\")
+        .replace("</", "<\\/")
+        .replace("'", "\\'")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+        .replace("\r", "\\n")
+    return """
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  html, body { margin: 0; padding: 8px; background: transparent; }
+  #out { display: flex; justify-content: center; }
+  #out svg { max-width: 100%; height: auto; }
+  #err { color: #d05a5a; font: 12px/1.5 system-ui, sans-serif; white-space: pre-wrap; }
+  #hint { color: #8a8a8a; font: 11px/1.5 system-ui, sans-serif; margin-bottom: 6px; }
+  #hint pre { background: rgba(127,127,127,0.12); padding: 8px; border-radius: 6px;
+              font: 11px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<div id="hint"></div>
+<div id="out"></div>
+<div id="err"></div>
+<script>
+  // 逐个试 CDN：国内网络对 jsdelivr/unpkg 常常不通，先试国内镜像再回退。
+  var CDNS = [
+    'https://cdn.staticfile.net/mermaid/10.9.1/mermaid.min.js',
+    'https://cdn.bootcdn.net/ajax/libs/mermaid/10.9.1/mermaid.min.js',
+    'https://unpkg.com/mermaid@10.9.1/dist/mermaid.min.js',
+    'https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js'
+  ];
+  var tried = [];
+  var settled = false;
+  function setHint(msg) {
+    document.getElementById('hint').textContent = msg || '';
+  }
+  function fail(src) {
+    if (settled) return;
+    settled = true;
+    setHint('');
+    document.getElementById('err').textContent =
+      '无法加载 mermaid.js（已尝试：' + tried.join(' , ') + '）。\n' +
+      '当前网络可能离线或全部 CDN 不可达。\n\n源码：\n' + src;
+  }
+  function render(src) {
+    if (settled) return;
+    if (!window.mermaid) { tryNext(src); return; }
+    settled = true;
+    try {
+      mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
+      mermaid.render('kcmd', src).then(function (res) {
+        setHint('');
+        document.getElementById('out').innerHTML = res.svg;
+      }).catch(function (e) {
+        setHint('');
+        document.getElementById('err').textContent =
+          'Mermaid 渲染失败：' + (e && e.message ? e.message : e) + '\n\n源码：\n' + src;
+      });
+    } catch (e) {
+      setHint('');
+      document.getElementById('err').textContent = 'Mermaid 初始化失败：' + e + '\n\n源码：\n' + src;
+    }
+  }
+  var idx = 0;
+  function tryNext(src) {
+    if (settled) return;
+    if (idx >= CDNS.length) { fail(src); return; }
+    var url = CDNS[idx++];
+    var host = url.replace(/^https:\/\/([^/]+).*/, '$1');
+    tried.push(host);
+    setHint('正在加载 Mermaid (' + host + ')…');
+    var s = document.createElement('script');
+    var advanced = false;
+    var timer = null;
+    function advance() {
+      if (advanced || settled) return;
+      advanced = true;
+      if (timer) clearTimeout(timer);
+      tryNext(src);
+    }
+    s.onload = function () {
+      if (advanced || settled) return;
+      if (timer) clearTimeout(timer);
+      if (window.mermaid) {
+        advanced = true;
+        render(src);
+      } else {
+        advance();
+      }
+    };
+    s.onerror = advance;
+    timer = setTimeout(function () {
+      if (!window.mermaid && !document.getElementById('out').innerHTML) advance();
+    }, 4500);
+    s.src = url;
+    document.head.appendChild(s);
+  }
+  tryNext('$escaped');
+</script>
+</body>
+</html>
+""".trimIndent()
 }

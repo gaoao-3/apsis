@@ -121,6 +121,8 @@ fun HtmlPreviewBox(
     lang: String = "html",
     modifier: Modifier = Modifier,
     wrapCode: Boolean = false,
+    /** How long the page gets before its still frame is captured; JS-heavy pages need longer. */
+    settleDelayMs: Long = 2600L,
 ) {
     val palette = LocalKeyCodePalette.current
     val clipboard = LocalClipboardManager.current
@@ -337,6 +339,7 @@ fun HtmlPreviewBox(
                                 if (consoleLogs.size >= 50) consoleLogs.removeAt(0)
                                 consoleLogs.add(msg)
                             },
+                            settleDelayMs = settleDelayMs,
                         )
                     }
                 }
@@ -465,6 +468,7 @@ fun HtmlPreviewBox(
                             consoleLogs.add(msg)
                         },
                         modifier = Modifier.fillMaxSize(),
+                        settleDelayMs = settleDelayMs,
                     )
                 }
             }
@@ -573,6 +577,7 @@ private fun ChromiumWebViewContainer(
     html: String,
     onConsoleMessage: (String) -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 400.dp),
+    settleDelayMs: Long = 2600L,
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     // Nothing mounts until asked: a live page costs a few hundred milliseconds to lay out.
@@ -597,7 +602,7 @@ private fun ChromiumWebViewContainer(
             view.reload()
         }
         // Let the page settle, then keep a still frame and drop the live view again.
-        kotlinx.coroutines.delay(2600)
+        kotlinx.coroutines.delay(settleDelayMs)
         while (ChatScrollingBus.isScrolling.value) kotlinx.coroutines.delay(200)
         if (webViewRef !== view || !running) return@LaunchedEffect
         val captured = runCatching { captureStillFrame(view) }.getOrNull()

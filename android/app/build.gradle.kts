@@ -1,9 +1,31 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+val releaseKeystoreProps =
+    Properties().apply {
+        val candidates =
+            listOf(
+                rootProject.file("keystore.properties"),
+                file("${System.getProperty("user.home")}/.keycode/keystore.properties"),
+            )
+        candidates.firstOrNull { it.isFile }?.inputStream()?.use { load(it) }
+    }
+val releaseStorePath = System.getenv("KEYCODE_KEYSTORE_PATH") ?: releaseKeystoreProps.getProperty("storeFile")
+val releaseStorePassword = System.getenv("KEYCODE_KEYSTORE_PASSWORD") ?: releaseKeystoreProps.getProperty("storePassword")
+val releaseKeyAlias = System.getenv("KEYCODE_KEY_ALIAS") ?: releaseKeystoreProps.getProperty("keyAlias")
+val releaseKeyPassword = System.getenv("KEYCODE_KEY_PASSWORD") ?: releaseKeystoreProps.getProperty("keyPassword")
+val hasReleaseSigning =
+    !releaseStorePath.isNullOrBlank() &&
+        file(releaseStorePath).isFile &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "dev.keycode.app"
@@ -13,9 +35,20 @@ android {
         applicationId = "dev.keycode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
-        versionName = "0.9.14"
+        versionCode = 55
+        versionName = "0.9.15"
         vectorDrawables { useSupportLibrary = true }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -29,8 +62,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Sign with debug key temporarily for quick local release testing if custom keystore isn't configured
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig =
+                if (hasReleaseSigning) {
+                    signingConfigs.getByName("release")
+                } else {
+                    signingConfigs.getByName("debug")
+                }
         }
     }
 

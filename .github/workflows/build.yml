@@ -89,6 +89,26 @@ jobs:
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "Detected versionName=${VERSION_NAME}, sha=${SHORT_SHA}"
 
+      - name: Configure Release Signing
+        env:
+          KEYCODE_KEYSTORE_BASE64: ${{ secrets.KEYCODE_KEYSTORE_BASE64 }}
+          KEYCODE_KEYSTORE_PASSWORD: ${{ secrets.KEYCODE_KEYSTORE_PASSWORD }}
+          KEYCODE_KEY_ALIAS: ${{ secrets.KEYCODE_KEY_ALIAS }}
+          KEYCODE_KEY_PASSWORD: ${{ secrets.KEYCODE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYCODE_KEYSTORE_BASE64" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/keycode-release.jks"
+            printf '%s' "$KEYCODE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            echo "KEYCODE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "KEYCODE_KEYSTORE_PASSWORD=$KEYCODE_KEYSTORE_PASSWORD" \
+              >> "$GITHUB_ENV"
+            echo "KEYCODE_KEY_ALIAS=$KEYCODE_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEYCODE_KEY_PASSWORD=$KEYCODE_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Configured release signing keystore."
+          else
+            echo "No release keystore secret found; using debug signing."
+          fi
+
       - name: Build Release APK
         working-directory: android
         run: |
@@ -105,13 +125,20 @@ jobs:
           mkdir -p dist-ci
           VERSION="${{ steps.meta.outputs.version_name }}"
           SHA="${{ steps.meta.outputs.short_sha }}"
-          cp android/app/build/outputs/apk/release/app-release.apk \
-            "dist-ci/KeyCode-v${VERSION}-${SHA}-release.apk"
-          if [ "${{ inputs.build_debug }}" = "true" ] && [ -f android/app/build/outputs/apk/debug/app-debug.apk ]; then
+          REL_APK="dist-ci/KeyCode-v${VERSION}-${SHA}-release.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$REL_APK"
+          if [ "${{ inputs.build_debug }}" = "true" ] && \
+             [ -f android/app/build/outputs/apk/debug/app-debug.apk ]; then
             cp android/app/build/outputs/apk/debug/app-debug.apk \
               "dist-ci/KeyCode-v${VERSION}-${SHA}-debug.apk"
           fi
           (cd dist-ci && sha256sum *.apk > SHA256SUMS.txt)
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" \
+            -name apksigner 2>/dev/null | sort -V | tail -1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$REL_APK" | \
+              grep -E "Signer|SHA-256" || true
+          fi
           ls -lh dist-ci/
 
       - name: Upload APK artifacts

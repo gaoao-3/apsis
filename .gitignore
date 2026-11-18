@@ -36,6 +36,7 @@ android/app/*.iml
 *.aab
 *.keystore
 *.jks
+keystore.properties
 
 # IDE & Editor
 .vscode/

@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +21,7 @@ import {
   listBranches,
 } from "./git/GitService.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
+import type { SseHub, ThreadStreamEvent } from "./sse.ts";
 import type { ThinkingLevel, ThreadDetail } from "./types.ts";
 import type { WsHub } from "./ws.ts";
 
@@ -28,6 +30,7 @@ export interface AppContext {
   readonly db: KeyCodeDatabase;
   readonly pi: PiSessionManager;
   readonly wsHub: WsHub;
+  readonly sseHub: SseHub;
   readonly environmentId: string;
 }
 
@@ -298,8 +301,156 @@ export function createApiRouter(ctx: AppContext): Hono {
       contextStats: ctx.db.getContextStats(id),
       liveStream: ctx.pi.getLiveStream(id),
       availableThinkingLevels: ctx.pi.getAvailableThinkingLevels(id),
+      sseSeq: ctx.sseHub.currentSeq(id),
     };
     return c.json(detail);
+  });
+
+  app.get("/api/threads/:id/stream", (c) => {
+    const id = c.req.param("id");
+    const thread = ctx.db.getThreadSummary(id);
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+
+    const lastEventRaw = c.req.header("last-event-id") ?? c.req.query("lastEventId");
+    const lastEventId = lastEventRaw ? Number(lastEventRaw) : 0;
+
+    c.header("Cache-Control", "no-cache, no-transform");
+    c.header("X-Accel-Buffering", "no");
+
+    return streamSSE(c, async (stream) => {
+      let closed = false;
+      let writeQueue = Promise.resolve();
+      let unsubscribe = () => {};
+      let heartbeat: ReturnType<typeof setInterval> | null = null;
+      let resolveDone: (() => void) | null = null;
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (heartbeat) {
+          clearInterval(heartbeat);
+          heartbeat = null;
+        }
+        unsubscribe();
+        resolveDone?.();
+      };
+
+      const enqueue = (fn: () => Promise<void>) => {
+        writeQueue = writeQueue
+          .then(async () => {
+            if (!closed && !stream.aborted && !stream.closed) {
+              await fn();
+            }
+          })
+          .catch(() => {
+            cleanup();
+          });
+      };
+
+      stream.onAbort(cleanup);
+      c.req.raw.signal?.addEventListener("abort", cleanup, { once: true });
+
+      const sendEvent = (seq: number, ev: ThreadStreamEvent) => {
+        enqueue(() =>
+          stream.writeSSE({
+            id: String(seq),
+            event: ev.type,
+            data: JSON.stringify(ev.payload),
+            retry: 1500,
+          }),
+        );
+      };
+
+      const pendingLive: Array<{ seq: number; event: ThreadStreamEvent }> = [];
+      let initialized = false;
+      let minDeliveredSeq = 0;
+
+      unsubscribe = ctx.sseHub.subscribe(id, (seq, event) => {
+        if (!initialized) {
+          pendingLive.push({ seq, event });
+          return;
+        }
+        if (seq <= minDeliveredSeq) return;
+        minDeliveredSeq = seq;
+        sendEvent(seq, event);
+      });
+
+      if (lastEventId > 0 && Number.isFinite(lastEventId)) {
+        const replay = ctx.sseHub.getEventsSince(id, lastEventId);
+        if (replay.canReplay) {
+          if (replay.events.length === 0) {
+            minDeliveredSeq = replay.currentSeq;
+            sendEvent(replay.currentSeq, {
+              type: "stream.ready",
+              payload: {
+                threadId: id,
+                seq: replay.currentSeq,
+                thread: ctx.db.getThreadSummary(id) ?? thread,
+                liveStream: ctx.pi.getLiveStream(id),
+              },
+            });
+          } else {
+            for (const item of replay.events) {
+              minDeliveredSeq = Math.max(minDeliveredSeq, item.seq);
+              sendEvent(item.seq, item.event);
+            }
+          }
+        } else {
+          const freshThread = ctx.db.getThreadSummary(id) ?? thread;
+          const detail: ThreadDetail = {
+            thread: freshThread,
+            messages: ctx.db.listMessages(id),
+            todos: ctx.db.getTodos(id),
+            contextStats: ctx.db.getContextStats(id),
+            liveStream: ctx.pi.getLiveStream(id),
+            availableThinkingLevels: ctx.pi.getAvailableThinkingLevels(id),
+            sseSeq: replay.currentSeq,
+          };
+          minDeliveredSeq = replay.currentSeq;
+          sendEvent(replay.currentSeq, {
+            type: "thread.snapshot",
+            payload: detail,
+          });
+        }
+      } else {
+        const currentSeq = ctx.sseHub.currentSeq(id);
+        minDeliveredSeq = currentSeq;
+        sendEvent(currentSeq, {
+          type: "stream.ready",
+          payload: {
+            threadId: id,
+            seq: currentSeq,
+            thread: ctx.db.getThreadSummary(id) ?? thread,
+            liveStream: ctx.pi.getLiveStream(id),
+          },
+        });
+      }
+
+      initialized = true;
+      for (const item of pendingLive) {
+        if (item.seq > minDeliveredSeq) {
+          minDeliveredSeq = item.seq;
+          sendEvent(item.seq, item.event);
+        }
+      }
+      pendingLive.length = 0;
+
+      heartbeat = setInterval(() => {
+        enqueue(() =>
+          stream.writeSSE({
+            event: "ping",
+            data: JSON.stringify({ ts: Date.now() }),
+          }),
+        );
+      }, 15_000);
+
+      await new Promise<void>((resolve) => {
+        resolveDone = resolve;
+        if (closed || stream.aborted || stream.closed) {
+          cleanup();
+        }
+      });
+    });
   });
 
   app.patch("/api/threads/:id", async (c) => {
@@ -323,6 +474,12 @@ export function createApiRouter(ctx: AppContext): Hono {
       type: "shell.snapshot",
       payload: { threads: ctx.db.listThreadSummaries(false) },
     });
+    if (ctx.sseHub.listenerCount(id) > 0) {
+      ctx.sseHub.publish(id, {
+        type: "thread.updated",
+        payload: { threadId: id, thread: updated },
+      });
+    }
     return c.json({ thread: updated });
   });
 
@@ -330,6 +487,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const id = c.req.param("id");
     ctx.pi.disposeSession(id);
     ctx.db.deleteThread(id);
+    ctx.sseHub.clearThread(id);
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
       payload: { threads: ctx.db.listThreadSummaries(false) },

@@ -2,7 +2,7 @@ import type { PiEventRuntime } from "./runtime.ts";
 import type { ManagedSession } from "./sessionState.ts";
 
 /** 流式广播合并窗口（毫秒）：期间多次 delta 只推一次全量快照。 */
-const STREAM_FLUSH_INTERVAL_MS = 65;
+const STREAM_FLUSH_INTERVAL_MS = 50;
 
 export function scheduleStreamFlush(rt: PiEventRuntime, managed: ManagedSession): void {
   if (managed.streamFlushTimer) return;

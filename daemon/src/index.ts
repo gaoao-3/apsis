@@ -8,6 +8,7 @@ import { detectAdvertiseUrls, loadConfig } from "./config.ts";
 import { KeyCodeDatabase } from "./db.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { createApiRouter, extractBearerToken } from "./routes.ts";
+import { CompositeEventBus, SseHub } from "./sse.ts";
 import { InteractiveTerminal } from "./terminal/InteractiveTerminal.ts";
 import { WsHub } from "./ws.ts";
 
@@ -40,7 +41,9 @@ function main(): void {
   db.resetStaleRunningThreads();
   const environmentId = db.getOrCreateEnvironmentId();
   const wsHub = new WsHub();
-  const pi = new PiSessionManager(config, db, wsHub);
+  const sseHub = new SseHub();
+  const eventBus = new CompositeEventBus(wsHub, sseHub);
+  const pi = new PiSessionManager(config, db, eventBus);
 
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
@@ -152,7 +155,7 @@ function main(): void {
     }),
   );
 
-  app.route("/", createApiRouter({ config, db, pi, wsHub, environmentId }));
+  app.route("/", createApiRouter({ config, db, pi, wsHub, sseHub, environmentId }));
 
   const server = serve(
     {

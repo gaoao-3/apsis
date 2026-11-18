@@ -140,4 +140,5 @@ export interface ThreadDetail {
   readonly contextStats: ContextStats;
   readonly liveStream: LiveStreamState | null;
   readonly availableThinkingLevels: readonly ThinkingLevel[];
+  readonly sseSeq?: number;
 }

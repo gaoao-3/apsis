@@ -17,7 +17,7 @@ import type { ManagedSession } from "./sessionState.ts";
 import { flushStreamNow, scheduleStreamFlush } from "./streamFlush.ts";
 import { commitActiveAssistantTurn } from "./turnCommit.ts";
 import { ingestUsage } from "./usageTracker.ts";
-import { resolveContextWindow } from "./modelCatalog.ts";
+import { resolveContextWindow, resolveModelRef, suggestModels } from "./modelCatalog.ts";
 
 
 export class PiSessionManager {
@@ -251,14 +251,23 @@ export class PiSessionManager {
       }
     });
 
+    // 历史会话里可能存着剥了分组前缀的旧 id（如 magpie/claude-sonnet-4-6），
+    // pi 的 --model 需要完整 id，先规范化再启动，否则进程一起来就 Model not found。
+    const canonical = resolveModelRef(this.cachedModels, summary.provider, summary.modelId);
+    const startProvider = canonical?.provider ?? summary.provider;
+    const startModelId = canonical?.id ?? summary.modelId;
+    if (canonical && (canonical.provider !== summary.provider || canonical.id !== summary.modelId)) {
+      this.db.updateThread(threadId, { provider: canonical.provider, modelId: canonical.id });
+    }
+
     proc.start({
       piBin: this.config.piBin,
       cwd: managed.cwd,
       sessionDir: this.config.sessionsDir,
       sessionId: threadId,
       sessionFile: raw?.piSessionFile && fs.existsSync(raw.piSessionFile) ? raw.piSessionFile : null,
-      provider: summary.provider,
-      modelId: summary.modelId,
+      provider: startProvider,
+      modelId: startModelId,
       thinkingLevel: summary.thinkingLevel,
     });
 
@@ -275,15 +284,15 @@ export class PiSessionManager {
 
       this.db.updateThread(threadId, {
         piSessionFile,
-        provider: typeof model?.provider === "string" ? model.provider : summary.provider,
-        modelId: typeof model?.id === "string" ? model.id : summary.modelId,
+        provider: typeof model?.provider === "string" ? model.provider : startProvider,
+        modelId: typeof model?.id === "string" ? model.id : startModelId,
         thinkingLevel,
       });
 
       if (typeof model?.contextWindow === "number" && model.contextWindow > 0) {
         managed.contextWindow = model.contextWindow;
       } else {
-        const resolved = resolveContextWindow(this.cachedModels, summary.provider, summary.modelId);
+        const resolved = resolveContextWindow(this.cachedModels, startProvider, startModelId);
         if (resolved > 0) managed.contextWindow = resolved;
       }
 
@@ -435,15 +444,24 @@ export class PiSessionManager {
     managed.lastActivityAt = Date.now();
 
     if (input.provider && input.modelId) {
-      await managed.proc.call("set_model", {
-        provider: input.provider,
-        modelId: input.modelId,
-      });
-      this.db.updateThread(input.threadId, {
-        provider: input.provider,
-        modelId: input.modelId,
-      });
-      const resolvedWindow = resolveContextWindow(this.cachedModels, input.provider, input.modelId);
+      // magpie 的 id 带分组前缀（antigravity/…），客户端传剥了前缀的短 id 时在这里补回，
+      // 否则 pi 会抛 Model not found: magpie/<短 id>。
+      const resolvedModel = resolveModelRef(this.cachedModels, input.provider, input.modelId);
+      const provider = resolvedModel?.provider ?? input.provider;
+      const modelId = resolvedModel?.id ?? input.modelId;
+      try {
+        await managed.proc.call("set_model", { provider, modelId });
+      } catch (err) {
+        const hints = suggestModels(this.cachedModels, input.provider, input.modelId);
+        const base = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          hints.length > 0
+            ? `${base}。你是想找：${hints.join("、")}？`
+            : `${base}（当前目录共 ${this.cachedModels.length} 个模型，可尝试刷新模型列表）`,
+        );
+      }
+      this.db.updateThread(input.threadId, { provider, modelId });
+      const resolvedWindow = resolveContextWindow(this.cachedModels, provider, modelId);
       if (resolvedWindow > 0) managed.contextWindow = resolvedWindow;
       const levelsRes = (await managed.proc.call<{ levels?: string[] }>(
         "get_available_thinking_levels",

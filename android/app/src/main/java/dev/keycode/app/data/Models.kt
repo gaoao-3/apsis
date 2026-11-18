@@ -283,6 +283,7 @@ data class ThreadDetail(
     val contextStats: ContextStats = ContextStats(),
     val liveStream: LiveStreamState? = null,
     val availableThinkingLevels: List<String> = emptyList(),
+    val sseSeq: Long = 0L,
 )
 
 @Serializable
@@ -384,4 +385,18 @@ data class SettledAlertEvent(
     val kind: String,
     val title: String,
     val body: String,
+)
+
+@Serializable
+data class SseReadyEvent(
+    val threadId: String = "",
+    val seq: Long = 0L,
+    val thread: ThreadSummary? = null,
+    val liveStream: LiveStreamState? = null,
+)
+
+@Serializable
+data class ThreadUpdatedEvent(
+    val threadId: String = "",
+    val thread: ThreadSummary? = null,
 )

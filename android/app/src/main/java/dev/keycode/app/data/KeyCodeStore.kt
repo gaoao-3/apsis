@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -50,6 +51,7 @@ data class KeyCodeUiState(
 
 class KeyCodeStore(private val appContext: Context) {
     val api = KeyCodeApi()
+    private val sseClient = ThreadSseClient(api.httpClient)
     val prefs = PreferencesStore(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -61,6 +63,9 @@ class KeyCodeStore(private val appContext: Context) {
 
     private var webSocket: WebSocket? = null
     private var reconnectJob: Job? = null
+    private var sseJob: Job? = null
+    @Volatile private var sseActiveThreadId: String? = null
+    @Volatile private var sseConnected: Boolean = false
     private var subscribedThreadId: String? = null
     private var activeCredentials: ConnectionCredentials? = null
     private var retryAttempt = 0
@@ -76,6 +81,7 @@ class KeyCodeStore(private val appContext: Context) {
                 activeCredentials = pref.credentials
                 if (pref.credentials == null) {
                     disconnectWs()
+                    stopThreadSse()
                     pingJob?.cancel()
                     _state.update {
                         it.copy(
@@ -245,6 +251,7 @@ class KeyCodeStore(private val appContext: Context) {
 
     private fun connectAndBootstrap(creds: ConnectionCredentials) {
         disconnectWs()
+        stopThreadSse()
         scope.launch {
             refreshBootstrap()
         }
@@ -255,6 +262,137 @@ class KeyCodeStore(private val appContext: Context) {
         reconnectJob = null
         webSocket?.close(1000, "client disconnect")
         webSocket = null
+    }
+
+    private fun stopThreadSse() {
+        sseJob?.cancel()
+        sseJob = null
+        sseActiveThreadId = null
+        sseConnected = false
+    }
+
+    private fun startThreadSse(
+        creds: ConnectionCredentials,
+        threadId: String,
+        initialSeq: Long,
+    ) {
+        if (sseActiveThreadId == threadId && sseJob?.isActive == true) return
+        stopThreadSse()
+        sseActiveThreadId = threadId
+        sseConnected = false
+        sseJob =
+            scope.launch {
+                sseClient.streamThread(
+                    creds = creds,
+                    threadId = threadId,
+                    initialLastEventId = initialSeq,
+                    onOpen = {
+                        if (sseActiveThreadId == threadId) {
+                            sseConnected = true
+                        }
+                    },
+                    onEvent = { frame ->
+                        if (sseActiveThreadId == threadId) {
+                            handleSseFrame(threadId, frame)
+                        }
+                    },
+                    onTransportError = {
+                        if (sseActiveThreadId == threadId) {
+                            sseConnected = false
+                        }
+                    },
+                )
+            }
+    }
+
+    private fun handleSseFrame(
+        threadId: String,
+        frame: SseFrame,
+    ) {
+        if (frame.event == "ping") return
+        val payload = runCatching { KeyCodeJson.instance.parseToJsonElement(frame.data).jsonObject }.getOrNull() ?: return
+        when (frame.event) {
+            "stream.ready" -> {
+                val threadEl = payload["thread"]
+                val liveEl = payload["liveStream"]
+                val updatedThread =
+                    threadEl?.takeUnless { it.toString() == "null" }?.let {
+                        runCatching { KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), it) }.getOrNull()
+                    }
+                val live =
+                    if (liveEl == null || liveEl.toString() == "null") {
+                        null
+                    } else {
+                        runCatching { KeyCodeJson.instance.decodeFromJsonElement(LiveStreamState.serializer(), liveEl) }.getOrNull()
+                    }
+                scope.launch {
+                    _state.update { st ->
+                        val cur = st.activeThreadDetail
+                        val nextThreads =
+                            if (updatedThread != null) {
+                                st.threads.map { if (it.id == updatedThread.id) updatedThread else it }
+                            } else {
+                                st.threads
+                            }
+                        val nextDetail =
+                            if (cur?.thread?.id == threadId) {
+                                cur.copy(
+                                    thread = updatedThread ?: cur.thread,
+                                    liveStream = live,
+                                )
+                            } else {
+                                cur
+                            }
+                        st.copy(threads = nextThreads, activeThreadDetail = nextDetail)
+                    }
+                }
+            }
+
+            "thread.snapshot" -> {
+                val detail =
+                    runCatching {
+                        KeyCodeJson.instance.decodeFromJsonElement(ThreadDetail.serializer(), payload)
+                    }.getOrNull() ?: return
+                scope.launch {
+                    applyThreadDetailSnapshot(threadId, detail)
+                }
+            }
+
+            "thread.updated" -> {
+                val threadEl = payload["thread"] ?: return
+                val updated =
+                    runCatching {
+                        KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), threadEl)
+                    }.getOrNull() ?: return
+                scope.launch {
+                    _state.update { st ->
+                        val nextThreads =
+                            if (updated.archivedAt == null) {
+                                st.threads.map { if (it.id == updated.id) updated else it }
+                            } else {
+                                st.threads.filterNot { it.id == updated.id }
+                            }
+                        val cur = st.activeThreadDetail
+                        val nextDetail =
+                            if (cur?.thread?.id == threadId && updated.id == threadId) {
+                                cur.copy(thread = updated)
+                            } else {
+                                cur
+                            }
+                        st.copy(threads = nextThreads, activeThreadDetail = nextDetail)
+                    }
+                    syncKeepAliveService()
+                }
+            }
+
+            "thread.settled" -> {
+                if (_state.value.connectionState != ConnectionState.CONNECTED) {
+                    applyThreadEvent("thread.settled", payload)
+                }
+            }
+
+            else -> applyThreadEvent(frame.event, payload)
+        }
     }
 
     private fun openWebSocket(creds: ConnectionCredentials) {
@@ -340,13 +478,33 @@ class KeyCodeStore(private val appContext: Context) {
                 }
             }
 
+            "stream.delta",
+            "message.committed",
+            "todos.updated",
+            "context.updated",
+            "ui.request",
+            "thread.reset" -> {
+                val tid = payload["threadId"]?.jsonPrimitive?.content ?: return
+                if (sseConnected && sseActiveThreadId == tid) return
+                applyThreadEvent(type, payload)
+            }
+
+            "thread.settled" -> applyThreadEvent(type, payload)
+        }
+    }
+
+    private fun applyThreadEvent(
+        type: String,
+        payload: JsonObject,
+    ) {
+        when (type) {
             "stream.delta" -> {
                 val tid = payload["threadId"]?.jsonPrimitive?.content ?: return
                 val liveEl = payload["liveStream"]
                 val live = if (liveEl == null || liveEl.toString() == "null") {
                     null
                 } else {
-                    KeyCodeJson.instance.decodeFromJsonElement(LiveStreamState.serializer(), liveEl)
+                    runCatching { KeyCodeJson.instance.decodeFromJsonElement(LiveStreamState.serializer(), liveEl) }.getOrNull()
                 }
                 scope.launch {
                     _state.update { st ->
@@ -363,7 +521,7 @@ class KeyCodeStore(private val appContext: Context) {
             "message.committed" -> {
                 val tid = payload["threadId"]?.jsonPrimitive?.content ?: return
                 val msgEl = payload["message"] ?: return
-                val msg = KeyCodeJson.instance.decodeFromJsonElement(ThreadMessage.serializer(), msgEl)
+                val msg = runCatching { KeyCodeJson.instance.decodeFromJsonElement(ThreadMessage.serializer(), msgEl) }.getOrNull() ?: return
                 scope.launch {
                     reconcileOptimisticMessages(tid, msg)
                     _state.update { st ->
@@ -381,7 +539,7 @@ class KeyCodeStore(private val appContext: Context) {
             "todos.updated" -> {
                 val tid = payload["threadId"]?.jsonPrimitive?.content ?: return
                 val arr = payload["todos"]?.jsonArray ?: return
-                val todos = arr.map { KeyCodeJson.instance.decodeFromJsonElement(TodoItem.serializer(), it) }
+                val todos = arr.mapNotNull { runCatching { KeyCodeJson.instance.decodeFromJsonElement(TodoItem.serializer(), it) }.getOrNull() }
                 scope.launch {
                     _state.update { st ->
                         val cur = st.activeThreadDetail
@@ -397,7 +555,7 @@ class KeyCodeStore(private val appContext: Context) {
             "context.updated" -> {
                 val tid = payload["threadId"]?.jsonPrimitive?.content ?: return
                 val csEl = payload["contextStats"] ?: return
-                val stats = KeyCodeJson.instance.decodeFromJsonElement(ContextStats.serializer(), csEl)
+                val stats = runCatching { KeyCodeJson.instance.decodeFromJsonElement(ContextStats.serializer(), csEl) }.getOrNull() ?: return
                 scope.launch {
                     _state.update { st ->
                         val cur = st.activeThreadDetail
@@ -416,7 +574,7 @@ class KeyCodeStore(private val appContext: Context) {
                 val req = if (reqEl == null || reqEl.toString() == "null") {
                     null
                 } else {
-                    KeyCodeJson.instance.decodeFromJsonElement(PendingUiRequest.serializer(), reqEl)
+                    runCatching { KeyCodeJson.instance.decodeFromJsonElement(PendingUiRequest.serializer(), reqEl) }.getOrNull()
                 }
                 scope.launch {
                     _state.update { st ->
@@ -444,7 +602,7 @@ class KeyCodeStore(private val appContext: Context) {
             }
 
             "thread.settled" -> {
-                val alert = KeyCodeJson.instance.decodeFromJsonElement(SettledAlertEvent.serializer(), payload)
+                val alert = runCatching { KeyCodeJson.instance.decodeFromJsonElement(SettledAlertEvent.serializer(), payload) }.getOrNull() ?: return
                 val p = _state.value.preferences
                 if (p.backgroundNotificationsEnabled) {
                     NotificationHelper.postAgentAlert(
@@ -461,15 +619,10 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
-    suspend fun openThread(threadId: String): Result<ThreadDetail> = runCatching {
-        val creds = activeCredentials ?: error("尚未连接主机")
-        if (subscribedThreadId != null && subscribedThreadId != threadId) {
-            webSocket?.send("""{"type":"unsubscribe","threadId":"$subscribedThreadId"}""")
-        }
-        subscribedThreadId = threadId
-        NotificationHelper.visibleThreadId = threadId
-        webSocket?.send("""{"type":"subscribe","threadId":"$threadId"}""")
-        val detail = api.getThreadDetail(creds, threadId)
+    private fun applyThreadDetailSnapshot(
+        threadId: String,
+        detail: ThreadDetail,
+    ) {
         // Keep bubbles the daemon hasn't acknowledged yet, so a reload doesn't lose them. A "sending"
         // bubble older than 5 minutes is a dead request, so it's dropped instead of lingering forever.
         val cutoff = java.time.Instant.now().minusSeconds(300).toString()
@@ -484,8 +637,23 @@ class KeyCodeStore(private val appContext: Context) {
         } ?: emptyList()
         localModes.keys.retainAll(pending.map { it.id }.toSet())
         _state.update {
-            it.copy(activeThreadDetail = detail.copy(messages = detail.messages + pending))
+            it.copy(
+                activeThreadDetail = detail.copy(messages = detail.messages + pending),
+            )
         }
+    }
+
+    suspend fun openThread(threadId: String): Result<ThreadDetail> = runCatching {
+        val creds = activeCredentials ?: error("尚未连接主机")
+        if (subscribedThreadId != null && subscribedThreadId != threadId) {
+            webSocket?.send("""{"type":"unsubscribe","threadId":"$subscribedThreadId"}""")
+        }
+        subscribedThreadId = threadId
+        NotificationHelper.visibleThreadId = threadId
+        webSocket?.send("""{"type":"subscribe","threadId":"$threadId"}""")
+        val detail = api.getThreadDetail(creds, threadId)
+        applyThreadDetailSnapshot(threadId, detail)
+        startThreadSse(creds, threadId, detail.sseSeq)
         detail
     }
 
@@ -493,6 +661,9 @@ class KeyCodeStore(private val appContext: Context) {
         if (subscribedThreadId == threadId) {
             webSocket?.send("""{"type":"unsubscribe","threadId":"$threadId"}""")
             subscribedThreadId = null
+        }
+        if (sseActiveThreadId == threadId) {
+            stopThreadSse()
         }
         if (NotificationHelper.visibleThreadId == threadId) {
             NotificationHelper.visibleThreadId = null

@@ -1,6 +1,5 @@
 import type { DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase } from "./db.ts";
-import type { AgyAccount } from "./agy/accounts.ts";
 import type { AgySessionManager } from "./agy/AgySessionManager.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
@@ -50,7 +49,7 @@ export class EngineRouter {
     return this.agy.listModels(force);
   }
 
-  listAgyAccounts(): readonly AgyAccount[] {
+  listAgyAccounts(): ReturnType<AgySessionManager["listAccounts"]> {
     return this.agy.listAccounts();
   }
 

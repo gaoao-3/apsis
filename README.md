@@ -75,7 +75,8 @@
 
 | 决策 | 原因 |
 |---|---|
-| 每个线程一个 `pi` 子进程（JSONL RPC） | 会话隔离、可单独 abort / compact，崩溃互不影响 |
+| 每个线程一个子进程（pi JSONL RPC / agy ACP） | 会话隔离、可单独 abort，崩溃互不影响 |
+| 引擎按会话分派（`threads.engine`） | pi 与 agy 共用同一套 HTTP/WS 接口与消息模型 |
 | 事件双写：SQLite + SSE/WS 广播 | 冷启动可回放历史，前台可秒级增量渲染 |
 | 消息按游标分页 + gzip 下发 | 千条会话打开只取最近 60 条，上滚再翻历史，9 MB → 66 KB |
 | 配对码换 Bearer Token（`sha256` 落库） | 手机上无需保存宿主机账号，Token 可单独吊销 |
@@ -98,6 +99,21 @@
 - 交互式确认（select / confirm / input / editor）在手机上应答
 - 附件上传（图片等），支持图片输入模型
 - 历史分页：打开只取最近 60 条，上滚自动/手动补 40 条/页，视口保持不动
+
+### 会话引擎
+
+| 引擎 | 协议 | 说明 |
+|---|---|---|
+| **pi**（默认） | `pi --mode rpc` | 原有引擎：steering、压缩上下文、thinking 档位、Todo 投影 |
+| **agy** | ACP（`agy acp`） | 直连本机 Antigravity CLI：一个会话一个子进程，按影子 HOME 隔离账号，不经任何反代 |
+
+agy 引擎的特点：
+
+- 新建会话时可选引擎与 **Antigravity 账号**（每个影子 HOME 一份登录态，互不踢线）
+- 工具调用、思考流、用量、上下文占用都映射到与 pi 相同的卡片与统计
+- 权限请求（`session/request_permission`）会变成手机端的「批准/确认 / 拒绝」卡片
+- ACP 没有 steering 与压缩：跑着时的消息排队到下一轮，`/compact` 会提示改用 `/clear`
+- 被 Google 停用的账号会被标记并从选择器里隐藏（`~/.keycode/agy-account-health.json`）
 
 ### 工作区
 
@@ -228,6 +244,10 @@ keycode/
 | `KEYCODE_PORT` | `3888` | HTTP + WS 监听端口 |
 | `KEYCODE_HOST` | `0.0.0.0` | 监听地址 |
 | `KEYCODE_PI_BIN` | `pi` | `pi` 可执行文件路径或名称 |
+| `KEYCODE_AGY_BIN` | `agy` | Antigravity CLI 路径（ACP 引擎用） |
+| `KEYCODE_AGY_ACCOUNTS_DIR` | `~/.local/state/magpie-agy-bridge/accounts` | 每个账号一个影子 HOME 的目录 |
+| `KEYCODE_AGY_ACCOUNT` | 空 | 默认 Antigravity 账号目录名 |
+| `KEYCODE_AGY_AUTO_APPROVE` | 空 | 设为 `1` 时自动批准 agy 的工具权限请求 |
 
 客户端配置全部存在 Android DataStore（`PreferencesStore`）中：连接凭证、主题、字号、
 通知开关、工具显示模式、代码换行、流式显示模式、自动归档天数、worktree 策略等。

@@ -37,6 +37,22 @@ export interface AppContext {
   readonly environmentId: string;
 }
 
+function toAgyAccountJson(account: {
+  readonly id: string;
+  readonly email: string;
+  readonly tokenUpdatedAt: string | null;
+  readonly health?: { readonly status: string; readonly error: string | null; readonly checkedAt: string };
+}) {
+  return {
+    id: account.id,
+    email: account.email,
+    tokenUpdatedAt: account.tokenUpdatedAt,
+    healthStatus: account.health?.status ?? "unknown",
+    healthError: account.health?.error ?? null,
+    healthCheckedAt: account.health?.checkedAt ?? null,
+  };
+}
+
 export function extractBearerToken(headerValue: string | undefined): string | null {
   if (!headerValue) return null;
   const match = /^Bearer\s+(.+)$/i.exec(headerValue.trim());
@@ -178,11 +194,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       models: catalog.models,
       commands: catalog.commands,
       // Antigravity ACP 引擎：每个影子 HOME 一个账号，新建会话时可选。
-      agyAccounts: ctx.engines.listAgyAccounts().map((account) => ({
-        id: account.id,
-        email: account.email,
-        tokenUpdatedAt: account.tokenUpdatedAt,
-      })),
+      agyAccounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
     });
   });
 
@@ -194,11 +206,7 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.get("/api/antigravity/accounts", (c) => {
     return c.json({
-      accounts: ctx.engines.listAgyAccounts().map((account) => ({
-        id: account.id,
-        email: account.email,
-        tokenUpdatedAt: account.tokenUpdatedAt,
-      })),
+      accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
     });
   });
 

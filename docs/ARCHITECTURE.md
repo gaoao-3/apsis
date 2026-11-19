@@ -30,7 +30,38 @@
 
 **依赖方向**：`index → routes → services → db/types`。没有循环依赖（`project_report` 验证为 0 cycles）。
 
-### 1.2 客户端（`android/`，Kotlin + Compose）
+### 1.2 会话引擎分派（`engines.ts`）
+
+`threads.engine` 决定会话由哪套引擎驱动：
+
+| 引擎 | 实现 | 进程 | 协议 |
+|---|---|---|---|
+| `pi` | `pi/PiSessionManager.ts` | `pi --mode rpc` | 行分隔 JSON 请求/响应 |
+| `agy` | `agy/AgySessionManager.ts` | `agy acp` | ACP（JSON-RPC 2.0 over stdio） |
+
+`EngineRouter` 暴露与 `PiSessionManager` 同名的方法（`sendMessage` / `abortThread` /
+`compactThread` / `clearThreadContext` / `updateModelAndThinking` / `respondUiRequest` /
+`runBashCommand` / `getLiveStream` / `getAvailableThinkingLevels`），路由层只认这一层，
+新增引擎不需要改 HTTP 接口。
+
+agy 引擎的 ACP 映射：
+
+| ACP | KeyCode |
+|---|---|
+| `agent_message_chunk` | liveStream.text |
+| `agent_thought_chunk` | liveStream.thinking |
+| `tool_call` / `tool_call_update` | `ToolCallRecord`（命令、状态、耗时、输出） |
+| `usage_update` | 上下文占用 |
+| `plan` | Todo 列表 |
+| `session/request_permission` | `pending_requests` +「批准 / 拒绝」卡片 |
+| `session/prompt` 的 `usage` | 消息 `usage` 与上下文统计 |
+
+两个必须注意的点：
+
+1. `session/new` 的 `cwd` **不会**给进程 chdir，实际执行目录是子进程的 cwd，所以按会话工作目录启动。
+2. ACP 没有 steering / 压缩：跑着时的消息排队到下一轮，压缩提示改用清空上下文。
+
+### 1.3 客户端（`android/`，Kotlin + Compose）
 
 - 单 Activity（`MainActivity`）+ Compose Navigation，路由在 `PredictiveBackNavHost` 中集中声明。
 - `KeyCodeStore` 是**唯一状态源**（`StateFlow<KeyCodeUiState>`），所有网络调用与 WS 事件都只改这一个状态对象。
@@ -158,6 +189,8 @@ POST /api/threads/:id/messages
 | POST | `/api/pair/exchange` | 配对码 → 设备 Token（限流，防爆破） |
 | GET | `/api/bootstrap` | 一次拉全量：projects / threads / models / commands / prefs 元信息 |
 | POST | `/api/catalog/refresh` | 重新探测模型与斜杠命令 |
+| GET | `/api/antigravity/accounts` | Antigravity 账号列表（含健康状态与 token 更新时间） |
+| GET | `/api/antigravity/models` | agy 模型目录（`?force=1` 跳过缓存） |
 | GET | `/api/host/status` | 宿主机 CPU/内存/负载/uptime |
 | GET | `/api/usage?days=N` | 按天/供应商/线程聚合的用量与成本 |
 | GET | `/api/fs/browse` | 浏览宿主机目录（建项目用） |

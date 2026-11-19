@@ -197,6 +197,9 @@ data class AgyAccountInfo(
     val id: String,
     val email: String,
     val tokenUpdatedAt: String? = null,
+    /** `ok` / `disabled` / `unknown`：来自 daemon 记录的真实回合结果。 */
+    val healthStatus: String = "unknown",
+    val healthError: String? = null,
 )
 
 @Immutable

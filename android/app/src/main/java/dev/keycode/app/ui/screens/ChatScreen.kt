@@ -651,6 +651,7 @@ fun ChatScreen(
                     title = thread?.title ?: "会话详情",
                     subtitle =
                         buildString {
+                            if (isAgyThread) append("Antigravity · ")
                             if (!thread?.projectName.isNullOrBlank()) append(thread?.projectName)
                             if (!thread?.branch.isNullOrBlank()) {
                                 if (isNotEmpty()) append(" · ")

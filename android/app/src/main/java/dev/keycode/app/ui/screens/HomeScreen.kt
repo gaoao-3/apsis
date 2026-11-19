@@ -994,7 +994,11 @@ private fun NewThreadSheet(
     // 引擎：pi（默认）或 agy（Antigravity CLI / ACP）。agy 需要指定一个账号。
     var engine by remember { mutableStateOf("pi") }
     var agyAccountId by remember {
-        mutableStateOf(preferencesState.agyAccounts.firstOrNull()?.id)
+        mutableStateOf(
+            preferencesState.agyAccounts
+                .firstOrNull { it.healthStatus != "disabled" }
+                ?.id,
+        )
     }
     val isDefaultWorktree = preferencesState.preferences.defaultWorkspaceMode == "worktree"
     var worktreeBranch by remember { mutableStateOf(if (isDefaultWorktree) "feat-${(System.currentTimeMillis() / 1000) % 10000}" else "") }
@@ -1074,6 +1078,8 @@ private fun NewThreadSheet(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val usableAccounts = preferencesState.agyAccounts.filter { it.healthStatus != "disabled" }
+                    val blockedCount = preferencesState.agyAccounts.size - usableAccounts.size
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1081,16 +1087,28 @@ private fun NewThreadSheet(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        for (account in preferencesState.agyAccounts) {
+                        for (account in usableAccounts) {
+                            val isBlocked = account.healthStatus == "disabled"
                             FilterChip(
                                 selected = agyAccountId == account.id,
                                 onClick = { agyAccountId = account.id },
-                                label = { Text(account.email, maxLines = 1) },
+                                label = {
+                                    Text(
+                                        text = if (account.healthStatus == "ok") "✓ ${account.email}" else account.email,
+                                        maxLines = 1,
+                                    )
+                                },
+                                enabled = !isBlocked,
                             )
                         }
                     }
                     Text(
-                        "每个账号一份独立登录态，互不踢线；会话绑定创建时的账号。",
+                        buildString {
+                            append("每个账号一份独立登录态，互不踢线；会话绑定创建时的账号。")
+                            if (blockedCount > 0) {
+                                append("\n已隐藏 $blockedCount 个被 Google 停用的账号。")
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -12,6 +12,7 @@ import type {
   ToolCallRecord,
 } from "../types.ts";
 import { AgyAcpProcess } from "./AgyAcpProcess.ts";
+import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.ts";
 import { type AgyAccount, findAgyAccount, listAgyAccounts } from "./accounts.ts";
 
 const IDLE_REAP_MS = 10 * 60_000;
@@ -78,6 +79,7 @@ interface ManagedAgySession {
 export class AgySessionManager {
   private readonly sessions = new Map<string, ManagedAgySession>();
   private readonly reaper: NodeJS.Timeout;
+  private readonly health: AgyAccountHealthStore;
   private modelCache: { at: number; models: readonly AgyModel[] } | null = null;
   private readonly config: DaemonConfig;
   private readonly db: KeyCodeDatabase;
@@ -87,12 +89,16 @@ export class AgySessionManager {
     this.config = config;
     this.db = db;
     this.bus = bus;
+    this.health = new AgyAccountHealthStore(config.dataDir);
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
     this.reaper.unref();
   }
 
-  listAccounts(): readonly AgyAccount[] {
-    return listAgyAccounts(this.config.agyAccountsDir);
+  listAccounts(): readonly (AgyAccount & { readonly health: ReturnType<AgyAccountHealthStore["get"]> })[] {
+    return listAgyAccounts(this.config.agyAccountsDir).map((account) => ({
+      ...account,
+      health: this.health.get(account.id),
+    }));
   }
 
   isAvailable(): boolean {
@@ -369,6 +375,7 @@ export class AgySessionManager {
         PROMPT_TIMEOUT_MS,
       )
       .then((result) => {
+        this.health.mark(managed.accountId, "ok");
         this.finishTurn(managed, result?.usage ?? null, null);
         this.db.updateThread(threadId, { status: "idle", lastError: null });
         this.broadcastShellSnapshot();
@@ -376,6 +383,9 @@ export class AgySessionManager {
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
+        if (isAccountDisabledError(message)) {
+          this.health.mark(managed.accountId, "disabled", message);
+        }
         this.finishTurn(managed, null, message);
         this.db.updateThread(threadId, { status: "error", lastError: message });
         this.broadcastShellSnapshot();

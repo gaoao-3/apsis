@@ -202,6 +202,12 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
+  app.get("/api/antigravity/models", async (c) => {
+    const force = c.req.query("force") === "1";
+    const models = await ctx.engines.listAgyModels(force);
+    return c.json({ models });
+  });
+
   app.get("/api/host/status", async (c) => {
     const memTotal = os.totalmem();
     const memFree = os.freemem();

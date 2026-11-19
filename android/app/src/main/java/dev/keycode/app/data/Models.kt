@@ -140,6 +140,10 @@ data class ThreadSummary(
     val branch: String? = null,
     val status: String = "idle",
     val isCompacting: Boolean = false,
+    /** 会话引擎：`pi`（原有 RPC 引擎）或 `agy`（Antigravity CLI，ACP）。 */
+    val engine: String = "pi",
+    val agySessionId: String? = null,
+    val agyAccount: String? = null,
     val provider: String? = null,
     val modelId: String? = null,
     val thinkingLevel: String = "medium",
@@ -184,6 +188,27 @@ data class BootstrapResponse(
     val threads: List<ThreadSummary> = emptyList(),
     val models: List<ModelDescriptor> = emptyList(),
     val commands: List<SlashCommandDescriptor> = emptyList(),
+    val agyAccounts: List<AgyAccountInfo> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class AgyAccountInfo(
+    val id: String,
+    val email: String,
+    val tokenUpdatedAt: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AgyModelInfo(
+    val modelId: String,
+    val name: String,
+)
+
+@Serializable
+data class AgyModelsResponse(
+    val models: List<AgyModelInfo> = emptyList(),
 )
 
 @Serializable

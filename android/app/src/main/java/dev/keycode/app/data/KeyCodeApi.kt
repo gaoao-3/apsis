@@ -102,6 +102,8 @@ class KeyCodeApi {
         provider: String? = null,
         modelId: String? = null,
         thinkingLevel: String = "medium",
+        engine: String = "pi",
+        agyAccount: String? = null,
     ): ThreadSummary {
         val body = buildJsonObject {
             if (!projectId.isNullOrBlank()) put("projectId", JsonPrimitive(projectId))
@@ -113,6 +115,8 @@ class KeyCodeApi {
             if (!provider.isNullOrBlank()) put("provider", JsonPrimitive(provider))
             if (!modelId.isNullOrBlank()) put("modelId", JsonPrimitive(modelId))
             put("thinkingLevel", JsonPrimitive(thinkingLevel))
+            if (engine != "pi") put("engine", JsonPrimitive(engine))
+            if (!agyAccount.isNullOrBlank()) put("agyAccount", JsonPrimitive(agyAccount))
         }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads", body.toString())
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
@@ -194,6 +198,23 @@ class KeyCodeApi {
 
     suspend fun clearThreadContext(creds: ConnectionCredentials, threadId: String) {
         requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/clear", "{}")
+    }
+
+    suspend fun fetchAgyAccounts(creds: ConnectionCredentials): List<AgyAccountInfo> {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/accounts")
+        val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
+        return KeyCodeJson.instance.decodeFromJsonElement(
+            kotlinx.serialization.builtins.ListSerializer(AgyAccountInfo.serializer()),
+            obj["accounts"] ?: JsonArray(emptyList()),
+        )
+    }
+
+    suspend fun fetchAgyModels(creds: ConnectionCredentials, force: Boolean = false): List<AgyModelInfo> {
+        val path = if (force) "/api/antigravity/models?force=1" else "/api/antigravity/models"
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path)
+        return KeyCodeJson.instance
+            .decodeFromString(AgyModelsResponse.serializer(), raw)
+            .models
     }
 
     suspend fun updateModelAndThinking(

@@ -76,6 +76,7 @@ interface ManagedAgySession {
 export class AgySessionManager {
   private readonly sessions = new Map<string, ManagedAgySession>();
   private readonly reaper: NodeJS.Timeout;
+  private modelCache: { at: number; models: readonly AgyModel[] } | null = null;
   private readonly config: DaemonConfig;
   private readonly db: KeyCodeDatabase;
   private readonly bus: DaemonEventBus;
@@ -110,6 +111,46 @@ export class AgySessionManager {
   /** ACP 的推理档位编码在模型 slug 里（-low/-medium/-high），所以不单独暴露档位选择。 */
   getAvailableThinkingLevels(): readonly ThinkingLevel[] {
     return [];
+  }
+
+  /** 模型目录：优先用会话里 ACP 返回的，其次问一次 `agy models`（10 分钟缓存）。 */
+  async listModels(force = false): Promise<readonly AgyModel[]> {
+    const cached = this.modelCache;
+    if (!force && cached && Date.now() - cached.at < 10 * 60_000) return cached.models;
+    const live = this.getCachedModels();
+    if (live.length > 0 && !force) return live;
+
+    const account = this.listAccounts()[0];
+    const { execFile } = await import("node:child_process");
+    const models = await new Promise<readonly AgyModel[]>((resolve) => {
+      const env = account
+        ? Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !key.startsWith("XDG_")),
+          )
+        : process.env;
+      execFile(
+        this.config.agyBin,
+        ["models"],
+        { env: { ...env, ...(account ? { HOME: account.homePath } : {}) }, timeout: 60_000 },
+        (err, stdout) => {
+          if (err) return resolve(this.getCachedModels());
+          const parsed = String(stdout)
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => line.includes("\t"))
+            .map((line) => {
+              const parts = line.split("\t");
+              const modelId = (parts[0] ?? "").trim();
+              const name = (parts[1] ?? parts[0] ?? "").trim();
+              return { modelId, name };
+            })
+            .filter((model) => model.modelId.length > 0);
+          resolve(parsed);
+        },
+      );
+    });
+    this.modelCache = { at: Date.now(), models };
+    return models;
   }
 
   getCachedModels(): readonly AgyModel[] {

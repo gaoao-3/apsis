@@ -46,6 +46,10 @@ export class EngineRouter {
     return this.db.getThreadSummary(threadId)?.engine ?? "pi";
   }
 
+  async listAgyModels(force = false): Promise<readonly { modelId: string; name: string }[]> {
+    return this.agy.listModels(force);
+  }
+
   listAgyAccounts(): readonly AgyAccount[] {
     return this.agy.listAccounts();
   }

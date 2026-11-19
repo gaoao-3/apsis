@@ -129,6 +129,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.keycode.app.R
 import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.ModelDescriptor
 import dev.keycode.app.data.PendingUiRequest
 import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.ToolCallRecord
@@ -235,6 +236,28 @@ fun ChatScreen(
                 }
             }
         }
+
+    // Antigravity 会话的模型目录来自 agy 自身（gemini-3.8-flash-high/medium/low 等），
+    // 与 pi 的模型目录不是同一套。
+    val isAgyThread = thread?.engine == "agy"
+    var agyModels by remember(threadId) { mutableStateOf<List<ModelDescriptor>>(emptyList()) }
+    LaunchedEffect(threadId, isAgyThread) {
+        if (!isAgyThread) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        runCatching { store.api.fetchAgyModels(creds) }.onSuccess { models ->
+            agyModels = models.map { model ->
+                ModelDescriptor(
+                    provider = "agy",
+                    id = model.modelId,
+                    name = model.name,
+                    reasoning = true,
+                    supportsImage = true,
+                    contextWindow = 1_048_576,
+                    maxTokens = 65_536,
+                )
+            }
+        }
+    }
 
     var isLoadingOlder by remember(threadId) { mutableStateOf(false) }
     var forceScrollTrigger by remember { mutableLongStateOf(0L) }
@@ -710,7 +733,7 @@ fun ChatScreen(
                     modelId = thread?.modelId,
                     thinkingLevel = thread?.thinkingLevel ?: "medium",
                     availableThinkingLevels = detail?.availableThinkingLevels.orEmpty(),
-                    models = state.models,
+                    models = if (isAgyThread) agyModels else state.models,
                     commands = state.commands,
                     contextStats =
                         detail?.contextStats ?: dev.keycode.app.data
@@ -763,6 +786,14 @@ fun ChatScreen(
                         val pendingAttachmentsSnapshot = pendingAttachments.toList()
                         if (outgoing == "/compact") {
                             inputText.value = ""
+                            if (isAgyThread) {
+                                Toast.makeText(
+                                    context,
+                                    "Antigravity 会话不支持压缩，可用 /clear 重开上下文",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                return@ThreeTierComposer
+                            }
                             scope.launch {
                                 val creds = store.currentCreds() ?: return@launch
                                 runCatching { store.api.compactThread(creds, threadId) }
@@ -811,9 +842,13 @@ fun ChatScreen(
             isBusy = thread?.status == "running",
             onDismiss = { showContextSheet = false },
             onCompact = {
-                scope.launch {
-                    val creds = store.currentCreds() ?: return@launch
-                    runCatching { store.api.compactThread(creds, threadId) }
+                if (isAgyThread) {
+                    Toast.makeText(context, "Antigravity 会话不支持压缩", Toast.LENGTH_SHORT).show()
+                } else {
+                    scope.launch {
+                        val creds = store.currentCreds() ?: return@launch
+                        runCatching { store.api.compactThread(creds, threadId) }
+                    }
                 }
             },
             onClear = {

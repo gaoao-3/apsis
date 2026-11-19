@@ -116,6 +116,7 @@ import dev.keycode.app.ui.components.springPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.CompositionLocalProvider
@@ -990,6 +991,11 @@ private fun NewThreadSheet(
     var selectedProjectId by remember { mutableStateOf(presetProjectId) }
     var title by remember { mutableStateOf("") }
     val preferencesState by store.state.collectAsState()
+    // 引擎：pi（默认）或 agy（Antigravity CLI / ACP）。agy 需要指定一个账号。
+    var engine by remember { mutableStateOf("pi") }
+    var agyAccountId by remember {
+        mutableStateOf(preferencesState.agyAccounts.firstOrNull()?.id)
+    }
     val isDefaultWorktree = preferencesState.preferences.defaultWorkspaceMode == "worktree"
     var worktreeBranch by remember { mutableStateOf(if (isDefaultWorktree) "feat-${(System.currentTimeMillis() / 1000) % 10000}" else "") }
     var creating by remember { mutableStateOf(false) }
@@ -1041,6 +1047,56 @@ private fun NewThreadSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            Text("会话引擎", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = engine == "pi",
+                    onClick = { engine = "pi" },
+                    label = { Text("Pi（本地 RPC）") },
+                )
+                FilterChip(
+                    selected = engine == "agy",
+                    onClick = { engine = "agy" },
+                    label = { Text("Antigravity（ACP）") },
+                )
+            }
+
+            if (engine == "agy") {
+                if (preferencesState.agyAccounts.isEmpty()) {
+                    Text(
+                        text = "宿主机上还没发现 Antigravity 账号（影子 HOME 为空）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else {
+                    Text(
+                        "使用的 Antigravity 账号",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 160.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (account in preferencesState.agyAccounts) {
+                            FilterChip(
+                                selected = agyAccountId == account.id,
+                                onClick = { agyAccountId = account.id },
+                                label = { Text(account.email, maxLines = 1) },
+                            )
+                        }
+                    }
+                    Text(
+                        "每个账号一份独立登录态，互不踢线；会话绑定创建时的账号。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = worktreeBranch,
                 onValueChange = { worktreeBranch = it },
@@ -1065,6 +1121,8 @@ private fun NewThreadSheet(
                                 projectId = selectedProjectId,
                                 title = title.trim().ifBlank { null },
                                 createWorktreeBranch = worktreeBranch.trim().ifBlank { null },
+                                engine = engine,
+                                agyAccount = if (engine == "agy") agyAccountId else null,
                             )
                         }.onSuccess { created ->
                             creating = false

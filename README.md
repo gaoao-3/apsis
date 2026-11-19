@@ -343,12 +343,38 @@ Release 正式签名位于 `~/.keycode/keycode-release.jks`，通过
 
 ### CI / 发版
 
-推送 `v*` tag 会触发 GitHub Actions：daemon typecheck → Android build → 上传 APK 与
-`SHA256SUMS.txt` → 创建 Release。
+**自动发包**：改完 `versionCode` / `versionName` 直接推 `main` 即可。
+
+```
+推 main → 读 versionName → tag v<version> 已存在？
+                              ├─ 是 → 只跑 CI
+                              └─ 否 → 构建 + 建 tag + 发布 Release
+```
+
+判定逻辑在 `release-plan` job（`.github/workflows/build.yml`）：
+
+| 触发方式 | 行为 |
+|---|---|
+| push `main`，版本号对应的 tag 不存在 | **自动建 tag + 发包** |
+| push `main`，tag 已存在 | 只跑 CI，不重复发包 |
+| push `v*` tag | 用该 tag 发包（兼容旧流程） |
+| 手动 `workflow_dispatch` | 勾选 `create_release` 才发包，tag 形如 `v0.9.18-<sha>` |
+| Pull Request | 只跑 CI |
+
+发一版完整流程：
+
+```bash
+# 1. 改 android/app/build.gradle.kts 的 versionCode / versionName
+# 2. 提交并推送
+git push origin main
+# 3. 完事 —— CI 跑完自动出现在 Releases 页
+```
+
+需要手动指定 tag 时仍然可以：
 
 ```bash
 git tag -a v0.9.x -m "KeyCode v0.9.x: ..."
-git push origin main && git push origin v0.9.x
+git push origin v0.9.x
 ```
 
 ---

@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       create_release:
-        description: "手动创建 GitHub Release 并附带 APK（v* tag 推送时自动开启）"
+        description: "手动创建 GitHub Release 并附带 APK（推送 main 时版本号变化会自动发包）"
         required: false
         type: boolean
         default: false
@@ -30,6 +30,65 @@ permissions:
   contents: read
 
 jobs:
+  release-plan:
+    name: Plan Release
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.plan.outputs.should_release }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Decide whether this push ships a release
+        id: plan
+        run: |
+          set -euo pipefail
+          PATTERN='versionName\s*=\s*"\K[^"]+'
+          VERSION=$(grep -oP "$PATTERN" android/app/build.gradle.kts)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          echo "version=$VERSION sha=$SHORT_SHA"
+          echo "ref=$GITHUB_REF event=$GITHUB_EVENT_NAME"
+
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            # 手动/脚本打的 tag：直接发
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "${{ inputs.create_release }}" == "true" ]]; then
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+              echo "tag=v${VERSION}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "tag=" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "非 main 分支，不发包"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # main 的 push：版本号还没打过 tag 就自动发一版
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            echo "tag v${VERSION} 已存在，本次只跑 CI"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag v${VERSION} 不存在，本次自动发包"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+
   daemon-typecheck:
     name: Daemon Typecheck
     runs-on: ubuntu-latest
@@ -152,9 +211,14 @@ jobs:
   github-release:
     name: Publish GitHub Release
     needs:
+      - release-plan
       - daemon-typecheck
       - android-build
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true) }}
+    if: >-
+      always()
+      && needs.release-plan.outputs.should_release == 'true'
+      && needs.android-build.result == 'success'
+      && needs.daemon-typecheck.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -168,9 +232,8 @@ jobs:
       - name: Determine release tag
         id: rel
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
+          TAG="${{ needs.release-plan.outputs.tag }}"
+          if [ -z "$TAG" ]; then
             TAG="v${{ needs.android-build.outputs.version_name }}-${{ needs.android-build.outputs.short_sha }}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"

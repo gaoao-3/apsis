@@ -626,23 +626,35 @@ class KeyCodeStore(private val appContext: Context) {
         // Keep bubbles the daemon hasn't acknowledged yet, so a reload doesn't lose them. A "sending"
         // bubble older than 5 minutes is a dead request, so it's dropped instead of lingering forever.
         val cutoff = java.time.Instant.now().minusSeconds(300).toString()
-        val pending = _state.value.activeThreadDetail?.let { cur ->
-            if (cur.thread.id != threadId) {
-                emptyList()
-            } else {
-                cur.messages.filter { m ->
-                    m.status == "failed" || (m.status == "sending" && m.createdAt > cutoff)
-                }
-            }
-        } ?: emptyList()
+        val previous = _state.value.activeThreadDetail?.takeIf { it.thread.id == threadId }
+        val pending =
+            previous?.messages?.filter { m ->
+                m.status == "failed" || (m.status == "sending" && m.createdAt > cutoff)
+            }.orEmpty()
         localModes.keys.retainAll(pending.map { it.id }.toSet())
+        // 服务端快照只带最近一页：本地已经翻出来的更早历史不该因为一次重连就消失。
+        val olderPrefix =
+            if (detail.hasMoreHistory && previous != null) {
+                val incomingIds = detail.messages.mapTo(HashSet()) { it.id }
+                val firstIncoming = detail.messages.firstOrNull()
+                if (firstIncoming == null) {
+                    emptyList()
+                } else {
+                    previous.messages.filter { m -> m.id !in incomingIds && m.createdAt < firstIncoming.createdAt }
+                }
+            } else {
+                emptyList()
+            }
         _state.update {
             it.copy(
-                activeThreadDetail = detail.copy(messages = detail.messages + pending),
+                activeThreadDetail =
+                    detail.copy(
+                        messages = olderPrefix + detail.messages + pending,
+                        hasMoreHistory = detail.hasMoreHistory || olderPrefix.isNotEmpty(),
+                    ),
             )
         }
     }
-
     suspend fun openThread(threadId: String): Result<ThreadDetail> = runCatching {
         val creds = activeCredentials ?: error("尚未连接主机")
         if (subscribedThreadId != null && subscribedThreadId != threadId) {
@@ -655,6 +667,38 @@ class KeyCodeStore(private val appContext: Context) {
         applyThreadDetailSnapshot(threadId, detail)
         startThreadSse(creds, threadId, detail.sseSeq)
         detail
+    }
+
+    /**
+     * 上滚翻历史：以当前最早一条为游标向服务端要更早的一页，拼到已加载消息前面。
+     * 返回实际新增条数（0 表示没有更多历史或请求失败）。
+     */
+    suspend fun loadOlderMessages(threadId: String): Int {
+        val creds = activeCredentials ?: return 0
+        val current = _state.value.activeThreadDetail?.takeIf { it.thread.id == threadId } ?: return 0
+        if (!current.hasMoreHistory) return 0
+        val oldest = current.messages.firstOrNull() ?: return 0
+        val page =
+            runCatching {
+                api.getOlderMessages(creds, threadId, oldest.createdAt, oldest.id)
+            }.getOrNull() ?: return 0
+
+        val existing = current.messages.mapTo(HashSet()) { it.id }
+        val older = page.messages.filterNot { it.id in existing }
+        _state.update { st ->
+            val cur = st.activeThreadDetail?.takeIf { it.thread.id == threadId } ?: return@update st
+            val knownIds = cur.messages.mapTo(HashSet()) { it.id }
+            val prepend = older.filterNot { it.id in knownIds }
+            st.copy(
+                activeThreadDetail =
+                    cur.copy(
+                        messages = prepend + cur.messages,
+                        hasMoreHistory = page.hasMoreHistory,
+                        totalMessages = page.totalMessages,
+                    ),
+            )
+        }
+        return older.size
     }
 
     fun leaveThread(threadId: String) {

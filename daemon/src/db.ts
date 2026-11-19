@@ -34,6 +34,32 @@ export const EMPTY_CONTEXT_STATS: ContextStats = {
   totalCostUsd: 0,
 };
 
+type MessageRow = {
+  readonly id: string;
+  readonly thread_id: string;
+  readonly role: "user" | "assistant" | "system";
+  readonly text: string;
+  readonly thinking: string | null;
+  readonly tool_calls_json: string;
+  readonly attachments_json: string;
+  readonly usage_json: string | null;
+  readonly created_at: string;
+};
+
+function mapMessageRow(r: MessageRow): ThreadMessage {
+  return {
+    id: r.id,
+    threadId: r.thread_id,
+    role: r.role,
+    text: r.text,
+    thinking: r.thinking,
+    toolCalls: JSON.parse(r.tool_calls_json) as ToolCallRecord[],
+    attachments: JSON.parse(r.attachments_json) as AttachmentRef[],
+    usage: r.usage_json ? (JSON.parse(r.usage_json) as ThreadMessage["usage"]) : null,
+    createdAt: r.created_at,
+  };
+}
+
 interface ThreadRow {
   id: string;
   project_id: string | null;
@@ -551,29 +577,55 @@ export class KeyCodeDatabase {
       .prepare(
         "SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
       )
-      .all(threadId) as Array<{
-      id: string;
-      thread_id: string;
-      role: "user" | "assistant" | "system";
-      text: string;
-      thinking: string | null;
-      tool_calls_json: string;
-      attachments_json: string;
-      usage_json: string | null;
-      created_at: string;
-    }>;
+      .all(threadId) as MessageRow[];
 
-    return rows.map((r) => ({
-      id: r.id,
-      threadId: r.thread_id,
-      role: r.role,
-      text: r.text,
-      thinking: r.thinking,
-      toolCalls: JSON.parse(r.tool_calls_json) as ToolCallRecord[],
-      attachments: JSON.parse(r.attachments_json) as AttachmentRef[],
-      usage: r.usage_json ? (JSON.parse(r.usage_json) as ThreadMessage["usage"]) : null,
-      createdAt: r.created_at,
-    }));
+    return rows.map(mapMessageRow);
+  }
+
+  countMessages(threadId: string): number {
+    const row = this.sqlite.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?").get(threadId) as
+      | { n: number }
+      | undefined;
+    return row?.n ?? 0;
+  }
+
+  /**
+   * 会话详情只下发最近的若干条，避免上千条历史（几十 MB）在打开时就整包传输。
+   * 返回按 created_at 升序，调用方再用 hasMoreHistory/countMessages 判断是否还有更早的。
+   */
+  listMessagesTail(threadId: string, limit: number): ThreadMessage[] {
+    if (limit <= 0) return [];
+    const rows = this.sqlite
+      .prepare(
+        `SELECT * FROM (
+           SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
+           FROM messages WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+         ) ORDER BY created_at ASC, id ASC`,
+      )
+      .all(threadId, limit) as MessageRow[];
+
+    return rows.map(mapMessageRow);
+  }
+
+  /** 以 (createdAt, id) 为游标向前翻页，返回按 created_at 升序的一页。 */
+  listMessagesBefore(
+    threadId: string,
+    before: { readonly createdAt: string; readonly id: string },
+    limit: number,
+  ): ThreadMessage[] {
+    if (limit <= 0) return [];
+    const rows = this.sqlite
+      .prepare(
+        `SELECT * FROM (
+           SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
+           FROM messages
+           WHERE thread_id = ? AND (created_at < ? OR (created_at = ? AND id < ?))
+           ORDER BY created_at DESC, id DESC LIMIT ?
+         ) ORDER BY created_at ASC, id ASC`,
+      )
+      .all(threadId, before.createdAt, before.createdAt, before.id, limit) as MessageRow[];
+
+    return rows.map(mapMessageRow);
   }
 
   getUsageAggregation(rangeDays: number = 30) {

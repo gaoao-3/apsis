@@ -141,4 +141,8 @@ export interface ThreadDetail {
   readonly liveStream: LiveStreamState | null;
   readonly availableThinkingLevels: readonly ThinkingLevel[];
   readonly sseSeq?: number;
+  /** true 表示服务端只返回了最近一页消息，还有更早的历史需要按游标翻页。 */
+  readonly hasMoreHistory?: boolean;
+  /** 该会话的消息总数（用于「加载更早的 N 条」文案）。 */
+  readonly totalMessages?: number;
 }

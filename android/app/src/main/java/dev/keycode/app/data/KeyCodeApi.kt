@@ -23,6 +23,11 @@ import java.util.concurrent.TimeUnit
 
 class ApiException(val code: Int, override val message: String) : IOException(message)
 
+
+/** 打开会话时先要的最近消息条数（服务端默认一页的上限是 200）。 */
+const val DEFAULT_DETAIL_MESSAGE_LIMIT = 60
+/** 上滚翻历史时每次补的条数。 */
+const val OLDER_MESSAGES_PAGE_SIZE = 40
 object KeyCodeJson {
     val instance = Json {
         ignoreUnknownKeys = true
@@ -114,8 +119,32 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), obj["thread"]!!)
     }
 
-    suspend fun getThreadDetail(creds: ConnectionCredentials, threadId: String): ThreadDetail =
-        request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId")
+    suspend fun getThreadDetail(
+        creds: ConnectionCredentials,
+        threadId: String,
+        messageLimit: Int = DEFAULT_DETAIL_MESSAGE_LIMIT,
+    ): ThreadDetail =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/$threadId?limit=$messageLimit",
+        )
+
+    /** 按 (before, beforeId) 游标向前翻页，拿到当前已加载历史之前的一页。 */
+    suspend fun getOlderMessages(
+        creds: ConnectionCredentials,
+        threadId: String,
+        beforeCreatedAt: String,
+        beforeId: String,
+        limit: Int = OLDER_MESSAGES_PAGE_SIZE,
+    ): ThreadMessagesPage =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/$threadId/messages?before=${enc(beforeCreatedAt)}&beforeId=${enc(beforeId)}&limit=$limit",
+        )
 
     suspend fun patchThread(
         creds: ConnectionCredentials,

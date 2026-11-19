@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { compress } from "hono/compress";
 import { streamSSE } from "hono/streaming";
 import fs from "node:fs";
 import os from "node:os";
@@ -22,7 +23,7 @@ import {
 } from "./git/GitService.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
-import type { ThinkingLevel, ThreadDetail } from "./types.ts";
+import type { ThinkingLevel, ThreadDetail, ThreadSummary } from "./types.ts";
 import type { WsHub } from "./ws.ts";
 
 export interface AppContext {
@@ -40,8 +41,42 @@ export function extractBearerToken(headerValue: string | undefined): string | nu
   return match?.[1]?.trim() || null;
 }
 
+/**
+ * 会话详情默认下发全部消息（0 = 不限），保证老客户端行为不变；
+ * 新客户端传 ?limit=N 只要最近一页，更早的历史走 /api/threads/:id/messages 翻页。
+ */
+const FULL_HISTORY = 0;
+/** 分页请求的单页上限，防止客户端用 limit 把整段历史要回去。 */
+const MAX_MESSAGE_PAGE_LIMIT = 200;
+
+function clampMessageLimit(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(Math.floor(n), MAX_MESSAGE_PAGE_LIMIT);
+}
+
+function buildThreadDetail(ctx: AppContext, thread: ThreadSummary, limit: number): ThreadDetail {
+  const totalMessages = ctx.db.countMessages(thread.id);
+  const messages = limit > 0 ? ctx.db.listMessagesTail(thread.id, limit) : ctx.db.listMessages(thread.id);
+  return {
+    thread,
+    messages,
+    todos: ctx.db.getTodos(thread.id),
+    contextStats: ctx.db.getContextStats(thread.id),
+    liveStream: ctx.pi.getLiveStream(thread.id),
+    availableThinkingLevels: ctx.pi.getAvailableThinkingLevels(thread.id),
+    sseSeq: ctx.sseHub.currentSeq(thread.id),
+    hasMoreHistory: totalMessages > messages.length,
+    totalMessages,
+  };
+}
+
 export function createApiRouter(ctx: AppContext): Hono {
   const app = new Hono();
+  // 大响应（会话历史单次可能几 MB）统一 gzip。SSE 路由带 Cache-Control: no-transform，
+  // compress() 会自动跳过，不影响流式输出。
+  app.use("*", compress());
 
   app.get("/health", (c) => {
     return c.json({
@@ -294,16 +329,28 @@ export function createApiRouter(ctx: AppContext): Hono {
     const id = c.req.param("id");
     const thread = ctx.db.getThreadSummary(id);
     if (!thread) return c.json({ error: "会话不存在" }, 404);
-    const detail: ThreadDetail = {
-      thread,
-      messages: ctx.db.listMessages(id),
-      todos: ctx.db.getTodos(id),
-      contextStats: ctx.db.getContextStats(id),
-      liveStream: ctx.pi.getLiveStream(id),
-      availableThinkingLevels: ctx.pi.getAvailableThinkingLevels(id),
-      sseSeq: ctx.sseHub.currentSeq(id),
-    };
+    const limit = clampMessageLimit(c.req.query("limit"), FULL_HISTORY);
+    const detail = buildThreadDetail(ctx, thread, limit);
     return c.json(detail);
+  });
+
+  // 历史往前翻页：(before, beforeId) 是当前已加载的最早一条消息的游标。
+  app.get("/api/threads/:id/messages", (c) => {
+    const id = c.req.param("id");
+    const thread = ctx.db.getThreadSummary(id);
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+
+    const limit = clampMessageLimit(c.req.query("limit"), 40);
+    const before = c.req.query("before")?.trim() ?? "";
+    const beforeId = c.req.query("beforeId")?.trim() ?? "";
+    const totalMessages = ctx.db.countMessages(id);
+    const messages =
+      before && beforeId
+        ? ctx.db.listMessagesBefore(id, { createdAt: before, id: beforeId }, limit)
+        : ctx.db.listMessagesTail(id, limit);
+    const hasMoreHistory = before && beforeId ? totalMessages > 0 && messages.length === limit : false;
+
+    return c.json({ messages, hasMoreHistory, totalMessages });
   });
 
   app.get("/api/threads/:id/stream", (c) => {
@@ -398,12 +445,7 @@ export function createApiRouter(ctx: AppContext): Hono {
         } else {
           const freshThread = ctx.db.getThreadSummary(id) ?? thread;
           const detail: ThreadDetail = {
-            thread: freshThread,
-            messages: ctx.db.listMessages(id),
-            todos: ctx.db.getTodos(id),
-            contextStats: ctx.db.getContextStats(id),
-            liveStream: ctx.pi.getLiveStream(id),
-            availableThinkingLevels: ctx.pi.getAvailableThinkingLevels(id),
+            ...buildThreadDetail(ctx, freshThread, FULL_HISTORY),
             sseSeq: replay.currentSeq,
           };
           minDeliveredSeq = replay.currentSeq;

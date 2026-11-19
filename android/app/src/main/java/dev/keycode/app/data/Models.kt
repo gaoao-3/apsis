@@ -284,6 +284,17 @@ data class ThreadDetail(
     val liveStream: LiveStreamState? = null,
     val availableThinkingLevels: List<String> = emptyList(),
     val sseSeq: Long = 0L,
+    // 服务端只下发最近一页消息；hasMoreHistory 为真时还有更早的历史需要分页拉取。
+    val hasMoreHistory: Boolean = false,
+    val totalMessages: Int = 0,
+)
+
+@Immutable
+@Serializable
+data class ThreadMessagesPage(
+    val messages: List<ThreadMessage> = emptyList(),
+    val hasMoreHistory: Boolean = false,
+    val totalMessages: Int = 0,
 )
 
 @Serializable

@@ -1,93 +1,78 @@
 package dev.keycode.app.ui.screens
 
-import android.widget.Toast
 import android.app.Activity
+import android.os.SystemClock
 import android.view.WindowManager
-import dev.keycode.app.ui.components.ReconnectionBanner
-import dev.keycode.app.ui.components.ChatScrollingBus
-import dev.keycode.app.ui.components.ConversationScrollbar
-import dev.keycode.app.ui.components.isConversationAtBottom
-import dev.keycode.app.ui.components.scrollToConversationBottom
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.sp
-import dev.keycode.app.ui.components.PiBrandBadge
-import dev.keycode.app.ui.components.formatCleanModelName
-import dev.keycode.app.ui.components.springPress
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlin.math.min
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.graphics.graphicsLayer
-import dev.keycode.app.ui.theme.MotionTokens
-import androidx.compose.foundation.overscroll
-import androidx.compose.foundation.rememberOverscrollEffect
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeNestedScroll
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.overscroll
+import androidx.compose.foundation.rememberOverscrollEffect
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -100,62 +85,77 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import dev.keycode.app.R
 import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.PendingUiRequest
 import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.ContextDetailsSheet
+import dev.keycode.app.ui.components.ConversationScrollbar
+import dev.keycode.app.ui.components.GlassActionButton
+import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.LocalLiquidBackdrop
 import dev.keycode.app.ui.components.MarkdownView
+import dev.keycode.app.ui.components.PiBrandBadge
+import dev.keycode.app.ui.components.ReconnectionBanner
 import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.TodoListCard
-import dev.keycode.app.ui.components.KeyCodeHeader
-import dev.keycode.app.ui.theme.LocalKeyCodePalette
-import dev.keycode.app.ui.components.GlassActionButton
-import dev.keycode.app.ui.components.LocalLiquidBackdrop
 import dev.keycode.app.ui.components.ambientCanvas
-import androidx.compose.runtime.CompositionLocalProvider
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.res.painterResource
-import dev.keycode.app.R
+import dev.keycode.app.ui.components.formatCleanModelName
+import dev.keycode.app.ui.components.isConversationAtBottom
+import dev.keycode.app.ui.components.scrollToConversationBottom
+import dev.keycode.app.ui.components.springPress
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imeNestedScroll
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
-import kotlinx.coroutines.delay
-import android.os.SystemClock
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.conflate
 import java.util.Locale
 
 @OptIn(
@@ -219,28 +219,35 @@ fun ChatScreen(
     val haptic = LocalHapticFeedback.current
 
     // One remembered callback keeps chat items skippable while tokens stream in.
-    val runCodeOnHost: (String, String) -> Unit = remember(threadId, store) {
-        { _, code ->
-            scope.launch {
-                val creds = store.currentCreds() ?: return@launch
-                val firstLine = code.lines().firstOrNull()?.trim()?.take(35) ?: "命令"
-                Toast.makeText(context, "正在后台执行: $firstLine", Toast.LENGTH_SHORT).show()
-                store.api.runBash(creds, threadId, code)
+    val runCodeOnHost: (String, String) -> Unit =
+        remember(threadId, store) {
+            { _, code ->
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    val firstLine =
+                        code
+                            .lines()
+                            .firstOrNull()
+                            ?.trim()
+                            ?.take(35) ?: "命令"
+                    Toast.makeText(context, "正在后台执行: $firstLine", Toast.LENGTH_SHORT).show()
+                    store.api.runBash(creds, threadId, code)
+                }
             }
         }
-    }
 
-    var visiblePageSize by remember(threadId) { mutableIntStateOf(30) }
+    var isLoadingOlder by remember(threadId) { mutableStateOf(false) }
     var forceScrollTrigger by remember { mutableLongStateOf(0L) }
     var stickToBottom by remember(threadId) { mutableStateOf(true) }
     var programmaticScroll by remember(threadId) { mutableStateOf(false) }
     var userScrolling by remember(threadId) { mutableStateOf(false) }
 
-    val cleanMessages = remember(messages) {
-        messages.filterNot { msg ->
-            msg.role == "assistant" && msg.text.isBlank() && msg.toolCalls.isEmpty()
+    val cleanMessages =
+        remember(messages) {
+            messages.filterNot { msg ->
+                msg.role == "assistant" && msg.text.isBlank() && msg.toolCalls.isEmpty()
+            }
         }
-    }
 
     // Parse markdown off the main thread as soon as a thread's messages land, so the first
     // frame of a newly opened conversation never pays for block splitting.
@@ -248,17 +255,40 @@ fun ChatScreen(
         val texts = cleanMessages.mapNotNull { it.text.takeIf(String::isNotBlank) }
         if (texts.isNotEmpty()) {
             withContext(kotlinx.coroutines.Dispatchers.Default) {
-                texts.forEach { dev.keycode.app.ui.components.getCachedOrSplitBlocks(it) }
+                texts.forEach {
+                    dev.keycode.app.ui.components
+                        .getCachedOrSplitBlocks(it)
+                }
             }
         }
     }
 
-    val visibleMessages = remember(cleanMessages, visiblePageSize) {
-        if (cleanMessages.size <= visiblePageSize) cleanMessages else cleanMessages.takeLast(visiblePageSize)
-    }
+    // 历史分页由服务端驱动：打开会话只拿最近一页，上滚时再按游标补更早的。
+    val visibleMessages = cleanMessages
+    val hasMoreHistory = detail?.hasMoreHistory == true
+    val remainingHistory = ((detail?.totalMessages ?: messages.size) - messages.size).coerceAtLeast(0)
+    val hasMoreHistoryRef = rememberUpdatedState(hasMoreHistory)
 
-    val hasMoreHistory = remember(cleanMessages, visiblePageSize) {
-        cleanMessages.size > visiblePageSize
+    // 翻更早的历史：拉一页服务端消息，再把视口钉回老师正在读的那一条。
+    val loadOlder: () -> Unit = {
+        if (!isLoadingOlder && hasMoreHistoryRef.value) {
+            scope.launch {
+                if (isLoadingOlder) return@launch
+                isLoadingOlder = true
+                val oldIndex = listState.firstVisibleItemIndex
+                val oldOffset = listState.firstVisibleItemScrollOffset
+                stickToBottom = false
+                try {
+                    val added = store.loadOlderMessages(threadId)
+                    if (added > 0) {
+                        withFrameNanos { }
+                        listState.scrollToItem(oldIndex + added, oldOffset)
+                    }
+                } finally {
+                    isLoadingOlder = false
+                }
+            }
+        }
     }
 
     suspend fun alignConversationToBottom(animate: Boolean = false) {
@@ -321,8 +351,9 @@ fun ChatScreen(
             if (stickToBottom && !userScrolling && !listState.isScrollInProgress && total > 0) {
                 val tailIsLastItem = tailIndex == total - 1
                 when {
-                    tailIsLastItem && total == lastTotal && tailSize > lastTailSize ->
+                    tailIsLastItem && total == lastTotal && tailSize > lastTailSize -> {
                         listState.scrollBy((tailSize - lastTailSize).toFloat())
+                    }
 
                     !tailIsLastItem || total != lastTotal -> {
                         val now = SystemClock.uptimeMillis()
@@ -338,18 +369,13 @@ fun ChatScreen(
         }
     }
 
-
     // Load older batches without moving the message currently being read.
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
             .collect { index ->
-                if (index == 0 && hasMoreHistory) {
-                    val oldOffset = listState.firstVisibleItemScrollOffset
-                    val added = min(30, cleanMessages.size - visiblePageSize)
-                    stickToBottom = false
-                    visiblePageSize += 30
-                    listState.scrollToItem(added, oldOffset)
+                if (index == 0 && hasMoreHistoryRef.value && !isLoadingOlder) {
+                    loadOlder()
                 }
             }
     }
@@ -396,37 +422,41 @@ fun ChatScreen(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.canvas),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(palette.canvas),
     ) {
         // 底层内容区：被 chatBackdrop 捕获，供顶栏与底部输入框实时模糊折射。
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .layerBackdrop(chatBackdrop)
-                .ambientCanvas(palette)
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(chatBackdrop)
+                    .ambientCanvas(palette)
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
             if (isPreloading) {
                 // 预加载占位由下方覆盖层绘制，这里保持空白，避免闪出「开始新的对话」。
             } else if (loadingError != null && detail == null) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
-                        .graphicsLayer { alpha = contentReveal },
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
+                            .graphicsLayer { alpha = contentReveal },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(loadingError!!, color = MaterialTheme.colorScheme.error)
                 }
             } else if (messages.isEmpty() && liveStream == null) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
-                        .graphicsLayer { alpha = contentReveal }
-                        .padding(32.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
+                            .graphicsLayer { alpha = contentReveal }
+                            .padding(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -448,50 +478,48 @@ fun ChatScreen(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = contentReveal }
-                        .overscroll(rememberOverscrollEffect())
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = {
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                },
-                            )
-                        },
-                    contentPadding = PaddingValues(
-                        start = 14.dp,
-                        top = topBarHeightDp + 10.dp,
-                        end = 14.dp,
-                        bottom = bottomBarHeightDp + 10.dp,
-                    ),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = contentReveal }
+                            .overscroll(rememberOverscrollEffect())
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onTap = {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                    },
+                                )
+                            },
+                    contentPadding =
+                        PaddingValues(
+                            start = 14.dp,
+                            top = topBarHeightDp + 10.dp,
+                            end = 14.dp,
+                            bottom = bottomBarHeightDp + 10.dp,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (hasMoreHistory) {
                         item(key = "load-more-history") {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = palette.groupedCard,
                                     border = BorderStroke(0.5.dp, palette.separator),
-                                    modifier = Modifier
-                                        .springPress(targetScale = 0.97f)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            val oldIndex = listState.firstVisibleItemIndex
-                                            val oldOffset = listState.firstVisibleItemScrollOffset
-                                            val added = min(30, cleanMessages.size - visiblePageSize)
-                                            visiblePageSize += 30
-                                            scope.launch {
-                                                listState.scrollToItem(oldIndex + added, oldOffset)
-                                            }
-                                        },
+                                    modifier =
+                                        Modifier
+                                            .springPress(targetScale = 0.97f)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                loadOlder()
+                                            },
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -505,7 +533,12 @@ fun ChatScreen(
                                             modifier = Modifier.size(15.dp),
                                         )
                                         Text(
-                                            text = "加载更早的 ${cleanMessages.size - visiblePageSize} 条历史消息",
+                                            text =
+                                                if (isLoadingOlder) {
+                                                    "正在加载更早的历史…"
+                                                } else {
+                                                    "加载更早的 ${remainingHistory.coerceAtLeast(1)} 条历史消息"
+                                                },
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                             color = palette.accent,
                                         )
@@ -516,11 +549,12 @@ fun ChatScreen(
                     }
                     items(visibleMessages, key = { it.id }) { msg ->
                         MessageItem(
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = tween(durationMillis = 180),
-                                placementSpec = MotionTokens.PlacementSpring,
-                                fadeOutSpec = tween(durationMillis = 120),
-                            ),
+                            modifier =
+                                Modifier.animateItem(
+                                    fadeInSpec = tween(durationMillis = 180),
+                                    placementSpec = MotionTokens.PlacementSpring,
+                                    fadeOutSpec = tween(durationMillis = 120),
+                                ),
                             message = msg,
                             toolDisplayMode = state.preferences.toolDisplayMode,
                             showThinking = state.preferences.showThinking,
@@ -560,9 +594,10 @@ fun ChatScreen(
                 label = "chat-preload",
             ) {
                 ChatPreloadSkeleton(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
                 )
             }
         }
@@ -575,27 +610,30 @@ fun ChatScreen(
                     stickToBottom = true
                     scope.launch { alignConversationToBottom(animate = true) }
                 },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                    .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
             )
 
             Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { topBarHeightPx = it.height },
+                modifier =
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { topBarHeightPx = it.height },
             ) {
                 KeyCodeHeader(
                     title = thread?.title ?: "会话详情",
-                    subtitle = buildString {
-                        if (!thread?.projectName.isNullOrBlank()) append(thread?.projectName)
-                        if (!thread?.branch.isNullOrBlank()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
-                        }
-                    }.ifBlank { null },
+                    subtitle =
+                        buildString {
+                            if (!thread?.projectName.isNullOrBlank()) append(thread?.projectName)
+                            if (!thread?.branch.isNullOrBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
+                            }
+                        }.ifBlank { null },
                     scrolled = listState.canScrollBackward,
                     onBack = onBack,
                     actions = {
@@ -627,11 +665,12 @@ fun ChatScreen(
             }
 
             Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                    .onSizeChanged { bottomBarHeightPx = it.height },
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .onSizeChanged { bottomBarHeightPx = it.height },
             ) {
                 if (todos.isNotEmpty()) {
                     TodoListCard(
@@ -673,7 +712,9 @@ fun ChatScreen(
                     availableThinkingLevels = detail?.availableThinkingLevels.orEmpty(),
                     models = state.models,
                     commands = state.commands,
-                    contextStats = detail?.contextStats ?: dev.keycode.app.data.ContextStats(),
+                    contextStats =
+                        detail?.contextStats ?: dev.keycode.app.data
+                            .ContextStats(),
                     pendingAttachments = pendingAttachments.toList(),
                     onUploadAttachment = { name, mime, b64 ->
                         val creds = store.currentCreds() ?: return@ThreeTierComposer null

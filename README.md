@@ -181,8 +181,8 @@ node src/index.ts pair --label "我的手机"
 **直接下载**：[Releases 页](https://github.com/gaoao-3/keycode/releases) 取最新 APK，或：
 
 ```bash
-# 最新版（0.9.16）
-https://github.com/gaoao-3/keycode/releases/download/v0.9.16/KeyCode-v0.9.16-4da8113-release.apk
+# 最新版（0.9.17）
+https://github.com/gaoao-3/keycode/releases/download/v0.9.17/KeyCode-v0.9.17-99a7cbc-release.apk
 ```
 
 **自己构建**（需要 JDK 17+ 与 Android SDK）：
@@ -317,7 +317,7 @@ ls ~/.keycode/logs/                                # 归档（保留最近 10 �
 
 ### 版本
 
-- 当前客户端：`versionName 0.9.16` / `versionCode 56`
+- 当前客户端：`versionName 0.9.17` / `versionCode 57`
 - 版本号维护在 `android/app/build.gradle.kts` 的 `defaultConfig` 中
 - 提交信息遵循 `type(scope): 摘要` 风格，摘要写清用户可见的变化
 

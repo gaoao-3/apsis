@@ -163,7 +163,8 @@ POST /api/threads/:id/messages
 | GET | `/api/fs/browse` | 浏览宿主机目录（建项目用） |
 | POST/DELETE | `/api/projects[/:id]` | 项目增删 |
 | POST | `/api/threads` | 新建线程（可选 worktree 分支） |
-| GET/PATCH/DELETE | `/api/threads/:id` | 详情（含消息、Todo、上下文、liveStream）/ 改标题、置顶、归档 / 删除 |
+| GET/PATCH/DELETE | `/api/threads/:id` | 详情（含消息、Todo、上下文、liveStream；`?limit=N` 只取最近 N 条，不带 limit 全量）/ 改标题、置顶、归档 / 删除 |
+| GET | `/api/threads/:id/messages` | 按 `(before, beforeId)` 游标向前翻历史（单页上限 200） |
 | POST | `/api/threads/:id/messages` | 发送消息（`mode`: auto/steer/follow_up，可带附件） |
 | POST | `/api/threads/:id/abort` \| `/compact` \| `/clear` | 中断 / 压缩 / 清空上下文 |
 | POST | `/api/threads/:id/model` | 切换 provider/model/thinking |
@@ -172,7 +173,7 @@ POST /api/threads/:id/messages
 | GET | `/api/threads/:id/git/status` \| `/diff` | Git 状态与差异 |
 | POST | `/api/threads/:id/git/worktree` \| `/commit` | 创建 worktree / 提交 |
 | GET | `/api/threads/:id/files/tree` \| `/content` \| `/search` | 文件树 / 内容 / 搜索 |
-| POST | `/api/attachments` | 上传附件（multipart） |
+| POST | `/api/attachments` | 上传附件（JSON：`name` / `mimeType` / `dataBase64`） |
 
 ### 4.1 WebSocket 协议
 
@@ -315,8 +316,8 @@ cd android && ./gradlew assembleRelease      # minify + shrinkResources，debug 
 ## 10. 已知技术债与后续方向
 
 1. **事件处理器已拆分**（`pi/handlers/*`，`handlePiEvent` 由 94 复杂度降为查表分发，`PiSessionManager` 977 → 505 行）。剩余热点是 `ensureSession`（复杂度 32，含进程引导 + 状态同步）与 `sendMessage`（复杂度 25，含附件组装 + 状态迁移），可继续按「进程引导」与「消息组装」拆出。
-2. **`routes.ts` 单文件 555 行**：按领域（threads / git / files / usage）拆分路由更利于评审。
-3. **大会话**：`GET /api/threads/:id` 返回全部消息，缺少游标分页；超长会话在低端机上首次打开偏慢。
-4. **无自动化测试**：daemon 建议先补 `PiRpcProcess` 的帧解析与 `ingestUsage` 的纯函数测试；客户端优先对 Store 的 WS 事件归约做单测。
+2. **`routes.ts` 单文件 756 行**：按领域（threads / git / files / usage）拆分路由更利于评审。
+3. **大会话**：消息层已做游标分页（`?limit=N` + `/messages` 游标端点）与 gzip；`/api/bootstrap` 仍返回全部未归档线程摘要，摘要量大时可再分页。
+4. **测试覆盖仍薄**：daemon 已有 `sse.test.ts`、`db.paging.test.ts` 等少量单测（`node --test`），仍建议补 `PiRpcProcess` 帧解析与 `ingestUsage` 纯函数测试；客户端优先对 Store 的 WS 事件归约做单测。
 5. **单进程事件循环**：所有 pi 子进程的 stdout 解析都在主线程，线程数多时需考虑按会话分流或限制并发。
 6. **无 TLS / 无多用户**：定位是个人自托管，若要多用户需引入账号体系与反向代理。

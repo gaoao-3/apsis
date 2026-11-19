@@ -97,6 +97,8 @@ export interface ThreadSummary {
   readonly engine: ThreadEngine;
   readonly agySessionId: string | null;
   readonly agyAccount: string | null;
+  /** agy 的会话模式：default / accept-edits / plan。 */
+  readonly agyMode: string | null;
   readonly provider: string | null;
   readonly modelId: string | null;
   readonly thinkingLevel: ThinkingLevel;

@@ -124,9 +124,19 @@ export class EngineRouter {
     }
     if (input.modelId) {
       await this.agy.updateModel(input.threadId, input.modelId);
-      this.db.updateThread(input.threadId, { modelId: input.modelId, provider: "agy" });
+    }
+    if (input.thinkingLevel) {
+      await this.agy.updateThinking(input.threadId, input.thinkingLevel);
     }
     return { availableThinkingLevels: this.agy.getAvailableThinkingLevels() };
+  }
+
+  async updateAgyMode(threadId: string, modeId: string): Promise<void> {
+    await this.agy.updateMode(threadId, modeId);
+  }
+
+  agyModes(): readonly { readonly id: string; readonly name?: string; readonly description?: string }[] {
+    return this.agy.getModes();
   }
 
   async respondUiRequest(input: {

@@ -127,6 +127,7 @@ import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.keycode.app.R
+import dev.keycode.app.data.AgyModeInfo
 import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ModelDescriptor
@@ -241,9 +242,11 @@ fun ChatScreen(
     // 与 pi 的模型目录不是同一套。
     val isAgyThread = thread?.engine == "agy"
     var agyModels by remember(threadId) { mutableStateOf<List<ModelDescriptor>>(emptyList()) }
+    var agyModes by remember { mutableStateOf<List<AgyModeInfo>>(emptyList()) }
     LaunchedEffect(threadId, isAgyThread) {
         if (!isAgyThread) return@LaunchedEffect
         val creds = store.currentCreds() ?: return@LaunchedEffect
+        runCatching { store.api.fetchAgyModes(creds) }.onSuccess { agyModes = it }
         runCatching { store.api.fetchAgyModels(creds) }.onSuccess { models ->
             agyModels = models.map { model ->
                 ModelDescriptor(
@@ -736,6 +739,18 @@ fun ChatScreen(
                     availableThinkingLevels = detail?.availableThinkingLevels.orEmpty(),
                     models = if (isAgyThread) agyModels else state.models,
                     commands = state.commands,
+                    agyModes = if (isAgyThread) agyModes else emptyList(),
+                    agyMode = thread?.agyMode,
+                    onSelectAgyMode = { modeId ->
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            runCatching { store.api.updateAgyMode(creds, threadId, modeId) }
+                                .onSuccess { store.openThread(threadId) }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "切换模式失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    },
                     contextStats =
                         detail?.contextStats ?: dev.keycode.app.data
                             .ContextStats(),

@@ -217,6 +217,31 @@ class KeyCodeApi {
             .models
     }
 
+    suspend fun fetchAgyModes(creds: ConnectionCredentials): List<AgyModeInfo> {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/modes")
+        return KeyCodeJson.instance
+            .decodeFromString(AgyModesResponse.serializer(), raw)
+            .modes
+    }
+
+    suspend fun updateAgyMode(
+        creds: ConnectionCredentials,
+        threadId: String,
+        modeId: String,
+    ): String {
+        val body = buildJsonObject { put("modeId", JsonPrimitive(modeId)) }
+        val raw =
+            requestRaw(
+                creds.baseUrl,
+                creds.accessToken,
+                "POST",
+                "/api/threads/$threadId/mode",
+                body.toString(),
+            )
+        return KeyCodeJson.instance.parseToJsonElement(raw).jsonObject["modeId"]
+            ?.jsonPrimitive?.content ?: modeId
+    }
+
     suspend fun updateModelAndThinking(
         creds: ConnectionCredentials,
         threadId: String,

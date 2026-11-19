@@ -16,6 +16,9 @@ import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.t
 import { type AgyAccount, findAgyAccount, listAgyAccounts } from "./accounts.ts";
 
 const IDLE_REAP_MS = 10 * 60_000;
+/** 单个工具的输出上限：保留尾部（报错通常在后面），头部明确标注被截断。 */
+const TOOL_TEXT_LIMIT = 8_000;
+const TOOL_ARGS_LIMIT = 2_000;
 const PROMPT_TIMEOUT_MS = 30 * 60_000;
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
 
@@ -50,9 +53,42 @@ interface ActiveTurn {
 
 interface PendingPermission {
   readonly requestId: string;
-  readonly options: readonly { readonly optionId: string; readonly name: string }[];
+  readonly options: readonly {
+    readonly optionId: string;
+    readonly name: string;
+    readonly kind: string;
+  }[];
+  /** 原生提问（interaction_*）而不是权限批准。 */
+  readonly isQuestion: boolean;
   readonly resolve: (result: unknown) => void;
   readonly timer: NodeJS.Timeout;
+}
+
+/** ACP 的 select 型配置项（agy 1.5.x 用它暴露 model / thought_level / mode）。 */
+interface AcpConfigOption {
+  readonly id: string;
+  readonly name?: string;
+  readonly category?: string;
+  readonly type?: string;
+  readonly currentValue?: string;
+  readonly options?: readonly { readonly value: string; readonly name?: string }[];
+}
+
+interface AcpMode {
+  readonly id: string;
+  readonly name?: string;
+  readonly description?: string;
+}
+
+/** `session/new` / `session/resume` / `session/load` 的返回结构（agy 1.5.x）。 */
+interface SessionSetupResult {
+  readonly sessionId?: string;
+  readonly models?: {
+    readonly availableModels?: readonly AgyModel[];
+    readonly currentModelId?: string;
+  };
+  readonly modes?: { readonly currentModeId?: string; readonly availableModes?: readonly AcpMode[] };
+  readonly configOptions?: readonly AcpConfigOption[];
 }
 
 interface ManagedAgySession {
@@ -65,6 +101,10 @@ interface ManagedAgySession {
   lastActivityAt: number;
   activeTurn: ActiveTurn | null;
   models: readonly AgyModel[];
+  /** agy 的 `session/new` / `resume` / `set_config_option` 返回的配置项。 */
+  configOptions: readonly AcpConfigOption[];
+  availableModes: readonly AcpMode[];
+  currentModeId: string | null;
   readonly pendingPermissions: Map<string, PendingPermission>;
 }
 
@@ -116,8 +156,27 @@ export class AgySessionManager {
     };
   }
 
-  /** ACP 的推理档位编码在模型 slug 里（-low/-medium/-high），所以不单独暴露档位选择。 */
+  /**
+   * agy 1.5.x 把推理档位单独暴露成 `thought_level` 配置项（low/medium/high）；
+   * 更老的版本把它编码在模型 id 后缀里，那时这里就没有档位可选。
+   */
   getAvailableThinkingLevels(): readonly ThinkingLevel[] {
+    for (const session of this.sessions.values()) {
+      const option = session.configOptions.find((candidate) => candidate.category === "thought_level");
+      const values = option?.options?.map((entry) => entry.value) ?? [];
+      if (values.length > 0) {
+        return values.filter((value): value is ThinkingLevel =>
+          value === "off" || value === "low" || value === "medium" || value === "high",
+        );
+      }
+    }
+    return [];
+  }
+
+  getModes(): readonly AcpMode[] {
+    for (const session of this.sessions.values()) {
+      if (session.availableModes.length > 0) return session.availableModes;
+    }
     return [];
   }
 
@@ -205,6 +264,9 @@ export class AgySessionManager {
       lastActivityAt: Date.now(),
       activeTurn: null,
       models: [],
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
       pendingPermissions: new Map(),
     };
     this.sessions.set(threadId, managed);
@@ -225,45 +287,136 @@ export class AgySessionManager {
 
       const resumeId = summary.agySessionId;
       if (resumeId) {
-        try {
-          await proc.request(
-            "session/load",
-            { sessionId: resumeId, cwd, mcpServers: [] },
-            60_000,
-          );
-          managed.sessionId = resumeId;
-        } catch {
-          managed.sessionId = null;
+        // agy 1.5.x 支持 session/resume（保留配置项）；更老或对端不认时退回 session/load。
+        for (const method of ["session/resume", "session/load"]) {
+          try {
+            const resumed = await proc.request<SessionSetupResult>(
+              method,
+              { sessionId: resumeId, cwd, mcpServers: [] },
+              60_000,
+            );
+            managed.sessionId = resumed.sessionId ?? resumeId;
+            this.applySessionSetup(managed, resumed);
+            break;
+          } catch {
+            managed.sessionId = null;
+          }
         }
       }
 
       if (!managed.sessionId) {
-        const created = await proc.request<{
-          sessionId?: string;
-          models?: { availableModels?: AgyModel[]; currentModelId?: string };
-        }>("session/new", { cwd, mcpServers: [] }, 120_000);
+        const created = await proc.request<SessionSetupResult>(
+          "session/new",
+          { cwd, mcpServers: [] },
+          120_000,
+        );
         managed.sessionId = created.sessionId ?? null;
-        managed.models = created.models?.availableModels ?? [];
-        if (!managed.modelId && created.models?.currentModelId) {
-          managed.modelId = created.models.currentModelId;
-          this.db.updateThread(threadId, { modelId: managed.modelId, provider: "agy" });
-        }
+        this.applySessionSetup(managed, created);
         if (managed.sessionId) {
           this.db.updateThread(threadId, { agySessionId: managed.sessionId });
         }
       }
 
-      if (managed.modelId) {
-        await proc.request("session/set_model", {
-          sessionId: managed.sessionId,
-          modelId: managed.modelId,
-        }, 30_000).catch(() => {});
-      }
+      // 恢复会话后把保存的模型/档位/模式重新应用一遍（冷恢复会回到默认值）。
+      await this.applySavedSelections(managed, summary);
       return managed;
     } catch (error) {
       this.disposeSession(threadId);
       throw error;
     }
+  }
+
+  /** 把会话建立/恢复的结果写回内存状态，并落库当前模型。 */
+  private applySessionSetup(managed: ManagedAgySession, result: SessionSetupResult): void {
+    managed.models = result.models?.availableModels ?? managed.models;
+    managed.configOptions = result.configOptions ?? managed.configOptions;
+    managed.availableModes = result.modes?.availableModes ?? managed.availableModes;
+    managed.currentModeId = result.modes?.currentModeId ?? managed.currentModeId;
+
+    // configOptions 里的 model 列表是 agy 当前的权威目录（family id，如 gemini-3.8-flash），
+    // 比 `agy models` 输出的带档位后缀的老 id 更贴近 1.5.x 的语义。
+    const modelOption = managed.configOptions.find((option) => option.category === "model");
+    if (modelOption?.options && modelOption.options.length > 0) {
+      this.modelCache = {
+        at: Date.now(),
+        models: modelOption.options.map((entry) => ({
+          modelId: entry.value,
+          name: entry.name ?? entry.value,
+        })),
+      };
+    }
+
+    const fromConfig = modelOption?.currentValue;
+    const current = fromConfig ?? result.models?.currentModelId;
+    if (!managed.modelId && current) {
+      managed.modelId = current;
+      this.db.updateThread(managed.threadId, { modelId: current, provider: "agy" });
+    }
+  }
+
+  /** 冷恢复会把 model / thought_level / mode 拨回默认值，这里按库里存的重新应用一遍。 */
+  private async applySavedSelections(
+    managed: ManagedAgySession,
+    summary: { readonly modelId: string | null; readonly thinkingLevel: ThinkingLevel; readonly agyMode: string | null },
+  ): Promise<void> {
+    if (summary.modelId) {
+      await this.setConfigOption(managed, "model", summary.modelId).catch(() => {});
+    }
+    if (summary.thinkingLevel) {
+      const hasThought = managed.configOptions.some((option) => option.category === "thought_level");
+      if (hasThought) {
+        await this.setConfigOption(managed, "thought_level", summary.thinkingLevel).catch(() => {});
+      }
+    }
+    const mode = summary.agyMode;
+    if (mode && managed.availableModes.some((candidate) => candidate.id === mode)) {
+      await this.setSessionMode(managed, mode).catch(() => {});
+    }
+  }
+
+  /** 优先用 ACP 的 select 配置项，老版本退回 `session/set_model`。 */
+  private async setConfigOption(managed: ManagedAgySession, configId: string, value: string): Promise<void> {
+    if (!managed.sessionId) throw new Error("会话尚未建立");
+    try {
+      const res = await managed.proc.request<{ configOptions?: readonly AcpConfigOption[] }>(
+        "session/set_config_option",
+        { sessionId: managed.sessionId, configId, value },
+        30_000,
+      );
+      if (res?.configOptions) managed.configOptions = res.configOptions;
+      if (configId === "model") managed.modelId = value;
+      return;
+    } catch (error) {
+      if (configId !== "model") throw error;
+      await managed.proc.request(
+        "session/set_model",
+        { sessionId: managed.sessionId, modelId: value },
+        30_000,
+      );
+      managed.modelId = value;
+    }
+  }
+
+  private async setSessionMode(managed: ManagedAgySession, modeId: string): Promise<void> {
+    if (!managed.sessionId) throw new Error("会话尚未建立");
+    await managed.proc.request("session/set_mode", { sessionId: managed.sessionId, modeId }, 30_000);
+    managed.currentModeId = modeId;
+  }
+
+  async updateMode(threadId: string, modeId: string): Promise<void> {
+    const managed = await this.ensureSession(threadId);
+    await this.setSessionMode(managed, modeId);
+    this.db.updateThread(threadId, { agyMode: modeId });
+  }
+
+  async updateThinking(threadId: string, level: ThinkingLevel): Promise<void> {
+    const managed = await this.ensureSession(threadId);
+    const option = managed.configOptions.find((candidate) => candidate.category === "thought_level");
+    if (!option) {
+      throw new Error("当前模型没有推理档位可选（例如 Claude Thinking 系列）");
+    }
+    await this.setConfigOption(managed, "thought_level", level);
+    this.db.updateThread(threadId, { thinkingLevel: level });
   }
 
   disposeSession(threadId: string): void {
@@ -426,11 +579,9 @@ export class AgySessionManager {
 
   async updateModel(threadId: string, modelId: string): Promise<void> {
     const managed = await this.ensureSession(threadId);
-    await managed.proc.request("session/set_model", {
-      sessionId: managed.sessionId,
-      modelId,
-    }, 30_000);
-    (managed as { modelId: string | null }).modelId = modelId;
+    await this.setConfigOption(managed, "model", modelId);
+    this.db.updateThread(threadId, { modelId, provider: "agy" });
+    this.broadcastShellSnapshot();
   }
 
   respondPermission(threadId: string, requestId: string, value: string): boolean {
@@ -439,11 +590,14 @@ export class AgySessionManager {
     if (!managed || !pending) return false;
     // 手机端传回来的是「选项文案」（Allow / Deny），这里再映射回 ACP 的 optionId。
     const wanted = value.trim().toLowerCase();
-    const matched =
-      pending.options.find((option) => option.optionId.toLowerCase() === wanted) ??
-      pending.options.find((option) => option.name.toLowerCase() === wanted) ??
-      pending.options.find((option) => /allow|approve|yes/i.test(option.name)) ??
-      pending.options[0];
+    const matched = pending.isQuestion
+      ? (pending.options.find((option) => option.optionId.toLowerCase() === wanted) ??
+        pending.options.find((option) => option.name.toLowerCase() === wanted))
+      : (pending.options.find((option) => option.optionId.toLowerCase() === wanted) ??
+        pending.options.find((option) => option.name.toLowerCase() === wanted) ??
+        pending.options.find((option) => option.kind === "allow_once") ??
+        pending.options.find((option) => option.kind === "allow_always") ??
+        pending.options[0]);
     if (!matched) return false;
     const optionId = matched.optionId;
     managed.pendingPermissions.delete(requestId);
@@ -500,6 +654,31 @@ export class AgySessionManager {
       return;
     }
 
+    if (kind === "config_option_update") {
+      const options = (update.configOptions as readonly AcpConfigOption[] | undefined) ?? [];
+      if (options.length > 0) managed.configOptions = options;
+      const model = options.find((option) => option.category === "model")?.currentValue;
+      if (model && model !== managed.modelId) {
+        managed.modelId = model;
+        this.db.updateThread(managed.threadId, { modelId: model, provider: "agy" });
+        this.broadcastShellSnapshot();
+      }
+      const thought = options.find((option) => option.category === "thought_level")?.currentValue;
+      if (thought) {
+        this.db.updateThread(managed.threadId, { thinkingLevel: thought as ThinkingLevel });
+      }
+      return;
+    }
+
+    if (kind === "current_mode_update") {
+      const modeId = String(update.currentModeId ?? "");
+      if (modeId) {
+        managed.currentModeId = modeId;
+        this.db.updateThread(managed.threadId, { agyMode: modeId });
+      }
+      return;
+    }
+
     if (kind === "usage_update" && turn) {
       turn.contextUsed = Number(update.used ?? turn.contextUsed);
       turn.contextWindow = Number(update.size ?? turn.contextWindow);
@@ -540,13 +719,25 @@ export class AgySessionManager {
       .map((option) => ({
         optionId: String(option.optionId ?? ""),
         name: String(option.name ?? option.optionId ?? ""),
+        kind: String(option.kind ?? ""),
       }))
       .filter((option) => option.optionId);
 
-    if (this.config.agyAutoApprove) {
-      const allow =
-        options.find((option) => /allow|approve/i.test(option.name)) ?? options[0];
-      return { outcome: { outcome: "selected", optionId: allow?.optionId } };
+    // agy 把「原生提问」也塞进 request_permission：toolCallId 以 interaction_ 开头，
+    // options 是候选项而不是批准/拒绝，所以不能走自动批准策略。
+    const isQuestion = (payload.toolCall?.toolCallId ?? "").startsWith("interaction_");
+
+    const allowOption =
+      options.find((option) => option.kind === "allow_once") ??
+      options.find((option) => option.kind === "allow_always") ??
+      options.find((option) => /allow|approve/i.test(option.name));
+
+    // accept-edits 模式下文件编辑自动放行，命令仍然会问（与 t3code 的策略一致）。
+    const modeAllowsEdits = managed.currentModeId === "accept-edits";
+    const editsOnly = (payload.toolCall?.kind ?? "").toLowerCase().includes("edit");
+
+    if (!isQuestion && (this.config.agyAutoApprove || (modeAllowsEdits && editsOnly))) {
+      return { outcome: { outcome: "selected", optionId: allowOption?.optionId } };
     }
 
     // 手机端批准之前先记录下来，App 里就是一个待确认卡片。
@@ -575,10 +766,19 @@ export class AgySessionManager {
       const timer = setTimeout(() => {
         managed.pendingPermissions.delete(requestId);
         this.db.deletePendingRequest(requestId);
-        const deny = options.find((option) => /deny|cancel|reject/i.test(option.name));
+        if (isQuestion) {
+          resolve({ outcome: { outcome: "cancelled" } });
+          return;
+        }
+        const deny =
+          options.find((option) => option.kind === "reject_once") ??
+          options.find((option) => /deny|cancel|reject/i.test(option.name));
         resolve({ outcome: { outcome: "selected", optionId: deny?.optionId ?? options.at(-1)?.optionId } });
       }, PERMISSION_TIMEOUT_MS);
-      managed.pendingPermissions.set(requestId, { requestId, options, resolve, timer });
+      managed.pendingPermissions.set(
+        requestId,
+        { requestId, options, isQuestion, resolve, timer },
+      );
     });
   }
 
@@ -661,23 +861,21 @@ export class AgySessionManager {
     const toolCallId = call.toolCallId ?? call.title ?? crypto.randomUUID();
     const existing = turn.toolCalls.get(toolCallId);
     const rawOutput = call.rawOutput as { output?: string } | undefined;
-    const contentText = (call.content ?? [])
-      .map((item) => item?.content?.text ?? "")
-      .filter(Boolean)
-      .join("\n");
+    const contentText = describeToolContent(call.content);
     const status = toolStatus(call.status);
 
     if (!turn.toolStartedAt.has(toolCallId)) {
       turn.toolStartedAt.set(toolCallId, Date.now());
     }
     const startedAt = turn.toolStartedAt.get(toolCallId) ?? Date.now();
+    const argsJson = existing?.argsJson ?? JSON.stringify(call.rawInput ?? {}).slice(0, TOOL_ARGS_LIMIT);
     turn.toolCalls.set(toolCallId, {
       toolCallId,
       toolName: existing?.toolName ?? call.name ?? call.kind ?? "tool",
       argsSummary: existing?.argsSummary ?? summarizeArgs(call.rawInput),
-      argsJson: existing?.argsJson ?? JSON.stringify(call.rawInput ?? {}),
+      argsJson,
       status,
-      resultText: rawOutput?.output ?? contentText ?? existing?.resultText ?? null,
+      resultText: boundToolText(rawOutput?.output ?? contentText ?? existing?.resultText ?? null),
       durationMs: existing?.durationMs ?? (status === "completed" ? Date.now() - startedAt : null),
     });
   }
@@ -732,6 +930,46 @@ export class AgySessionManager {
   }
 }
 
+type AcpToolContent = {
+  readonly type?: string;
+  readonly text?: string;
+  readonly path?: string;
+  readonly oldText?: string;
+  readonly newText?: string;
+  readonly patch?: { readonly format?: string; readonly text?: string };
+  readonly content?: { readonly type?: string; readonly text?: string };
+};
+
+/** agy 的 tool content 既可能是纯文本，也可能是 diff（write_file / replace）。 */
+function describeToolContent(content: readonly AcpToolContent[] | undefined): string {
+  if (!content || content.length === 0) return "";
+  const parts: string[] = [];
+  for (const entry of content) {
+    if (!entry) continue;
+    if (entry.type === "diff") {
+      const path = entry.path ?? "(unknown)";
+      const patchText =
+        entry.patch?.format === "omitted"
+          ? ""
+          : (entry.patch?.text ??
+            [entry.oldText ? `- ${entry.oldText}` : "", entry.newText ? `+ ${entry.newText}` : ""]
+              .filter(Boolean)
+              .join("\n"));
+      parts.push(`编辑文件: ${path}${patchText ? `\n${patchText}` : ""}`);
+      continue;
+    }
+    const text = entry.content?.text ?? entry.text ?? "";
+    if (text) parts.push(text);
+  }
+  return parts.join("\n");
+}
+
+function boundToolText(text: string | null, limit = TOOL_TEXT_LIMIT): string | null {
+  if (!text) return null;
+  if (text.length <= limit) return text;
+  return `[输出过长已截断，仅保留最后 ${limit} 字符]\n${text.slice(-limit)}`;
+}
+
 function planStatus(value: string | undefined): "pending" | "in_progress" | "completed" {
   if (value === "completed") return "completed";
   if (value === "in_progress") return "in_progress";
@@ -754,7 +992,8 @@ function summarizeArgs(rawInput: unknown): string {
   if (!rawInput || typeof rawInput !== "object") return "";
   const record = rawInput as Record<string, unknown>;
   const preferred =
-    record.CommandLine ?? record.command ?? record.path ?? record.toolSummary ?? record.Query;
+    record.path ?? record.AbsolutePath ?? record.file_path ??
+    record.CommandLine ?? record.command ?? record.toolSummary ?? record.Query;
   if (typeof preferred === "string") return preferred.slice(0, 160);
   const first = Object.values(record).find((value) => typeof value === "string");
   return typeof first === "string" ? first.slice(0, 160) : JSON.stringify(record).slice(0, 160);

@@ -111,6 +111,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.data.AgyModeInfo
 import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.ContextStats
 import dev.keycode.app.data.ModelDescriptor
@@ -158,6 +159,10 @@ fun ThreeTierComposer(
     onSend: (mode: String) -> Unit,
     onAbort: () -> Unit,
     onRefreshModels: (suspend () -> Result<Int>)? = null,
+    /** Antigravity 会话的 ACP 模式（default / accept-edits / plan）。 */
+    agyModes: List<AgyModeInfo> = emptyList(),
+    agyMode: String? = null,
+    onSelectAgyMode: ((String) -> Unit)? = null,
     enterBehavior: String = "send",
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
@@ -167,6 +172,7 @@ fun ThreeTierComposer(
     val scope = rememberCoroutineScope()
 
     var showModelPicker by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
     var showThinkingMenu by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var atSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -344,6 +350,58 @@ fun ThreeTierComposer(
                         modifier = Modifier.size(16.dp),
                         tint = palette.mutedText,
                     )
+                }
+
+                // Antigravity 会话模式（default / accept-edits / plan）
+                if (agyModes.isNotEmpty() && onSelectAgyMode != null) {
+                    val currentMode =
+                        agyModes.firstOrNull { it.id == agyMode } ?: agyModes.first()
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.groupedCard)
+                                .clickable { showModeMenu = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = currentMode.name.ifBlank { currentMode.id },
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "选择模式",
+                                modifier = Modifier.size(14.dp),
+                                tint = palette.mutedText,
+                            )
+                        }
+                        DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
+                            for (mode in agyModes) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(mode.name.ifBlank { mode.id })
+                                            mode.description?.takeIf { it.isNotBlank() }?.let {
+                                                Text(
+                                                    text = it,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.mutedText,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        showModeMenu = false
+                                        onSelectAgyMode(mode.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Independent Reasoning Tier Pill

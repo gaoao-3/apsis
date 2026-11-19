@@ -642,6 +642,35 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  // Antigravity 的会话模式（default / accept-edits / plan）。agy 不认 yolo，
+  // 自动放行靠客户端策略（accept-edits 自动批准文件编辑）。
+  app.get("/api/antigravity/modes", (c) => {
+    const live = ctx.engines.agyModes();
+    // 还没建过会话时拿不到 ACP 的 modes，用 agy 1.5.x 的固定三种兜底。
+    const modes =
+      live.length > 0
+        ? live
+        : [
+            { id: "default", name: "Default", description: "执行前询问（按权限设置）" },
+            { id: "accept-edits", name: "Accept edits", description: "自动批准工作区文件编辑" },
+            { id: "plan", name: "Plan", description: "先规划再执行" },
+          ];
+    return c.json({ modes });
+  });
+
+  app.post("/api/threads/:id/mode", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { modeId?: string };
+    const modeId = body.modeId?.trim();
+    if (!modeId) return c.json({ error: "缺少 modeId" }, 400);
+    try {
+      await ctx.engines.updateAgyMode(id, modeId);
+      return c.json({ ok: true, modeId });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "切换模式失败" }, 400);
+    }
+  });
+
   app.post("/api/threads/:id/ui-response", async (c) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => ({}))) as {

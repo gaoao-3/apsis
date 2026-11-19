@@ -144,6 +144,8 @@ data class ThreadSummary(
     val engine: String = "pi",
     val agySessionId: String? = null,
     val agyAccount: String? = null,
+    /** agy 会话模式：default / accept-edits / plan。 */
+    val agyMode: String? = null,
     val provider: String? = null,
     val modelId: String? = null,
     val thinkingLevel: String = "medium",
@@ -207,6 +209,19 @@ data class AgyAccountInfo(
 data class AgyModelInfo(
     val modelId: String,
     val name: String,
+)
+
+@Immutable
+@Serializable
+data class AgyModeInfo(
+    val id: String,
+    val name: String = "",
+    val description: String? = null,
+)
+
+@Serializable
+data class AgyModesResponse(
+    val modes: List<AgyModeInfo> = emptyList(),
 )
 
 @Serializable

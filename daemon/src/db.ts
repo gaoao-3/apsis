@@ -6,6 +6,7 @@ import type {
   PendingUiRequest,
   ProjectRecord,
   ThinkingLevel,
+  ThreadEngine,
   ThreadMessage,
   ThreadStatus,
   ThreadSummary,
@@ -74,6 +75,9 @@ interface ThreadRow {
   provider: string | null;
   model_id: string | null;
   thinking_level: string;
+  engine: string | null;
+  agy_session_id: string | null;
+  agy_account: string | null;
   last_error: string | null;
   latest_assistant_preview: string | null;
   pinned_at: string | null;
@@ -139,6 +143,9 @@ export class KeyCodeDatabase {
         provider TEXT,
         model_id TEXT,
         thinking_level TEXT NOT NULL DEFAULT 'medium',
+        engine TEXT NOT NULL DEFAULT 'pi',
+        agy_session_id TEXT,
+        agy_account TEXT,
         last_error TEXT,
         latest_assistant_preview TEXT,
         pinned_at TEXT,
@@ -193,6 +200,23 @@ export class KeyCodeDatabase {
         created_at TEXT NOT NULL
       );
     `);
+
+    // 0.9.17：会话可以选引擎（pi / agy）并记录 ACP 会话与所用账号。
+    // 老库就地补列；SQL 全部是字面量，不拼接任何外部输入。
+    const threadColumns = new Set(
+      (this.sqlite.prepare("PRAGMA table_info(threads)").all() as { name: string }[]).map(
+        (row) => row.name,
+      ),
+    );
+    if (!threadColumns.has("engine")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN engine TEXT NOT NULL DEFAULT 'pi'");
+    }
+    if (!threadColumns.has("agy_session_id")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN agy_session_id TEXT");
+    }
+    if (!threadColumns.has("agy_account")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN agy_account TEXT");
+    }
   }
 
   getOrCreateEnvironmentId(): string {
@@ -383,6 +407,8 @@ export class KeyCodeDatabase {
     readonly provider?: string | null;
     readonly modelId?: string | null;
     readonly thinkingLevel?: ThinkingLevel;
+    readonly engine?: ThreadEngine;
+    readonly agyAccount?: string | null;
   }): ThreadSummary {
     const now = new Date().toISOString();
     const id = input.id ?? crypto.randomUUID();
@@ -391,8 +417,8 @@ export class KeyCodeDatabase {
         `INSERT INTO threads (
           id, project_id, title, cwd, worktree_path, branch,
           status, is_compacting, provider, model_id, thinking_level,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?, ?, ?, ?)`,
+          engine, agy_account, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -404,6 +430,8 @@ export class KeyCodeDatabase {
         input.provider ?? null,
         input.modelId ?? null,
         input.thinkingLevel ?? "medium",
+        input.engine ?? "pi",
+        input.agyAccount ?? null,
         now,
         now,
       );
@@ -430,6 +458,9 @@ export class KeyCodeDatabase {
       provider: string | null;
       modelId: string | null;
       thinkingLevel: ThinkingLevel;
+      engine: ThreadEngine;
+      agySessionId: string | null;
+      agyAccount: string | null;
       lastError: string | null;
       latestAssistantPreview: string | null;
       pinnedAt: string | null;
@@ -456,6 +487,9 @@ export class KeyCodeDatabase {
     mapField("provider", patch.provider);
     mapField("model_id", patch.modelId);
     mapField("thinking_level", patch.thinkingLevel);
+    mapField("engine", patch.engine);
+    mapField("agy_session_id", patch.agySessionId);
+    mapField("agy_account", patch.agyAccount);
     mapField("last_error", patch.lastError);
     mapField("latest_assistant_preview", patch.latestAssistantPreview);
     mapField("pinned_at", patch.pinnedAt);
@@ -475,6 +509,7 @@ export class KeyCodeDatabase {
 
   listThreadSummaries(includeArchived = false): ThreadSummary[] {
     const where = includeArchived ? "" : "WHERE t.archived_at IS NULL";
+    // SAFETY: node:sqlite 的 all() 只给出 unknown[]，列集合由上面的 SELECT 与 ThreadRow 保证一致。
     const rows = this.sqlite
       .prepare(
         `SELECT t.*, p.name AS project_name, c.context_json
@@ -490,6 +525,7 @@ export class KeyCodeDatabase {
   }
 
   getThreadSummary(id: string): ThreadSummary | null {
+    // SAFETY: 同上，单行查询的列集合与 ThreadRow 一一对应。
     const row = this.sqlite
       .prepare(
         `SELECT t.*, p.name AS project_name, c.context_json
@@ -530,6 +566,9 @@ export class KeyCodeDatabase {
       branch: row.branch,
       status: row.status as ThreadStatus,
       isCompacting: row.is_compacting === 1,
+      engine: (row.engine ?? "pi") as ThreadEngine,
+      agySessionId: row.agy_session_id ?? null,
+      agyAccount: row.agy_account ?? null,
       provider: row.provider,
       modelId: row.model_id,
       thinkingLevel: (row.thinking_level || "medium") as ThinkingLevel,
@@ -779,6 +818,10 @@ export class KeyCodeDatabase {
     } catch {
       return EMPTY_CONTEXT_STATS;
     }
+  }
+
+  clearContextStats(threadId: string): void {
+    this.sqlite.prepare("DELETE FROM thread_context_stats WHERE thread_id = ?").run(threadId);
   }
 
   setContextStats(threadId: string, stats: ContextStats): void {

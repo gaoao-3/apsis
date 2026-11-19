@@ -1,0 +1,696 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+
+import type { DaemonConfig } from "../config.ts";
+import type { KeyCodeDatabase } from "../db.ts";
+import type { DaemonEventBus } from "../pi/runtime.ts";
+import type {
+  AttachmentRef,
+  LiveStreamState,
+  ThreadMessage,
+  ThinkingLevel,
+  ToolCallRecord,
+} from "../types.ts";
+import { AgyAcpProcess } from "./AgyAcpProcess.ts";
+import { type AgyAccount, findAgyAccount, listAgyAccounts } from "./accounts.ts";
+
+const IDLE_REAP_MS = 10 * 60_000;
+const PROMPT_TIMEOUT_MS = 30 * 60_000;
+const PERMISSION_TIMEOUT_MS = 10 * 60_000;
+
+interface AgyModel {
+  readonly modelId: string;
+  readonly name: string;
+}
+
+interface AcpToolCall {
+  readonly toolCallId?: string;
+  readonly title?: string;
+  readonly name?: string;
+  readonly kind?: string;
+  readonly status?: string;
+  readonly rawInput?: unknown;
+  readonly rawOutput?: { readonly output?: string } | unknown;
+  readonly content?: readonly { readonly content?: { readonly text?: string } }[];
+}
+
+interface ActiveTurn {
+  readonly messageId: string;
+  text: string;
+  thinking: string;
+  readonly toolCalls: Map<string, ToolCallRecord>;
+  readonly startedAt: number;
+  usage: ThreadMessage["usage"];
+  contextUsed: number;
+  contextWindow: number;
+}
+
+interface PendingPermission {
+  readonly requestId: string;
+  readonly options: readonly { readonly optionId: string; readonly name: string }[];
+  readonly resolve: (result: unknown) => void;
+  readonly timer: NodeJS.Timeout;
+}
+
+interface ManagedAgySession {
+  readonly threadId: string;
+  readonly proc: AgyAcpProcess;
+  sessionId: string | null;
+  cwd: string;
+  accountId: string | null;
+  modelId: string | null;
+  lastActivityAt: number;
+  activeTurn: ActiveTurn | null;
+  models: readonly AgyModel[];
+  readonly pendingPermissions: Map<string, PendingPermission>;
+}
+
+/**
+ * Antigravity ACP 引擎：一个会话 = 一个 `agy acp` 子进程。
+ *
+ * 与 pi 引擎的区别：
+ * - ACP 的 `session/new` 只把 cwd 加进 workspace，真正执行命令的目录是**子进程的 cwd**，
+ *   所以进程必须按会话工作目录启动。
+ * - 多账号靠影子 HOME 隔离（每个账号一份 oauth token），不会互相把对方踢下线。
+ */
+export class AgySessionManager {
+  private readonly sessions = new Map<string, ManagedAgySession>();
+  private readonly reaper: NodeJS.Timeout;
+  private readonly config: DaemonConfig;
+  private readonly db: KeyCodeDatabase;
+  private readonly bus: DaemonEventBus;
+
+  constructor(config: DaemonConfig, db: KeyCodeDatabase, bus: DaemonEventBus) {
+    this.config = config;
+    this.db = db;
+    this.bus = bus;
+    this.reaper = setInterval(() => this.reapIdle(), 60_000);
+    this.reaper.unref();
+  }
+
+  listAccounts(): readonly AgyAccount[] {
+    return listAgyAccounts(this.config.agyAccountsDir);
+  }
+
+  isAvailable(): boolean {
+    return this.listAccounts().length > 0 || Boolean(this.config.agyDefaultAccount);
+  }
+
+  getLiveStream(threadId: string): LiveStreamState | null {
+    const turn = this.sessions.get(threadId)?.activeTurn;
+    if (!turn) return null;
+    return {
+      activeMessageId: turn.messageId,
+      text: turn.text,
+      thinking: turn.thinking,
+      toolCalls: [...turn.toolCalls.values()],
+    };
+  }
+
+  /** ACP 的推理档位编码在模型 slug 里（-low/-medium/-high），所以不单独暴露档位选择。 */
+  getAvailableThinkingLevels(): readonly ThinkingLevel[] {
+    return [];
+  }
+
+  getCachedModels(): readonly AgyModel[] {
+    for (const session of this.sessions.values()) {
+      if (session.models.length > 0) return session.models;
+    }
+    return [];
+  }
+
+  async ensureSession(threadId: string): Promise<ManagedAgySession> {
+    const existing = this.sessions.get(threadId);
+    if (existing && !existing.proc.isClosed) {
+      existing.lastActivityAt = Date.now();
+      return existing;
+    }
+
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+
+    const accountId = summary.agyAccount ?? this.config.agyDefaultAccount ?? null;
+    const account = accountId ? findAgyAccount(this.config.agyAccountsDir, accountId) : null;
+    if (accountId && !account) {
+      throw new Error(`Antigravity 账号不存在: ${accountId}`);
+    }
+
+    const cwd = summary.worktreePath ?? summary.cwd;
+    // 回调只会在子进程启动之后触发，此时 managed 一定已经赋值，所以这里用声明式断言而不是强转。
+    let managed!: ManagedAgySession;
+    const proc = new AgyAcpProcess({
+      bin: this.config.agyBin,
+      cwd,
+      home: account?.homePath ?? null,
+      onNotification: (method, params) => this.onNotification(managed, method, params),
+      onRequest: (method, params) => this.onAgentRequest(managed, method, params),
+      onExit: (reason) => this.onProcessExit(managed, reason),
+    });
+    managed = {
+      threadId,
+      proc,
+      sessionId: null,
+      cwd,
+      accountId,
+      modelId: summary.modelId,
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      models: [],
+      pendingPermissions: new Map(),
+    };
+    this.sessions.set(threadId, managed);
+
+    try {
+      await proc.request(
+        "initialize",
+        {
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: { name: "keycode", version: "0.9.16" },
+        },
+        60_000,
+      );
+
+      const resumeId = summary.agySessionId;
+      if (resumeId) {
+        try {
+          await proc.request(
+            "session/load",
+            { sessionId: resumeId, cwd, mcpServers: [] },
+            60_000,
+          );
+          managed.sessionId = resumeId;
+        } catch {
+          managed.sessionId = null;
+        }
+      }
+
+      if (!managed.sessionId) {
+        const created = await proc.request<{
+          sessionId?: string;
+          models?: { availableModels?: AgyModel[]; currentModelId?: string };
+        }>("session/new", { cwd, mcpServers: [] }, 120_000);
+        managed.sessionId = created.sessionId ?? null;
+        managed.models = created.models?.availableModels ?? [];
+        if (!managed.modelId && created.models?.currentModelId) {
+          managed.modelId = created.models.currentModelId;
+        }
+        if (managed.sessionId) {
+          this.db.updateThread(threadId, { agySessionId: managed.sessionId });
+        }
+      }
+
+      if (managed.modelId) {
+        await proc.request("session/set_model", {
+          sessionId: managed.sessionId,
+          modelId: managed.modelId,
+        }, 30_000).catch(() => {});
+      }
+      return managed;
+    } catch (error) {
+      this.disposeSession(threadId);
+      throw error;
+    }
+  }
+
+  disposeSession(threadId: string): void {
+    const managed = this.sessions.get(threadId);
+    if (!managed) return;
+    for (const [, pending] of managed.pendingPermissions) {
+      clearTimeout(pending.timer);
+      pending.resolve({ outcome: { outcome: "cancelled" } });
+    }
+    managed.pendingPermissions.clear();
+    try {
+      managed.proc.kill();
+    } catch {
+      /* already gone */
+    }
+    this.sessions.delete(threadId);
+  }
+
+  async sendMessage(input: {
+    readonly threadId: string;
+    readonly text: string;
+    readonly mode: "auto" | "steer" | "follow_up";
+    readonly attachmentIds?: readonly string[];
+  }): Promise<{ readonly disposition: string; readonly message: ThreadMessage }> {
+    const threadId = input.threadId;
+    const attachments: AttachmentRef[] = [];
+    const images: { type: "image"; data: string; mimeType: string }[] = [];
+    const notes: string[] = [];
+
+    for (const attId of input.attachmentIds ?? []) {
+      const att = this.db.getAttachment(attId);
+      if (!att || !fs.existsSync(att.path)) continue;
+      attachments.push(att);
+      if (att.mimeType.startsWith("image/")) {
+        images.push({
+          type: "image",
+          data: fs.readFileSync(att.path).toString("base64"),
+          mimeType: att.mimeType,
+        });
+      } else {
+        notes.push(`[用户上传文件: ${att.name} | 路径: ${att.path}]`);
+      }
+    }
+
+    const combinedText = [input.text.trim(), ...notes].filter(Boolean).join("\n\n");
+    if (!combinedText && images.length === 0) throw new Error("消息内容不能为空");
+
+    const userMsg: ThreadMessage = {
+      id: crypto.randomUUID(),
+      threadId,
+      role: "user",
+      text: input.text.trim() || (attachments.length > 0 ? "[附件]" : ""),
+      thinking: null,
+      toolCalls: [],
+      attachments,
+      usage: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.db.appendMessage(userMsg);
+    this.bus.broadcastThread(threadId, {
+      type: "message.committed",
+      payload: { threadId, message: userMsg },
+    });
+
+    const summary = this.db.getThreadSummary(threadId);
+    if (summary && (summary.title === "新会话" || summary.title === "未命名会话") && input.text.trim()) {
+      this.db.updateThread(threadId, {
+        title: input.text.trim().replace(/\s+/g, " ").slice(0, 32),
+      });
+    }
+
+    const managed = await this.ensureSession(threadId);
+    managed.lastActivityAt = Date.now();
+
+    if (managed.activeTurn) {
+      // ACP 没有 steering：跑着的时候只能排队到下一轮。
+      if (input.mode !== "follow_up") {
+        this.db.updateThread(threadId, { status: "running", lastError: null });
+        this.broadcastShellSnapshot();
+        return { disposition: "queued", message: userMsg };
+      }
+    }
+
+    this.db.updateThread(threadId, { status: "running", lastError: null });
+    this.broadcastShellSnapshot();
+
+    const previousStats = this.db.getContextStats(threadId);
+    const turn: ActiveTurn = {
+      messageId: crypto.randomUUID(),
+      text: "",
+      thinking: "",
+      toolCalls: new Map(),
+      startedAt: Date.now(),
+      usage: null,
+      contextUsed: previousStats.contextTokens,
+      contextWindow: previousStats.contextWindow || 1_048_576,
+    };
+    (managed as { activeTurn: ActiveTurn | null }).activeTurn = turn;
+
+    const prompt: Array<Record<string, unknown>> = [];
+    if (combinedText) prompt.push({ type: "text", text: combinedText });
+    for (const image of images) prompt.push(image);
+
+    void managed.proc
+      .request<{ stopReason?: string; usage?: Record<string, number> }>(
+        "session/prompt",
+        { sessionId: managed.sessionId, prompt },
+        PROMPT_TIMEOUT_MS,
+      )
+      .then((result) => {
+        this.finishTurn(managed, result?.usage ?? null, null);
+        this.db.updateThread(threadId, { status: "idle", lastError: null });
+        this.broadcastShellSnapshot();
+        this.emitSettled(threadId, "completed", null);
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.finishTurn(managed, null, message);
+        this.db.updateThread(threadId, { status: "error", lastError: message });
+        this.broadcastShellSnapshot();
+        this.emitSettled(threadId, "failed", message);
+      });
+
+    return { disposition: "started", message: userMsg };
+  }
+
+  async abortThread(threadId: string): Promise<void> {
+    const managed = this.sessions.get(threadId);
+    if (!managed) {
+      this.db.updateThread(threadId, { status: "interrupted" });
+      this.broadcastShellSnapshot();
+      return;
+    }
+    managed.lastActivityAt = Date.now();
+    for (const [, pending] of managed.pendingPermissions) {
+      clearTimeout(pending.timer);
+      pending.resolve({ outcome: { outcome: "cancelled" } });
+    }
+    managed.pendingPermissions.clear();
+    if (managed.sessionId) {
+      managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
+    }
+    this.finishTurn(managed, null, "已中断");
+    this.db.updateThread(threadId, { status: "interrupted" });
+    this.broadcastShellSnapshot();
+  }
+
+  /** ACP 没有上下文压缩；清空上下文 = 丢掉 agy 会话，下一轮重新 session/new。 */
+  async clearThreadContext(threadId: string): Promise<void> {
+    this.disposeSession(threadId);
+    this.db.updateThread(threadId, { agySessionId: null });
+    this.db.clearContextStats(threadId);
+    this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
+  }
+
+  async updateModel(threadId: string, modelId: string): Promise<void> {
+    const managed = await this.ensureSession(threadId);
+    await managed.proc.request("session/set_model", {
+      sessionId: managed.sessionId,
+      modelId,
+    }, 30_000);
+    (managed as { modelId: string | null }).modelId = modelId;
+  }
+
+  respondPermission(threadId: string, requestId: string, value: string): boolean {
+    const managed = this.sessions.get(threadId);
+    const pending = managed?.pendingPermissions.get(requestId);
+    if (!managed || !pending) return false;
+    // 手机端传回来的是「选项文案」（Allow / Deny），这里再映射回 ACP 的 optionId。
+    const wanted = value.trim().toLowerCase();
+    const matched =
+      pending.options.find((option) => option.optionId.toLowerCase() === wanted) ??
+      pending.options.find((option) => option.name.toLowerCase() === wanted) ??
+      pending.options.find((option) => /allow|approve|yes/i.test(option.name)) ??
+      pending.options[0];
+    if (!matched) return false;
+    const optionId = matched.optionId;
+    managed.pendingPermissions.delete(requestId);
+    clearTimeout(pending.timer);
+    this.db.deletePendingRequest(requestId);
+    pending.resolve({ outcome: { outcome: "selected", optionId } });
+    this.db.updateThread(threadId, { status: "running" });
+    this.broadcastShellSnapshot();
+    return true;
+  }
+
+  shutdown(): void {
+    clearInterval(this.reaper);
+    for (const threadId of [...this.sessions.keys()]) this.disposeSession(threadId);
+  }
+
+  private reapIdle(): void {
+    const cutoff = Date.now() - IDLE_REAP_MS;
+    for (const [threadId, managed] of this.sessions) {
+      if (managed.activeTurn) continue;
+      if (managed.lastActivityAt < cutoff) this.disposeSession(threadId);
+    }
+  }
+
+  private onNotification(managed: ManagedAgySession, method: string, params: unknown): void {
+    if (method !== "session/update") return;
+    const update = (params as { update?: Record<string, unknown> })?.update;
+    if (!update) return;
+    const kind = update.sessionUpdate as string | undefined;
+    const turn = managed.activeTurn;
+
+    if (kind === "agent_message_chunk") {
+      const text = chunkText(update.content);
+      if (turn && text) {
+        turn.text += text;
+        this.flushStream(managed);
+      }
+      return;
+    }
+
+    if (kind === "agent_thought_chunk") {
+      const text = chunkText(update.content);
+      if (turn && text) {
+        turn.thinking += text;
+        this.flushStream(managed);
+      }
+      return;
+    }
+
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      if (!turn) return;
+      this.upsertToolCall(turn, update as AcpToolCall);
+      this.flushStream(managed);
+      return;
+    }
+
+    if (kind === "usage_update" && turn) {
+      turn.contextUsed = Number(update.used ?? turn.contextUsed);
+      turn.contextWindow = Number(update.size ?? turn.contextWindow);
+      return;
+    }
+
+    if (kind === "plan" && turn) {
+      // ACP 的 plan 条目直接映射成 Todo 卡片。
+      const entries = (update.entries as readonly { content?: string; status?: string }[]) ?? [];
+      if (entries.length > 0) {
+        const todos = entries.map((entry, index) => ({
+          id: index + 1,
+          subject: entry.content ?? "",
+          description: "",
+          activeForm: entry.content ?? "",
+          status: planStatus(entry.status),
+        }));
+        this.db.setTodos(managed.threadId, todos);
+        this.bus.broadcastThread(managed.threadId, {
+          type: "todos.updated",
+          payload: { threadId: managed.threadId, todos },
+        });
+      }
+    }
+  }
+
+  private async onAgentRequest(
+    managed: ManagedAgySession,
+    method: string,
+    params: unknown,
+  ): Promise<unknown> {
+    if (method !== "session/request_permission") return {};
+    const payload = params as {
+      toolCall?: AcpToolCall;
+      options?: readonly { optionId?: string; name?: string; kind?: string }[];
+    };
+    const options = (payload.options ?? [])
+      .map((option) => ({
+        optionId: String(option.optionId ?? ""),
+        name: String(option.name ?? option.optionId ?? ""),
+      }))
+      .filter((option) => option.optionId);
+
+    // 手机端批准之前先记录下来，App 里就是一个待确认卡片。
+    const requestId = crypto.randomUUID();
+    this.db.savePendingRequest({
+      id: requestId,
+      threadId: managed.threadId,
+      method: "confirm",
+      title: payload.toolCall?.title ?? payload.toolCall?.name ?? "Antigravity 请求权限",
+      message: typeof payload.toolCall?.rawInput === "object"
+        ? JSON.stringify(payload.toolCall?.rawInput).slice(0, 400)
+        : null,
+      options: options.map((option) => option.name),
+      placeholder: null,
+      prefill: null,
+      createdAt: new Date().toISOString(),
+    });
+    this.db.updateThread(managed.threadId, { status: "waiting" });
+    this.bus.broadcastThread(managed.threadId, {
+      type: "ui.request",
+      payload: { threadId: managed.threadId, requestId },
+    });
+    this.broadcastShellSnapshot();
+
+    return new Promise<unknown>((resolve) => {
+      const timer = setTimeout(() => {
+        managed.pendingPermissions.delete(requestId);
+        this.db.deletePendingRequest(requestId);
+        const deny = options.find((option) => /deny|cancel|reject/i.test(option.name));
+        resolve({ outcome: { outcome: "selected", optionId: deny?.optionId ?? options.at(-1)?.optionId } });
+      }, PERMISSION_TIMEOUT_MS);
+      managed.pendingPermissions.set(requestId, { requestId, options, resolve, timer });
+    });
+  }
+
+  private finishTurn(
+    managed: ManagedAgySession,
+    usage: Record<string, number> | null,
+    errorMessage: string | null,
+  ): void {
+    const turn = managed.activeTurn;
+    if (!turn) return;
+    (managed as { activeTurn: ActiveTurn | null }).activeTurn = null;
+
+    const text = turn.text.trim();
+    const thinking = turn.thinking.trim();
+    const toolCalls = [...turn.toolCalls.values()];
+    const usageRecord = usage
+      ? {
+          inputTokens: Number(usage.inputTokens ?? 0),
+          cachedTokens: Number(usage.cachedReadTokens ?? 0),
+          outputTokens: Number(usage.outputTokens ?? 0),
+          costUsd: 0,
+        }
+      : turn.usage;
+
+    const committed: ThreadMessage = {
+      id: turn.messageId,
+      threadId: managed.threadId,
+      role: "assistant",
+      text: text || (errorMessage ? `⚠️ ${errorMessage}` : ""),
+      thinking: thinking || null,
+      toolCalls,
+      attachments: [],
+      usage: usageRecord,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (committed.text || committed.thinking || committed.toolCalls.length > 0) {
+      this.db.appendMessage(committed);
+      if (text) this.db.updateThread(managed.threadId, { latestAssistantPreview: text.slice(0, 120) });
+      this.bus.broadcastThread(managed.threadId, {
+        type: "message.committed",
+        payload: { threadId: managed.threadId, message: committed },
+      });
+    }
+
+    if (usageRecord || turn.contextWindow > 0) {
+      const inputTokens = usageRecord?.inputTokens ?? turn.contextUsed;
+      const cachedTokens = usageRecord?.cachedTokens ?? 0;
+      this.db.setContextStats(managed.threadId, {
+        contextTokens: turn.contextUsed || inputTokens,
+        contextWindow: turn.contextWindow,
+        contextPercent:
+          turn.contextWindow > 0
+            ? Math.min(100, ((turn.contextUsed || inputTokens) / turn.contextWindow) * 100)
+            : 0,
+        turnInputTokens: inputTokens,
+        turnCachedTokens: cachedTokens,
+        turnCacheHitRate:
+          inputTokens + cachedTokens > 0 ? (cachedTokens / (inputTokens + cachedTokens)) * 100 : 0,
+        totalInputTokens: inputTokens,
+        totalCachedTokens: cachedTokens,
+        totalOutputTokens: usageRecord?.outputTokens ?? 0,
+        cumulativeCacheHitRate:
+          inputTokens + cachedTokens > 0 ? (cachedTokens / (inputTokens + cachedTokens)) * 100 : 0,
+        totalCostUsd: 0,
+      });
+      this.bus.broadcastThread(managed.threadId, {
+        type: "context.updated",
+        payload: { threadId: managed.threadId },
+      });
+    }
+
+    this.bus.broadcastThread(managed.threadId, {
+      type: "stream.delta",
+      payload: { threadId: managed.threadId, liveStream: null },
+    });
+  }
+
+  private upsertToolCall(turn: ActiveTurn, call: AcpToolCall): void {
+    const toolCallId = call.toolCallId ?? call.title ?? crypto.randomUUID();
+    const existing = turn.toolCalls.get(toolCallId);
+    const rawOutput = call.rawOutput as { output?: string } | undefined;
+    const contentText = (call.content ?? [])
+      .map((item) => item?.content?.text ?? "")
+      .filter(Boolean)
+      .join("\n");
+    const status = toolStatus(call.status);
+
+    turn.toolCalls.set(toolCallId, {
+      toolCallId,
+      toolName: existing?.toolName ?? call.name ?? call.kind ?? "tool",
+      argsSummary: existing?.argsSummary ?? summarizeArgs(call.rawInput),
+      argsJson: existing?.argsJson ?? JSON.stringify(call.rawInput ?? {}),
+      status,
+      resultText: rawOutput?.output ?? contentText ?? existing?.resultText ?? null,
+      durationMs: existing?.durationMs ?? (status === "completed" ? Date.now() - turn.startedAt : null),
+    });
+  }
+
+  private flushStream(managed: ManagedAgySession): void {
+    const turn = managed.activeTurn;
+    if (!turn) return;
+    this.bus.broadcastThread(managed.threadId, {
+      type: "stream.delta",
+      payload: {
+        threadId: managed.threadId,
+        liveStream: {
+          activeMessageId: turn.messageId,
+          text: turn.text,
+          thinking: turn.thinking,
+          toolCalls: [...turn.toolCalls.values()],
+        },
+      },
+    });
+  }
+
+  private onProcessExit(managed: ManagedAgySession, reason: string): void {
+    this.sessions.delete(managed.threadId);
+    const summary = this.db.getThreadSummary(managed.threadId);
+    if (!summary) return;
+    if (summary.status === "running" || summary.status === "waiting") {
+      this.finishTurn(managed, null, reason);
+      this.db.updateThread(managed.threadId, { status: "error", lastError: reason });
+      this.broadcastShellSnapshot();
+    }
+  }
+
+  private emitSettled(threadId: string, kind: "completed" | "failed", body: string | null): void {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) return;
+    this.bus.broadcastAll({
+      type: "thread.settled",
+      payload: {
+        threadId,
+        kind,
+        title: summary.title,
+        body: body ?? summary.latestAssistantPreview ?? "已完成，点击查看结果",
+      },
+    });
+  }
+
+  private broadcastShellSnapshot(): void {
+    this.bus.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: this.db.listThreadSummaries(false) },
+    });
+  }
+}
+
+function planStatus(value: string | undefined): "pending" | "in_progress" | "completed" {
+  if (value === "completed") return "completed";
+  if (value === "in_progress") return "in_progress";
+  return "pending";
+}
+
+function toolStatus(value: string | undefined): ToolCallRecord["status"] {
+  if (value === "completed") return "completed";
+  if (value === "failed") return "error";
+  return "running";
+}
+
+function chunkText(content: unknown): string {
+  if (typeof content === "string") return content;
+  const item = content as { type?: string; text?: string } | undefined;
+  return item?.text ?? "";
+}
+
+function summarizeArgs(rawInput: unknown): string {
+  if (!rawInput || typeof rawInput !== "object") return "";
+  const record = rawInput as Record<string, unknown>;
+  const preferred =
+    record.CommandLine ?? record.command ?? record.path ?? record.toolSummary ?? record.Query;
+  if (typeof preferred === "string") return preferred.slice(0, 160);
+  const first = Object.values(record).find((value) => typeof value === "string");
+  return typeof first === "string" ? first.slice(0, 160) : JSON.stringify(record).slice(0, 160);
+}

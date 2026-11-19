@@ -21,6 +21,7 @@ import {
   getWorkingTreeDiff,
   listBranches,
 } from "./git/GitService.ts";
+import type { EngineRouter } from "./engines.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
 import type { ThinkingLevel, ThreadDetail, ThreadSummary } from "./types.ts";
@@ -30,6 +31,7 @@ export interface AppContext {
   readonly config: DaemonConfig;
   readonly db: KeyCodeDatabase;
   readonly pi: PiSessionManager;
+  readonly engines: EngineRouter;
   readonly wsHub: WsHub;
   readonly sseHub: SseHub;
   readonly environmentId: string;
@@ -64,8 +66,8 @@ function buildThreadDetail(ctx: AppContext, thread: ThreadSummary, limit: number
     messages,
     todos: ctx.db.getTodos(thread.id),
     contextStats: ctx.db.getContextStats(thread.id),
-    liveStream: ctx.pi.getLiveStream(thread.id),
-    availableThinkingLevels: ctx.pi.getAvailableThinkingLevels(thread.id),
+    liveStream: ctx.engines.getLiveStream(thread.id),
+    availableThinkingLevels: ctx.engines.getAvailableThinkingLevels(thread.id),
     sseSeq: ctx.sseHub.currentSeq(thread.id),
     hasMoreHistory: totalMessages > messages.length,
     totalMessages,
@@ -166,7 +168,7 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.get("/api/bootstrap", (c) => {
     const includeArchived = c.req.query("archived") === "1";
-    const catalog = ctx.pi.getCachedCatalog();
+    const catalog = ctx.engines.getCachedCatalog();
     return c.json({
       environmentId: ctx.environmentId,
       hostname: os.hostname(),
@@ -175,13 +177,29 @@ export function createApiRouter(ctx: AppContext): Hono {
       threads: ctx.db.listThreadSummaries(includeArchived),
       models: catalog.models,
       commands: catalog.commands,
+      // Antigravity ACP 引擎：每个影子 HOME 一个账号，新建会话时可选。
+      agyAccounts: ctx.engines.listAgyAccounts().map((account) => ({
+        id: account.id,
+        email: account.email,
+        tokenUpdatedAt: account.tokenUpdatedAt,
+      })),
     });
   });
 
   app.post("/api/catalog/refresh", async (c) => {
     // force：目录已加载时也要重新问一次 pi，否则这个端点等于空转。
-    await ctx.pi.warmCatalog(os.homedir(), { force: true });
-    return c.json(ctx.pi.getCachedCatalog());
+    await ctx.engines.warmCatalog(os.homedir(), { force: true });
+    return c.json(ctx.engines.getCachedCatalog());
+  });
+
+  app.get("/api/antigravity/accounts", (c) => {
+    return c.json({
+      accounts: ctx.engines.listAgyAccounts().map((account) => ({
+        id: account.id,
+        email: account.email,
+        tokenUpdatedAt: account.tokenUpdatedAt,
+      })),
+    });
   });
 
   app.get("/api/host/status", async (c) => {
@@ -190,7 +208,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const memUsed = memTotal - memFree;
     const processMem = process.memoryUsage();
     const cpus = os.cpus();
-    const catalog = ctx.pi.getCachedCatalog();
+    const catalog = ctx.engines.getCachedCatalog();
     const advertiseUrls = detectAdvertiseUrls(ctx.config.port);
 
     return c.json({
@@ -274,8 +292,11 @@ export function createApiRouter(ctx: AppContext): Hono {
       provider?: string | null;
       modelId?: string | null;
       thinkingLevel?: ThinkingLevel;
+      engine?: "pi" | "agy";
+      agyAccount?: string | null;
     };
 
+    const engine = body.engine === "agy" ? "agy" : "pi";
     const project = body.projectId ? ctx.db.getProject(body.projectId) : null;
     let cwd = body.cwd?.trim() || project?.rootPath || os.homedir();
     let worktreePath: string | null = null;
@@ -315,6 +336,8 @@ export function createApiRouter(ctx: AppContext): Hono {
       provider: body.provider ?? project?.defaultProvider ?? null,
       modelId: body.modelId ?? project?.defaultModelId ?? null,
       thinkingLevel: body.thinkingLevel ?? "medium",
+      engine,
+      agyAccount: engine === "agy" ? (body.agyAccount ?? null) : null,
     });
 
     ctx.wsHub.broadcastAll({
@@ -433,7 +456,7 @@ export function createApiRouter(ctx: AppContext): Hono {
                 threadId: id,
                 seq: replay.currentSeq,
                 thread: ctx.db.getThreadSummary(id) ?? thread,
-                liveStream: ctx.pi.getLiveStream(id),
+                liveStream: ctx.engines.getLiveStream(id),
               },
             });
           } else {
@@ -463,7 +486,7 @@ export function createApiRouter(ctx: AppContext): Hono {
             threadId: id,
             seq: currentSeq,
             thread: ctx.db.getThreadSummary(id) ?? thread,
-            liveStream: ctx.pi.getLiveStream(id),
+            liveStream: ctx.engines.getLiveStream(id),
           },
         });
       }
@@ -527,7 +550,7 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.delete("/api/threads/:id", (c) => {
     const id = c.req.param("id");
-    ctx.pi.disposeSession(id);
+    ctx.engines.disposeSession(id);
     ctx.db.deleteThread(id);
     ctx.sseHub.clearThread(id);
     ctx.wsHub.broadcastAll({
@@ -547,7 +570,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       attachmentIds?: string[];
     };
     try {
-      const result = await ctx.pi.sendMessage({
+      const result = await ctx.engines.sendMessage({
         threadId: id,
         text: body.text ?? "",
         mode: body.mode ?? "auto",
@@ -563,13 +586,13 @@ export function createApiRouter(ctx: AppContext): Hono {
   });
 
   app.post("/api/threads/:id/abort", async (c) => {
-    await ctx.pi.abortThread(c.req.param("id"));
+    await ctx.engines.abortThread(c.req.param("id"));
     return c.json({ ok: true });
   });
 
   app.post("/api/threads/:id/compact", async (c) => {
     try {
-      await ctx.pi.compactThread(c.req.param("id"));
+      await ctx.engines.compactThread(c.req.param("id"));
       return c.json({ ok: true });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "压缩失败" }, 400);
@@ -578,7 +601,7 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.post("/api/threads/:id/clear", async (c) => {
     try {
-      await ctx.pi.clearThreadContext(c.req.param("id"));
+      await ctx.engines.clearThreadContext(c.req.param("id"));
       return c.json({ ok: true });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "清空失败" }, 400);
@@ -593,7 +616,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       thinkingLevel?: ThinkingLevel;
     };
     try {
-      const res = await ctx.pi.updateModelAndThinking({
+      const res = await ctx.engines.updateModelAndThinking({
         threadId: id,
         provider: body.provider,
         modelId: body.modelId,
@@ -614,7 +637,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       cancelled?: boolean;
     };
     if (!body.requestId) return c.json({ error: "缺少 requestId" }, 400);
-    await ctx.pi.respondUiRequest({
+    await ctx.engines.respondUiRequest({
       threadId: id,
       requestId: body.requestId,
       value: body.value,
@@ -630,7 +653,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const command = body.command?.trim() ?? "";
     if (!command) return c.json({ error: "命令不能为空" }, 400);
     try {
-      const result = await ctx.pi.runBashCommand(id, command);
+      const result = await ctx.engines.runBashCommand(id, command);
       return c.json(result);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "命令执行失败" }, 400);
@@ -672,7 +695,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
     if (!res.ok) return c.json({ error: res.error }, 400);
 
-    ctx.pi.disposeSession(id);
+    ctx.engines.disposeSession(id);
     ctx.db.updateThread(id, {
       cwd: res.worktreePath,
       worktreePath: res.worktreePath,

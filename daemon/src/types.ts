@@ -1,5 +1,8 @@
 export type ThreadStatus = "idle" | "running" | "waiting" | "error" | "interrupted";
 
+/** 会话由哪套引擎驱动：pi（原引擎）或 agy（Antigravity CLI，ACP 协议）。 */
+export type ThreadEngine = "pi" | "agy";
+
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ProjectRecord {
@@ -91,6 +94,9 @@ export interface ThreadSummary {
   readonly branch: string | null;
   readonly status: ThreadStatus;
   readonly isCompacting: boolean;
+  readonly engine: ThreadEngine;
+  readonly agySessionId: string | null;
+  readonly agyAccount: string | null;
   readonly provider: string | null;
   readonly modelId: string | null;
   readonly thinkingLevel: ThinkingLevel;

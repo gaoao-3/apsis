@@ -12,6 +12,12 @@ export interface DaemonConfig {
   readonly host: string;
   readonly port: number;
   readonly piBin: string;
+  /** Antigravity CLI 可执行文件（`agy`），用于 ACP 引擎。 */
+  readonly agyBin: string;
+  /** 每个 Antigravity 账号一个影子 HOME 的目录；每个子目录就是一个账号。 */
+  readonly agyAccountsDir: string;
+  /** 默认使用的 Antigravity 账号目录名；空表示用当前 HOME。 */
+  readonly agyDefaultAccount: string;
 }
 
 export function loadConfig(): DaemonConfig {
@@ -32,6 +38,11 @@ export function loadConfig(): DaemonConfig {
   const port = Number.isFinite(portRaw) && portRaw > 0 && portRaw < 65536 ? portRaw : 3888;
   const host = process.env.KEYCODE_HOST?.trim() || "0.0.0.0";
   const piBin = process.env.KEYCODE_PI_BIN?.trim() || "pi";
+  const agyBin = process.env.KEYCODE_AGY_BIN?.trim() || "agy";
+  const agyAccountsDir =
+    process.env.KEYCODE_AGY_ACCOUNTS_DIR?.trim() ||
+    path.join(os.homedir(), ".local", "state", "magpie-agy-bridge", "accounts");
+  const agyDefaultAccount = process.env.KEYCODE_AGY_ACCOUNT?.trim() || "";
 
   return {
     dataDir,
@@ -42,6 +53,9 @@ export function loadConfig(): DaemonConfig {
     host,
     port,
     piBin,
+    agyBin,
+    agyAccountsDir,
+    agyDefaultAccount,
   };
 }
 

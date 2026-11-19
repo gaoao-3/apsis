@@ -1,0 +1,197 @@
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+
+interface JsonRpcMessage {
+  readonly jsonrpc?: string;
+  readonly id?: number | string;
+  readonly method?: string;
+  readonly params?: unknown;
+  readonly result?: unknown;
+  readonly error?: { readonly code: number; readonly message: string };
+}
+
+interface PendingCall {
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: NodeJS.Timeout;
+}
+
+export interface AgyAcpOptions {
+  readonly bin: string;
+  readonly cwd: string;
+  /** 影子 HOME；不传则沿用守护进程自己的 HOME。 */
+  readonly home?: string | null;
+  readonly onNotification?: (method: string, params: unknown) => void;
+  /** Agent → Client 请求（如 `session/request_permission`），返回值作为 JSON-RPC result。 */
+  readonly onRequest?: (method: string, params: unknown) => Promise<unknown>;
+  readonly onExit?: (reason: string) => void;
+}
+
+/**
+ * 一个 `agy acp` 子进程：ACP 是换行分隔的 JSON-RPC 2.0，
+ * 与 pi 的 RPC 分帧方式不同，但同样不需要任何 SDK 依赖。
+ */
+/** 切换到影子 HOME 时必须一并丢掉 XDG 覆盖，否则 agy 仍会读到宿主机的配置。 */
+function buildShadowEnv(home: string): NodeJS.ProcessEnv {
+  const {
+    XDG_CONFIG_HOME: _config,
+    XDG_DATA_HOME: _data,
+    XDG_STATE_HOME: _state,
+    XDG_CACHE_HOME: _cache,
+    ...rest
+  } = process.env;
+  return { ...rest, HOME: home };
+}
+
+export class AgyAcpProcess {
+  private readonly child: ChildProcessWithoutNullStreams;
+  private readonly pending = new Map<number | string, PendingCall>();
+  private nextId = 1;
+  private buffer = "";
+  private closed = false;
+  private readonly options: AgyAcpOptions;
+
+  constructor(options: AgyAcpOptions) {
+    this.options = options;
+    const env = options.home ? buildShadowEnv(options.home) : { ...process.env };
+
+    this.child = spawn(options.bin, ["acp"], {
+      cwd: options.cwd,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    }) as ChildProcessWithoutNullStreams;
+
+    this.child.stdout.setEncoding("utf8");
+    this.child.stdout.on("data", (chunk: string) => this.onData(chunk));
+    // agy 把诊断写 stderr，这里丢弃内容但保证不因背压阻塞子进程。
+    this.child.stderr.on("data", () => {});
+    this.child.on("error", (err) => this.fail(`agy acp 启动失败: ${err.message}`));
+    this.child.on("exit", (code, signal) => {
+      this.fail(`agy acp 已退出 (code=${code ?? "-"} signal=${signal ?? "-"})`);
+    });
+    this.child.stdin.on("error", () => {});
+  }
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  request<T = unknown>(method: string, params: unknown, timeoutMs = 60_000): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("agy acp 连接已关闭"));
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`agy acp 请求超时: ${method}`));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (value) => resolve(value as T),
+        reject,
+        timer,
+      });
+      this.write({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  notify(method: string, params: unknown): void {
+    if (this.closed) return;
+    this.write({ jsonrpc: "2.0", method, params });
+  }
+
+  kill(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.rejectAll(new Error("agy acp 已关闭"));
+    try {
+      this.child.kill("SIGTERM");
+    } catch {
+      /* already gone */
+    }
+    const pid = this.child.pid;
+    if (pid) {
+      setTimeout(() => {
+        try {
+          this.child.kill("SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }, 1500).unref();
+    }
+  }
+
+  private write(message: JsonRpcMessage): void {
+    try {
+      this.child.stdin.write(`${JSON.stringify(message)}\n`);
+    } catch {
+      this.fail("agy acp 写入失败");
+    }
+  }
+
+  private onData(chunk: string): void {
+    this.buffer += chunk;
+    let index: number;
+    while ((index = this.buffer.indexOf("\n")) >= 0) {
+      const line = this.buffer.slice(0, index).trim();
+      this.buffer = this.buffer.slice(index + 1);
+      if (line) this.dispatch(line);
+    }
+  }
+
+  private dispatch(line: string): void {
+    let message: JsonRpcMessage;
+    try {
+      message = JSON.parse(line) as JsonRpcMessage;
+    } catch {
+      return;
+    }
+
+    // 响应：有 id、没有 method
+    if (message.id !== undefined && message.method === undefined) {
+      const call = this.pending.get(message.id);
+      if (!call) return;
+      this.pending.delete(message.id);
+      clearTimeout(call.timer);
+      if (message.error) {
+        call.reject(new Error(message.error.message));
+      } else {
+        call.resolve(message.result ?? {});
+      }
+      return;
+    }
+
+    if (!message.method) return;
+
+    // Agent → Client 请求：需要回一个 result
+    if (message.id !== undefined) {
+      const id = message.id;
+      Promise.resolve(this.options.onRequest?.(message.method, message.params))
+        .then((result) => this.write({ jsonrpc: "2.0", id, result: result ?? {} }))
+        .catch(() => this.write({ jsonrpc: "2.0", id, result: {} }));
+      return;
+    }
+
+    try {
+      this.options.onNotification?.(message.method, message.params);
+    } catch {
+      /* 通知处理失败不应打断连接 */
+    }
+  }
+
+  private fail(reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.rejectAll(new Error(reason));
+    this.options.onExit?.(reason);
+  }
+
+  private rejectAll(error: Error): void {
+    for (const [, call] of this.pending) {
+      clearTimeout(call.timer);
+      call.reject(error);
+    }
+    this.pending.clear();
+  }
+}

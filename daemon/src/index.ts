@@ -6,6 +6,8 @@ import qrcode from "qrcode-terminal";
 import { mintPairingToken, sha256 } from "./auth.ts";
 import { detectAdvertiseUrls, loadConfig } from "./config.ts";
 import { KeyCodeDatabase } from "./db.ts";
+import { AgySessionManager } from "./agy/AgySessionManager.ts";
+import { EngineRouter } from "./engines.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { createApiRouter, extractBearerToken } from "./routes.ts";
 import { CompositeEventBus, SseHub } from "./sse.ts";
@@ -44,6 +46,8 @@ function main(): void {
   const sseHub = new SseHub();
   const eventBus = new CompositeEventBus(wsHub, sseHub);
   const pi = new PiSessionManager(config, db, eventBus);
+  const agy = new AgySessionManager(config, db, eventBus);
+  const engines = new EngineRouter(config, db, eventBus, pi, agy);
 
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
@@ -155,7 +159,7 @@ function main(): void {
     }),
   );
 
-  app.route("/", createApiRouter({ config, db, pi, wsHub, sseHub, environmentId }));
+  app.route("/", createApiRouter({ config, db, pi, engines, wsHub, sseHub, environmentId }));
 
   const server = serve(
     {
@@ -179,7 +183,7 @@ function main(): void {
   const gracefulStop = () => {
     for (const terminal of activeTerminals) terminal.stop();
     activeTerminals.clear();
-    pi.shutdown();
+    engines.shutdown();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000);
   };

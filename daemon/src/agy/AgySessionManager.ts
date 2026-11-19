@@ -39,6 +39,8 @@ interface ActiveTurn {
   text: string;
   thinking: string;
   readonly toolCalls: Map<string, ToolCallRecord>;
+  /** 每个工具调用的开始时刻，用于算出单个工具的真实耗时。 */
+  readonly toolStartedAt: Map<string, number>;
   readonly startedAt: number;
   usage: ThreadMessage["usage"];
   contextUsed: number;
@@ -238,6 +240,7 @@ export class AgySessionManager {
         managed.models = created.models?.availableModels ?? [];
         if (!managed.modelId && created.models?.currentModelId) {
           managed.modelId = created.models.currentModelId;
+          this.db.updateThread(threadId, { modelId: managed.modelId, provider: "agy" });
         }
         if (managed.sessionId) {
           this.db.updateThread(threadId, { agySessionId: managed.sessionId });
@@ -347,6 +350,7 @@ export class AgySessionManager {
       text: "",
       thinking: "",
       toolCalls: new Map(),
+      toolStartedAt: new Map(),
       startedAt: Date.now(),
       usage: null,
       contextUsed: previousStats.contextTokens,
@@ -529,6 +533,12 @@ export class AgySessionManager {
       }))
       .filter((option) => option.optionId);
 
+    if (this.config.agyAutoApprove) {
+      const allow =
+        options.find((option) => /allow|approve/i.test(option.name)) ?? options[0];
+      return { outcome: { outcome: "selected", optionId: allow?.optionId } };
+    }
+
     // 手机端批准之前先记录下来，App 里就是一个待确认卡片。
     const requestId = crypto.randomUUID();
     this.db.savePendingRequest({
@@ -647,6 +657,10 @@ export class AgySessionManager {
       .join("\n");
     const status = toolStatus(call.status);
 
+    if (!turn.toolStartedAt.has(toolCallId)) {
+      turn.toolStartedAt.set(toolCallId, Date.now());
+    }
+    const startedAt = turn.toolStartedAt.get(toolCallId) ?? Date.now();
     turn.toolCalls.set(toolCallId, {
       toolCallId,
       toolName: existing?.toolName ?? call.name ?? call.kind ?? "tool",
@@ -654,7 +668,7 @@ export class AgySessionManager {
       argsJson: existing?.argsJson ?? JSON.stringify(call.rawInput ?? {}),
       status,
       resultText: rawOutput?.output ?? contentText ?? existing?.resultText ?? null,
-      durationMs: existing?.durationMs ?? (status === "completed" ? Date.now() - turn.startedAt : null),
+      durationMs: existing?.durationMs ?? (status === "completed" ? Date.now() - startedAt : null),
     });
   }
 

@@ -18,6 +18,8 @@ export interface DaemonConfig {
   readonly agyAccountsDir: string;
   /** 默认使用的 Antigravity 账号目录名；空表示用当前 HOME。 */
   readonly agyDefaultAccount: string;
+  /** true 时自动批准 agy 的工具权限请求（等价 `--dangerously-skip-permissions`）。 */
+  readonly agyAutoApprove: boolean;
 }
 
 export function loadConfig(): DaemonConfig {
@@ -43,6 +45,7 @@ export function loadConfig(): DaemonConfig {
     process.env.KEYCODE_AGY_ACCOUNTS_DIR?.trim() ||
     path.join(os.homedir(), ".local", "state", "magpie-agy-bridge", "accounts");
   const agyDefaultAccount = process.env.KEYCODE_AGY_ACCOUNT?.trim() || "";
+  const agyAutoApprove = process.env.KEYCODE_AGY_AUTO_APPROVE === "1";
 
   return {
     dataDir,
@@ -56,6 +59,7 @@ export function loadConfig(): DaemonConfig {
     agyBin,
     agyAccountsDir,
     agyDefaultAccount,
+    agyAutoApprove,
   };
 }
 

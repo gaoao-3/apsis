@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.ts";
 import { findAgyAccount, listAgyAccounts } from "./accounts.ts";
+import { describeToolContent } from "./AgySessionManager.ts";
 
 function makeAccountsDir(): { dir: string; cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "keycode-agy-"));
@@ -88,4 +89,26 @@ test("只有 Google 的封号文案才算账号被停用", () => {
   );
   assert.equal(isAccountDisabledError("agy acp 请求超时: session/prompt"), false);
   assert.equal(isAccountDisabledError("connect ECONNREFUSED 127.0.0.1:443"), false);
+});
+
+test("describeToolContent 处理文本与 diff 两种形状", () => {
+  const text = describeToolContent([{ type: "text", text: "hello" }]);
+  assert.equal(text, "hello");
+
+  const diff = describeToolContent([
+    {
+      type: "diff",
+      path: "/tmp/a.txt",
+      oldText: "old",
+      newText: "new",
+    },
+  ]);
+  assert.match(diff, /编辑文件: \/tmp\/a\.txt/);
+  assert.match(diff, /- old/);
+  assert.match(diff, /\+ new/);
+
+  // 空内容 / omitted patch 不应炸
+  assert.equal(describeToolContent([]), "");
+  assert.equal(describeToolContent(undefined), "");
+  assert.match(describeToolContent([{ type: "diff", path: "/tmp/a.txt", patch: { format: "omitted" } }]), /编辑文件/);
 });

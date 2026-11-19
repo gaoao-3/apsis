@@ -163,6 +163,9 @@ fun ThreeTierComposer(
     agyModes: List<AgyModeInfo> = emptyList(),
     agyMode: String? = null,
     onSelectAgyMode: ((String) -> Unit)? = null,
+    /** 权限策略：follow / auto / ask。 */
+    agyPermission: String = "follow",
+    onSelectAgyPermission: ((String) -> Unit)? = null,
     enterBehavior: String = "send",
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
@@ -173,6 +176,7 @@ fun ThreeTierComposer(
 
     var showModelPicker by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
+    var showPermissionMenu by remember { mutableStateOf(false) }
     var showThinkingMenu by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var atSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -397,6 +401,67 @@ fun ThreeTierComposer(
                                     onClick = {
                                         showModeMenu = false
                                         onSelectAgyMode(mode.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Antigravity 权限策略：跟随全局 / 全放行 / 全询问
+                if (agyModes.isNotEmpty() && onSelectAgyPermission != null) {
+                    val permissionLabel =
+                        when (agyPermission) {
+                            "auto" -> "自动"
+                            "ask" -> "询问"
+                            else -> "跟随"
+                        }
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.groupedCard)
+                                .clickable { showPermissionMenu = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = permissionLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = if (agyPermission == "auto") palette.success else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "权限策略",
+                                modifier = Modifier.size(14.dp),
+                                tint = palette.mutedText,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showPermissionMenu,
+                            onDismissRequest = { showPermissionMenu = false },
+                        ) {
+                            listOf(
+                                Triple("follow", "跟随全局", "用宿主机 daemon 的默认策略"),
+                                Triple("auto", "全部自动批准", "不再询问（相当于 skip-permissions）"),
+                                Triple("ask", "全部询问", "每个工具调用都先问我"),
+                            ).forEach { (value, label, desc) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(label)
+                                            Text(
+                                                text = desc,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.mutedText,
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        showPermissionMenu = false
+                                        onSelectAgyPermission(value)
                                     },
                                 )
                             }

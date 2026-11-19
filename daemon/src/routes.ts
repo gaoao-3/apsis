@@ -671,6 +671,21 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  app.post("/api/threads/:id/permission", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { policy?: string };
+    const policy = body.policy;
+    if (policy !== "follow" && policy !== "auto" && policy !== "ask") {
+      return c.json({ error: "policy 只能是 follow / auto / ask" }, 400);
+    }
+    try {
+      await ctx.engines.updateAgyPermission(id, policy);
+      return c.json({ ok: true, policy });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "更新权限策略失败" }, 400);
+    }
+  });
+
   app.post("/api/threads/:id/ui-response", async (c) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => ({}))) as {

@@ -146,6 +146,8 @@ data class ThreadSummary(
     val agyAccount: String? = null,
     /** agy 会话模式：default / accept-edits / plan。 */
     val agyMode: String? = null,
+    /** 权限策略：follow（跟随全局）/ auto（全放行）/ ask（全部询问）。 */
+    val agyPermission: String = "follow",
     val provider: String? = null,
     val modelId: String? = null,
     val thinkingLevel: String = "medium",

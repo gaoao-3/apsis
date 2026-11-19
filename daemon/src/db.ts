@@ -79,6 +79,7 @@ interface ThreadRow {
   agy_session_id: string | null;
   agy_account: string | null;
   agy_mode: string | null;
+  agy_permission: string | null;
   last_error: string | null;
   latest_assistant_preview: string | null;
   pinned_at: string | null;
@@ -148,6 +149,7 @@ export class KeyCodeDatabase {
         agy_session_id TEXT,
         agy_account TEXT,
         agy_mode TEXT,
+        agy_permission TEXT,
         last_error TEXT,
         latest_assistant_preview TEXT,
         pinned_at TEXT,
@@ -221,6 +223,9 @@ export class KeyCodeDatabase {
     }
     if (!threadColumns.has("agy_mode")) {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN agy_mode TEXT");
+    }
+    if (!threadColumns.has("agy_permission")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN agy_permission TEXT");
     }
   }
 
@@ -467,6 +472,7 @@ export class KeyCodeDatabase {
       agySessionId: string | null;
       agyAccount: string | null;
       agyMode: string | null;
+      agyPermission: "follow" | "auto" | "ask";
       lastError: string | null;
       latestAssistantPreview: string | null;
       pinnedAt: string | null;
@@ -497,6 +503,7 @@ export class KeyCodeDatabase {
     mapField("agy_session_id", patch.agySessionId);
     mapField("agy_account", patch.agyAccount);
     mapField("agy_mode", patch.agyMode);
+    mapField("agy_permission", patch.agyPermission);
     mapField("last_error", patch.lastError);
     mapField("latest_assistant_preview", patch.latestAssistantPreview);
     mapField("pinned_at", patch.pinnedAt);
@@ -577,6 +584,7 @@ export class KeyCodeDatabase {
       agySessionId: row.agy_session_id ?? null,
       agyAccount: row.agy_account ?? null,
       agyMode: row.agy_mode ?? null,
+      agyPermission: (row.agy_permission ?? "follow") as "follow" | "auto" | "ask",
       provider: row.provider,
       modelId: row.model_id,
       thinkingLevel: (row.thinking_level || "medium") as ThinkingLevel,

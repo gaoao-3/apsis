@@ -91,6 +91,12 @@ interface SessionSetupResult {
   readonly configOptions?: readonly AcpConfigOption[];
 }
 
+/** ACP 不支持 steering，跑着时的消息先排队，当前回合完成后自动按序发出。 */
+interface QueuedPrompt {
+  readonly text: string;
+  readonly images: readonly { type: "image"; data: string; mimeType: string }[];
+}
+
 interface ManagedAgySession {
   readonly threadId: string;
   readonly proc: AgyAcpProcess;
@@ -105,6 +111,10 @@ interface ManagedAgySession {
   configOptions: readonly AcpConfigOption[];
   availableModes: readonly AcpMode[];
   currentModeId: string | null;
+  /** 权限策略：follow / auto / ask。 */
+  permission: "follow" | "auto" | "ask";
+  /** 等待当前回合结束后发出的消息队列。 */
+  readonly queue: QueuedPrompt[];
   readonly pendingPermissions: Map<string, PendingPermission>;
 }
 
@@ -267,6 +277,8 @@ export class AgySessionManager {
       configOptions: [],
       availableModes: [],
       currentModeId: null,
+      permission: summary.agyPermission,
+      queue: [],
       pendingPermissions: new Map(),
     };
     this.sessions.set(threadId, managed);
@@ -403,6 +415,12 @@ export class AgySessionManager {
     managed.currentModeId = modeId;
   }
 
+  async updatePermission(threadId: string, permission: "follow" | "auto" | "ask"): Promise<void> {
+    const managed = await this.ensureSession(threadId);
+    managed.permission = permission;
+    this.db.updateThread(threadId, { agyPermission: permission });
+  }
+
   async updateMode(threadId: string, modeId: string): Promise<void> {
     const managed = await this.ensureSession(threadId);
     await this.setSessionMode(managed, modeId);
@@ -492,19 +510,25 @@ export class AgySessionManager {
     managed.lastActivityAt = Date.now();
 
     if (managed.activeTurn) {
-      // ACP 没有 steering：跑着的时候只能排队到下一轮。
-      if (input.mode !== "follow_up") {
-        this.db.updateThread(threadId, { status: "running", lastError: null });
-        this.broadcastShellSnapshot();
-        return { disposition: "queued", message: userMsg };
-      }
+      // ACP 没有 steering：跑着的时候先排队，当前回合结束后由 drainQueue 发出。
+      managed.queue.push({ text: combinedText, images });
+      this.db.updateThread(threadId, { status: "running", lastError: null });
+      this.broadcastShellSnapshot();
+      return { disposition: "queued", message: userMsg };
     }
 
+    this.startTurn(managed, { text: combinedText, images });
+    return { disposition: "started", message: userMsg };
+  }
+
+  /** 发起一轮 ACP 回合。 */
+  private startTurn(managed: ManagedAgySession, input: QueuedPrompt): void {
+    const threadId = managed.threadId;
     this.db.updateThread(threadId, { status: "running", lastError: null });
     this.broadcastShellSnapshot();
 
     const previousStats = this.db.getContextStats(threadId);
-    const turn: ActiveTurn = {
+    managed.activeTurn = {
       messageId: crypto.randomUUID(),
       text: "",
       thinking: "",
@@ -515,11 +539,10 @@ export class AgySessionManager {
       contextUsed: previousStats.contextTokens,
       contextWindow: previousStats.contextWindow || 1_048_576,
     };
-    (managed as { activeTurn: ActiveTurn | null }).activeTurn = turn;
 
     const prompt: Array<Record<string, unknown>> = [];
-    if (combinedText) prompt.push({ type: "text", text: combinedText });
-    for (const image of images) prompt.push(image);
+    if (input.text) prompt.push({ type: "text", text: input.text });
+    for (const image of input.images) prompt.push(image);
 
     void managed.proc
       .request<{ stopReason?: string; usage?: Record<string, number> }>(
@@ -533,6 +556,7 @@ export class AgySessionManager {
         this.db.updateThread(threadId, { status: "idle", lastError: null });
         this.broadcastShellSnapshot();
         this.emitSettled(threadId, "completed", null);
+        managed.lastActivityAt = Date.now();
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
@@ -543,9 +567,16 @@ export class AgySessionManager {
         this.db.updateThread(threadId, { status: "error", lastError: message });
         this.broadcastShellSnapshot();
         this.emitSettled(threadId, "failed", message);
-      });
+        managed.lastActivityAt = Date.now();
+      })
+      .finally(() => this.drainQueue(managed));
+  }
 
-    return { disposition: "started", message: userMsg };
+  /** 当前回合结束后自动发出排队中的下一条；队列空了就停下。 */
+  private drainQueue(managed: ManagedAgySession): void {
+    if (managed.proc.isClosed || managed.activeTurn) return;
+    const next = managed.queue.shift();
+    if (next) this.startTurn(managed, next);
   }
 
   async abortThread(threadId: string): Promise<void> {
@@ -561,6 +592,7 @@ export class AgySessionManager {
       pending.resolve({ outcome: { outcome: "cancelled" } });
     }
     managed.pendingPermissions.clear();
+    managed.queue.length = 0;
     if (managed.sessionId) {
       managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
     }
@@ -598,7 +630,13 @@ export class AgySessionManager {
         pending.options.find((option) => option.kind === "allow_once") ??
         pending.options.find((option) => option.kind === "allow_always") ??
         pending.options[0]);
-    if (!matched) return false;
+    if (!matched) {
+      managed.pendingPermissions.delete(requestId);
+      clearTimeout(pending.timer);
+      this.db.deletePendingRequest(requestId);
+      pending.resolve({ outcome: { outcome: "cancelled" } });
+      return false;
+    }
     const optionId = matched.optionId;
     managed.pendingPermissions.delete(requestId);
     clearTimeout(pending.timer);
@@ -671,8 +709,8 @@ export class AgySessionManager {
     }
 
     if (kind === "current_mode_update") {
-      const modeId = String(update.currentModeId ?? "");
-      if (modeId) {
+      const modeId = update.currentModeId;
+      if (typeof modeId === "string" && modeId) {
         managed.currentModeId = modeId;
         this.db.updateThread(managed.threadId, { agyMode: modeId });
       }
@@ -736,8 +774,16 @@ export class AgySessionManager {
     const modeAllowsEdits = managed.currentModeId === "accept-edits";
     const editsOnly = (payload.toolCall?.kind ?? "").toLowerCase().includes("edit");
 
-    if (!isQuestion && (this.config.agyAutoApprove || (modeAllowsEdits && editsOnly))) {
-      return { outcome: { outcome: "selected", optionId: allowOption?.optionId } };
+    const autoApprove =
+      managed.permission === "auto" ||
+      (managed.permission !== "ask" && this.config.agyAutoApprove);
+    // plan 模式下 agy 只是「规划」，但工具请求仍会走到这里：一律放行让它自由规划。
+    const planMode = managed.currentModeId === "plan";
+    if (!isQuestion && (autoApprove || planMode || (modeAllowsEdits && editsOnly))) {
+      if (!allowOption) {
+        return { outcome: { outcome: "cancelled" } };
+      }
+      return { outcome: { outcome: "selected", optionId: allowOption.optionId } };
     }
 
     // 手机端批准之前先记录下来，App 里就是一个待确认卡片。
@@ -766,14 +812,18 @@ export class AgySessionManager {
       const timer = setTimeout(() => {
         managed.pendingPermissions.delete(requestId);
         this.db.deletePendingRequest(requestId);
-        if (isQuestion) {
+        if (isQuestion || options.length === 0) {
           resolve({ outcome: { outcome: "cancelled" } });
           return;
         }
         const deny =
           options.find((option) => option.kind === "reject_once") ??
           options.find((option) => /deny|cancel|reject/i.test(option.name));
-        resolve({ outcome: { outcome: "selected", optionId: deny?.optionId ?? options.at(-1)?.optionId } });
+        if (!deny) {
+          resolve({ outcome: { outcome: "cancelled" } });
+          return;
+        }
+        resolve({ outcome: { outcome: "selected", optionId: deny.optionId } });
       }, PERMISSION_TIMEOUT_MS);
       managed.pendingPermissions.set(
         requestId,
@@ -930,7 +980,7 @@ export class AgySessionManager {
   }
 }
 
-type AcpToolContent = {
+export type AcpToolContent = {
   readonly type?: string;
   readonly text?: string;
   readonly path?: string;
@@ -941,7 +991,7 @@ type AcpToolContent = {
 };
 
 /** agy 的 tool content 既可能是纯文本，也可能是 diff（write_file / replace）。 */
-function describeToolContent(content: readonly AcpToolContent[] | undefined): string {
+export function describeToolContent(content: readonly AcpToolContent[] | undefined): string {
   if (!content || content.length === 0) return "";
   const parts: string[] = [];
   for (const entry of content) {

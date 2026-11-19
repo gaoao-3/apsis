@@ -751,6 +751,17 @@ fun ChatScreen(
                                 }
                         }
                     },
+                    agyPermission = thread?.agyPermission ?: "follow",
+                    onSelectAgyPermission = { policy ->
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            runCatching { store.api.updateAgyPermission(creds, threadId, policy) }
+                                .onSuccess { store.openThread(threadId) }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "更新权限策略失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    },
                     contextStats =
                         detail?.contextStats ?: dev.keycode.app.data
                             .ContextStats(),

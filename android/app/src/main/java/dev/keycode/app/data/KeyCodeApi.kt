@@ -242,6 +242,24 @@ class KeyCodeApi {
             ?.jsonPrimitive?.content ?: modeId
     }
 
+    suspend fun updateAgyPermission(
+        creds: ConnectionCredentials,
+        threadId: String,
+        policy: String,
+    ): String {
+        val body = buildJsonObject { put("policy", JsonPrimitive(policy)) }
+        val raw =
+            requestRaw(
+                creds.baseUrl,
+                creds.accessToken,
+                "POST",
+                "/api/threads/$threadId/permission",
+                body.toString(),
+            )
+        return KeyCodeJson.instance.parseToJsonElement(raw).jsonObject["policy"]
+            ?.jsonPrimitive?.content ?: policy
+    }
+
     suspend fun updateModelAndThinking(
         creds: ConnectionCredentials,
         threadId: String,

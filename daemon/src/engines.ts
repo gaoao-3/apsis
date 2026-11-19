@@ -131,6 +131,10 @@ export class EngineRouter {
     return { availableThinkingLevels: this.agy.getAvailableThinkingLevels() };
   }
 
+  async updateAgyPermission(threadId: string, permission: "follow" | "auto" | "ask"): Promise<void> {
+    await this.agy.updatePermission(threadId, permission);
+  }
+
   async updateAgyMode(threadId: string, modeId: string): Promise<void> {
     await this.agy.updateMode(threadId, modeId);
   }

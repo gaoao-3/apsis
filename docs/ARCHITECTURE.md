@@ -56,6 +56,15 @@ agy 引擎的 ACP 映射：
 | `session/request_permission` | `pending_requests` +「批准 / 拒绝」卡片 |
 | `session/prompt` 的 `usage` | 消息 `usage` 与上下文统计 |
 
+引擎切换（`POST /api/threads/:id/engine`）：
+
+- 停掉旧引擎子进程，清掉它自己的会话句柄（`piSessionFile` / `agySessionId`）
+- 把最近 40 条消息压成摘要写进 `threads.context_seed`，新引擎建立会话时
+  以系统提示注入（agy：`session/new` 的 `_meta.antigravity.systemPrompt.append`；
+  pi：`--append-system-prompt`），注入后立即清空，不重复
+- pi 与 agy 的模型命名空间不同，切换时把 pi 的选择存进 `pi_provider` / `pi_model_id`，
+  切回 pi 时还原，切到 agy 时让它自己挑默认模型
+
 两个必须注意的点：
 
 1. `session/new` 的 `cwd` **不会**给进程 chdir，实际执行目录是子进程的 cwd，所以按会话工作目录启动。

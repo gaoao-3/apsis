@@ -58,6 +58,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Difference
@@ -137,6 +138,7 @@ import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.ContextDetailsSheet
+import dev.keycode.app.ui.components.EngineSwitchSheet
 import dev.keycode.app.ui.components.ConversationScrollbar
 import dev.keycode.app.ui.components.GlassActionButton
 import dev.keycode.app.ui.components.KeyCodeHeader
@@ -182,6 +184,7 @@ fun ChatScreen(
     val inputText = remember(threadId) { mutableStateOf("") }
     val pendingAttachments = remember { mutableStateListOf<AttachmentRef>() }
     var showContextSheet by remember { mutableStateOf(false) }
+    var showEngineSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
     var loadingError by remember { mutableStateOf<String?>(null) }
 
@@ -665,6 +668,12 @@ fun ChatScreen(
                     onBack = onBack,
                     actions = {
                         GlassActionButton(
+                            icon = Icons.Rounded.Sync,
+                            contentDescription = "切换引擎",
+                            onClick = { showEngineSheet = true },
+                            size = 36.dp,
+                        )
+                        GlassActionButton(
                             iconRes = R.drawable.ic_terminal_prompt,
                             contentDescription = "交互终端",
                             onClick = { onOpenTerminal(threadId) },
@@ -882,6 +891,31 @@ fun ChatScreen(
                 scope.launch {
                     val creds = store.currentCreds() ?: return@launch
                     runCatching { store.api.clearThreadContext(creds, threadId) }
+                }
+            },
+        )
+    }
+
+    if (showEngineSheet) {
+        EngineSwitchSheet(
+            currentEngine = thread?.engine ?: "pi",
+            currentAccount = thread?.agyAccount,
+            accounts = state.agyAccounts,
+            isBusy = thread?.status == "running",
+            onDismiss = { showEngineSheet = false },
+            onSwitch = { engine, account, carry ->
+                showEngineSheet = false
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    runCatching { store.api.switchEngine(creds, threadId, engine, account, carry) }
+                        .onSuccess { store.openThread(threadId) }
+                        .onFailure {
+                            Toast.makeText(
+                                context,
+                                it.message ?: "切换引擎失败",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                 }
             },
         )

@@ -7,6 +7,7 @@ import test from "node:test";
 import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.ts";
 import { findAgyAccount, listAgyAccounts } from "./accounts.ts";
 import { describeToolContent } from "./AgySessionManager.ts";
+import { buildContextSeed } from "../engines.ts";
 
 function makeAccountsDir(): { dir: string; cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "keycode-agy-"));
@@ -111,4 +112,21 @@ test("describeToolContent 处理文本与 diff 两种形状", () => {
   assert.equal(describeToolContent([]), "");
   assert.equal(describeToolContent(undefined), "");
   assert.match(describeToolContent([{ type: "diff", path: "/tmp/a.txt", patch: { format: "omitted" } }]), /编辑文件/);
+});
+
+test("buildContextSeed 压缩历史并保留尾部", () => {
+  const messages = [
+    { role: "user", text: "第一条" },
+    { role: "assistant", text: "" },
+    { role: "assistant", text: "第二条" },
+  ] as never[];
+  const seed = buildContextSeed(messages);
+  assert.ok(seed);
+  assert.match(seed ?? "", /用户：第一条/);
+  assert.match(seed ?? "", /助手：第二条/);
+  // 空消息不参与
+  assert.equal((seed ?? "").match(/助手：/g)?.length, 1);
+
+  assert.equal(buildContextSeed([]), null);
+  assert.equal(buildContextSeed([{ role: "user", text: "   " }] as never[]), null);
 });

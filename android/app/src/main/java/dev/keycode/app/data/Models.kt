@@ -227,6 +227,11 @@ data class AgyModesResponse(
 )
 
 @Serializable
+data class ThreadSwitchResponse(
+    val thread: ThreadSummary,
+)
+
+@Serializable
 data class AgyModelsResponse(
     val models: List<AgyModelInfo> = emptyList(),
 )

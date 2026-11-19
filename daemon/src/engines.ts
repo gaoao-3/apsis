@@ -8,6 +8,7 @@ import type {
   ThinkingLevel,
   ThreadEngine,
   ThreadMessage,
+  ThreadSummary,
   TodoItem,
 } from "./types.ts";
 
@@ -39,6 +40,75 @@ export class EngineRouter {
     void bus;
     this.pi = pi;
     this.agy = agy;
+  }
+
+  /**
+   * 切换会话引擎（pi ⇄ agy）。
+   *
+   * 两套引擎的上下文互不相通，所以切换时：
+   * - 杀掉旧引擎的子进程，清掉它自己的会话句柄（pi session 文件、agy sessionId）
+   * - 把最近的对话压成一段摘要写进 `context_seed`，新引擎建立会话时注入系统提示
+   */
+  async switchEngine(
+    threadId: string,
+    input: {
+      readonly engine: ThreadEngine;
+      readonly agyAccount?: string | null;
+      readonly carryHistory?: boolean;
+    },
+  ): Promise<ThreadSummary> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    if (summary.status === "running") {
+      throw new Error("会话正在运行，请先中断再切换引擎");
+    }
+    if (input.engine === "agy" && this.agy.listAccounts().length === 0) {
+      throw new Error("宿主机没有可用的 Antigravity 账号");
+    }
+
+    const sameEngine = summary.engine === input.engine;
+    const sameAccount = (summary.agyAccount ?? null) === (input.agyAccount ?? summary.agyAccount ?? null);
+    if (sameEngine && sameAccount) return summary;
+
+    // 旧引擎的进程必须停掉，否则两边会同时持有同一个工作目录的会话。
+    this.disposeSession(threadId);
+
+    const seed =
+      input.carryHistory === false || sameEngine
+        ? null
+        : buildContextSeed(this.db.listMessagesTail(threadId, 40));
+
+    // pi 与 agy 的模型命名空间完全不同（agy 的 provider 是 "agy"），
+    // 所以切换时要把 pi 的选择存起来、把目标引擎的选择恢复出来，
+    // 否则 pi 会拿着 agy 的模型名启动不起来。
+    const leavingPi = summary.engine === "pi" && input.engine === "agy";
+    const piSaved = this.db.getPiModelSelection(threadId);
+
+    this.db.updateThread(threadId, {
+      engine: input.engine,
+      agyAccount:
+        input.engine === "agy"
+          ? (input.agyAccount ?? this.agy.listAccounts()[0]?.id ?? null)
+          : null,
+      // 两套引擎的会话句柄互不通用，切了就重新开始（历史仍留在 messages 表里）
+      agySessionId: null,
+      agyMode: null,
+      piSessionFile: null,
+      contextSeed: seed,
+      status: "idle",
+      lastError: null,
+      ...(leavingPi
+        ? { piProvider: summary.provider, piModelId: summary.modelId }
+        : {}),
+      // 回到 pi 时恢复它自己的模型；切到 agy 时让 agy 自己挑默认模型
+      ...(input.engine === "pi"
+        ? { provider: piSaved.provider, modelId: piSaved.modelId }
+        : { provider: null, modelId: null }),
+    });
+
+    const updated = this.db.getThreadSummary(threadId);
+    if (!updated) throw new Error("会话不存在");
+    return updated;
   }
 
   engineFor(threadId: string): ThreadEngine {
@@ -186,4 +256,29 @@ export class EngineRouter {
     this.agy.shutdown();
     this.pi.shutdown();
   }
+}
+
+const SEED_MAX_CHARS = 6_000;
+const SEED_MESSAGE_CHARS = 400;
+const SEED_HEADER =
+  "下面是这段会话在你接手之前的记录（来自另一个引擎）。请把它当作既有上下文，不要逐条复述；继续任务时直接接着做。";
+
+/** 把最近若干条消息压成交接摘要；超长时保留尾部（最近的更相关）。 */
+export function buildContextSeed(messages: readonly ThreadMessage[]): string | null {
+  const lines: string[] = [];
+  for (const message of messages) {
+    const text = (message.text ?? "").trim();
+    if (!text) continue;
+    const who = message.role === "user" ? "用户" : "助手";
+    const body =
+      text.length > SEED_MESSAGE_CHARS ? `${text.slice(0, SEED_MESSAGE_CHARS)}…（后略）` : text;
+    lines.push(`${who}：${body}`);
+  }
+  if (lines.length === 0) return null;
+
+  let body = lines.join("\n\n");
+  if (body.length > SEED_MAX_CHARS) {
+    body = `…（更早的内容已省略）\n\n${body.slice(-SEED_MAX_CHARS)}`;
+  }
+  return `${SEED_HEADER}\n\n${body}`;
 }

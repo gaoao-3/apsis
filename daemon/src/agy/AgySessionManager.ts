@@ -317,11 +317,21 @@ export class AgySessionManager {
       }
 
       if (!managed.sessionId) {
+        // 从别的引擎切过来时，把历史摘要塞进 agy 的系统提示（agy 1.5.x 支持
+        // `_meta.antigravity.systemPrompt.append`，已在 1.5.12 实测生效）。
+        const contextSeed = this.db.getContextSeed(threadId);
         const created = await proc.request<SessionSetupResult>(
           "session/new",
-          { cwd, mcpServers: [] },
+          {
+            cwd,
+            mcpServers: [],
+            ...(contextSeed
+              ? { _meta: { antigravity: { systemPrompt: { append: contextSeed } } } }
+              : {}),
+          },
           120_000,
         );
+        if (contextSeed) this.db.clearContextSeed(threadId);
         managed.sessionId = created.sessionId ?? null;
         this.applySessionSetup(managed, created);
         if (managed.sessionId) {

@@ -260,6 +260,9 @@ export class PiSessionManager {
       this.db.updateThread(threadId, { provider: canonical.provider, modelId: canonical.id });
     }
 
+    // 从别的引擎切过来时，带上一段历史摘要注入系统提示，避免新引擎完全失忆。
+    const contextSeed = this.db.getContextSeed(threadId);
+
     proc.start({
       piBin: this.config.piBin,
       cwd: managed.cwd,
@@ -269,7 +272,9 @@ export class PiSessionManager {
       provider: startProvider,
       modelId: startModelId,
       thinkingLevel: summary.thinkingLevel,
+      systemPromptAppend: contextSeed,
     });
+    if (contextSeed) this.db.clearContextSeed(threadId);
 
     this.sessions.set(threadId, managed);
 

@@ -242,6 +242,32 @@ class KeyCodeApi {
             ?.jsonPrimitive?.content ?: modeId
     }
 
+    suspend fun switchEngine(
+        creds: ConnectionCredentials,
+        threadId: String,
+        engine: String,
+        agyAccount: String?,
+        carryHistory: Boolean = true,
+    ): ThreadSummary {
+        val body =
+            buildJsonObject {
+                put("engine", JsonPrimitive(engine))
+                if (agyAccount != null) put("agyAccount", JsonPrimitive(agyAccount))
+                put("carryHistory", JsonPrimitive(carryHistory))
+            }
+        val raw =
+            requestRaw(
+                creds.baseUrl,
+                creds.accessToken,
+                "POST",
+                "/api/threads/$threadId/engine",
+                body.toString(),
+            )
+        return KeyCodeJson.instance
+            .decodeFromString(ThreadSwitchResponse.serializer(), raw)
+            .thread
+    }
+
     suspend fun updateAgyPermission(
         creds: ConnectionCredentials,
         threadId: String,

@@ -671,6 +671,36 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  // 切换会话引擎（pi ⇄ agy）；默认把最近对话作为交接摘要注入新引擎的系统提示。
+  app.post("/api/threads/:id/engine", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      engine?: string;
+      agyAccount?: string | null;
+      carryHistory?: boolean;
+    };
+    if (body.engine !== "pi" && body.engine !== "agy") {
+      return c.json({ error: "engine 只能是 pi 或 agy" }, 400);
+    }
+    try {
+      const thread = await ctx.engines.switchEngine(id, {
+        engine: body.engine,
+        agyAccount: body.agyAccount ?? null,
+        carryHistory: body.carryHistory !== false,
+      });
+      ctx.wsHub.broadcastAll({
+        type: "shell.snapshot",
+        payload: { threads: ctx.db.listThreadSummaries(false) },
+      });
+      if (ctx.sseHub.listenerCount(id) > 0) {
+        ctx.sseHub.publish(id, { type: "thread.updated", payload: { threadId: id, thread } });
+      }
+      return c.json({ thread });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "切换引擎失败" }, 400);
+    }
+  });
+
   app.post("/api/threads/:id/permission", async (c) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => ({}))) as { policy?: string };

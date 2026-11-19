@@ -80,6 +80,9 @@ interface ThreadRow {
   agy_account: string | null;
   agy_mode: string | null;
   agy_permission: string | null;
+  context_seed: string | null;
+  pi_provider: string | null;
+  pi_model_id: string | null;
   last_error: string | null;
   latest_assistant_preview: string | null;
   pinned_at: string | null;
@@ -150,6 +153,9 @@ export class KeyCodeDatabase {
         agy_account TEXT,
         agy_mode TEXT,
         agy_permission TEXT,
+        context_seed TEXT,
+        pi_provider TEXT,
+        pi_model_id TEXT,
         last_error TEXT,
         latest_assistant_preview TEXT,
         pinned_at TEXT,
@@ -226,6 +232,16 @@ export class KeyCodeDatabase {
     }
     if (!threadColumns.has("agy_permission")) {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN agy_permission TEXT");
+    }
+    if (!threadColumns.has("context_seed")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN context_seed TEXT");
+    }
+    // 切换引擎时记住 pi 侧的模型选择，切回来还能接上
+    if (!threadColumns.has("pi_provider")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN pi_provider TEXT");
+    }
+    if (!threadColumns.has("pi_model_id")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN pi_model_id TEXT");
     }
   }
 
@@ -473,6 +489,10 @@ export class KeyCodeDatabase {
       agyAccount: string | null;
       agyMode: string | null;
       agyPermission: "follow" | "auto" | "ask";
+      /** 切换引擎时要交接给新引擎的历史摘要，会话建立时消费一次。 */
+      contextSeed: string | null;
+      piProvider: string | null;
+      piModelId: string | null;
       lastError: string | null;
       latestAssistantPreview: string | null;
       pinnedAt: string | null;
@@ -504,6 +524,9 @@ export class KeyCodeDatabase {
     mapField("agy_account", patch.agyAccount);
     mapField("agy_mode", patch.agyMode);
     mapField("agy_permission", patch.agyPermission);
+    mapField("context_seed", patch.contextSeed);
+    mapField("pi_provider", patch.piProvider);
+    mapField("pi_model_id", patch.piModelId);
     mapField("last_error", patch.lastError);
     mapField("latest_assistant_preview", patch.latestAssistantPreview);
     mapField("pinned_at", patch.pinnedAt);
@@ -797,6 +820,27 @@ export class KeyCodeDatabase {
     this.sqlite.prepare("DELETE FROM messages WHERE thread_id = ?").run(threadId);
     this.sqlite.prepare("DELETE FROM thread_todos WHERE thread_id = ?").run(threadId);
     this.sqlite.prepare("DELETE FROM thread_context_stats WHERE thread_id = ?").run(threadId);
+  }
+
+  /** 读取切换引擎时需要保留的 pi 侧模型选择。 */
+  getPiModelSelection(threadId: string): { provider: string | null; modelId: string | null } {
+    const row = this.sqlite
+      .prepare("SELECT pi_provider, pi_model_id FROM threads WHERE id = ?")
+      .get(threadId) as { pi_provider: string | null; pi_model_id: string | null } | undefined;
+    return { provider: row?.pi_provider ?? null, modelId: row?.pi_model_id ?? null };
+  }
+
+  /** 取出待交接的历史摘要（不消费）。 */
+  getContextSeed(threadId: string): string | null {
+    const row = this.sqlite
+      .prepare("SELECT context_seed FROM threads WHERE id = ?")
+      .get(threadId) as { context_seed: string | null } | undefined;
+    return row?.context_seed ?? null;
+  }
+
+  /** 会话建立后清掉摘要，避免每次重启都重复注入。 */
+  clearContextSeed(threadId: string): void {
+    this.sqlite.prepare("UPDATE threads SET context_seed = NULL WHERE id = ?").run(threadId);
   }
 
   // --- Todos ---

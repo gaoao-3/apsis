@@ -11,6 +11,8 @@ export interface PiRpcStartOptions {
   readonly provider?: string | null;
   readonly modelId?: string | null;
   readonly thinkingLevel?: string | null;
+  /** 追加到系统提示的内容；切换引擎时用来交接历史。 */
+  readonly systemPromptAppend?: string | null;
 }
 
 interface PendingRpcCall {
@@ -48,6 +50,9 @@ export class PiRpcProcess extends EventEmitter {
     }
     if (opts.thinkingLevel) {
       args.push("--thinking", opts.thinkingLevel);
+    }
+    if (opts.systemPromptAppend) {
+      args.push("--append-system-prompt", opts.systemPromptAppend);
     }
 
     const child = spawn(opts.piBin, args, {

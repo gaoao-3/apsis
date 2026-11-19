@@ -20,6 +20,8 @@ export interface DaemonConfig {
   readonly agyDefaultAccount: string;
   /** true 时自动批准 agy 的工具权限请求（等价 `--dangerously-skip-permissions`）。 */
   readonly agyAutoApprove: boolean;
+  /** 回合静默多久后才去探查是否卡死（毫秒）。 */
+  readonly turnStallMs: number;
 }
 
 export function loadConfig(): DaemonConfig {
@@ -46,6 +48,7 @@ export function loadConfig(): DaemonConfig {
     path.join(os.homedir(), ".local", "state", "magpie-agy-bridge", "accounts");
   const agyDefaultAccount = process.env.KEYCODE_AGY_ACCOUNT?.trim() || "";
   const agyAutoApprove = process.env.KEYCODE_AGY_AUTO_APPROVE === "1";
+  const turnStallMs = Number(process.env.KEYCODE_TURN_STALL_MS ?? "") || 120_000;
 
   return {
     dataDir,
@@ -60,6 +63,7 @@ export function loadConfig(): DaemonConfig {
     agyAccountsDir,
     agyDefaultAccount,
     agyAutoApprove,
+    turnStallMs,
   };
 }
 

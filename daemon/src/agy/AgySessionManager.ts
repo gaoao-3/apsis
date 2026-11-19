@@ -113,6 +113,8 @@ interface ManagedAgySession {
   currentModeId: string | null;
   /** 权限策略：follow / auto / ask。 */
   permission: "follow" | "auto" | "ask";
+  /** 回合已被看门狗强行收尾，后续 promise 回包不应再改状态。 */
+  settledExternally: boolean;
   /** 等待当前回合结束后发出的消息队列。 */
   readonly queue: QueuedPrompt[];
   readonly pendingPermissions: Map<string, PendingPermission>;
@@ -278,6 +280,7 @@ export class AgySessionManager {
       availableModes: [],
       currentModeId: null,
       permission: summary.agyPermission,
+      settledExternally: false,
       queue: [],
       pendingPermissions: new Map(),
     };
@@ -537,6 +540,7 @@ export class AgySessionManager {
     this.db.updateThread(threadId, { status: "running", lastError: null });
     this.broadcastShellSnapshot();
 
+    managed.settledExternally = false;
     const previousStats = this.db.getContextStats(threadId);
     managed.activeTurn = {
       messageId: crypto.randomUUID(),
@@ -561,6 +565,7 @@ export class AgySessionManager {
         PROMPT_TIMEOUT_MS,
       )
       .then((result) => {
+        if (managed.settledExternally) return;
         this.health.mark(managed.accountId, "ok");
         this.finishTurn(managed, result?.usage ?? null, null);
         this.db.updateThread(threadId, { status: "idle", lastError: null });
@@ -569,6 +574,7 @@ export class AgySessionManager {
         managed.lastActivityAt = Date.now();
       })
       .catch((error: unknown) => {
+        if (managed.settledExternally) return;
         const message = error instanceof Error ? error.message : String(error);
         if (isAccountDisabledError(message)) {
           this.health.mark(managed.accountId, "disabled", message);
@@ -663,11 +669,43 @@ export class AgySessionManager {
   }
 
   private reapIdle(): void {
-    const cutoff = Date.now() - IDLE_REAP_MS;
+    const now = Date.now();
+    const cutoff = now - IDLE_REAP_MS;
+    // ACP 的回合没有「结束事件丢失」之外的卡死场景，但 tool 调用可能长时间静默，
+    // 所以阈值放得比较宽：静默超过 10 分钟且没有任何待确认的权限请求才收尾。
+    const stallCutoff = now - Math.max(this.config.turnStallMs * 3, 10 * 60_000);
     for (const [threadId, managed] of this.sessions) {
-      if (managed.activeTurn) continue;
-      if (managed.lastActivityAt < cutoff) this.disposeSession(threadId);
+      if (!managed.activeTurn) {
+        if (managed.lastActivityAt < cutoff) this.disposeSession(threadId);
+        continue;
+      }
+      if (managed.lastActivityAt >= stallCutoff) continue;
+      if (managed.pendingPermissions.size > 0) continue;
+      if (this.db.getLatestPendingRequest(threadId)) continue;
+      this.forceSettleStalledTurn(managed);
     }
+  }
+
+  /** 卡住的回合：取消 ACP 侧请求，提交已有文本并标成 error。 */
+  private forceSettleStalledTurn(managed: ManagedAgySession): void {
+    const threadId = managed.threadId;
+    const message = "这个回合长时间没有任何输出，已自动结束（可能是 provider 异常）";
+    console.warn(`[AgySessionManager] 收尾卡住的回合 ${threadId}`);
+    managed.settledExternally = true;
+    for (const [, pending] of managed.pendingPermissions) {
+      clearTimeout(pending.timer);
+      pending.resolve({ outcome: { outcome: "cancelled" } });
+    }
+    managed.pendingPermissions.clear();
+    if (managed.sessionId) {
+      managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
+    }
+    this.finishTurn(managed, null, message);
+    this.db.clearPendingRequestsForThread(threadId);
+    this.db.updateThread(threadId, { status: "error", lastError: message });
+    this.broadcastShellSnapshot();
+    this.emitSettled(threadId, "failed", message);
+    managed.queue.length = 0;
   }
 
   private onNotification(managed: ManagedAgySession, method: string, params: unknown): void {

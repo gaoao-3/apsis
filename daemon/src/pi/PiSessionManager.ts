@@ -16,6 +16,12 @@ import type { DaemonEventBus, PiEventRuntime } from "./runtime.ts";
 import type { ManagedSession } from "./sessionState.ts";
 import { flushStreamNow, scheduleStreamFlush } from "./streamFlush.ts";
 import { commitActiveAssistantTurn } from "./turnCommit.ts";
+import {
+  ORPHAN_RUNNING_MESSAGE,
+  shouldClearOrphanRunning,
+  shouldReclaimStalledTurn,
+  stalledTurnMessage,
+} from "./turnWatchdog.ts";
 import { ingestUsage } from "./usageTracker.ts";
 import { resolveContextWindow, resolveModelRef, suggestModels } from "./modelCatalog.ts";
 
@@ -31,6 +37,8 @@ export class PiSessionManager {
   private catalogLoaded = false;
   private catalogRefreshing = false;
   private reaperTimer: ReturnType<typeof setInterval>;
+  private stallTimer: ReturnType<typeof setInterval>;
+  private sweepingStalls = false;
 
   constructor(config: DaemonConfig, db: KeyCodeDatabase, bus: DaemonEventBus) {
     this.config = config;
@@ -63,10 +71,109 @@ export class PiSessionManager {
         }
       }
     }, 60_000);
+
+    // 看门狗：provider 抛错时 pi 有时不会发 agent_end / agent_settled，
+    // 线程就会一直卡在 running（连引擎都切不了）。这里定期确认 pi 是否真的在流式输出。
+    this.stallTimer = setInterval(() => void this.reapStalledTurns(), 45_000);
+  }
+
+  /**
+   * 静默超过阈值、又没有等用户确认的回合，问一次 pi 的 `get_state`：
+   * `isStreaming === false` 说明回合其实已经结束，只是结束事件丢了。
+   */
+  private async reapStalledTurns(): Promise<void> {
+    if (this.sweepingStalls) return;
+    this.sweepingStalls = true;
+    try {
+      const now = Date.now();
+      for (const [threadId, managed] of this.sessions) {
+        const summary = this.db.getThreadSummary(threadId);
+        if (!summary || summary.status !== "running") continue;
+        const base = {
+          silenceMs: now - managed.lastActivityAt,
+          stallMs: this.config.turnStallMs,
+          hasPendingRequest: this.db.getLatestPendingRequest(threadId) !== null,
+          status: summary.status,
+        };
+        // 先做零成本判断，只有真的可能卡住才去问 pi（一次 RPC 往返）。
+        // 两种形态都要覆盖：回合卡在中途，以及回合结束了却没把状态改回 idle。
+        // 预判时把 isStreaming 当作「未知」（null）：只有真的静默够久才去问 pi，
+        // 真正是否回收由探测结果决定。
+        const maybeStalled = managed.activeTurn
+          ? shouldReclaimStalledTurn({ ...base, isStreaming: null })
+          : shouldClearOrphanRunning({
+              ...base,
+              isStreaming: null,
+              hasRunningToolCall: false,
+            });
+        if (!maybeStalled) continue;
+
+        let streaming: boolean | null = null;
+        try {
+          const state = await managed.proc.call<{ isStreaming?: boolean }>(
+            "get_state",
+            {},
+            8_000,
+          );
+          streaming = state?.isStreaming === true;
+        } catch {
+          streaming = null;
+        }
+        if (this.sessions.get(threadId) !== managed) continue;
+
+        if (managed.activeTurn) {
+          if (!shouldReclaimStalledTurn({ ...base, isStreaming: streaming })) {
+            if (streaming === true) managed.lastActivityAt = now;
+            continue;
+          }
+          this.forceSettleStalledTurn(managed, stalledTurnMessage(streaming !== null));
+          continue;
+        }
+
+        const hasRunningToolCall = false;
+        if (
+          !shouldClearOrphanRunning({ ...base, isStreaming: streaming, hasRunningToolCall })
+        ) {
+          if (streaming === true) managed.lastActivityAt = now;
+          continue;
+        }
+        this.clearOrphanRunning(managed, ORPHAN_RUNNING_MESSAGE);
+      }
+    } finally {
+      this.sweepingStalls = false;
+    }
+  }
+
+  /** 线程标着 running 但回合其实已经结束：直接恢复成空闲。 */
+  private clearOrphanRunning(managed: ManagedSession, message: string): void {
+    const threadId = managed.threadId;
+    console.warn(`[PiSessionManager] 恢复僵尸状态 ${threadId}: ${message}`);
+    managed.lastActivityAt = Date.now();
+    this.db.clearPendingRequestsForThread(threadId);
+    this.db.updateThread(threadId, { status: "idle", isCompacting: false });
+    this.emitSnapshotAndSettled(threadId, "completed", message);
+  }
+
+  /** 把卡住的回合强行收尾：提交已经产生的文本，标成 error 并发出 settled。 */
+  private forceSettleStalledTurn(managed: ManagedSession, reason: string): void {
+    const threadId = managed.threadId;
+    const message = reason;
+    console.warn(`[PiSessionManager] 收尾卡住的回合 ${threadId}: ${message}`);
+    if (managed.activeTurn) {
+      this.runtime.commitActiveAssistantTurn(managed, message);
+    }
+    this.db.clearPendingRequestsForThread(threadId);
+    this.db.updateThread(threadId, {
+      status: "error",
+      lastError: message,
+      isCompacting: false,
+    });
+    this.emitSnapshotAndSettled(threadId, "failed", message);
   }
 
   shutdown(): void {
     clearInterval(this.reaperTimer);
+    clearInterval(this.stallTimer);
     for (const threadId of [...this.sessions.keys()]) {
       this.disposeSession(threadId);
     }

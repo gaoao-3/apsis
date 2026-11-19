@@ -65,6 +65,21 @@ agy 引擎的 ACP 映射：
 - pi 与 agy 的模型命名空间不同，切换时把 pi 的选择存进 `pi_provider` / `pi_model_id`，
   切回 pi 时还原，切到 agy 时让它自己挑默认模型
 
+回合看门狗（`pi/turnWatchdog.ts`）：
+
+provider 抛错时 pi 有时不会发 `agent_end` / `agent_settled`，线程就会永久卡在 `running`。
+守护进程每 45s 检查一次「静默超过 `KEYCODE_TURN_STALL_MS`（默认 120s）且没有等用户确认」的
+在线会话，问一次 `get_state`：
+
+| 形态 | 判断 | 处理 |
+|---|---|---|
+| 回合卡在中途 | `activeTurn != null` 且 `isStreaming === false` | 提交已有文本、标 `error`、发 `settled` |
+| 回合结束事件丢失 | `activeTurn == null` 但状态仍是 `running` | 恢复为 `idle` |
+| 只是慢 | `isStreaming === true` | 刷新活跃时间，不动 |
+| 等用户确认 | 有 pending request | 不动 |
+
+agy 侧同理，但阈值放宽到 `max(3×stallMs, 10min)`，并跳过有待确认权限的会话。
+
 两个必须注意的点：
 
 1. `session/new` 的 `cwd` **不会**给进程 chdir，实际执行目录是子进程的 cwd，所以按会话工作目录启动。

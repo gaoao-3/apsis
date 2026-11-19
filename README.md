@@ -250,6 +250,7 @@ keycode/
 | `KEYCODE_AGY_ACCOUNTS_DIR` | `~/.local/state/magpie-agy-bridge/accounts` | 每个账号一个影子 HOME 的目录 |
 | `KEYCODE_AGY_ACCOUNT` | 空 | 默认 Antigravity 账号目录名 |
 | `KEYCODE_AGY_AUTO_APPROVE` | 空 | 设为 `1` 时自动批准 agy 的工具权限请求 |
+| `KEYCODE_TURN_STALL_MS` | `120000` | 回合静默多久后探查是否卡死（看门狗） |
 
 客户端配置全部存在 Android DataStore（`PreferencesStore`）中：连接凭证、主题、字号、
 通知开关、工具显示模式、代码换行、流式显示模式、自动归档天数、worktree 策略等。

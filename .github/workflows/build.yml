@@ -90,7 +90,7 @@ jobs:
           fi
 
   daemon-typecheck:
-    name: Daemon Typecheck
+    name: Daemon Checks
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -116,6 +116,9 @@ jobs:
 
       - name: Run TypeScript check
         run: pnpm run typecheck
+
+      - name: Run daemon unit tests
+        run: pnpm test
 
   android-build:
     name: Android APK Build
@@ -223,6 +226,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
       - name: Download APK artifacts
         uses: actions/download-artifact@v8
         with:
@@ -238,10 +247,61 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
+      - name: Generate release notes
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.rel.outputs.tag }}"
+          PREV_TAG=$(git tag -l "v*" --sort=-v:refname | grep -Ev '^v[0-9]+\.[0-9]+\.[0-9]+-' | grep -Fxv "$TAG" | head -n1 || true)
+          if [ -z "$PREV_TAG" ]; then
+            PREV_TAG=$(git describe --tags --abbrev=0 --match "v*" HEAD^ 2>/dev/null || true)
+          fi
+
+          {
+            echo "## 更新项"
+            echo ""
+            TAG_MSG=$(git for-each-ref --format='%(contents)' "refs/tags/${TAG}" 2>/dev/null || true)
+            if [ -n "$TAG_MSG" ]; then
+              echo "$TAG_MSG"
+            elif [ -n "$PREV_TAG" ]; then
+              BUMP_BODY=$(git log -n 1 --grep='^chore(release):' --format='%b' "${PREV_TAG}..HEAD" | sed '/^[[:space:]]*$/d' || true)
+              COMMITS=$(git log --no-merges --format='- %s' "${PREV_TAG}..HEAD" | grep -Ev '^- chore\(release\):' || true)
+              if [ -n "$BUMP_BODY" ]; then
+                echo "$BUMP_BODY"
+                if [ -n "$COMMITS" ]; then
+                  echo ""
+                  echo "### 提交记录"
+                  echo ""
+                  echo "$COMMITS"
+                fi
+              elif [ -n "$COMMITS" ]; then
+                echo "$COMMITS"
+              else
+                git log -n 1 --format='- %s' HEAD
+              fi
+            else
+              git log -n 10 --no-merges --format='- %s' HEAD
+            fi
+            echo ""
+            if [ -f release-assets/SHA256SUMS.txt ]; then
+              echo "## 构建产物（SHA-256）"
+              echo ""
+              echo '```text'
+              cat release-assets/SHA256SUMS.txt
+              echo '```'
+              echo ""
+            fi
+            if [ -n "$PREV_TAG" ]; then
+              echo "**完整变更**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+            fi
+          } > RELEASE_NOTES.md
+
+          cat RELEASE_NOTES.md
+
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.rel.outputs.tag }}
           name: KeyCode ${{ steps.rel.outputs.tag }}
           files: release-assets/*
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false

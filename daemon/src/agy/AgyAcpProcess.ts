@@ -138,11 +138,15 @@ export class AgyAcpProcess {
 
   private onData(chunk: string): void {
     this.buffer += chunk;
+    let start = 0;
     let index: number;
-    while ((index = this.buffer.indexOf("\n")) >= 0) {
-      const line = this.buffer.slice(0, index).trim();
-      this.buffer = this.buffer.slice(index + 1);
+    while ((index = this.buffer.indexOf("\n", start)) >= 0) {
+      const line = this.buffer.slice(start, index).trim();
+      start = index + 1;
       if (line) this.dispatch(line);
+    }
+    if (start > 0) {
+      this.buffer = this.buffer.slice(start);
     }
   }
 

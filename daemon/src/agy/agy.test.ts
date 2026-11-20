@@ -4,9 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { AgyAcpProcess } from "./AgyAcpProcess.ts";
 import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.ts";
 import { findAgyAccount, listAgyAccounts } from "./accounts.ts";
-import { describeToolContent } from "./AgySessionManager.ts";
+import { AgySessionManager, describeToolContent } from "./AgySessionManager.ts";
+import type { DaemonConfig } from "../config.ts";
+import { KeyCodeDatabase } from "../db.ts";
+import type { DaemonEventBus } from "../pi/runtime.ts";
 import { buildContextSeed } from "../engines.ts";
 
 function makeAccountsDir(): { dir: string; cleanup: () => void } {
@@ -129,4 +133,323 @@ test("buildContextSeed 压缩历史并保留尾部", () => {
 
   assert.equal(buildContextSeed([]), null);
   assert.equal(buildContextSeed([{ role: "user", text: "   " }] as never[]), null);
+});
+
+function makeTestManager(): {
+  manager: AgySessionManager;
+  db: KeyCodeDatabase;
+  events: Array<{ scope: "all" | "thread"; threadId?: string; event: { type: string; payload: unknown } }>;
+  cleanup: () => void;
+} {
+  const { dir, cleanup } = makeAccountsDir();
+  const config: DaemonConfig = {
+    dataDir: dir,
+    dbPath: ":memory:",
+    sessionsDir: path.join(dir, "sessions"),
+    worktreesDir: path.join(dir, "worktrees"),
+    uploadsDir: path.join(dir, "uploads"),
+    host: "127.0.0.1",
+    port: 3888,
+    piBin: process.execPath,
+    agyBin: "/nonexistent/agy-bin-for-test",
+    agyAccountsDir: path.join(dir, "accounts"),
+    agyDisabledAccountsDir: path.join(dir, "accounts-disabled"),
+    agyDefaultAccount: "",
+    agyAutoApprove: false,
+    turnStallMs: 120_000,
+  };
+  const events: Array<{ scope: "all" | "thread"; threadId?: string; event: { type: string; payload: unknown } }> = [];
+  const bus: DaemonEventBus = {
+    broadcastAll(event) {
+      events.push({ scope: "all", event });
+    },
+    broadcastThread(threadId, event) {
+      events.push({ scope: "thread", threadId, event });
+    },
+  };
+  const db = new KeyCodeDatabase(":memory:");
+  const manager = new AgySessionManager(config, db, bus);
+  return {
+    manager,
+    db,
+    events,
+    cleanup: () => {
+      manager.shutdown();
+      cleanup();
+    },
+  };
+}
+
+test("agy 收到任意 session/update 都刷新活性时间并节流合并流式分片", async () => {
+  const { manager, events, cleanup } = makeTestManager();
+  type FakeSession = {
+    threadId: string;
+    lastActivityAt: number;
+    streamFlushTimer: NodeJS.Timeout | null;
+    activeTurn: {
+      messageId: string;
+      text: string;
+      thinking: string;
+      toolCalls: Map<string, unknown>;
+    };
+  };
+  const internals = manager as unknown as {
+    onNotification(session: FakeSession, method: string, params: unknown): void;
+  };
+
+  try {
+    const silenceMs = 11 * 60_000;
+    const session: FakeSession = {
+      threadId: "t-stream",
+      lastActivityAt: Date.now() - silenceMs,
+      streamFlushTimer: null,
+      activeTurn: { messageId: "m1", text: "", thinking: "", toolCalls: new Map() },
+    };
+
+    internals.onNotification(session, "session/update", {
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "编译" } },
+    });
+    internals.onNotification(session, "session/update", {
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "中" } },
+    });
+
+    // 心跳之后重新变「新鲜」，且两次分片在 50ms 窗口内只调度一次 flush
+    assert.ok(Date.now() - session.lastActivityAt < 60_000);
+    assert.equal(session.activeTurn.text, "编译中");
+    assert.equal(events.filter((e) => e.event.type === "stream.delta").length, 0);
+
+    await new Promise((r) => setTimeout(r, 70));
+    const deltas = events.filter((e) => e.event.type === "stream.delta");
+    assert.equal(deltas.length, 1);
+    assert.equal((deltas[0]?.event.payload as { liveStream?: { text?: string } }).liveStream?.text, "编译中");
+  } finally {
+    cleanup();
+  }
+});
+
+test("reapIdle 不误杀仍有 running 工具的静默长回合，但会收尾无工具卡死的回合", () => {
+  const { manager, db, cleanup } = makeTestManager();
+  const runningThread = db.createThread({
+    projectId: null,
+    title: "跑测试中",
+    cwd: "/tmp/keycode",
+    engine: "agy",
+  });
+  const stalledThread = db.createThread({
+    projectId: null,
+    title: "provider卡死",
+    cwd: "/tmp/keycode",
+    engine: "agy",
+  });
+  db.updateThread(runningThread.id, { status: "running" });
+  db.updateThread(stalledThread.id, { status: "running" });
+
+  const internals = manager as unknown as {
+    sessions: Map<string, Record<string, unknown>>;
+    reapIdle(): void;
+  };
+  const noopProc = {
+    isClosed: false,
+    notify() {},
+    kill() {},
+  };
+
+  try {
+    const oldTs = Date.now() - 15 * 60_000;
+    internals.sessions.set(runningThread.id, {
+      threadId: runningThread.id,
+      channelId: "agy",
+      proc: noopProc,
+      sessionId: "s-run",
+      cwd: "/tmp/keycode",
+      accountId: null,
+      modelId: null,
+      lastActivityAt: oldTs,
+      activeTurn: {
+        messageId: "m-run",
+        text: "正在执行 gradle...",
+        thinking: "",
+        toolCalls: new Map([
+          [
+            "tc-1",
+            {
+              toolCallId: "tc-1",
+              toolName: "run_command",
+              argsSummary: "./gradlew test",
+              argsJson: "{}",
+              status: "running",
+              resultText: null,
+              durationMs: null,
+            },
+          ],
+        ]),
+        toolStartedAt: new Map(),
+        startedAt: oldTs,
+        usage: null,
+        contextUsed: 0,
+        contextWindow: 1_048_576,
+      },
+      models: [],
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+    });
+
+    internals.sessions.set(stalledThread.id, {
+      threadId: stalledThread.id,
+      channelId: "agy",
+      proc: noopProc,
+      sessionId: "s-stall",
+      cwd: "/tmp/keycode",
+      accountId: null,
+      modelId: null,
+      lastActivityAt: oldTs,
+      activeTurn: {
+        messageId: "m-stall",
+        text: "",
+        thinking: "",
+        toolCalls: new Map(),
+        toolStartedAt: new Map(),
+        startedAt: oldTs,
+        usage: null,
+        contextUsed: 0,
+        contextWindow: 1_048_576,
+      },
+      models: [],
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+    });
+
+    internals.reapIdle();
+
+    // 跑着长工具的回合必须保留
+    assert.equal(db.getThreadSummary(runningThread.id)?.status, "running");
+    assert.ok(internals.sessions.get(runningThread.id)?.activeTurn);
+    // 没有任何运行中工具且静默超 10 分钟的回合才被收尾
+    assert.equal(db.getThreadSummary(stalledThread.id)?.status, "error");
+    assert.equal(internals.sessions.get(stalledThread.id)?.activeTurn, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test("abortThread 后旧 session/prompt 迟到回包不会覆盖状态或伤及新回合", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  const thread = db.createThread({
+    projectId: null,
+    title: "中断竞态",
+    cwd: "/tmp/keycode",
+    engine: "agy",
+  });
+
+  let resolveFirst!: (value: unknown) => void;
+  let resolveSecond!: (value: unknown) => void;
+  let callIndex = 0;
+
+  const fakeProc = {
+    isClosed: false,
+    notify() {},
+    kill() {},
+    request() {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    },
+  };
+
+  const internals = manager as unknown as {
+    sessions: Map<string, Record<string, unknown>>;
+    startTurn(session: Record<string, unknown>, input: { text: string; images: [] }): void;
+  };
+
+  try {
+    const session: Record<string, unknown> = {
+      threadId: thread.id,
+      channelId: "agy",
+      proc: fakeProc,
+      sessionId: "s-abort",
+      cwd: "/tmp/keycode",
+      accountId: null,
+      modelId: null,
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      models: [],
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+    };
+    internals.sessions.set(thread.id, session);
+
+    // 发起第一轮，立即中断
+    internals.startTurn(session, { text: "第一轮", images: [] });
+    await manager.abortThread(thread.id);
+    assert.equal(db.getThreadSummary(thread.id)?.status, "interrupted");
+
+    // 紧接着发起第二轮，此时第一轮的 RPC 才迟到返回
+    internals.startTurn(session, { text: "第二轮", images: [] });
+    const secondTurn = session.activeTurn;
+    resolveFirst({ stopReason: "end_turn" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 第二轮必须安然无恙
+    assert.equal(session.activeTurn, secondTurn);
+    assert.equal(db.getThreadSummary(thread.id)?.status, "running");
+
+    // 第二轮正常完成
+    resolveSecond({ stopReason: "end_turn" });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(session.activeTurn, null);
+    assert.equal(db.getThreadSummary(thread.id)?.status, "idle");
+  } finally {
+    cleanup();
+  }
+});
+
+test("AgyAcpProcess 单块多行 JSON-RPC 分帧无遗漏", async () => {
+  const notifications: Array<{ method: string; params: unknown }> = [];
+  const proc = new AgyAcpProcess({
+    bin: process.execPath,
+    cwd: process.cwd(),
+    extraArgs: [],
+    onNotification: (method, params) => notifications.push({ method, params }),
+  });
+  try {
+    // 绕过外部二进制：直接通过内部 onData 验证多行粘包/半包处理
+    const internals = proc as unknown as { onData(chunk: string): void };
+    internals.onData(
+      `${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { n: 1 } })}\n` +
+        `${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { n: 2 } })}\n` +
+        `{"jsonrpc":"2.0","method":"session/update",`,
+    );
+    assert.equal(notifications.length, 2);
+    internals.onData(`"params":{"n":3}}\n`);
+    assert.equal(notifications.length, 3);
+    assert.deepEqual(notifications.map((n) => (n.params as { n: number }).n), [1, 2, 3]);
+  } finally {
+    proc.kill();
+  }
 });

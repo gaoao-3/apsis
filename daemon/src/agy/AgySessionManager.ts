@@ -32,8 +32,11 @@ const IDLE_REAP_MS = 10 * 60_000;
 /** 单个工具的输出上限：保留尾部（报错通常在后面），头部明确标注被截断。 */
 const TOOL_TEXT_LIMIT = 8_000;
 const TOOL_ARGS_LIMIT = 2_000;
-const PROMPT_TIMEOUT_MS = 30 * 60_000;
+/** 单个回合的硬超时：冷构建 + 单元测试 + lint 可能跑很久，允许用环境变量放宽。 */
+const PROMPT_TIMEOUT_MS =
+  Number(process.env.KEYCODE_AGY_PROMPT_TIMEOUT_MS ?? "") || 60 * 60_000;
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
+const STREAM_FLUSH_INTERVAL_MS = 50;
 
 export interface ManagedAgyAccount extends AgyAccountState {
   readonly isDefault: boolean;
@@ -133,8 +136,9 @@ interface ManagedAgySession {
   currentModeId: string | null;
   /** 权限策略：follow / auto / ask。 */
   permission: "follow" | "auto" | "ask";
-  /** 回合已被看门狗强行收尾，后续 promise 回包不应再改状态。 */
+  /** 回合已被外部（看门狗 / 用户中断）强行收尾，后续 promise 回包不应再改状态。 */
   settledExternally: boolean;
+  streamFlushTimer: NodeJS.Timeout | null;
   /** 等待当前回合结束后发出的消息队列。 */
   readonly queue: QueuedPrompt[];
   readonly pendingPermissions: Map<string, PendingPermission>;
@@ -150,6 +154,7 @@ interface ManagedAgySession {
  */
 export class AgySessionManager {
   private readonly sessions = new Map<string, ManagedAgySession>();
+  private readonly ensureInFlight = new Map<string, Promise<ManagedAgySession>>();
   private readonly reaper: NodeJS.Timeout;
   private readonly health: AgyAccountHealthStore;
   private readonly meta: AgyAccountMetaStore;
@@ -492,6 +497,19 @@ export class AgySessionManager {
   }
 
   async ensureSession(threadId: string): Promise<ManagedAgySession> {
+    const inFlight = this.ensureInFlight.get(threadId);
+    if (inFlight) return inFlight;
+
+    const promise = this.createOrReuseSession(threadId).finally(() => {
+      if (this.ensureInFlight.get(threadId) === promise) {
+        this.ensureInFlight.delete(threadId);
+      }
+    });
+    this.ensureInFlight.set(threadId, promise);
+    return promise;
+  }
+
+  private async createOrReuseSession(threadId: string): Promise<ManagedAgySession> {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
 
@@ -556,6 +574,7 @@ export class AgySessionManager {
       currentModeId: null,
       permission: summary.agyPermission,
       settledExternally: false,
+      streamFlushTimer: null,
       queue: [],
       pendingPermissions: new Map(),
     };
@@ -728,17 +747,29 @@ export class AgySessionManager {
   disposeSession(threadId: string): void {
     const managed = this.sessions.get(threadId);
     if (!managed) return;
-    for (const [, pending] of managed.pendingPermissions) {
-      clearTimeout(pending.timer);
-      pending.resolve({ outcome: { outcome: "cancelled" } });
-    }
-    managed.pendingPermissions.clear();
+    this.clearStreamFlushTimer(managed);
+    this.clearPendingPermissions(managed);
     try {
       managed.proc.kill();
     } catch {
       /* already gone */
     }
     this.sessions.delete(threadId);
+  }
+
+  private clearPendingPermissions(managed: ManagedAgySession): void {
+    for (const [, pending] of managed.pendingPermissions) {
+      clearTimeout(pending.timer);
+      pending.resolve({ outcome: { outcome: "cancelled" } });
+    }
+    managed.pendingPermissions.clear();
+  }
+
+  private clearStreamFlushTimer(managed: ManagedAgySession): void {
+    if (managed.streamFlushTimer) {
+      clearTimeout(managed.streamFlushTimer);
+      managed.streamFlushTimer = null;
+    }
   }
 
   async sendMessage(input: {
@@ -817,7 +848,7 @@ export class AgySessionManager {
 
     managed.settledExternally = false;
     const previousStats = this.db.getContextStats(threadId);
-    managed.activeTurn = {
+    const turn: ActiveTurn = {
       messageId: crypto.randomUUID(),
       text: "",
       thinking: "",
@@ -828,6 +859,7 @@ export class AgySessionManager {
       contextUsed: previousStats.contextTokens,
       contextWindow: previousStats.contextWindow || 1_048_576,
     };
+    managed.activeTurn = turn;
 
     const prompt: Array<Record<string, unknown>> = [];
     if (input.text) prompt.push({ type: "text", text: input.text });
@@ -840,7 +872,8 @@ export class AgySessionManager {
         PROMPT_TIMEOUT_MS,
       )
       .then((result) => {
-        if (managed.settledExternally) return;
+        // 用 turn 引用身份判定归属：即使外部中断/收尾后立刻起了下一轮，旧回合迟到的回包也不能误伤新回合。
+        if (managed.activeTurn !== turn || managed.settledExternally) return;
         this.health.mark(managed.accountId, "ok");
         this.finishTurn(managed, result?.usage ?? null, null);
         this.db.updateThread(threadId, { status: "idle", lastError: null });
@@ -849,7 +882,7 @@ export class AgySessionManager {
         managed.lastActivityAt = Date.now();
       })
       .catch((error: unknown) => {
-        if (managed.settledExternally) return;
+        if (managed.activeTurn !== turn || managed.settledExternally) return;
         const message = error instanceof Error ? error.message : String(error);
         if (isAccountDisabledError(message)) {
           this.health.mark(managed.accountId, "disabled", message);
@@ -878,11 +911,9 @@ export class AgySessionManager {
       return;
     }
     managed.lastActivityAt = Date.now();
-    for (const [, pending] of managed.pendingPermissions) {
-      clearTimeout(pending.timer);
-      pending.resolve({ outcome: { outcome: "cancelled" } });
-    }
-    managed.pendingPermissions.clear();
+    managed.settledExternally = true;
+    this.clearPendingPermissions(managed);
+    this.db.clearPendingRequestsForThread(threadId);
     managed.queue.length = 0;
     if (managed.sessionId) {
       managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
@@ -946,8 +977,8 @@ export class AgySessionManager {
   private reapIdle(): void {
     const now = Date.now();
     const cutoff = now - IDLE_REAP_MS;
-    // ACP 的回合没有「结束事件丢失」之外的卡死场景，但 tool 调用可能长时间静默，
-    // 所以阈值放得比较宽：静默超过 10 分钟且没有任何待确认的权限请求才收尾。
+    // 无运行中工具时若静默超过 10 分钟，视为 provider/流卡死；
+    // 若已有工具标着 running（如 Gradle 编译、长测试套可能长时间无中间输出），交由 PROMPT_TIMEOUT_MS 兜底，不误杀。
     const stallCutoff = now - Math.max(this.config.turnStallMs * 3, 10 * 60_000);
     for (const [threadId, managed] of this.sessions) {
       if (!managed.activeTurn) {
@@ -957,6 +988,10 @@ export class AgySessionManager {
       if (managed.lastActivityAt >= stallCutoff) continue;
       if (managed.pendingPermissions.size > 0) continue;
       if (this.db.getLatestPendingRequest(threadId)) continue;
+      const hasRunningTool = [...managed.activeTurn.toolCalls.values()].some(
+        (call) => call.status === "running",
+      );
+      if (hasRunningTool) continue;
       this.forceSettleStalledTurn(managed);
     }
   }
@@ -967,11 +1002,7 @@ export class AgySessionManager {
     const message = "这个回合长时间没有任何输出，已自动结束（可能是 provider 异常）";
     console.warn(`[AgySessionManager] 收尾卡住的回合 ${threadId}`);
     managed.settledExternally = true;
-    for (const [, pending] of managed.pendingPermissions) {
-      clearTimeout(pending.timer);
-      pending.resolve({ outcome: { outcome: "cancelled" } });
-    }
-    managed.pendingPermissions.clear();
+    this.clearPendingPermissions(managed);
     if (managed.sessionId) {
       managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
     }
@@ -984,6 +1015,9 @@ export class AgySessionManager {
   }
 
   private onNotification(managed: ManagedAgySession, method: string, params: unknown): void {
+    // 任何来自 agy 的通知都算「还活着」的证据：跑长命令时只有 tool_call_update 心跳，
+    // 若按回合起点计时，reapIdle 会在 10 分钟后误杀正在跑测试的回合。
+    managed.lastActivityAt = Date.now();
     if (method !== "session/update") return;
     const update = (params as { update?: Record<string, unknown> })?.update;
     if (!update) return;
@@ -994,7 +1028,7 @@ export class AgySessionManager {
       const text = chunkText(update.content);
       if (turn && text) {
         turn.text += text;
-        this.flushStream(managed);
+        this.scheduleStreamFlush(managed);
       }
       return;
     }
@@ -1003,15 +1037,19 @@ export class AgySessionManager {
       const text = chunkText(update.content);
       if (turn && text) {
         turn.thinking += text;
-        this.flushStream(managed);
+        this.scheduleStreamFlush(managed);
       }
       return;
     }
 
     if (kind === "tool_call" || kind === "tool_call_update") {
       if (!turn) return;
-      this.upsertToolCall(turn, update as AcpToolCall);
-      this.flushStream(managed);
+      const shouldFlushImmediately = this.upsertToolCall(turn, update as AcpToolCall);
+      if (shouldFlushImmediately) {
+        this.flushStream(managed);
+      } else {
+        this.scheduleStreamFlush(managed);
+      }
       return;
     }
 
@@ -1071,6 +1109,8 @@ export class AgySessionManager {
     method: string,
     params: unknown,
   ): Promise<unknown> {
+    // Agent → Client 的请求同样是活性证据（权限卡片 / 原生提问期间不该被收尾）。
+    managed.lastActivityAt = Date.now();
     if (method !== "session/request_permission") return {};
     const payload = params as {
       toolCall?: AcpToolCall;
@@ -1160,6 +1200,7 @@ export class AgySessionManager {
     usage: Record<string, number> | null,
     errorMessage: string | null,
   ): void {
+    this.clearStreamFlushTimer(managed);
     const turn = managed.activeTurn;
     if (!turn) return;
     (managed as { activeTurn: ActiveTurn | null }).activeTurn = null;
@@ -1230,7 +1271,7 @@ export class AgySessionManager {
     });
   }
 
-  private upsertToolCall(turn: ActiveTurn, call: AcpToolCall): void {
+  private upsertToolCall(turn: ActiveTurn, call: AcpToolCall): boolean {
     const toolCallId = call.toolCallId ?? call.title ?? crypto.randomUUID();
     const existing = turn.toolCalls.get(toolCallId);
     const rawOutput = call.rawOutput as { output?: string } | undefined;
@@ -1251,9 +1292,21 @@ export class AgySessionManager {
       resultText: boundToolText(rawOutput?.output ?? contentText ?? existing?.resultText ?? null),
       durationMs: existing?.durationMs ?? (status === "completed" ? Date.now() - startedAt : null),
     });
+    // 新工具出现或状态终结时立刻推一帧，避免卡片出现/结束延迟；中间输出走 50ms 合并节流。
+    return !existing || existing.status !== status;
+  }
+
+  private scheduleStreamFlush(managed: ManagedAgySession): void {
+    if (managed.streamFlushTimer) return;
+    managed.streamFlushTimer = setTimeout(() => {
+      managed.streamFlushTimer = null;
+      this.flushStream(managed);
+    }, STREAM_FLUSH_INTERVAL_MS);
+    managed.streamFlushTimer.unref();
   }
 
   private flushStream(managed: ManagedAgySession): void {
+    this.clearStreamFlushTimer(managed);
     const turn = managed.activeTurn;
     if (!turn) return;
     this.bus.broadcastThread(managed.threadId, {
@@ -1271,6 +1324,9 @@ export class AgySessionManager {
   }
 
   private onProcessExit(managed: ManagedAgySession, reason: string): void {
+    this.clearStreamFlushTimer(managed);
+    this.clearPendingPermissions(managed);
+    this.db.clearPendingRequestsForThread(managed.threadId);
     this.sessions.delete(managed.threadId);
     const summary = this.db.getThreadSummary(managed.threadId);
     if (!summary) return;

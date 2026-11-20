@@ -3,6 +3,87 @@ export type ThreadStatus = "idle" | "running" | "waiting" | "error" | "interrupt
 /** 会话由哪套引擎驱动：pi（原引擎）或 agy（Antigravity CLI，ACP 协议）。 */
 export type ThreadEngine = "pi" | "agy";
 
+
+/** Agent 渠道驱动类型。 */
+export type ChannelDriverId = "pi" | "agy";
+
+export interface ChannelConfig {
+  readonly binPath?: string | null;
+  readonly extraArgs?: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
+  readonly defaultProvider?: string | null;
+  readonly defaultModelId?: string | null;
+  readonly defaultThinkingLevel?: ThinkingLevel | null;
+  readonly defaultMode?: string | null;
+  readonly defaultPermission?: "follow" | "auto" | "ask" | null;
+  readonly defaultAccountId?: string | null;
+}
+
+export interface ChannelCapabilities {
+  readonly streaming: boolean;
+  readonly steering: boolean;
+  readonly compact: boolean;
+  readonly multiAccount: boolean;
+  readonly apiProviders: boolean;
+  readonly modes: boolean;
+  readonly permissions: boolean;
+}
+
+export interface ChannelProbeResult {
+  readonly available: boolean;
+  readonly binPath: string;
+  readonly version: string | null;
+  readonly latencyMs: number;
+  readonly checkedAt: string;
+  readonly detail: string | null;
+  readonly error: string | null;
+}
+
+export interface ChannelRecord {
+  readonly id: string;
+  readonly driver: ChannelDriverId;
+  readonly name: string;
+  readonly description: string;
+  readonly enabled: boolean;
+  readonly isDefault: boolean;
+  readonly isBuiltin: boolean;
+  readonly sortOrder: number;
+  readonly config: ChannelConfig;
+  readonly capabilities: ChannelCapabilities;
+  readonly lastProbe: ChannelProbeResult | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PiModelEntry {
+  readonly id: string;
+  readonly name?: string;
+  readonly reasoning?: boolean;
+  readonly input?: readonly string[];
+  readonly contextWindow?: number;
+  readonly maxTokens?: number;
+}
+
+export interface PiModelProviderSummary {
+  readonly id: string;
+  readonly api: string;
+  readonly baseUrl: string;
+  readonly hasApiKey: boolean;
+  readonly apiKeyPreview: string | null;
+  readonly authHeader?: boolean;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly models: readonly PiModelEntry[];
+  readonly authStatus: "api_key" | "oauth" | "both" | "missing";
+}
+
+export interface PiModelProviderTestResult {
+  readonly ok: boolean;
+  readonly statusCode: number | null;
+  readonly latencyMs: number;
+  readonly discoveredModels: readonly PiModelEntry[];
+  readonly error: string | null;
+}
+
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ProjectRecord {
@@ -95,6 +176,8 @@ export interface ThreadSummary {
   readonly status: ThreadStatus;
   readonly isCompacting: boolean;
   readonly engine: ThreadEngine;
+  /** 关联的渠道 ID（如内置 `pi` / `agy` 或自定义渠道档案）。 */
+  readonly channelId: string | null;
   readonly agySessionId: string | null;
   readonly agyAccount: string | null;
   /** agy 的会话模式：default / accept-edits / plan。 */

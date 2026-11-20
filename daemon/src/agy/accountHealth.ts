@@ -50,6 +50,21 @@ export class AgyAccountHealthStore {
       // 健康状态只是提示，写不进去不影响会话
     }
   }
+
+  delete(accountId: string): void {
+    const current = this.all();
+    if (!(accountId in current)) return;
+    const next: HealthMap = { ...current };
+    delete next[accountId];
+    this.cache = next;
+    try {
+      const tmp = `${this.file}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
+      fs.renameSync(tmp, this.file);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 const HEALTH_STATUSES: readonly AgyAccountHealthStatus[] = ["ok", "disabled", "unknown"];

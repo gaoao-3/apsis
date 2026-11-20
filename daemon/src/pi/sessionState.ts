@@ -21,6 +21,7 @@ export interface ActiveTurnState {
 /** 一条线程当前绑定的 pi 子进程及其瞬时状态。 */
 export interface ManagedSession {
   readonly threadId: string;
+  channelId: string;
   readonly proc: PiRpcProcess;
   cwd: string;
   /** pi 汇报的真实上下文窗口（get_state.model.contextWindow），0 表示未知。 */

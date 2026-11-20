@@ -231,6 +231,7 @@ internal fun MessageItem(
     chatFontSize: String = "medium",
     codeBlockWrap: Boolean = false,
     modelName: String? = null,
+    driver: String = "pi",
     onRunCode: ((String, String) -> Unit)? = null,
     /** Tap a failed optimistic bubble to send it again. Null when there's nothing to retry. */
     onRetryMessage: ((String) -> Unit)? = null,
@@ -360,6 +361,7 @@ internal fun MessageItem(
                         size = 28.dp,
                         containerColor = palette.accentSoft,
                         contentColor = palette.accent,
+                        driver = driver,
                     )
                 }
 
@@ -373,7 +375,7 @@ internal fun MessageItem(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = modelName?.let { formatCleanModelName(it, it) } ?: "KeyCode",
+                        text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "KeyCode",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = palette.foreground,
                     )
@@ -564,6 +566,7 @@ internal fun LiveStreamItem(
     chatFontSize: String = "medium",
     codeBlockWrap: Boolean = false,
     modelName: String? = null,
+    driver: String = "pi",
     onRunCode: ((String, String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -584,6 +587,7 @@ internal fun LiveStreamItem(
                 size = 28.dp,
                 containerColor = palette.accentSoft,
                 contentColor = palette.accent,
+                driver = driver,
             )
         }
 
@@ -592,7 +596,7 @@ internal fun LiveStreamItem(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = modelName?.let { formatCleanModelName(it, it) } ?: "KeyCode",
+                text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "KeyCode",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = palette.foreground,
             )

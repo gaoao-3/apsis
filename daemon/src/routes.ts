@@ -21,16 +21,29 @@ import {
   getWorkingTreeDiff,
   listBranches,
 } from "./git/GitService.ts";
+import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
+import type { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import type { EngineRouter } from "./engines.ts";
+import type { AgyAccountQuota } from "./agy/quota.ts";
+import { AgyAccountError } from "./agy/accounts.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
-import type { ThinkingLevel, ThreadDetail, ThreadSummary } from "./types.ts";
+import type {
+  ChannelConfig,
+  ChannelDriverId,
+  PiModelEntry,
+  ThinkingLevel,
+  ThreadDetail,
+  ThreadSummary,
+} from "./types.ts";
 import type { WsHub } from "./ws.ts";
 
 export interface AppContext {
   readonly config: DaemonConfig;
   readonly db: KeyCodeDatabase;
   readonly pi: PiSessionManager;
+  readonly channels: ChannelRegistry;
+  readonly providers: PiModelProviderStore;
   readonly engines: EngineRouter;
   readonly wsHub: WsHub;
   readonly sseHub: SseHub;
@@ -41,16 +54,52 @@ function toAgyAccountJson(account: {
   readonly id: string;
   readonly email: string;
   readonly tokenUpdatedAt: string | null;
+  readonly enabled?: boolean;
+  readonly isDefault?: boolean;
+  readonly label?: string | null;
+  readonly disabledAt?: string | null;
   readonly health?: { readonly status: string; readonly error: string | null; readonly checkedAt: string };
+  readonly quota?: AgyAccountQuota | null;
 }) {
   return {
     id: account.id,
     email: account.email,
     tokenUpdatedAt: account.tokenUpdatedAt,
+    enabled: account.enabled ?? true,
+    isDefault: account.isDefault ?? false,
+    label: account.label ?? null,
+    disabledAt: account.disabledAt ?? null,
     healthStatus: account.health?.status ?? "unknown",
     healthError: account.health?.error ?? null,
     healthCheckedAt: account.health?.checkedAt ?? null,
+    quota: account.quota ?? null,
   };
+}
+
+function buildAgyAccountsPayload(ctx: AppContext) {
+  const inventory = ctx.engines.listAgyAccountInventory();
+  return {
+    accounts: inventory.enabled.map(toAgyAccountJson),
+    disabledAccounts: inventory.disabled.map(toAgyAccountJson),
+    defaultAccountId: inventory.defaultAccountId,
+  };
+}
+
+function broadcastAgyAccountsUpdated(ctx: AppContext) {
+  const payload = buildAgyAccountsPayload(ctx);
+  const channels = ctx.channels.listChannels();
+  ctx.wsHub.broadcastAll({ type: "agy.accounts.updated", payload });
+  ctx.wsHub.broadcastAll({ type: "channels.updated", payload: { channels } });
+  return { ...payload, channels };
+}
+
+function agyAccountErrorStatus(err: unknown): 400 | 404 | 409 {
+  if (err instanceof AgyAccountError) {
+    if (err.code === "NOT_FOUND") return 404;
+    if (err.code === "CONFLICT") return 409;
+    return 400;
+  }
+  return 400;
 }
 
 export function extractBearerToken(headerValue: string | undefined): string | null {
@@ -185,6 +234,7 @@ export function createApiRouter(ctx: AppContext): Hono {
   app.get("/api/bootstrap", (c) => {
     const includeArchived = c.req.query("archived") === "1";
     const catalog = ctx.engines.getCachedCatalog();
+    const agyInventory = buildAgyAccountsPayload(ctx);
     return c.json({
       environmentId: ctx.environmentId,
       hostname: os.hostname(),
@@ -194,7 +244,11 @@ export function createApiRouter(ctx: AppContext): Hono {
       models: catalog.models,
       commands: catalog.commands,
       // Antigravity ACP 引擎：每个影子 HOME 一个账号，新建会话时可选。
-      agyAccounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+      agyAccounts: agyInventory.accounts,
+      disabledAgyAccounts: agyInventory.disabledAccounts,
+      defaultAgyAccountId: agyInventory.defaultAccountId,
+      channels: ctx.channels.listChannels(),
+      piProviders: ctx.providers.listProviders(),
     });
   });
 
@@ -205,15 +259,361 @@ export function createApiRouter(ctx: AppContext): Hono {
   });
 
   app.get("/api/antigravity/accounts", (c) => {
-    return c.json({
-      accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
-    });
+    return c.json(buildAgyAccountsPayload(ctx));
+  });
+
+  app.post("/api/antigravity/accounts/:id/enable", (c) => {
+    const id = c.req.param("id");
+    try {
+      const account = ctx.engines.setAgyAccountEnabled(id, true);
+      const snapshot = broadcastAgyAccountsUpdated(ctx);
+      return c.json({ account: toAgyAccountJson(account), ...snapshot });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "启用 Antigravity 账号失败" },
+        agyAccountErrorStatus(err),
+      );
+    }
+  });
+
+  app.post("/api/antigravity/accounts/:id/disable", (c) => {
+    const id = c.req.param("id");
+    try {
+      const account = ctx.engines.setAgyAccountEnabled(id, false);
+      const snapshot = broadcastAgyAccountsUpdated(ctx);
+      return c.json({ account: toAgyAccountJson(account), ...snapshot });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "停用 Antigravity 账号失败" },
+        agyAccountErrorStatus(err),
+      );
+    }
+  });
+
+  app.post("/api/antigravity/accounts/:id/default", (c) => {
+    const id = c.req.param("id");
+    try {
+      const account = ctx.engines.setDefaultAgyAccount(id);
+      const snapshot = broadcastAgyAccountsUpdated(ctx);
+      return c.json({ account: toAgyAccountJson(account), ...snapshot });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "设置默认 Antigravity 账号失败" },
+        agyAccountErrorStatus(err),
+      );
+    }
+  });
+
+  app.patch("/api/antigravity/accounts/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      enabled?: boolean;
+      label?: string | null;
+      isDefault?: boolean;
+    };
+    if (
+      typeof body.enabled !== "boolean" &&
+      body.label === undefined &&
+      body.isDefault !== true
+    ) {
+      return c.json({ error: "缺少要更新的字段（enabled / label / isDefault）" }, 400);
+    }
+    try {
+      let account = null;
+      if (body.enabled === true) {
+        account = ctx.engines.setAgyAccountEnabled(id, true);
+      }
+      if (body.label !== undefined) {
+        account = ctx.engines.updateAgyAccountLabel(id, body.label);
+      }
+      if (body.isDefault === true) {
+        account = ctx.engines.setDefaultAgyAccount(id);
+      }
+      if (body.enabled === false) {
+        account = ctx.engines.setAgyAccountEnabled(id, false);
+      }
+      const snapshot = broadcastAgyAccountsUpdated(ctx);
+      return c.json({
+        account: account ? toAgyAccountJson(account) : null,
+        ...snapshot,
+      });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "更新 Antigravity 账号失败" },
+        agyAccountErrorStatus(err),
+      );
+    }
+  });
+
+  app.delete("/api/antigravity/accounts/:id", (c) => {
+    const id = c.req.param("id");
+    try {
+      const removed = ctx.engines.deleteAgyAccount(id);
+      const snapshot = broadcastAgyAccountsUpdated(ctx);
+      return c.json({ removed: toAgyAccountJson(removed), ...snapshot });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "删除 Antigravity 账号失败" },
+        agyAccountErrorStatus(err),
+      );
+    }
   });
 
   app.get("/api/antigravity/models", async (c) => {
     const force = c.req.query("force") === "1";
     const models = await ctx.engines.listAgyModels(force);
     return c.json({ models });
+  });
+
+  app.get("/api/antigravity/quota", async (c) => {
+    const accountId = c.req.query("accountId")?.trim();
+    const cachedOnly = c.req.query("cached") === "1";
+    const force = c.req.query("force") === "1" || c.req.query("refresh") === "1";
+    if (accountId) {
+      if (cachedOnly) {
+        const account = ctx.engines.listAgyAccounts().find((item) => item.id === accountId);
+        if (!account) return c.json({ error: "Antigravity 账号不存在" }, 404);
+        return c.json({
+          quota: account.quota ?? null,
+          accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+        });
+      }
+      const quota = await ctx.engines.queryAgyAccountQuota(accountId, force);
+      if (!quota) return c.json({ error: "Antigravity 账号不存在" }, 404);
+      return c.json({
+        quota,
+        accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+      });
+    }
+    const quotas = cachedOnly
+      ? ctx.engines.getCachedAgyQuotas()
+      : await ctx.engines.queryAllAgyQuotas(force);
+    return c.json({
+      quotas,
+      accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+    });
+  });
+
+  app.post("/api/antigravity/quota/refresh", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { accountId?: string };
+    const accountId = typeof body.accountId === "string" ? body.accountId.trim() : "";
+    if (accountId) {
+      const quota = await ctx.engines.queryAgyAccountQuota(accountId, true);
+      if (!quota) return c.json({ error: "Antigravity 账号不存在" }, 404);
+      return c.json({
+        quota,
+        quotas: [quota],
+        accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+      });
+    }
+    const quotas = await ctx.engines.queryAllAgyQuotas(true);
+    return c.json({
+      quotas,
+      accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+    });
+  });
+
+  // --- Agent Channels & Pi API Model Providers ---
+
+  app.get("/api/channels", (c) => {
+    return c.json({ channels: ctx.channels.listChannels() });
+  });
+
+  app.post("/api/channels/probe-all", async (c) => {
+    const channels = await ctx.channels.probeAll();
+    ctx.wsHub.broadcastAll({ type: "channels.updated", payload: { channels } });
+    return c.json({ channels });
+  });
+
+  app.post("/api/channels/probe-draft", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      driver?: ChannelDriverId;
+      config?: ChannelConfig | null;
+    };
+    if (body.driver !== "pi" && body.driver !== "agy") {
+      return c.json({ error: "driver 只能是 pi 或 agy" }, 400);
+    }
+    const probe = await ctx.channels.probeDraft(body.driver, body.config ?? null);
+    return c.json({ probe });
+  });
+
+  app.post("/api/channels", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      id?: string;
+      driver?: ChannelDriverId;
+      name?: string;
+      description?: string;
+      enabled?: boolean;
+      isDefault?: boolean;
+      config?: ChannelConfig;
+    };
+    if (body.driver !== "pi" && body.driver !== "agy") {
+      return c.json({ error: "driver 只能是 pi 或 agy" }, 400);
+    }
+    try {
+      const channel = ctx.channels.createChannel({
+        id: body.id,
+        driver: body.driver,
+        name: body.name ?? "",
+        description: body.description,
+        enabled: body.enabled,
+        isDefault: body.isDefault,
+        config: body.config,
+      });
+      const channels = ctx.channels.listChannels();
+      ctx.wsHub.broadcastAll({ type: "channels.updated", payload: { channels } });
+      return c.json({ channel, channels });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "创建渠道失败" }, 400);
+    }
+  });
+
+  app.patch("/api/channels/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      description?: string;
+      enabled?: boolean;
+      isDefault?: boolean;
+      sortOrder?: number;
+      config?: ChannelConfig;
+    };
+    try {
+      const channel = ctx.channels.updateChannel(id, body);
+      const channels = ctx.channels.listChannels();
+      ctx.wsHub.broadcastAll({ type: "channels.updated", payload: { channels } });
+      if (channel.driver === "agy") {
+        ctx.wsHub.broadcastAll({
+          type: "agy.accounts.updated",
+          payload: buildAgyAccountsPayload(ctx),
+        });
+      }
+      return c.json({ channel, channels });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "更新渠道失败" }, 400);
+    }
+  });
+
+  app.post("/api/channels/:id/default", (c) => {
+    const id = c.req.param("id");
+    try {
+      const channel = ctx.channels.setDefaultChannel(id);
+      const channels = ctx.channels.listChannels();
+      ctx.wsHub.broadcastAll({ type: "channels.updated", payload: { channels } });
+      return c.json({ channel, channels });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "设置默认渠道失败" }, 400);
+    }
+  });
+
+  app.post("/api/channels/:id/probe", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const res = await ctx.channels.probeChannel(id);
+      const channels = ctx.channels.listChannels();
+      ctx.wsHub.broadcastAll({ type: "channels.updated", payload: { channels } });
+      return c.json({
+        channel: res.channel,
+        probe: res.probe,
+        channels,
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "探测渠道失败" }, 400);
+    }
+  });
+
+  app.delete("/api/channels/:id", (c) => {
+    const id = c.req.param("id");
+    try {
+      ctx.channels.deleteChannel(id);
+      const channels = ctx.channels.listChannels();
+      ctx.wsHub.broadcastAll({ type: "channels.updated", payload: { channels } });
+      return c.json({ ok: true, channels });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "删除渠道失败" }, 400);
+    }
+  });
+
+  app.get("/api/pi/providers", (c) => {
+    return c.json({
+      providers: ctx.providers.listProviders(),
+      modelsFilePath: ctx.providers.modelsFilePath,
+    });
+  });
+
+  app.post("/api/pi/providers/test", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      id?: string;
+      api?: string;
+      baseUrl?: string;
+      apiKey?: string | null;
+      authHeader?: boolean;
+      headers?: Record<string, string>;
+    };
+    const result = await ctx.providers.testProvider(body);
+    return c.json(result);
+  });
+
+  app.post("/api/pi/providers", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      id?: string;
+      api?: string;
+      baseUrl?: string;
+      apiKey?: string | null;
+      authHeader?: boolean;
+      headers?: Record<string, string>;
+      models?: PiModelEntry[];
+    };
+    try {
+      const provider = ctx.providers.upsertProvider({
+        id: body.id ?? "",
+        api: body.api ?? "openai-completions",
+        baseUrl: body.baseUrl ?? "",
+        apiKey: body.apiKey,
+        authHeader: body.authHeader,
+        headers: body.headers,
+        models: body.models,
+      });
+      void ctx.engines.warmCatalog(os.homedir(), { force: true });
+      return c.json({ provider, providers: ctx.providers.listProviders() });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "保存 API 渠道失败" }, 400);
+    }
+  });
+
+  app.put("/api/pi/providers/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      api?: string;
+      baseUrl?: string;
+      apiKey?: string | null;
+      authHeader?: boolean;
+      headers?: Record<string, string>;
+      models?: PiModelEntry[];
+    };
+    try {
+      const provider = ctx.providers.upsertProvider({
+        id,
+        api: body.api ?? "openai-completions",
+        baseUrl: body.baseUrl ?? "",
+        apiKey: body.apiKey,
+        authHeader: body.authHeader,
+        headers: body.headers,
+        models: body.models,
+      });
+      void ctx.engines.warmCatalog(os.homedir(), { force: true });
+      return c.json({ provider, providers: ctx.providers.listProviders() });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "保存 API 渠道失败" }, 400);
+    }
+  });
+
+  app.delete("/api/pi/providers/:id", (c) => {
+    const id = c.req.param("id");
+    const deleted = ctx.providers.deleteProvider(id);
+    if (!deleted) return c.json({ error: "API 渠道不存在" }, 404);
+    void ctx.engines.warmCatalog(os.homedir(), { force: true });
+    return c.json({ ok: true, providers: ctx.providers.listProviders() });
   });
 
   app.get("/api/host/status", async (c) => {
@@ -307,10 +707,25 @@ export function createApiRouter(ctx: AppContext): Hono {
       modelId?: string | null;
       thinkingLevel?: ThinkingLevel;
       engine?: "pi" | "agy";
+      channelId?: string | null;
       agyAccount?: string | null;
     };
 
-    const engine = body.engine === "agy" ? "agy" : "pi";
+    let resolvedChannel;
+    if (body.channelId?.trim()) {
+      resolvedChannel = ctx.channels.getChannel(body.channelId.trim());
+      if (!resolvedChannel) {
+        return c.json({ error: `渠道不存在: ${body.channelId}` }, 400);
+      }
+      if (!resolvedChannel.enabled) {
+        return c.json({ error: `渠道已停用: ${resolvedChannel.name}` }, 400);
+      }
+    } else if (body.engine === "pi" || body.engine === "agy") {
+      resolvedChannel = ctx.channels.resolveChannel(null, body.engine);
+    } else {
+      resolvedChannel = ctx.channels.getDefaultChannel();
+    }
+    const engine = resolvedChannel.driver;
     const project = body.projectId ? ctx.db.getProject(body.projectId) : null;
     let cwd = body.cwd?.trim() || project?.rootPath || os.homedir();
     let worktreePath: string | null = null;
@@ -339,6 +754,23 @@ export function createApiRouter(ctx: AppContext): Hono {
       const git = await getGitStatus(cwd);
       branch = git.branch;
     }
+    let resolvedAgyAccount: string | null = null;
+    if (engine === "agy") {
+      const enabledAccounts = ctx.engines.listAgyAccounts();
+      const requested = body.agyAccount?.trim() || null;
+      if (requested) {
+        if (!enabledAccounts.some((acc) => acc.id === requested)) {
+          return c.json({ error: `Antigravity 账号不可用或已停用: ${requested}` }, 400);
+        }
+        resolvedAgyAccount = requested;
+      } else {
+        const channelDefault = resolvedChannel.config.defaultAccountId?.trim() || null;
+        resolvedAgyAccount =
+          channelDefault && enabledAccounts.some((acc) => acc.id === channelDefault)
+            ? channelDefault
+            : ctx.engines.getDefaultAgyAccountId();
+      }
+    }
 
     const thread = ctx.db.createThread({
       id: tempId,
@@ -347,11 +779,14 @@ export function createApiRouter(ctx: AppContext): Hono {
       cwd,
       worktreePath,
       branch,
-      provider: body.provider ?? project?.defaultProvider ?? null,
-      modelId: body.modelId ?? project?.defaultModelId ?? null,
-      thinkingLevel: body.thinkingLevel ?? "medium",
+      provider: body.provider ?? project?.defaultProvider ?? resolvedChannel.config.defaultProvider ?? null,
+      modelId: body.modelId ?? project?.defaultModelId ?? resolvedChannel.config.defaultModelId ?? null,
+      thinkingLevel: body.thinkingLevel ?? resolvedChannel.config.defaultThinkingLevel ?? "medium",
       engine,
-      agyAccount: engine === "agy" ? (body.agyAccount ?? null) : null,
+      channelId: resolvedChannel.id,
+      agyAccount: resolvedAgyAccount,
+      agyMode: engine === "agy" ? (resolvedChannel.config.defaultMode ?? null) : null,
+      agyPermission: engine === "agy" ? (resolvedChannel.config.defaultPermission ?? null) : null,
     });
 
     ctx.wsHub.broadcastAll({
@@ -671,20 +1106,25 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
-  // 切换会话引擎（pi ⇄ agy）；默认把最近对话作为交接摘要注入新引擎的系统提示。
-  app.post("/api/threads/:id/engine", async (c) => {
+  // 切换会话渠道 / 引擎（支持指定 channelId 或只传 engine）；跨引擎时把最近对话压成交接摘要注入新引擎的系统提示。
+  const handleSwitchThreadChannel = async (c: import("hono").Context) => {
     const id = c.req.param("id");
+    if (!id) return c.json({ error: "缺少会话 ID" }, 400);
     const body = (await c.req.json().catch(() => ({}))) as {
       engine?: string;
+      channelId?: string | null;
       agyAccount?: string | null;
       carryHistory?: boolean;
     };
-    if (body.engine !== "pi" && body.engine !== "agy") {
-      return c.json({ error: "engine 只能是 pi 或 agy" }, 400);
+    const channelId = body.channelId?.trim() || null;
+    const engine = body.engine === "pi" || body.engine === "agy" ? body.engine : undefined;
+    if (!channelId && !engine) {
+      return c.json({ error: "请提供 channelId 或有效的 engine (pi/agy)" }, 400);
     }
     try {
       const thread = await ctx.engines.switchEngine(id, {
-        engine: body.engine,
+        engine,
+        channelId,
         agyAccount: body.agyAccount ?? null,
         carryHistory: body.carryHistory !== false,
       });
@@ -697,10 +1137,12 @@ export function createApiRouter(ctx: AppContext): Hono {
       }
       return c.json({ thread });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : "切换引擎失败" }, 400);
+      return c.json({ error: err instanceof Error ? err.message : "切换渠道失败" }, 400);
     }
-  });
+  };
 
+  app.post("/api/threads/:id/engine", handleSwitchThreadChannel);
+  app.post("/api/threads/:id/channel", handleSwitchThreadChannel);
   app.post("/api/threads/:id/permission", async (c) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => ({}))) as { policy?: string };

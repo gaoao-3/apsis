@@ -1,6 +1,8 @@
+import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase } from "./db.ts";
 import type { AgySessionManager } from "./agy/AgySessionManager.ts";
+import type { AgyAccountQuota } from "./agy/quota.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import type {
@@ -27,6 +29,7 @@ export class EngineRouter {
   private readonly db: KeyCodeDatabase;
   private readonly pi: PiSessionManager;
   private readonly agy: AgySessionManager;
+  private readonly channels?: ChannelRegistry;
 
   constructor(
     config: DaemonConfig,
@@ -34,25 +37,28 @@ export class EngineRouter {
     bus: DaemonEventBus,
     pi: PiSessionManager,
     agy: AgySessionManager,
+    channels?: ChannelRegistry,
   ) {
     void config;
     this.db = db;
     void bus;
     this.pi = pi;
     this.agy = agy;
+    this.channels = channels;
   }
 
   /**
-   * 切换会话引擎（pi ⇄ agy）。
+   * 切换会话渠道 / 引擎（pi ⇄ agy 或同驱动不同渠道档案）。
    *
-   * 两套引擎的上下文互不相通，所以切换时：
+   * 跨引擎时两套上下文互不相通，所以切换时：
    * - 杀掉旧引擎的子进程，清掉它自己的会话句柄（pi session 文件、agy sessionId）
    * - 把最近的对话压成一段摘要写进 `context_seed`，新引擎建立会话时注入系统提示
    */
   async switchEngine(
     threadId: string,
     input: {
-      readonly engine: ThreadEngine;
+      readonly engine?: ThreadEngine;
+      readonly channelId?: string | null;
       readonly agyAccount?: string | null;
       readonly carryHistory?: boolean;
     },
@@ -60,15 +66,48 @@ export class EngineRouter {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
     if (summary.status === "running") {
-      throw new Error("会话正在运行，请先中断再切换引擎");
+      throw new Error("会话正在运行，请先中断再切换渠道");
     }
-    if (input.engine === "agy" && this.agy.listAccounts().length === 0) {
+
+    const explicitChannel = input.channelId?.trim()
+      ? this.channels?.getChannel(input.channelId.trim()) ?? null
+      : null;
+    if (input.channelId?.trim() && this.channels && !explicitChannel) {
+      throw new Error(`渠道不存在: ${input.channelId}`);
+    }
+    if (explicitChannel && !explicitChannel.enabled) {
+      throw new Error(`渠道已停用: ${explicitChannel.name}`);
+    }
+
+    const resolvedChannel =
+      explicitChannel ??
+      (input.engine ? this.channels?.resolveChannel(null, input.engine) : null) ??
+      null;
+    const targetEngine: ThreadEngine = resolvedChannel?.driver ?? input.engine ?? summary.engine;
+    const targetChannelId = resolvedChannel?.id ?? input.channelId?.trim() ?? targetEngine;
+
+    if (targetEngine === "agy" && this.agy.listAccounts().length === 0) {
       throw new Error("宿主机没有可用的 Antigravity 账号");
     }
 
-    const sameEngine = summary.engine === input.engine;
-    const sameAccount = (summary.agyAccount ?? null) === (input.agyAccount ?? summary.agyAccount ?? null);
-    if (sameEngine && sameAccount) return summary;
+    const sameEngine = summary.engine === targetEngine;
+    const sameChannel = (summary.channelId ?? summary.engine) === targetChannelId;
+    const nextAgyAccount =
+      targetEngine === "agy"
+        ? (input.agyAccount?.trim() ||
+          (sameEngine ? summary.agyAccount : null) ||
+          resolvedChannel?.config.defaultAccountId ||
+          this.agy.getDefaultAccountId() ||
+          null)
+        : null;
+    if (targetEngine === "agy" && nextAgyAccount) {
+      const enabled = this.agy.listAccounts().some((acc) => acc.id === nextAgyAccount);
+      if (!enabled) {
+        throw new Error(`Antigravity 账号不可用或已停用: ${nextAgyAccount}`);
+      }
+    }
+    const sameAccount = (summary.agyAccount ?? null) === nextAgyAccount;
+    if (sameEngine && sameChannel && sameAccount) return summary;
 
     // 旧引擎的进程必须停掉，否则两边会同时持有同一个工作目录的会话。
     this.disposeSession(threadId);
@@ -81,29 +120,51 @@ export class EngineRouter {
     // pi 与 agy 的模型命名空间完全不同（agy 的 provider 是 "agy"），
     // 所以切换时要把 pi 的选择存起来、把目标引擎的选择恢复出来，
     // 否则 pi 会拿着 agy 的模型名启动不起来。
-    const leavingPi = summary.engine === "pi" && input.engine === "agy";
+    const leavingPi = summary.engine === "pi" && targetEngine === "agy";
+    const enteringPi = summary.engine !== "pi" && targetEngine === "pi";
     const piSaved = this.db.getPiModelSelection(threadId);
+    const channelDefaultProvider = resolvedChannel?.config.defaultProvider ?? null;
+    const channelDefaultModelId = resolvedChannel?.config.defaultModelId ?? null;
 
     this.db.updateThread(threadId, {
-      engine: input.engine,
-      agyAccount:
-        input.engine === "agy"
-          ? (input.agyAccount ?? this.agy.listAccounts()[0]?.id ?? null)
-          : null,
-      // 两套引擎的会话句柄互不通用，切了就重新开始（历史仍留在 messages 表里）
-      agySessionId: null,
-      agyMode: null,
-      piSessionFile: null,
+      engine: targetEngine,
+      channelId: targetChannelId,
+      agyAccount: nextAgyAccount,
+      // 跨引擎或切 agy 账号时会话句柄不可复用；同引擎同账号换渠道配置可保留会话句柄
+      ...(!sameEngine || !sameAccount
+        ? {
+            agySessionId: null,
+            agyMode: targetEngine === "agy" ? (resolvedChannel?.config.defaultMode ?? null) : null,
+            piSessionFile: null,
+          }
+        : {}),
+      ...(targetEngine === "agy" && !sameChannel && resolvedChannel?.config.defaultPermission
+        ? { agyPermission: resolvedChannel.config.defaultPermission }
+        : {}),
+      ...(!sameChannel && resolvedChannel?.config.defaultThinkingLevel
+        ? { thinkingLevel: resolvedChannel.config.defaultThinkingLevel }
+        : {}),
       contextSeed: seed,
       status: "idle",
       lastError: null,
       ...(leavingPi
         ? { piProvider: summary.provider, piModelId: summary.modelId }
         : {}),
-      // 回到 pi 时恢复它自己的模型；切到 agy 时让 agy 自己挑默认模型
-      ...(input.engine === "pi"
-        ? { provider: piSaved.provider, modelId: piSaved.modelId }
-        : { provider: null, modelId: null }),
+      // 回到 pi 时恢复它自己的模型；同 pi 换渠道优先保留当前模型；切到 agy 时用渠道默认或让 agy 挑默认模型
+      ...(enteringPi
+        ? {
+            provider: piSaved.provider ?? channelDefaultProvider,
+            modelId: piSaved.modelId ?? channelDefaultModelId,
+          }
+        : targetEngine === "pi"
+          ? {
+              provider: summary.provider ?? channelDefaultProvider,
+              modelId: summary.modelId ?? channelDefaultModelId,
+            }
+          : {
+              provider: null,
+              modelId: !sameEngine || !sameChannel ? channelDefaultModelId : summary.modelId,
+            }),
     });
 
     const updated = this.db.getThreadSummary(threadId);
@@ -119,8 +180,44 @@ export class EngineRouter {
     return this.agy.listModels(force);
   }
 
+  listAgyAccountInventory(): ReturnType<AgySessionManager["listAccountInventory"]> {
+    return this.agy.listAccountInventory();
+  }
+
   listAgyAccounts(): ReturnType<AgySessionManager["listAccounts"]> {
     return this.agy.listAccounts();
+  }
+
+  getDefaultAgyAccountId(): string | null {
+    return this.agy.getDefaultAccountId();
+  }
+
+  setAgyAccountEnabled(id: string, enabled: boolean): ReturnType<AgySessionManager["setAccountEnabled"]> {
+    return this.agy.setAccountEnabled(id, enabled);
+  }
+
+  setDefaultAgyAccount(id: string): ReturnType<AgySessionManager["setDefaultAccount"]> {
+    return this.agy.setDefaultAccount(id);
+  }
+
+  updateAgyAccountLabel(id: string, label: string | null): ReturnType<AgySessionManager["updateAccountLabel"]> {
+    return this.agy.updateAccountLabel(id, label);
+  }
+
+  deleteAgyAccount(id: string): ReturnType<AgySessionManager["deleteAccount"]> {
+    return this.agy.deleteAccount(id);
+  }
+
+  getCachedAgyQuotas(): readonly AgyAccountQuota[] {
+    return this.agy.getCachedQuotas();
+  }
+
+  async queryAgyAccountQuota(accountId: string, force = false): Promise<AgyAccountQuota | null> {
+    return this.agy.queryAccountQuota(accountId, force);
+  }
+
+  async queryAllAgyQuotas(force = false): Promise<readonly AgyAccountQuota[]> {
+    return this.agy.queryAllQuotas(force);
   }
 
   getLiveStream(threadId: string): LiveStreamState | null {

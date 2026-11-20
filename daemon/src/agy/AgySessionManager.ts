@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 
+import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "../config.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
@@ -13,7 +14,19 @@ import type {
 } from "../types.ts";
 import { AgyAcpProcess } from "./AgyAcpProcess.ts";
 import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.ts";
-import { type AgyAccount, findAgyAccount, listAgyAccounts } from "./accounts.ts";
+import {
+  AgyAccountError,
+  AgyAccountMetaStore,
+  type AgyAccountState,
+  deleteAgyAccount,
+  findAgyAccount,
+  isValidAgyAccountId,
+  listAgyAccounts,
+  listAgyAccountStates,
+  setAgyAccountEnabled,
+  updateAgyAccountLabel,
+} from "./accounts.ts";
+import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./quota.ts";
 
 const IDLE_REAP_MS = 10 * 60_000;
 /** 单个工具的输出上限：保留尾部（报错通常在后面），头部明确标注被截断。 */
@@ -21,6 +34,12 @@ const TOOL_TEXT_LIMIT = 8_000;
 const TOOL_ARGS_LIMIT = 2_000;
 const PROMPT_TIMEOUT_MS = 30 * 60_000;
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
+
+export interface ManagedAgyAccount extends AgyAccountState {
+  readonly isDefault: boolean;
+  readonly health: ReturnType<AgyAccountHealthStore["get"]>;
+  readonly quota: AgyAccountQuota | null;
+}
 
 interface AgyModel {
   readonly modelId: string;
@@ -99,6 +118,7 @@ interface QueuedPrompt {
 
 interface ManagedAgySession {
   readonly threadId: string;
+  readonly channelId: string;
   readonly proc: AgyAcpProcess;
   sessionId: string | null;
   cwd: string;
@@ -132,25 +152,246 @@ export class AgySessionManager {
   private readonly sessions = new Map<string, ManagedAgySession>();
   private readonly reaper: NodeJS.Timeout;
   private readonly health: AgyAccountHealthStore;
+  private readonly meta: AgyAccountMetaStore;
+  private readonly quota: AgyQuotaService;
   private modelCache: { at: number; models: readonly AgyModel[] } | null = null;
   private readonly config: DaemonConfig;
   private readonly db: KeyCodeDatabase;
   private readonly bus: DaemonEventBus;
+  private readonly channels?: ChannelRegistry;
 
-  constructor(config: DaemonConfig, db: KeyCodeDatabase, bus: DaemonEventBus) {
+  constructor(
+    config: DaemonConfig,
+    db: KeyCodeDatabase,
+    bus: DaemonEventBus,
+    channels?: ChannelRegistry,
+  ) {
     this.config = config;
     this.db = db;
     this.bus = bus;
+    this.channels = channels;
     this.health = new AgyAccountHealthStore(config.dataDir);
+    this.meta = new AgyAccountMetaStore(config.dataDir);
+    this.quota = new AgyQuotaService({
+      dataDir: config.dataDir,
+      resolveRuntime: () => this.resolveAgyRuntime(),
+    });
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
     this.reaper.unref();
   }
 
-  listAccounts(): readonly (AgyAccount & { readonly health: ReturnType<AgyAccountHealthStore["get"]> })[] {
-    return listAgyAccounts(this.config.agyAccountsDir).map((account) => ({
+  private resolveDefaultAccountId(enabledAccounts: readonly AgyAccountState[]): string | null {
+    if (enabledAccounts.length === 0) return null;
+    const agyChannel = this.channels?.resolveChannel(null, "agy");
+    const explicit =
+      agyChannel?.config.defaultAccountId?.trim() ||
+      this.config.agyDefaultAccount?.trim() ||
+      null;
+    if (explicit && enabledAccounts.some((account) => account.id === explicit)) {
+      return explicit;
+    }
+    return enabledAccounts[0]?.id ?? null;
+  }
+
+  private enrichAccount(
+    account: AgyAccountState,
+    defaultAccountId: string | null,
+  ): ManagedAgyAccount {
+    return {
       ...account,
+      isDefault: account.enabled && account.id === defaultAccountId,
       health: this.health.get(account.id),
-    }));
+      quota: this.quota.getCached(account.id),
+    };
+  }
+
+  listAccountInventory(): {
+    readonly enabled: readonly ManagedAgyAccount[];
+    readonly disabled: readonly ManagedAgyAccount[];
+    readonly defaultAccountId: string | null;
+  } {
+    const states = listAgyAccountStates({
+      accountsDir: this.config.agyAccountsDir,
+      disabledAccountsDir: this.config.agyDisabledAccountsDir,
+      metaStore: this.meta,
+    });
+    const defaultAccountId = this.resolveDefaultAccountId(states.enabled);
+    return {
+      enabled: states.enabled.map((account) => this.enrichAccount(account, defaultAccountId)),
+      disabled: states.disabled.map((account) => this.enrichAccount(account, null)),
+      defaultAccountId,
+    };
+  }
+
+  listAccounts(): readonly ManagedAgyAccount[] {
+    return this.listAccountInventory().enabled;
+  }
+
+  listDisabledAccounts(): readonly ManagedAgyAccount[] {
+    return this.listAccountInventory().disabled;
+  }
+
+  getDefaultAccountId(): string | null {
+    return this.listAccountInventory().defaultAccountId;
+  }
+
+  private assertAccountNotBusy(accountId: string): void {
+    for (const session of this.sessions.values()) {
+      if (session.accountId === accountId && session.activeTurn) {
+        throw new AgyAccountError("CONFLICT", "该账号有正在运行的会话，请先中断后再操作");
+      }
+    }
+  }
+
+  private disposeSessionsForAccount(accountId: string): void {
+    for (const [threadId, session] of [...this.sessions.entries()]) {
+      if (session.accountId === accountId) {
+        this.disposeSession(threadId);
+      }
+    }
+  }
+
+  private syncDefaultAccountAfterRemoval(removedAccountId: string): void {
+    if (!this.channels) return;
+    const remaining = listAgyAccounts(this.config.agyAccountsDir);
+    const fallbackId = remaining[0]?.id;
+    for (const channel of this.channels.listChannels()) {
+      if (channel.driver !== "agy") continue;
+      if (channel.config.defaultAccountId !== removedAccountId) continue;
+      this.channels.updateChannel(channel.id, {
+        config: {
+          ...channel.config,
+          defaultAccountId: fallbackId,
+        },
+      });
+    }
+  }
+
+  setAccountEnabled(id: string, enabled: boolean): ManagedAgyAccount {
+    const normalizedId = id.trim();
+    if (!isValidAgyAccountId(normalizedId)) {
+      throw new AgyAccountError("INVALID_ID", `非法的账号 ID: ${id}`);
+    }
+    if (!enabled) {
+      this.assertAccountNotBusy(normalizedId);
+      this.disposeSessionsForAccount(normalizedId);
+    }
+    const updated = setAgyAccountEnabled({
+      accountsDir: this.config.agyAccountsDir,
+      disabledAccountsDir: this.config.agyDisabledAccountsDir,
+      metaStore: this.meta,
+      id: normalizedId,
+      enabled,
+    });
+    if (!enabled) {
+      this.syncDefaultAccountAfterRemoval(normalizedId);
+    }
+    this.modelCache = null;
+    const defaultAccountId = this.getDefaultAccountId();
+    return this.enrichAccount(updated, defaultAccountId);
+  }
+
+  setDefaultAccount(id: string): ManagedAgyAccount {
+    const normalizedId = id.trim();
+    if (!isValidAgyAccountId(normalizedId)) {
+      throw new AgyAccountError("INVALID_ID", `非法的账号 ID: ${id}`);
+    }
+    const active = findAgyAccount(this.config.agyAccountsDir, normalizedId);
+    if (!active) {
+      const disabled = findAgyAccount(this.config.agyDisabledAccountsDir, normalizedId);
+      if (disabled) {
+        throw new AgyAccountError("CONFLICT", "已停用的账号无法设为默认，请先启用");
+      }
+      throw new AgyAccountError("NOT_FOUND", `Antigravity 账号不存在: ${normalizedId}`);
+    }
+    const agyChannel = this.channels?.resolveChannel(null, "agy");
+    if (agyChannel && this.channels) {
+      this.channels.updateChannel(agyChannel.id, {
+        config: {
+          ...agyChannel.config,
+          defaultAccountId: normalizedId,
+        },
+      });
+    }
+    this.modelCache = null;
+    const found = this.listAccounts().find((account) => account.id === normalizedId);
+    if (!found) {
+      throw new AgyAccountError("NOT_FOUND", `Antigravity 账号不存在: ${normalizedId}`);
+    }
+    return found;
+  }
+
+  updateAccountLabel(id: string, label: string | null): ManagedAgyAccount {
+    const updated = updateAgyAccountLabel({
+      accountsDir: this.config.agyAccountsDir,
+      disabledAccountsDir: this.config.agyDisabledAccountsDir,
+      metaStore: this.meta,
+      id,
+      label,
+    });
+    const defaultAccountId = this.getDefaultAccountId();
+    return this.enrichAccount(updated, defaultAccountId);
+  }
+
+  deleteAccount(id: string): ManagedAgyAccount {
+    const normalizedId = id.trim();
+    if (!isValidAgyAccountId(normalizedId)) {
+      throw new AgyAccountError("INVALID_ID", `非法的账号 ID: ${id}`);
+    }
+    this.assertAccountNotBusy(normalizedId);
+    this.disposeSessionsForAccount(normalizedId);
+    const previousHealth = this.health.get(normalizedId);
+    const previousQuota = this.quota.getCached(normalizedId);
+    const removed = deleteAgyAccount({
+      accountsDir: this.config.agyAccountsDir,
+      disabledAccountsDir: this.config.agyDisabledAccountsDir,
+      metaStore: this.meta,
+      id: normalizedId,
+    });
+    this.health.delete(normalizedId);
+    this.quota.deleteCached(normalizedId);
+    this.syncDefaultAccountAfterRemoval(normalizedId);
+    this.modelCache = null;
+    return {
+      ...removed,
+      isDefault: false,
+      health: previousHealth,
+      quota: previousQuota,
+    };
+  }
+
+  invalidateModelCache(): void {
+    this.modelCache = null;
+  }
+
+  private resolveAgyRuntime(): AgyRuntimeSpec {
+    const agyChannel = this.channels?.resolveChannel(null, "agy");
+    if (agyChannel && this.channels) {
+      const runtime = this.channels.resolveRuntime(agyChannel);
+      return { binPath: runtime.binPath, env: runtime.env };
+    }
+    return { binPath: this.config.agyBin, env: {} };
+  }
+
+  getCachedQuotas(): readonly AgyAccountQuota[] {
+    const accounts = listAgyAccounts(this.config.agyAccountsDir);
+    const out: AgyAccountQuota[] = [];
+    for (const account of accounts) {
+      const cached = this.quota.getCached(account.id);
+      if (cached) out.push(cached);
+    }
+    return out;
+  }
+
+  async queryAccountQuota(accountId: string, force = false): Promise<AgyAccountQuota | null> {
+    const account = findAgyAccount(this.config.agyAccountsDir, accountId);
+    if (!account) return null;
+    return this.quota.queryAccount(account, force);
+  }
+
+  async queryAllQuotas(force = false): Promise<readonly AgyAccountQuota[]> {
+    const accounts = listAgyAccounts(this.config.agyAccountsDir);
+    return this.quota.queryAll(accounts, force);
   }
 
   isAvailable(): boolean {
@@ -199,18 +440,29 @@ export class AgySessionManager {
     const live = this.getCachedModels();
     if (live.length > 0 && !force) return live;
 
-    const account = this.listAccounts()[0];
+    const inventory = this.listAccountInventory();
+    const account =
+      inventory.enabled.find((item) => item.id === inventory.defaultAccountId) ??
+      inventory.enabled[0];
+    const agyChannel = this.channels?.resolveChannel(null, "agy");
+    const runtime =
+      agyChannel && this.channels
+        ? this.channels.resolveRuntime(agyChannel)
+        : { binPath: this.config.agyBin, extraArgs: [], env: {} };
     const { execFile } = await import("node:child_process");
     const models = await new Promise<readonly AgyModel[]>((resolve) => {
-      const env = account
+      const baseEnv = account
         ? Object.fromEntries(
             Object.entries(process.env).filter(([key]) => !key.startsWith("XDG_")),
           )
-        : process.env;
+        : { ...process.env };
       execFile(
-        this.config.agyBin,
+        runtime.binPath,
         ["models"],
-        { env: { ...env, ...(account ? { HOME: account.homePath } : {}) }, timeout: 60_000 },
+        {
+          env: { ...baseEnv, ...runtime.env, ...(account ? { HOME: account.homePath } : {}) },
+          timeout: 60_000,
+        },
         (err, stdout) => {
           if (err) return resolve(this.getCachedModels());
           const parsed = String(stdout)
@@ -240,34 +492,57 @@ export class AgySessionManager {
   }
 
   async ensureSession(threadId: string): Promise<ManagedAgySession> {
-    const existing = this.sessions.get(threadId);
-    if (existing && !existing.proc.isClosed) {
-      existing.lastActivityAt = Date.now();
-      return existing;
-    }
-
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
 
-    const accountId = summary.agyAccount ?? this.config.agyDefaultAccount ?? null;
+    const channel = this.channels?.resolveChannel(summary.channelId, "agy");
+    const channelId = channel?.id ?? summary.channelId ?? "agy";
+
+    const existing = this.sessions.get(threadId);
+    if (existing && !existing.proc.isClosed && existing.channelId === channelId) {
+      existing.lastActivityAt = Date.now();
+      return existing;
+    }
+    if (existing) {
+      this.disposeSession(threadId);
+    }
+
+    const accountId =
+      summary.agyAccount?.trim() ||
+      channel?.config.defaultAccountId?.trim() ||
+      this.config.agyDefaultAccount?.trim() ||
+      this.getDefaultAccountId() ||
+      null;
     const account = accountId ? findAgyAccount(this.config.agyAccountsDir, accountId) : null;
     if (accountId && !account) {
+      const disabled = findAgyAccount(this.config.agyDisabledAccountsDir, accountId);
+      if (disabled) {
+        throw new Error(`Antigravity 账号已停用: ${disabled.email}，请先在渠道设置中启用或切换账号`);
+      }
       throw new Error(`Antigravity 账号不存在: ${accountId}`);
     }
+
+    const runtime =
+      channel && this.channels
+        ? this.channels.resolveRuntime(channel)
+        : { binPath: this.config.agyBin, extraArgs: [], env: {} };
 
     const cwd = summary.worktreePath ?? summary.cwd;
     // 回调只会在子进程启动之后触发，此时 managed 一定已经赋值，所以这里用声明式断言而不是强转。
     let managed!: ManagedAgySession;
     const proc = new AgyAcpProcess({
-      bin: this.config.agyBin,
+      bin: runtime.binPath,
       cwd,
       home: account?.homePath ?? null,
+      extraArgs: runtime.extraArgs,
+      env: runtime.env,
       onNotification: (method, params) => this.onNotification(managed, method, params),
       onRequest: (method, params) => this.onAgentRequest(managed, method, params),
       onExit: (reason) => this.onProcessExit(managed, reason),
     });
     managed = {
       threadId,
+      channelId,
       proc,
       sessionId: null,
       cwd,

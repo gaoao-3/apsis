@@ -16,6 +16,8 @@ export interface DaemonConfig {
   readonly agyBin: string;
   /** 每个 Antigravity 账号一个影子 HOME 的目录；每个子目录就是一个账号。 */
   readonly agyAccountsDir: string;
+  /** 停用备份的 Antigravity 账号影子 HOME 目录（可随时重新启用恢复）。 */
+  readonly agyDisabledAccountsDir: string;
   /** 默认使用的 Antigravity 账号目录名；空表示用当前 HOME。 */
   readonly agyDefaultAccount: string;
   /** true 时自动批准 agy 的工具权限请求（等价 `--dangerously-skip-permissions`）。 */
@@ -46,6 +48,9 @@ export function loadConfig(): DaemonConfig {
   const agyAccountsDir =
     process.env.KEYCODE_AGY_ACCOUNTS_DIR?.trim() ||
     path.join(os.homedir(), ".local", "state", "magpie-agy-bridge", "accounts");
+  const agyDisabledAccountsDir =
+    process.env.KEYCODE_AGY_DISABLED_ACCOUNTS_DIR?.trim() ||
+    path.join(dataDir, "disabled-agy-accounts");
   const agyDefaultAccount = process.env.KEYCODE_AGY_ACCOUNT?.trim() || "";
   const agyAutoApprove = process.env.KEYCODE_AGY_AUTO_APPROVE === "1";
   const turnStallMs = Number(process.env.KEYCODE_TURN_STALL_MS ?? "") || 120_000;
@@ -61,6 +66,7 @@ export function loadConfig(): DaemonConfig {
     piBin,
     agyBin,
     agyAccountsDir,
+    agyDisabledAccountsDir,
     agyDefaultAccount,
     agyAutoApprove,
     turnStallMs,

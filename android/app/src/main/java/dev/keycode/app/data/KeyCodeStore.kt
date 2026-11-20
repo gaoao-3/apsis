@@ -45,6 +45,14 @@ data class KeyCodeUiState(
     val commands: List<SlashCommandDescriptor> = emptyList(),
     /** Antigravity ACP 引擎可用的账号（每个影子 HOME 一个）。 */
     val agyAccounts: List<AgyAccountInfo> = emptyList(),
+    val disabledAgyAccounts: List<AgyAccountInfo> = emptyList(),
+    val defaultAgyAccountId: String? = null,
+    val agyAccountBusyIds: Set<String> = emptySet(),
+    val agyQuotaRefreshingAll: Boolean = false,
+    val agyQuotaRefreshingIds: Set<String> = emptySet(),
+    val channels: List<AgentChannel> = emptyList(),
+    val piProviders: List<PiModelProviderSummary> = emptyList(),
+    val piModelsFilePath: String = "",
     val activeThreadDetail: ThreadDetail? = null,
     val showArchived: Boolean = false,
     val hostStatus: HostStatusResponse? = null,
@@ -93,6 +101,15 @@ class KeyCodeStore(private val appContext: Context) {
                             threads = emptyList(),
                             models = emptyList(),
                             commands = emptyList(),
+                            agyAccounts = emptyList(),
+                            disabledAgyAccounts = emptyList(),
+                            defaultAgyAccountId = null,
+                            agyAccountBusyIds = emptySet(),
+                            agyQuotaRefreshingAll = false,
+                            agyQuotaRefreshingIds = emptySet(),
+                            channels = emptyList(),
+                            piProviders = emptyList(),
+                            piModelsFilePath = "",
                             activeThreadDetail = null,
                         )
                     }
@@ -173,6 +190,10 @@ class KeyCodeStore(private val appContext: Context) {
                     models = data.models,
                     commands = data.commands,
                     agyAccounts = data.agyAccounts,
+                    disabledAgyAccounts = data.disabledAgyAccounts,
+                    defaultAgyAccountId = data.defaultAgyAccountId,
+                    channels = data.channels,
+                    piProviders = data.piProviders,
                     hostStatus = hostStatus,
                     usageStats = usageStats,
                 )
@@ -493,6 +514,26 @@ class KeyCodeStore(private val appContext: Context) {
             }
 
             "thread.settled" -> applyThreadEvent(type, payload)
+
+            "channels.updated" -> {
+                val arr = payload["channels"]?.jsonArray ?: return
+                val list = arr.mapNotNull {
+                    runCatching { KeyCodeJson.instance.decodeFromJsonElement(AgentChannel.serializer(), it) }.getOrNull()
+                }
+                scope.launch {
+                    _state.update { it.copy(channels = list) }
+                }
+            }
+
+            "agy.accounts.updated" -> {
+                val parsed =
+                    runCatching {
+                        KeyCodeJson.instance.decodeFromJsonElement(AgyAccountsResponse.serializer(), payload)
+                    }.getOrNull() ?: return
+                scope.launch {
+                    applyAgyAccountInventory(parsed)
+                }
+            }
         }
     }
 
@@ -818,6 +859,304 @@ class KeyCodeStore(private val appContext: Context) {
                 )
             }
             catalog
+        }
+    }
+
+    // --- Agent Channels & Pi API Model Providers ---
+
+    suspend fun refreshChannels(): Result<List<AgentChannel>> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val list = api.fetchChannels(creds)
+            _state.update { it.copy(channels = list) }
+            list
+        }
+    }
+
+    suspend fun probeAllChannels(): Result<List<AgentChannel>> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val list = api.probeAllChannels(creds)
+            _state.update { it.copy(channels = list) }
+            list
+        }
+    }
+
+    suspend fun probeChannel(channelId: String): Result<ChannelProbeResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.probeChannel(creds, channelId)
+            _state.update { it.copy(channels = res.channels) }
+            res
+        }
+    }
+
+    suspend fun probeChannelDraft(driver: String, config: ChannelConfig? = null): Result<ChannelProbeResult> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            api.probeChannelDraft(creds, driver, config)
+        }
+    }
+
+    suspend fun createChannel(
+        driver: String,
+        name: String,
+        description: String = "",
+        enabled: Boolean = true,
+        isDefault: Boolean = false,
+        config: ChannelConfig = ChannelConfig(),
+    ): Result<ChannelActionResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.createChannel(creds, driver, name, description, enabled, isDefault, config)
+            _state.update { it.copy(channels = res.channels) }
+            res
+        }
+    }
+
+    suspend fun updateChannel(
+        channelId: String,
+        name: String? = null,
+        description: String? = null,
+        enabled: Boolean? = null,
+        isDefault: Boolean? = null,
+        config: ChannelConfig? = null,
+    ): Result<ChannelActionResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.updateChannel(creds, channelId, name, description, enabled, isDefault, config)
+            _state.update { it.copy(channels = res.channels) }
+            res
+        }
+    }
+
+    suspend fun setDefaultChannel(channelId: String): Result<ChannelActionResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.setDefaultChannel(creds, channelId)
+            _state.update { it.copy(channels = res.channels) }
+            res
+        }
+    }
+
+    suspend fun deleteChannel(channelId: String): Result<List<AgentChannel>> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val list = api.deleteChannel(creds, channelId)
+            _state.update { it.copy(channels = list) }
+            list
+        }
+    }
+
+    suspend fun refreshPiProviders(): Result<PiProvidersResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.fetchPiProviders(creds)
+            _state.update { it.copy(piProviders = res.providers, piModelsFilePath = res.modelsFilePath) }
+            res
+        }
+    }
+
+    suspend fun testPiProvider(
+        id: String? = null,
+        apiName: String? = null,
+        baseUrl: String? = null,
+        apiKey: String? = null,
+        authHeader: Boolean? = null,
+        headers: Map<String, String>? = null,
+    ): Result<PiModelProviderTestResult> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            api.testPiProvider(creds, id, apiName, baseUrl, apiKey, authHeader, headers)
+        }
+    }
+
+    suspend fun upsertPiProvider(
+        id: String,
+        apiProtocol: String,
+        baseUrl: String,
+        apiKey: String? = null,
+        clearApiKey: Boolean = false,
+        authHeader: Boolean? = null,
+        headers: Map<String, String>? = null,
+        models: List<PiModelEntry>? = null,
+    ): Result<PiProviderActionResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.upsertPiProvider(creds, id, apiProtocol, baseUrl, apiKey, clearApiKey, authHeader, headers, models)
+            _state.update { it.copy(piProviders = res.providers) }
+            refreshCatalog()
+            res
+        }
+    }
+
+    suspend fun deletePiProvider(id: String): Result<List<PiModelProviderSummary>> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val list = api.deletePiProvider(creds, id)
+            _state.update { it.copy(piProviders = list) }
+            refreshCatalog()
+            list
+        }
+    }
+
+    suspend fun switchThreadChannel(
+        threadId: String,
+        channelId: String?,
+        engine: String? = null,
+        agyAccount: String? = null,
+        carryHistory: Boolean = true,
+    ): Result<ThreadSummary> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val updated = api.switchThreadChannel(
+                creds = creds,
+                threadId = threadId,
+                channelId = channelId,
+                engine = engine,
+                agyAccount = agyAccount,
+                carryHistory = carryHistory,
+            )
+            openThread(threadId)
+            updated
+        }
+    }
+
+    suspend fun loadAgyQuotas(
+        accountId: String? = null,
+        force: Boolean = false,
+    ): Result<AgyQuotaResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        val normalizedId = accountId?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update {
+            if (normalizedId == null) {
+                it.copy(agyQuotaRefreshingAll = true)
+            } else {
+                it.copy(agyQuotaRefreshingIds = it.agyQuotaRefreshingIds + normalizedId)
+            }
+        }
+        return try {
+            runCatching {
+                val res =
+                    if (force) {
+                        api.refreshAgyQuota(creds, normalizedId)
+                    } else {
+                        api.fetchAgyQuota(creds, accountId = normalizedId, force = false)
+                    }
+                if (res.accounts.isNotEmpty()) {
+                    _state.update { cur ->
+                        cur.copy(
+                            agyAccounts = res.accounts,
+                            defaultAgyAccountId = res.accounts.firstOrNull { it.isDefault }?.id ?: cur.defaultAgyAccountId,
+                        )
+                    }
+                } else {
+                    val patchById = buildMap {
+                        res.quota?.let { put(it.accountId, it) }
+                        res.quotas.forEach { put(it.accountId, it) }
+                    }
+                    if (patchById.isNotEmpty()) {
+                        _state.update { cur ->
+                            cur.copy(
+                                agyAccounts = cur.agyAccounts.map { acc ->
+                                    patchById[acc.id]?.let { acc.copy(quota = it) } ?: acc
+                                },
+                            )
+                        }
+                    }
+                }
+                res
+            }
+        } finally {
+            _state.update {
+                if (normalizedId == null) {
+                    it.copy(agyQuotaRefreshingAll = false)
+                } else {
+                    it.copy(agyQuotaRefreshingIds = it.agyQuotaRefreshingIds - normalizedId)
+                }
+            }
+        }
+    }
+
+    private fun applyAgyAccountInventory(res: AgyAccountsResponse) {
+        _state.update { cur ->
+            cur.copy(
+                agyAccounts = res.accounts,
+                disabledAgyAccounts = res.disabledAccounts,
+                defaultAgyAccountId = res.defaultAccountId,
+                channels = res.channels ?: cur.channels,
+            )
+        }
+    }
+
+    suspend fun refreshAgyAccounts(): Result<AgyAccountsResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.fetchAgyAccountInventory(creds)
+            applyAgyAccountInventory(res)
+            res
+        }
+    }
+
+    suspend fun setAgyAccountEnabled(
+        accountId: String,
+        enabled: Boolean,
+    ): Result<AgyAccountsResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
+        return try {
+            runCatching {
+                val res = api.setAgyAccountEnabled(creds, accountId, enabled)
+                applyAgyAccountInventory(res)
+                res
+            }
+        } finally {
+            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
+        }
+    }
+
+    suspend fun setDefaultAgyAccount(accountId: String): Result<AgyAccountsResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
+        return try {
+            runCatching {
+                val res = api.setDefaultAgyAccount(creds, accountId)
+                applyAgyAccountInventory(res)
+                res
+            }
+        } finally {
+            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
+        }
+    }
+
+    suspend fun updateAgyAccountLabel(
+        accountId: String,
+        label: String?,
+    ): Result<AgyAccountsResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
+        return try {
+            runCatching {
+                val res = api.updateAgyAccountLabel(creds, accountId, label)
+                applyAgyAccountInventory(res)
+                res
+            }
+        } finally {
+            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
+        }
+    }
+
+    suspend fun deleteAgyAccount(accountId: String): Result<AgyAccountsResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
+        return try {
+            runCatching {
+                val res = api.deleteAgyAccount(creds, accountId)
+                applyAgyAccountInventory(res)
+                res
+            }
+        } finally {
+            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
         }
     }
 

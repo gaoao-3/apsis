@@ -57,6 +57,7 @@ fun ContextDetailsSheet(
     modelLabel: String,
     isCompacting: Boolean,
     isBusy: Boolean,
+    canCompact: Boolean = true,
     onDismiss: () -> Unit,
     onCompact: () -> Unit,
     onClear: () -> Unit,
@@ -148,7 +149,7 @@ fun ContextDetailsSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "自动压缩阈值 ~85%",
+                        text = if (canCompact) "自动压缩阈值 ~85%" else "当前渠道不支持上下文压缩",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -194,17 +195,19 @@ fun ContextDetailsSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilledTonalButton(
-                    onClick = {
-                        onCompact()
-                        onDismiss()
-                    },
-                    enabled = !isBusy && !isCompacting,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.Compress, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("压缩")
+                if (canCompact) {
+                    FilledTonalButton(
+                        onClick = {
+                            onCompact()
+                            onDismiss()
+                        },
+                        enabled = !isBusy && !isCompacting,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Compress, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("压缩")
+                    }
                 }
 
                 OutlinedButton(

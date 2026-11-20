@@ -20,6 +20,8 @@ export interface AgyAcpOptions {
   readonly cwd: string;
   /** 影子 HOME；不传则沿用守护进程自己的 HOME。 */
   readonly home?: string | null;
+  readonly extraArgs?: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
   readonly onNotification?: (method: string, params: unknown) => void;
   /** Agent → Client 请求（如 `session/request_permission`），返回值作为 JSON-RPC result。 */
   readonly onRequest?: (method: string, params: unknown) => Promise<unknown>;
@@ -52,9 +54,13 @@ export class AgyAcpProcess {
 
   constructor(options: AgyAcpOptions) {
     this.options = options;
-    const env = options.home ? buildShadowEnv(options.home) : { ...process.env };
+    const baseEnv = options.home ? buildShadowEnv(options.home) : { ...process.env };
+    const env = options.env
+      ? { ...baseEnv, ...options.env, ...(options.home ? { HOME: options.home } : {}) }
+      : baseEnv;
+    const args = ["acp", ...(options.extraArgs ?? [])];
 
-    this.child = spawn(options.bin, ["acp"], {
+    this.child = spawn(options.bin, args, {
       cwd: options.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],

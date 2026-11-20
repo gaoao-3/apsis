@@ -142,6 +142,8 @@ data class ThreadSummary(
     val isCompacting: Boolean = false,
     /** 会话引擎：`pi`（原有 RPC 引擎）或 `agy`（Antigravity CLI，ACP）。 */
     val engine: String = "pi",
+    /** 关联的渠道 ID（如内置 `pi` / `agy` 或自定义渠道档案）。 */
+    val channelId: String? = null,
     val agySessionId: String? = null,
     val agyAccount: String? = null,
     /** agy 会话模式：default / accept-edits / plan。 */
@@ -193,6 +195,57 @@ data class BootstrapResponse(
     val models: List<ModelDescriptor> = emptyList(),
     val commands: List<SlashCommandDescriptor> = emptyList(),
     val agyAccounts: List<AgyAccountInfo> = emptyList(),
+    val disabledAgyAccounts: List<AgyAccountInfo> = emptyList(),
+    val defaultAgyAccountId: String? = null,
+    val channels: List<AgentChannel> = emptyList(),
+    val piProviders: List<PiModelProviderSummary> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class AgyQuotaBucket(
+    val bucketId: String,
+    val displayName: String,
+    val window: String = "other",
+    val remainingFraction: Double = 0.0,
+    val resetTime: String? = null,
+    val description: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AgyQuotaGroup(
+    val displayName: String,
+    val description: String? = null,
+    val buckets: List<AgyQuotaBucket> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class AgyQuotaCredit(
+    val creditType: String,
+    val creditAmount: String? = null,
+    val minimumCreditAmountForUsage: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AgyAccountQuota(
+    val accountId: String,
+    val planTier: String? = null,
+    val planTierId: String? = null,
+    val projectId: String? = null,
+    val groups: List<AgyQuotaGroup> = emptyList(),
+    val credits: List<AgyQuotaCredit> = emptyList(),
+    val checkedAt: String = "",
+    val error: String? = null,
+)
+
+@Serializable
+data class AgyQuotaResponse(
+    val quota: AgyAccountQuota? = null,
+    val quotas: List<AgyAccountQuota> = emptyList(),
+    val accounts: List<AgyAccountInfo> = emptyList(),
 )
 
 @Immutable
@@ -201,9 +254,26 @@ data class AgyAccountInfo(
     val id: String,
     val email: String,
     val tokenUpdatedAt: String? = null,
+    val enabled: Boolean = true,
+    val isDefault: Boolean = false,
+    val label: String? = null,
+    val disabledAt: String? = null,
     /** `ok` / `disabled` / `unknown`：来自 daemon 记录的真实回合结果。 */
     val healthStatus: String = "unknown",
     val healthError: String? = null,
+    val healthCheckedAt: String? = null,
+    val quota: AgyAccountQuota? = null,
+) {
+    /** 优先展示用户备注，未设置时退回邮箱。 */
+    fun displayName(): String = label?.trim()?.takeIf { it.isNotEmpty() } ?: email
+}
+
+@Serializable
+data class AgyAccountsResponse(
+    val accounts: List<AgyAccountInfo> = emptyList(),
+    val disabledAccounts: List<AgyAccountInfo> = emptyList(),
+    val defaultAccountId: String? = null,
+    val channels: List<AgentChannel>? = null,
 )
 
 @Immutable
@@ -234,6 +304,132 @@ data class ThreadSwitchResponse(
 @Serializable
 data class AgyModelsResponse(
     val models: List<AgyModelInfo> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class ChannelConfig(
+    val binPath: String? = null,
+    val extraArgs: List<String> = emptyList(),
+    val env: Map<String, String> = emptyMap(),
+    val defaultProvider: String? = null,
+    val defaultModelId: String? = null,
+    val defaultThinkingLevel: String? = null,
+    val defaultMode: String? = null,
+    val defaultPermission: String? = null,
+    val defaultAccountId: String? = null,
+)
+
+@Immutable
+@Serializable
+data class ChannelCapabilities(
+    val streaming: Boolean = true,
+    val steering: Boolean = false,
+    val compact: Boolean = false,
+    val multiAccount: Boolean = false,
+    val apiProviders: Boolean = false,
+    val modes: Boolean = false,
+    val permissions: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class ChannelProbeResult(
+    val available: Boolean = false,
+    val binPath: String = "",
+    val version: String? = null,
+    val latencyMs: Long = 0,
+    val checkedAt: String = "",
+    val detail: String? = null,
+    val error: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AgentChannel(
+    val id: String,
+    val driver: String = "pi",
+    val name: String,
+    val description: String = "",
+    val enabled: Boolean = true,
+    val isDefault: Boolean = false,
+    val isBuiltin: Boolean = false,
+    val sortOrder: Int = 0,
+    val config: ChannelConfig = ChannelConfig(),
+    val capabilities: ChannelCapabilities = ChannelCapabilities(),
+    val lastProbe: ChannelProbeResult? = null,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class ChannelsResponse(
+    val channels: List<AgentChannel> = emptyList(),
+)
+
+@Serializable
+data class ChannelActionResponse(
+    val channel: AgentChannel,
+    val channels: List<AgentChannel> = emptyList(),
+)
+
+@Serializable
+data class ChannelProbeResponse(
+    val channel: AgentChannel,
+    val probe: ChannelProbeResult,
+    val channels: List<AgentChannel> = emptyList(),
+)
+
+@Serializable
+data class ChannelDraftProbeResponse(
+    val probe: ChannelProbeResult,
+)
+
+@Immutable
+@Serializable
+data class PiModelEntry(
+    val id: String,
+    val name: String? = null,
+    val reasoning: Boolean? = null,
+    val input: List<String>? = null,
+    val contextWindow: Int? = null,
+    val maxTokens: Int? = null,
+)
+
+@Immutable
+@Serializable
+data class PiModelProviderSummary(
+    val id: String,
+    val api: String = "openai-completions",
+    val baseUrl: String = "",
+    val hasApiKey: Boolean = false,
+    val apiKeyPreview: String? = null,
+    val authHeader: Boolean? = null,
+    val headers: Map<String, String>? = null,
+    val models: List<PiModelEntry> = emptyList(),
+    val authStatus: String = "missing",
+)
+
+@Serializable
+data class PiProvidersResponse(
+    val providers: List<PiModelProviderSummary> = emptyList(),
+    val modelsFilePath: String = "",
+)
+
+@Serializable
+data class PiProviderActionResponse(
+    val provider: PiModelProviderSummary,
+    val providers: List<PiModelProviderSummary> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class PiModelProviderTestResult(
+    val ok: Boolean = false,
+    val statusCode: Int? = null,
+    val latencyMs: Long = 0,
+    val discoveredModels: List<PiModelEntry> = emptyList(),
+    val error: String? = null,
 )
 
 @Serializable

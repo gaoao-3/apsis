@@ -7,6 +7,8 @@ import { mintPairingToken, sha256 } from "./auth.ts";
 import { detectAdvertiseUrls, loadConfig } from "./config.ts";
 import { KeyCodeDatabase } from "./db.ts";
 import { AgySessionManager } from "./agy/AgySessionManager.ts";
+import { ChannelRegistry } from "./channels/ChannelRegistry.ts";
+import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import { EngineRouter } from "./engines.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { createApiRouter, extractBearerToken } from "./routes.ts";
@@ -45,9 +47,11 @@ function main(): void {
   const wsHub = new WsHub();
   const sseHub = new SseHub();
   const eventBus = new CompositeEventBus(wsHub, sseHub);
-  const pi = new PiSessionManager(config, db, eventBus);
-  const agy = new AgySessionManager(config, db, eventBus);
-  const engines = new EngineRouter(config, db, eventBus, pi, agy);
+  const channels = new ChannelRegistry(config, db);
+  const providers = new PiModelProviderStore();
+  const pi = new PiSessionManager(config, db, eventBus, channels);
+  const agy = new AgySessionManager(config, db, eventBus, channels);
+  const engines = new EngineRouter(config, db, eventBus, pi, agy, channels);
 
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
@@ -159,7 +163,7 @@ function main(): void {
     }),
   );
 
-  app.route("/", createApiRouter({ config, db, pi, engines, wsHub, sseHub, environmentId }));
+  app.route("/", createApiRouter({ config, db, pi, engines, channels, providers, wsHub, sseHub, environmentId }));
 
   const server = serve(
     {

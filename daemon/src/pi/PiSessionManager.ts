@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import type { DaemonConfig } from "../config.ts";
+import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import type {
   AttachmentRef,
@@ -30,6 +31,7 @@ export class PiSessionManager {
   private readonly config: DaemonConfig;
   private readonly db: KeyCodeDatabase;
   private readonly bus: DaemonEventBus;
+  private readonly channels?: ChannelRegistry;
   private readonly sessions = new Map<string, ManagedSession>();
   private readonly runtime: PiEventRuntime;
   private cachedModels: ModelDescriptor[] = [];
@@ -40,10 +42,16 @@ export class PiSessionManager {
   private stallTimer: ReturnType<typeof setInterval>;
   private sweepingStalls = false;
 
-  constructor(config: DaemonConfig, db: KeyCodeDatabase, bus: DaemonEventBus) {
+  constructor(
+    config: DaemonConfig,
+    db: KeyCodeDatabase,
+    bus: DaemonEventBus,
+    channels?: ChannelRegistry,
+  ) {
     this.config = config;
     this.db = db;
     this.bus = bus;
+    this.channels = channels;
     this.runtime = {
       db: this.db,
       bus: this.bus,
@@ -197,6 +205,11 @@ export class PiSessionManager {
     const force = opts.force === true;
     if (!force && this.catalogLoaded && this.cachedModels.length > 0) return;
     const effectiveCwd = fs.existsSync(cwd) ? cwd : process.cwd();
+    const piChannel = this.channels?.resolveChannel(null, "pi");
+    const runtime =
+      piChannel && this.channels
+        ? this.channels.resolveRuntime(piChannel)
+        : { binPath: this.config.piBin, extraArgs: [], env: {} };
 
     // pi 冷启动要加载全部扩展，15s 可能不够。超时后必须重试，否则模型目录
     // 会永久为空，上下文窗口只能退回 128k 兜底（表现为占用永远 100%）。
@@ -204,7 +217,13 @@ export class PiSessionManager {
       const proc = new PiRpcProcess();
       let read = false;
       try {
-        proc.start({ piBin: this.config.piBin, cwd: effectiveCwd, ephemeral: true });
+        proc.start({
+          piBin: runtime.binPath,
+          cwd: effectiveCwd,
+          ephemeral: true,
+          extraArgs: runtime.extraArgs,
+          env: runtime.env,
+        });
         read = await this.refreshCatalogFromProc(proc, 15_000 * attempt);
       } catch (err) {
         console.warn(`[PiSessionManager] warmCatalog attempt ${attempt} failed:`, err);
@@ -304,7 +323,15 @@ export class PiSessionManager {
       ? summary.worktreePath
       : summary.cwd;
 
-    if (existing && existing.proc.isAlive && existing.cwd === effectiveCwd) {
+    const channel = this.channels?.resolveChannel(summary.channelId, "pi");
+    const channelId = channel?.id ?? summary.channelId ?? "pi";
+
+    if (
+      existing &&
+      existing.proc.isAlive &&
+      existing.cwd === effectiveCwd &&
+      existing.channelId === channelId
+    ) {
       existing.lastActivityAt = Date.now();
       return existing;
     }
@@ -316,6 +343,7 @@ export class PiSessionManager {
     const proc = new PiRpcProcess();
     const managed: ManagedSession = {
       threadId,
+      channelId,
       proc,
       cwd: fs.existsSync(effectiveCwd) ? effectiveCwd : process.cwd(),
       contextWindow: 0,
@@ -370,8 +398,13 @@ export class PiSessionManager {
     // 从别的引擎切过来时，带上一段历史摘要注入系统提示，避免新引擎完全失忆。
     const contextSeed = this.db.getContextSeed(threadId);
 
+    const runtime =
+      channel && this.channels
+        ? this.channels.resolveRuntime(channel)
+        : { binPath: this.config.piBin, extraArgs: [], env: {} };
+
     proc.start({
-      piBin: this.config.piBin,
+      piBin: runtime.binPath,
       cwd: managed.cwd,
       sessionDir: this.config.sessionsDir,
       sessionId: threadId,
@@ -380,6 +413,8 @@ export class PiSessionManager {
       modelId: startModelId,
       thinkingLevel: summary.thinkingLevel,
       systemPromptAppend: contextSeed,
+      extraArgs: runtime.extraArgs,
+      env: runtime.env,
     });
     if (contextSeed) this.db.clearContextSeed(threadId);
 

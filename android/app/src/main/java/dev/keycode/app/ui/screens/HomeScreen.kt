@@ -91,6 +91,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.BrowseFoldersResponse
 import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
@@ -112,6 +113,9 @@ import dev.keycode.app.ui.components.GradientVectorIcon
 import androidx.compose.material.icons.rounded.Analytics
 import dev.keycode.app.ui.components.ReconnectionBanner
 import dev.keycode.app.ui.components.UsageQuerySheet
+import dev.keycode.app.ui.components.minAgyQuotaFraction
+import dev.keycode.app.ui.components.quotaLevelColor
+import dev.keycode.app.ui.components.summarizeAgyAccountQuota
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -551,6 +555,15 @@ fun HomeScreen(
                                         key = if (staggerDelay > 0) "$expandBurstGroup-${thread.id}" else null,
                                         delayMs = staggerDelay,
                                     )
+                                    val threadChannel =
+                                        state.channels.find { it.id == (thread.channelId ?: thread.engine) }
+                                            ?: state.channels.find { it.driver == thread.engine }
+                                    val threadChannelLabel =
+                                        when {
+                                            threadChannel != null && (!threadChannel.isDefault || threadChannel.driver != "pi") -> threadChannel.name
+                                            thread.engine == "agy" -> "Antigravity"
+                                            else -> null
+                                        }
                                     ThreadCard(
                                         modifier = Modifier.animateItem(
                                             fadeInSpec = tween(150),
@@ -559,6 +572,7 @@ fun HomeScreen(
                                         )
                                             .revealProgress(cardReveal),
                                         thread = thread,
+                                        channelLabel = threadChannelLabel,
                                         onClick = { onOpenThread(thread.id) },
                                         onRename = { renamingThread = thread },
                                         highlight = searchQuery,
@@ -778,6 +792,14 @@ fun HomeScreen(
                 onRefresh = { scope.launch { store.refreshBootstrap() } },
                 onSelectDays = { days -> store.fetchUsageStats(days) },
                 usageStats = state.usageStats,
+                agyAccounts = state.agyAccounts,
+                agyQuotaRefreshingAll = state.agyQuotaRefreshingAll,
+                agyQuotaRefreshingIds = state.agyQuotaRefreshingIds,
+                onLoadAgyQuotas = { scope.launch { store.loadAgyQuotas(force = false) } },
+                onRefreshAgyQuotasAll = { scope.launch { store.loadAgyQuotas(force = true) } },
+                onRefreshAgyQuotaAccount = { accountId ->
+                    scope.launch { store.loadAgyQuotas(accountId = accountId, force = true) }
+                },
                 onDismiss = { showUsageSheet = false },
             )
         }
@@ -787,6 +809,7 @@ fun HomeScreen(
 private fun ThreadCard(
     modifier: Modifier = Modifier,
     thread: ThreadSummary,
+    channelLabel: String? = null,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onTogglePin: () -> Unit,
@@ -953,6 +976,12 @@ private fun ThreadCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!channelLabel.isNullOrBlank()) {
+                MetaLabel(
+                    text = channelLabel,
+                    color = palette.accent,
+                )
+            }
             if (!thread.branch.isNullOrBlank()) {
                 MetaLabel(
                     text = if (thread.worktreePath != null) "WT:${thread.branch}" else thread.branch,
@@ -991,18 +1020,45 @@ private fun NewThreadSheet(
     var selectedProjectId by remember { mutableStateOf(presetProjectId) }
     var title by remember { mutableStateOf("") }
     val preferencesState by store.state.collectAsState()
-    // 引擎：pi（默认）或 agy（Antigravity CLI / ACP）。agy 需要指定一个账号。
-    var engine by remember { mutableStateOf("pi") }
-    var agyAccountId by remember {
+    val enabledChannels = remember(preferencesState.channels) {
+        preferencesState.channels.filter { it.enabled }
+    }
+    val defaultChannel = remember(enabledChannels) {
+        enabledChannels.find { it.isDefault } ?: enabledChannels.firstOrNull()
+    }
+    var selectedChannelId by remember(defaultChannel?.id) { mutableStateOf(defaultChannel?.id) }
+    var fallbackEngine by remember { mutableStateOf("pi") }
+    val selectedChannel = enabledChannels.find { it.id == selectedChannelId }
+    val effectiveEngine = selectedChannel?.driver ?: fallbackEngine
+    var agyAccountId by remember(defaultChannel?.id, preferencesState.agyAccounts, preferencesState.defaultAgyAccountId) {
         mutableStateOf(
-            preferencesState.agyAccounts
-                .firstOrNull { it.healthStatus != "disabled" }
-                ?.id,
+            defaultChannel?.config?.defaultAccountId?.takeIf { defId ->
+                preferencesState.agyAccounts.any { it.id == defId && it.healthStatus != "disabled" }
+            }
+                ?: preferencesState.defaultAgyAccountId?.takeIf { defId ->
+                    preferencesState.agyAccounts.any { it.id == defId && it.healthStatus != "disabled" }
+                }
+                ?: preferencesState.agyAccounts
+                    .firstOrNull { it.isDefault && it.healthStatus != "disabled" }
+                    ?.id
+                ?: preferencesState.agyAccounts
+                    .firstOrNull { it.healthStatus != "disabled" }
+                    ?.id,
         )
     }
     val isDefaultWorktree = preferencesState.preferences.defaultWorkspaceMode == "worktree"
     var worktreeBranch by remember { mutableStateOf(if (isDefaultWorktree) "feat-${(System.currentTimeMillis() / 1000) % 10000}" else "") }
     var creating by remember { mutableStateOf(false) }
+    val palette = LocalKeyCodePalette.current
+
+    LaunchedEffect(effectiveEngine, preferencesState.agyAccounts.size) {
+        if (effectiveEngine == "agy" &&
+            preferencesState.agyAccounts.isNotEmpty() &&
+            preferencesState.agyAccounts.all { it.quota == null }
+        ) {
+            store.loadAgyQuotas(force = false)
+        }
+    }
 
     val sheetReveal = rememberSheetReveal(sheetState)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -1051,21 +1107,66 @@ private fun NewThreadSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Text("会话引擎", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = engine == "pi",
-                    onClick = { engine = "pi" },
-                    label = { Text("Pi（本地 RPC）") },
-                )
-                FilterChip(
-                    selected = engine == "agy",
-                    onClick = { engine = "agy" },
-                    label = { Text("Antigravity（ACP）") },
-                )
+            if (enabledChannels.isNotEmpty()) {
+                Text("Agent 渠道", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (channel in enabledChannels) {
+                        FilterChip(
+                            selected = selectedChannelId == channel.id,
+                            onClick = {
+                                selectedChannelId = channel.id
+                                val defAcc = channel.config.defaultAccountId
+                                if (channel.driver == "agy" &&
+                                    !defAcc.isNullOrBlank() &&
+                                    preferencesState.agyAccounts.any { it.id == defAcc && it.healthStatus != "disabled" }
+                                ) {
+                                    agyAccountId = defAcc
+                                }
+                            },
+                            label = {
+                                Text(if (channel.isDefault) "${channel.name} · 默认" else channel.name)
+                            },
+                        )
+                    }
+                }
+                val channelHint = buildString {
+                    selectedChannel?.description?.takeIf { it.isNotBlank() }?.let { append(it) }
+                    val defaultModel = selectedChannel?.config?.defaultModelId?.takeIf { it.isNotBlank() }
+                    if (defaultModel != null) {
+                        if (isNotEmpty()) append(" · ")
+                        val defaultProvider = selectedChannel.config.defaultProvider?.takeIf { it.isNotBlank() }
+                        append(if (defaultProvider != null) "$defaultProvider/$defaultModel" else defaultModel)
+                    }
+                }
+                if (channelHint.isNotBlank()) {
+                    Text(
+                        text = channelHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Text("会话引擎", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = fallbackEngine == "pi",
+                        onClick = { fallbackEngine = "pi" },
+                        label = { Text("Pi（本地 RPC）") },
+                    )
+                    FilterChip(
+                        selected = fallbackEngine == "agy",
+                        onClick = { fallbackEngine = "agy" },
+                        label = { Text("Antigravity（ACP）") },
+                    )
+                }
             }
 
-            if (engine == "agy") {
+            if (effectiveEngine == "agy") {
                 if (preferencesState.agyAccounts.isEmpty()) {
                     Text(
                         text = "宿主机上还没发现 Antigravity 账号（影子 HOME 为空）",
@@ -1078,28 +1179,76 @@ private fun NewThreadSheet(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    val usableAccounts = preferencesState.agyAccounts.filter { it.healthStatus != "disabled" }
+                    val usableAccounts =
+                        preferencesState.agyAccounts
+                            .filter { it.healthStatus != "disabled" }
+                            .sortedWith(
+                                compareByDescending<AgyAccountInfo> { it.isDefault }
+                                    .thenBy { it.displayName().lowercase() },
+                            )
                     val blockedCount = preferencesState.agyAccounts.size - usableAccounts.size
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 160.dp)
+                            .heightIn(max = 200.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         for (account in usableAccounts) {
-                            val isBlocked = account.healthStatus == "disabled"
-                            FilterChip(
-                                selected = agyAccountId == account.id,
-                                onClick = { agyAccountId = account.id },
-                                label = {
-                                    Text(
-                                        text = if (account.healthStatus == "ok") "✓ ${account.email}" else account.email,
-                                        maxLines = 1,
+                            val selected = agyAccountId == account.id
+                            val quotaSummary = summarizeAgyAccountQuota(account.quota)
+                            val minFraction = minAgyQuotaFraction(account.quota)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) palette.accentSoft else palette.cardAlt.copy(alpha = 0.5f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) palette.accent else palette.separator,
+                                        shape = RoundedCornerShape(10.dp),
                                     )
-                                },
-                                enabled = !isBlocked,
-                            )
+                                    .clickable { agyAccountId = account.id }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text =
+                                        buildString {
+                                            if (account.healthStatus == "ok") append("✓ ")
+                                            append(account.displayName())
+                                            if (account.isDefault) append(" · 默认")
+                                        },
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (selected) palette.accent else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!account.label.isNullOrBlank() && account.label.trim() != account.email) {
+                                    Text(
+                                        text = account.email,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (quotaSummary != null) {
+                                    Text(
+                                        text = quotaSummary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (minFraction != null) {
+                                            quotaLevelColor(minFraction, palette)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                     Text(
@@ -1139,8 +1288,9 @@ private fun NewThreadSheet(
                                 projectId = selectedProjectId,
                                 title = title.trim().ifBlank { null },
                                 createWorktreeBranch = worktreeBranch.trim().ifBlank { null },
-                                engine = engine,
-                                agyAccount = if (engine == "agy") agyAccountId else null,
+                                engine = effectiveEngine,
+                                channelId = selectedChannel?.id,
+                                agyAccount = if (effectiveEngine == "agy") agyAccountId else null,
                             )
                         }.onSuccess { created ->
                             creating = false

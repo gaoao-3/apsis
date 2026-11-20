@@ -71,6 +71,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -111,6 +112,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.data.AgyAccountQuota
 import dev.keycode.app.data.AgyModeInfo
 import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.ContextStats
@@ -166,6 +168,12 @@ fun ThreeTierComposer(
     /** 权限策略：follow / auto / ask。 */
     agyPermission: String = "follow",
     onSelectAgyPermission: ((String) -> Unit)? = null,
+    driver: String = "pi",
+    agyAccountLabel: String? = null,
+    onSwitchChannel: (() -> Unit)? = null,
+    agyQuota: AgyAccountQuota? = null,
+    onOpenAgyQuota: (() -> Unit)? = null,
+    canCompact: Boolean = true,
     enterBehavior: String = "send",
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
@@ -230,16 +238,18 @@ fun ThreeTierComposer(
             null
         }
     }
-    val matchedCommands = remember(slashQuery, commands) {
+    val matchedCommands = remember(slashQuery, commands, canCompact) {
         if (slashQuery == null && !showSlashMenu) emptyList()
         else {
             val q = slashQuery.orEmpty()
-            val builtIns = listOf(
-                SlashCommandDescriptor("compact", "压缩当前上下文并生成摘要", "builtin"),
-                SlashCommandDescriptor("clear", "开启全新会话上下文", "builtin"),
-                SlashCommandDescriptor("git", "查看当前 Git 状态与分支更改", "builtin"),
-                SlashCommandDescriptor("search", "在工作区中搜索文件与符号", "builtin"),
-            )
+            val builtIns = buildList {
+                if (canCompact) {
+                    add(SlashCommandDescriptor("compact", "压缩当前上下文并生成摘要", "builtin"))
+                }
+                add(SlashCommandDescriptor("clear", "开启全新会话上下文", "builtin"))
+                add(SlashCommandDescriptor("git", "查看当前 Git 状态与分支更改", "builtin"))
+                add(SlashCommandDescriptor("search", "在工作区中搜索文件与符号", "builtin"))
+            }
             (builtIns + commands)
                 .filter { q.isEmpty() || it.name.lowercase().contains(q) }
                 .take(8)
@@ -318,6 +328,74 @@ fun ThreeTierComposer(
                 }
             }
 
+            if (!agyAccountLabel.isNullOrBlank()) {
+                val quotaSummary = summarizeAgyAccountQuota(agyQuota)
+                val minFrac = minAgyQuotaFraction(agyQuota)
+                val quotaTint =
+                    when {
+                        minFrac != null -> quotaLevelColor(minFrac, palette)
+                        agyQuota?.error != null -> palette.warning
+                        else -> palette.secondaryText
+                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.accentSoft.copy(alpha = 0.45f))
+                            .then(
+                                if (onSwitchChannel != null) {
+                                    Modifier.clickable { onSwitchChannel() }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = agyAccountLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (onOpenAgyQuota != null) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(quotaTint.copy(alpha = 0.14f))
+                                .clickable { onOpenAgyQuota() }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            StatusDot(quotaTint)
+                            Text(
+                                text = quotaSummary ?: "查看额度",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = quotaTint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
             // Tier 1: Top Meta Row (Model + Reasoning + Context/Cache Pill)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -339,6 +417,7 @@ fun ThreeTierComposer(
                         size = 18.dp,
                         containerColor = palette.accentSoft,
                         contentColor = palette.accent,
+                        driver = driver,
                     )
                     Text(
                         text = cleanModelTitle,
@@ -861,6 +940,7 @@ fun ThreeTierComposer(
                 showModelPicker = false
                 onSelectModel(m)
             },
+            driver = driver,
             onRefreshModels = onRefreshModels,
             onDismiss = { showModelPicker = false },
         )
@@ -989,6 +1069,7 @@ private fun ModelPickerSheet(
     onPick: (ModelDescriptor) -> Unit,
     onDismiss: () -> Unit,
     onRefreshModels: (suspend () -> Result<Int>)? = null,
+    driver: String = "pi",
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var search by remember { mutableStateOf("") }
@@ -1134,6 +1215,7 @@ private fun ModelPickerSheet(
                                 size = 28.dp,
                                 containerColor = if (isSelected) palette.accentSoft else palette.groupedCard,
                                 contentColor = if (isSelected) palette.accent else palette.secondaryText,
+                                driver = driver,
                             )
                         },
                         headlineContent = {
@@ -1145,10 +1227,17 @@ private fun ModelPickerSheet(
                         },
                         supportingContent = {
                             val cap = buildString {
-                                append(modelGroupKey(m))
-                                append(" · ${m.contextWindow / 1000}K")
-                                if (m.reasoning) append(" · 推理")
-                                if (m.supportsImage) append(" · 识图")
+                                if (driver == "agy") {
+                                    append("Antigravity ACP")
+                                    if (m.id.isNotBlank() && m.id != m.name) {
+                                        append(" · ${m.id}")
+                                    }
+                                } else {
+                                    append(modelGroupKey(m))
+                                    append(" · ${m.contextWindow / 1000}K")
+                                    if (m.reasoning) append(" · 推理")
+                                    if (m.supportsImage) append(" · 识图")
+                                }
                             }
                             Text(cap, style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
                         },
@@ -1187,6 +1276,7 @@ fun PiBrandBadge(
     size: androidx.compose.ui.unit.Dp = 18.dp,
     containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     contentColor: Color = MaterialTheme.colorScheme.primary,
+    driver: String = "pi",
 ) {
     Box(
         modifier = modifier
@@ -1195,15 +1285,24 @@ fun PiBrandBadge(
             .background(containerColor),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = "π",
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = (size.value * 0.65f).sp,
-                lineHeight = (size.value * 0.70f).sp,
-            ),
-            color = contentColor,
-        )
+        if (driver == "agy") {
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(size * 0.65f),
+            )
+        } else {
+            Text(
+                text = "π",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = (size.value * 0.65f).sp,
+                    lineHeight = (size.value * 0.70f).sp,
+                ),
+                color = contentColor,
+            )
+        }
     }
 }
 

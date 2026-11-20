@@ -137,6 +137,7 @@ import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.ui.components.ChatScrollingBus
+import dev.keycode.app.ui.components.AgyQuotaSheet
 import dev.keycode.app.ui.components.ContextDetailsSheet
 import dev.keycode.app.ui.components.EngineSwitchSheet
 import dev.keycode.app.ui.components.ConversationScrollbar
@@ -154,7 +155,6 @@ import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.scrollToConversationBottom
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
-import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -185,6 +185,7 @@ fun ChatScreen(
     val pendingAttachments = remember { mutableStateListOf<AttachmentRef>() }
     var showContextSheet by remember { mutableStateOf(false) }
     var showEngineSheet by remember { mutableStateOf(false) }
+    var showAgyQuotaSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
     var loadingError by remember { mutableStateOf<String?>(null) }
 
@@ -243,7 +244,20 @@ fun ChatScreen(
 
     // Antigravity 会话的模型目录来自 agy 自身（gemini-3.8-flash-high/medium/low 等），
     // 与 pi 的模型目录不是同一套。
-    val isAgyThread = thread?.engine == "agy"
+    val currentChannel =
+        state.channels.find { it.id == (thread?.channelId ?: thread?.engine) }
+            ?: state.channels.find { it.driver == thread?.engine }
+    val isAgyThread = (currentChannel?.driver ?: thread?.engine) == "agy"
+    val currentDriver = if (isAgyThread) "agy" else "pi"
+    val canCompact = currentChannel?.capabilities?.compact ?: !isAgyThread
+    val agyAccountInfo =
+        if (isAgyThread && !thread?.agyAccount.isNullOrBlank()) {
+            state.agyAccounts.find { it.id == thread?.agyAccount }
+                ?: state.disabledAgyAccounts.find { it.id == thread?.agyAccount }
+        } else {
+            null
+        }
+    val agyAccountEmail = agyAccountInfo?.displayName()
     var agyModels by remember(threadId) { mutableStateOf<List<ModelDescriptor>>(emptyList()) }
     var agyModes by remember { mutableStateOf<List<AgyModeInfo>>(emptyList()) }
     LaunchedEffect(threadId, isAgyThread) {
@@ -262,6 +276,9 @@ fun ChatScreen(
                     maxTokens = 65_536,
                 )
             }
+        }
+        if (agyAccountInfo?.quota == null) {
+            store.loadAgyQuotas(accountId = thread?.agyAccount, force = false)
         }
     }
 
@@ -576,20 +593,17 @@ fun ChatScreen(
                             }
                         }
                     }
+                    // 不对消息项加 Modifier.animateItem：Compose 1.9 的 LazyLayoutItemAnimator 与
+                    // scrollToItem/scrollBy 自动跟底及历史前插冲突（b/455884472），会残留 placementDelta 导致气泡重叠。
                     items(visibleMessages, key = { it.id }) { msg ->
                         MessageItem(
-                            modifier =
-                                Modifier.animateItem(
-                                    fadeInSpec = tween(durationMillis = 180),
-                                    placementSpec = MotionTokens.PlacementSpring,
-                                    fadeOutSpec = tween(durationMillis = 120),
-                                ),
                             message = msg,
                             toolDisplayMode = state.preferences.toolDisplayMode,
                             showThinking = state.preferences.showThinking,
                             chatFontSize = state.preferences.chatFontSize,
                             codeBlockWrap = state.preferences.codeBlockWrap,
                             modelName = thread?.modelId,
+                            driver = currentDriver,
                             onRunCode = runCodeOnHost,
                             onRetryMessage = { messageId ->
                                 store.retryLocalMessage(threadId, messageId) { err ->
@@ -609,6 +623,7 @@ fun ChatScreen(
                                 chatFontSize = state.preferences.chatFontSize,
                                 codeBlockWrap = state.preferences.codeBlockWrap,
                                 modelName = thread?.modelId,
+                                driver = currentDriver,
                                 onRunCode = runCodeOnHost,
                             )
                         }
@@ -657,8 +672,17 @@ fun ChatScreen(
                     title = thread?.title ?: "会话详情",
                     subtitle =
                         buildString {
-                            if (isAgyThread) append("Antigravity · ")
-                            if (!thread?.projectName.isNullOrBlank()) append(thread?.projectName)
+                            val channelLabel =
+                                when {
+                                    currentChannel != null && (!currentChannel.isDefault || currentChannel.driver != "pi") -> currentChannel.name
+                                    isAgyThread -> "Antigravity"
+                                    else -> null
+                                }
+                            if (!channelLabel.isNullOrBlank()) append(channelLabel)
+                            if (!thread?.projectName.isNullOrBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(thread?.projectName)
+                            }
                             if (!thread?.branch.isNullOrBlank()) {
                                 if (isNotEmpty()) append(" · ")
                                 append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
@@ -669,7 +693,7 @@ fun ChatScreen(
                     actions = {
                         GlassActionButton(
                             icon = Icons.Rounded.Sync,
-                            contentDescription = "切换引擎",
+                            contentDescription = "切换渠道",
                             onClick = { showEngineSheet = true },
                             size = 36.dp,
                         )
@@ -771,6 +795,12 @@ fun ChatScreen(
                                 }
                         }
                     },
+                    driver = currentDriver,
+                    agyAccountLabel = agyAccountEmail,
+                    agyQuota = agyAccountInfo?.quota,
+                    onOpenAgyQuota = if (isAgyThread) ({ showAgyQuotaSheet = true }) else null,
+                    onSwitchChannel = { showEngineSheet = true },
+                    canCompact = canCompact,
                     contextStats =
                         detail?.contextStats ?: dev.keycode.app.data
                             .ContextStats(),
@@ -822,10 +852,10 @@ fun ChatScreen(
                         val pendingAttachmentsSnapshot = pendingAttachments.toList()
                         if (outgoing == "/compact") {
                             inputText.value = ""
-                            if (isAgyThread) {
+                            if (!canCompact) {
                                 Toast.makeText(
                                     context,
-                                    "Antigravity 会话不支持压缩，可用 /clear 重开上下文",
+                                    "当前渠道不支持上下文压缩，可用 /clear 重开上下文",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                                 return@ThreeTierComposer
@@ -862,7 +892,30 @@ fun ChatScreen(
                         }
                     },
                     onRefreshModels = {
-                        store.refreshCatalog().map { it.models.size }
+                        if (isAgyThread) {
+                            val creds = store.currentCreds()
+                            if (creds == null) {
+                                Result.failure(IllegalStateException("未连接"))
+                            } else {
+                                runCatching {
+                                    val models = store.api.fetchAgyModels(creds, force = true)
+                                    agyModels = models.map { model ->
+                                        ModelDescriptor(
+                                            provider = "agy",
+                                            id = model.modelId,
+                                            name = model.name,
+                                            reasoning = true,
+                                            supportsImage = true,
+                                            contextWindow = 1_048_576,
+                                            maxTokens = 65_536,
+                                        )
+                                    }
+                                    models.size
+                                }
+                            }
+                        } else {
+                            store.refreshCatalog().map { it.models.size }
+                        }
                     },
                     enterBehavior = state.preferences.composerEnterBehavior,
                 )
@@ -876,10 +929,11 @@ fun ChatScreen(
             modelLabel = "${thread?.provider ?: "默认"} / ${thread?.modelId ?: "自动"}",
             isCompacting = thread?.isCompacting == true,
             isBusy = thread?.status == "running",
+            canCompact = canCompact,
             onDismiss = { showContextSheet = false },
             onCompact = {
-                if (isAgyThread) {
-                    Toast.makeText(context, "Antigravity 会话不支持压缩", Toast.LENGTH_SHORT).show()
+                if (!canCompact) {
+                    Toast.makeText(context, "当前渠道不支持上下文压缩", Toast.LENGTH_SHORT).show()
                 } else {
                     scope.launch {
                         val creds = store.currentCreds() ?: return@launch
@@ -898,21 +952,38 @@ fun ChatScreen(
 
     if (showEngineSheet) {
         EngineSwitchSheet(
+            channels = state.channels,
+            currentChannelId = thread?.channelId,
             currentEngine = thread?.engine ?: "pi",
             currentAccount = thread?.agyAccount,
             accounts = state.agyAccounts,
             isBusy = thread?.status == "running",
+            onLoadQuotas = {
+                scope.launch { store.loadAgyQuotas(force = false) }
+            },
             onDismiss = { showEngineSheet = false },
-            onSwitch = { engine, account, carry ->
+            onSwitch = { channelId, engine, account, carry ->
                 showEngineSheet = false
                 scope.launch {
                     val creds = store.currentCreds() ?: return@launch
-                    runCatching { store.api.switchEngine(creds, threadId, engine, account, carry) }
-                        .onSuccess { store.openThread(threadId) }
+                    runCatching {
+                        store.api.switchThreadChannel(
+                            creds = creds,
+                            threadId = threadId,
+                            channelId = channelId,
+                            engine = engine,
+                            agyAccount = account,
+                            carryHistory = carry,
+                        )
+                    }
+                        .onSuccess {
+                            store.openThread(threadId)
+                            store.refreshBootstrap()
+                        }
                         .onFailure {
                             Toast.makeText(
                                 context,
-                                it.message ?: "切换引擎失败",
+                                it.message ?: "切换渠道失败",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -921,6 +992,32 @@ fun ChatScreen(
         )
     }
 
+    if (showAgyQuotaSheet) {
+        AgyQuotaSheet(
+            accounts = state.agyAccounts,
+            focusedAccountId = thread?.agyAccount,
+            isRefreshingAll = state.agyQuotaRefreshingAll,
+            refreshingIds = state.agyQuotaRefreshingIds,
+            onAutoLoad = {
+                scope.launch { store.loadAgyQuotas(force = false) }
+            },
+            onRefreshAll = {
+                scope.launch {
+                    store.loadAgyQuotas(force = true).onFailure {
+                        Toast.makeText(context, it.message ?: "刷新额度失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onRefreshAccount = { accountId ->
+                scope.launch {
+                    store.loadAgyQuotas(accountId = accountId, force = true).onFailure {
+                        Toast.makeText(context, it.message ?: "刷新额度失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { showAgyQuotaSheet = false },
+        )
+    }
     if (showBashSheet) {
         QuickBashSheet(
             onDismiss = { showBashSheet = false },

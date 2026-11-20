@@ -2,6 +2,11 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type {
   AttachmentRef,
+  ChannelConfig,
+  ChannelDriverId,
+  ChannelCapabilities,
+  ChannelRecord,
+  ChannelProbeResult,
   ContextStats,
   PendingUiRequest,
   ProjectRecord,
@@ -61,6 +66,58 @@ function mapMessageRow(r: MessageRow): ThreadMessage {
   };
 }
 
+interface ChannelRow {
+  readonly id: string;
+  readonly driver: string;
+  readonly name: string;
+  readonly description: string;
+  readonly enabled: number;
+  readonly is_default: number;
+  readonly is_builtin: number;
+  readonly sort_order: number;
+  readonly config_json: string;
+  readonly capabilities_json: string;
+  readonly last_probe_json: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+function parseJsonSafe<T>(raw: string | null, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function mapChannelRow(row: ChannelRow): ChannelRecord {
+  const driver = (row.driver === "agy" ? "agy" : "pi") as ChannelDriverId;
+  return {
+    id: row.id,
+    driver,
+    name: row.name,
+    description: row.description,
+    enabled: row.enabled === 1,
+    isDefault: row.is_default === 1,
+    isBuiltin: row.is_builtin === 1,
+    sortOrder: row.sort_order,
+    config: parseJsonSafe<ChannelConfig>(row.config_json, {}),
+    capabilities: parseJsonSafe<ChannelCapabilities>(row.capabilities_json, {
+      streaming: true,
+      steering: driver === "pi",
+      compact: driver === "pi",
+      multiAccount: driver === "agy",
+      apiProviders: driver === "pi",
+      modes: driver === "agy",
+      permissions: driver === "agy",
+    }),
+    lastProbe: parseJsonSafe<ChannelProbeResult | null>(row.last_probe_json, null),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 interface ThreadRow {
   id: string;
   project_id: string | null;
@@ -76,6 +133,7 @@ interface ThreadRow {
   model_id: string | null;
   thinking_level: string;
   engine: string | null;
+  channel_id: string | null;
   agy_session_id: string | null;
   agy_account: string | null;
   agy_mode: string | null;
@@ -149,6 +207,7 @@ export class KeyCodeDatabase {
         model_id TEXT,
         thinking_level TEXT NOT NULL DEFAULT 'medium',
         engine TEXT NOT NULL DEFAULT 'pi',
+        channel_id TEXT,
         agy_session_id TEXT,
         agy_account TEXT,
         agy_mode TEXT,
@@ -209,6 +268,22 @@ export class KeyCodeDatabase {
         path TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS channels (
+        id TEXT PRIMARY KEY,
+        driver TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        capabilities_json TEXT NOT NULL DEFAULT '{}',
+        last_probe_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
 
     // 0.9.17：会话可以选引擎（pi / agy）并记录 ACP 会话与所用账号。
@@ -243,6 +318,11 @@ export class KeyCodeDatabase {
     if (!threadColumns.has("pi_model_id")) {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN pi_model_id TEXT");
     }
+
+    if (!threadColumns.has("channel_id")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN channel_id TEXT");
+    }
+    this.sqlite.exec("UPDATE threads SET channel_id = engine WHERE channel_id IS NULL");
   }
 
   getOrCreateEnvironmentId(): string {
@@ -435,6 +515,9 @@ export class KeyCodeDatabase {
     readonly thinkingLevel?: ThinkingLevel;
     readonly engine?: ThreadEngine;
     readonly agyAccount?: string | null;
+    readonly channelId?: string | null;
+    readonly agyMode?: string | null;
+    readonly agyPermission?: "follow" | "auto" | "ask" | null;
   }): ThreadSummary {
     const now = new Date().toISOString();
     const id = input.id ?? crypto.randomUUID();
@@ -443,8 +526,8 @@ export class KeyCodeDatabase {
         `INSERT INTO threads (
           id, project_id, title, cwd, worktree_path, branch,
           status, is_compacting, provider, model_id, thinking_level,
-          engine, agy_account, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?, ?, ?, ?, ?, ?)`,
+          engine, channel_id, agy_account, agy_mode, agy_permission, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'idle', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -457,7 +540,10 @@ export class KeyCodeDatabase {
         input.modelId ?? null,
         input.thinkingLevel ?? "medium",
         input.engine ?? "pi",
+        input.channelId ?? input.engine ?? "pi",
         input.agyAccount ?? null,
+        input.agyMode ?? null,
+        input.agyPermission ?? null,
         now,
         now,
       );
@@ -485,6 +571,7 @@ export class KeyCodeDatabase {
       modelId: string | null;
       thinkingLevel: ThinkingLevel;
       engine: ThreadEngine;
+      channelId: string | null;
       agySessionId: string | null;
       agyAccount: string | null;
       agyMode: string | null;
@@ -520,6 +607,7 @@ export class KeyCodeDatabase {
     mapField("model_id", patch.modelId);
     mapField("thinking_level", patch.thinkingLevel);
     mapField("engine", patch.engine);
+    mapField("channel_id", patch.channelId);
     mapField("agy_session_id", patch.agySessionId);
     mapField("agy_account", patch.agyAccount);
     mapField("agy_mode", patch.agyMode);
@@ -604,6 +692,7 @@ export class KeyCodeDatabase {
       status: row.status as ThreadStatus,
       isCompacting: row.is_compacting === 1,
       engine: (row.engine ?? "pi") as ThreadEngine,
+      channelId: row.channel_id ?? (row.engine === "agy" ? "agy" : "pi"),
       agySessionId: row.agy_session_id ?? null,
       agyAccount: row.agy_account ?? null,
       agyMode: row.agy_mode ?? null,
@@ -989,5 +1078,167 @@ export class KeyCodeDatabase {
       )
       .run(now);
     this.sqlite.prepare("DELETE FROM pending_requests").run();
+  }
+
+  // --- Agent Channels ---
+
+  listChannels(): ChannelRecord[] {
+    // SAFETY: channels 表字段与 ChannelRow 一一对应。
+    const rows = this.sqlite
+      .prepare("SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC")
+      .all() as unknown as ChannelRow[];
+    return rows.map(mapChannelRow);
+  }
+
+  getChannel(id: string): ChannelRecord | null {
+    // SAFETY: channels 表字段与 ChannelRow 一一对应。
+    const row = this.sqlite
+      .prepare("SELECT * FROM channels WHERE id = ?")
+      .get(id) as unknown as ChannelRow | undefined;
+    return row ? mapChannelRow(row) : null;
+  }
+
+  getDefaultChannel(): ChannelRecord | null {
+    // SAFETY: channels 表字段与 ChannelRow 一一对应。
+    const def = this.sqlite
+      .prepare("SELECT * FROM channels WHERE is_default = 1 AND enabled = 1 LIMIT 1")
+      .get() as unknown as ChannelRow | undefined;
+    if (def) return mapChannelRow(def);
+    // SAFETY: channels 表字段与 ChannelRow 一一对应。
+    const fallback = this.sqlite
+      .prepare("SELECT * FROM channels WHERE enabled = 1 ORDER BY sort_order ASC, created_at ASC LIMIT 1")
+      .get() as unknown as ChannelRow | undefined;
+    return fallback ? mapChannelRow(fallback) : null;
+  }
+
+  seedBuiltinChannels(defaults: readonly ChannelRecord[]): void {
+    const insertStmt = this.sqlite.prepare(
+      `INSERT INTO channels (
+        id, driver, name, description, enabled, is_default, is_builtin, sort_order,
+        config_json, capabilities_json, last_probe_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const existsStmt = this.sqlite.prepare("SELECT id FROM channels WHERE id = ?");
+
+    for (const ch of defaults) {
+      const exists = existsStmt.get(ch.id) as { id: string } | undefined;
+      if (!exists) {
+        insertStmt.run(
+          ch.id,
+          ch.driver,
+          ch.name,
+          ch.description,
+          ch.enabled ? 1 : 0,
+          ch.isDefault ? 1 : 0,
+          ch.isBuiltin ? 1 : 0,
+          ch.sortOrder,
+          JSON.stringify(ch.config),
+          JSON.stringify(ch.capabilities),
+          ch.lastProbe ? JSON.stringify(ch.lastProbe) : null,
+          ch.createdAt,
+          ch.updatedAt,
+        );
+      }
+    }
+
+    const activeDefault = this.sqlite
+      .prepare("SELECT id FROM channels WHERE is_default = 1 AND enabled = 1 LIMIT 1")
+      .get() as { id: string } | undefined;
+    if (!activeDefault) {
+      const firstEnabled = this.sqlite
+        .prepare("SELECT id FROM channels WHERE enabled = 1 ORDER BY sort_order ASC, created_at ASC LIMIT 1")
+        .get() as { id: string } | undefined;
+      if (firstEnabled) {
+        this.sqlite.exec("UPDATE channels SET is_default = 0");
+        this.sqlite.prepare("UPDATE channels SET is_default = 1 WHERE id = ?").run(firstEnabled.id);
+      }
+    }
+  }
+
+  saveChannel(record: ChannelRecord): ChannelRecord {
+    const now = new Date().toISOString();
+    const existing = this.getChannel(record.id);
+    if (record.isDefault) {
+      this.sqlite.exec("UPDATE channels SET is_default = 0");
+    }
+    if (existing) {
+      this.sqlite
+        .prepare(
+          `UPDATE channels SET
+            driver = ?, name = ?, description = ?, enabled = ?, is_default = ?,
+            sort_order = ?, config_json = ?, capabilities_json = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          record.driver,
+          record.name,
+          record.description,
+          record.enabled ? 1 : 0,
+          record.isDefault ? 1 : 0,
+          record.sortOrder,
+          JSON.stringify(record.config),
+          JSON.stringify(record.capabilities),
+          now,
+          record.id,
+        );
+    } else {
+      this.sqlite
+        .prepare(
+          `INSERT INTO channels (
+            id, driver, name, description, enabled, is_default, is_builtin, sort_order,
+            config_json, capabilities_json, last_probe_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          record.id,
+          record.driver,
+          record.name,
+          record.description,
+          record.enabled ? 1 : 0,
+          record.isDefault ? 1 : 0,
+          record.isBuiltin ? 1 : 0,
+          record.sortOrder,
+          JSON.stringify(record.config),
+          JSON.stringify(record.capabilities),
+          record.lastProbe ? JSON.stringify(record.lastProbe) : null,
+          record.createdAt || now,
+          now,
+        );
+    }
+    return this.getChannel(record.id)!;
+  }
+
+  setDefaultChannel(id: string): ChannelRecord | null {
+    const existing = this.getChannel(id);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    this.sqlite.exec("UPDATE channels SET is_default = 0");
+    this.sqlite
+      .prepare("UPDATE channels SET is_default = 1, enabled = 1, updated_at = ? WHERE id = ?")
+      .run(now, id);
+    return this.getChannel(id);
+  }
+
+  updateChannelProbe(id: string, probe: ChannelProbeResult): void {
+    this.sqlite
+      .prepare("UPDATE channels SET last_probe_json = ? WHERE id = ?")
+      .run(JSON.stringify(probe), id);
+  }
+
+  deleteChannel(id: string): boolean {
+    const existing = this.getChannel(id);
+    if (!existing || existing.isBuiltin) return false;
+    // 若已有会话关联该自定义渠道，回退到其底层驱动对应的内置渠道，避免会话变成孤儿
+    this.sqlite
+      .prepare("UPDATE threads SET channel_id = engine WHERE channel_id = ?")
+      .run(id);
+    const res = this.sqlite
+      .prepare("DELETE FROM channels WHERE id = ? AND is_builtin = 0")
+      .run(id);
+    if (existing.isDefault) {
+      const next = this.getDefaultChannel();
+      if (next) this.setDefaultChannel(next.id);
+    }
+    return res.changes > 0;
   }
 }

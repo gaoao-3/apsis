@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,6 +94,7 @@ import kotlinx.coroutines.launch
 private enum class SettingsTab(val title: String, val icon: ImageVector) {
     APPEARANCE("外观", Icons.Rounded.Palette),
     CHAT("对话", Icons.Rounded.Chat),
+    CHANNELS("渠道", Icons.Rounded.Tune),
     NOTIFICATIONS("通知", Icons.Rounded.Notifications),
     HOST("主机", Icons.Rounded.Dns),
 }
@@ -188,6 +190,8 @@ fun SettingsScreen(
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     ),
                                     color = if (selected) palette.foreground else palette.mutedText,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -208,6 +212,9 @@ fun SettingsScreen(
                 }
                 SettingsTab.CHAT -> {
                     ChatTab(prefs, scope, store, onNavigateToWorktrees)
+                }
+                SettingsTab.CHANNELS -> {
+                    ChannelsTab(state, store)
                 }
                 SettingsTab.NOTIFICATIONS -> {
                     NotificationsTab(
@@ -254,6 +261,14 @@ fun SettingsScreen(
             onRefresh = { scope.launch { store.refreshBootstrap() } },
             onSelectDays = { days -> store.fetchUsageStats(days) },
             usageStats = state.usageStats,
+            agyAccounts = state.agyAccounts,
+            agyQuotaRefreshingAll = state.agyQuotaRefreshingAll,
+            agyQuotaRefreshingIds = state.agyQuotaRefreshingIds,
+            onLoadAgyQuotas = { scope.launch { store.loadAgyQuotas(force = false) } },
+            onRefreshAgyQuotasAll = { scope.launch { store.loadAgyQuotas(force = true) } },
+            onRefreshAgyQuotaAccount = { accountId ->
+                scope.launch { store.loadAgyQuotas(accountId = accountId, force = true) }
+            },
             onDismiss = { showUsageSheet = false },
         )
     }

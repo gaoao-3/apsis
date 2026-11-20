@@ -28,15 +28,18 @@ import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +60,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.ContextStats
 import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.data.UsageResponse
@@ -76,6 +80,12 @@ fun UsageQuerySheet(
     onRefresh: () -> Unit,
     onSelectDays: (Int) -> Unit,
     usageStats: UsageResponse? = null,
+    agyAccounts: List<AgyAccountInfo> = emptyList(),
+    agyQuotaRefreshingAll: Boolean = false,
+    agyQuotaRefreshingIds: Set<String> = emptySet(),
+    onLoadAgyQuotas: () -> Unit = {},
+    onRefreshAgyQuotasAll: () -> Unit = {},
+    onRefreshAgyQuotaAccount: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -88,6 +98,20 @@ fun UsageQuerySheet(
 
     var selectedMetricTab by remember { mutableStateOf("cost") } // "cost", "token", "limit"
     var selectedTimeRange by remember { mutableStateOf("30d") } // "24h", "7d", "30d", "90d"
+    val orderedAgyAccounts =
+        remember(agyAccounts) {
+            agyAccounts.sortedWith(
+                compareByDescending<AgyAccountInfo> { it.isDefault }
+                    .thenBy { it.healthStatus == "disabled" }
+                    .thenBy { it.displayName().lowercase() },
+            )
+        }
+
+    LaunchedEffect(selectedMetricTab, agyAccounts.size) {
+        if (selectedMetricTab == "limit" && agyAccounts.isNotEmpty() && agyAccounts.all { it.quota == null }) {
+            onLoadAgyQuotas()
+        }
+    }
 
     val avgContextPercent = remember(allThreads) {
         if (allThreads.isEmpty()) 0.0 else allThreads.map { it.contextPercent }.average()
@@ -202,6 +226,60 @@ fun UsageQuerySheet(
                 }
             }
 
+            if (selectedMetricTab == "limit") {
+                Text(
+                    text = "Antigravity 账号窗口限额与积分（按 5 小时 / 周窗口统计，点击可实时刷新）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryText,
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        if (agyQuotaRefreshingAll) return@OutlinedButton
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRefreshAgyQuotasAll()
+                    },
+                    enabled = !agyQuotaRefreshingAll && orderedAgyAccounts.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (agyQuotaRefreshingAll) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("刷新全部账号额度", maxLines = 1)
+                }
+
+                if (orderedAgyAccounts.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.cardAlt.copy(alpha = 0.55f))
+                            .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "宿主机暂未发现 Antigravity 账号登录态。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                        )
+                    }
+                } else {
+                    orderedAgyAccounts.forEach { account ->
+                        AgyAccountQuotaCard(
+                            account = account,
+                            isRefreshing = agyQuotaRefreshingAll || account.id in agyQuotaRefreshingIds,
+                            onRefresh = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRefreshAgyQuotaAccount(account.id)
+                            },
+                        )
+                    }
+                }
+            } else {
             // Time range pills: 24小时 / 7天 / 30天 / 90天 (matching 120169.jpg)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -490,6 +568,7 @@ fun UsageQuerySheet(
                         }
                     }
                 }
+            }
             }
         }
     }

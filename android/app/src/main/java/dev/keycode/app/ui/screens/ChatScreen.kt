@@ -257,7 +257,6 @@ fun ChatScreen(
         } else {
             null
         }
-    val agyAccountEmail = agyAccountInfo?.displayName()
     var agyModels by remember(threadId) { mutableStateOf<List<ModelDescriptor>>(emptyList()) }
     var agyModes by remember { mutableStateOf<List<AgyModeInfo>>(emptyList()) }
     LaunchedEffect(threadId, isAgyThread) {
@@ -668,26 +667,48 @@ fun ChatScreen(
                         .fillMaxWidth()
                         .onSizeChanged { topBarHeightPx = it.height },
             ) {
+                val headerSubtitle = buildString {
+                    val channelLabel =
+                        when {
+                            currentChannel != null && (!currentChannel.isDefault || currentChannel.driver != "pi") -> currentChannel.name
+                            isAgyThread -> "Antigravity"
+                            else -> null
+                        }
+                    val accountShort =
+                        agyAccountInfo?.let { info ->
+                            info.label?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: info.email.substringBefore('@').takeIf { it.isNotBlank() }
+                        }
+                    if (!channelLabel.isNullOrBlank()) {
+                        append(channelLabel)
+                        if (!accountShort.isNullOrBlank()) append(" · $accountShort")
+                    } else if (!accountShort.isNullOrBlank()) {
+                        append(accountShort)
+                    }
+                    if (!thread?.projectName.isNullOrBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(thread?.projectName)
+                    }
+                    if (!thread?.branch.isNullOrBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
+                    }
+                }.ifBlank { null }
                 KeyCodeHeader(
                     title = thread?.title ?: "会话详情",
-                    subtitle =
-                        buildString {
-                            val channelLabel =
-                                when {
-                                    currentChannel != null && (!currentChannel.isDefault || currentChannel.driver != "pi") -> currentChannel.name
-                                    isAgyThread -> "Antigravity"
-                                    else -> null
-                                }
-                            if (!channelLabel.isNullOrBlank()) append(channelLabel)
-                            if (!thread?.projectName.isNullOrBlank()) {
-                                if (isNotEmpty()) append(" · ")
-                                append(thread?.projectName)
+                    subtitleContent =
+                        headerSubtitle?.let { sub ->
+                            {
+                                Text(
+                                    text = sub,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { showEngineSheet = true },
+                                )
                             }
-                            if (!thread?.branch.isNullOrBlank()) {
-                                if (isNotEmpty()) append(" · ")
-                                append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
-                            }
-                        }.ifBlank { null },
+                        },
                     scrolled = listState.canScrollBackward,
                     onBack = onBack,
                     actions = {
@@ -796,10 +817,8 @@ fun ChatScreen(
                         }
                     },
                     driver = currentDriver,
-                    agyAccountLabel = agyAccountEmail,
                     agyQuota = agyAccountInfo?.quota,
                     onOpenAgyQuota = if (isAgyThread) ({ showAgyQuotaSheet = true }) else null,
-                    onSwitchChannel = { showEngineSheet = true },
                     canCompact = canCompact,
                     contextStats =
                         detail?.contextStats ?: dev.keycode.app.data

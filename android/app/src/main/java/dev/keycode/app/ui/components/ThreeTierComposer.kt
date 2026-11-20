@@ -169,8 +169,6 @@ fun ThreeTierComposer(
     agyPermission: String = "follow",
     onSelectAgyPermission: ((String) -> Unit)? = null,
     driver: String = "pi",
-    agyAccountLabel: String? = null,
-    onSwitchChannel: (() -> Unit)? = null,
     agyQuota: AgyAccountQuota? = null,
     onOpenAgyQuota: (() -> Unit)? = null,
     canCompact: Boolean = true,
@@ -290,8 +288,8 @@ fun ThreeTierComposer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
             val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
@@ -328,75 +326,7 @@ fun ThreeTierComposer(
                 }
             }
 
-            if (!agyAccountLabel.isNullOrBlank()) {
-                val quotaSummary = summarizeAgyAccountQuota(agyQuota)
-                val minFrac = minAgyQuotaFraction(agyQuota)
-                val quotaTint =
-                    when {
-                        minFrac != null -> quotaLevelColor(minFrac, palette)
-                        agyQuota?.error != null -> palette.warning
-                        else -> palette.secondaryText
-                    }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.accentSoft.copy(alpha = 0.45f))
-                            .then(
-                                if (onSwitchChannel != null) {
-                                    Modifier.clickable { onSwitchChannel() }
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = agyAccountLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = palette.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (onOpenAgyQuota != null) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(quotaTint.copy(alpha = 0.14f))
-                                .clickable { onOpenAgyQuota() }
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            StatusDot(quotaTint)
-                            Text(
-                                text = quotaSummary ?: "查看额度",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = quotaTint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Tier 1: Top Meta Row (Model + Reasoning + Context/Cache Pill)
+            // Tier 1: Top Meta Row (Model + Thinking + Context/Cache Pill)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -406,8 +336,8 @@ fun ThreeTierComposer(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.groupedCard)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.groupedCard.copy(alpha = 0.78f))
                         .clickable { showModelPicker = true }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -425,7 +355,7 @@ fun ThreeTierComposer(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.weight(1f),
                     )
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -435,126 +365,13 @@ fun ThreeTierComposer(
                     )
                 }
 
-                // Antigravity 会话模式（default / accept-edits / plan）
-                if (agyModes.isNotEmpty() && onSelectAgyMode != null) {
-                    val currentMode =
-                        agyModes.firstOrNull { it.id == agyMode } ?: agyModes.first()
-                    Box {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(palette.groupedCard)
-                                .clickable { showModeMenu = true }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = currentMode.name.ifBlank { currentMode.id },
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "选择模式",
-                                modifier = Modifier.size(14.dp),
-                                tint = palette.mutedText,
-                            )
-                        }
-                        DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
-                            for (mode in agyModes) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(mode.name.ifBlank { mode.id })
-                                            mode.description?.takeIf { it.isNotBlank() }?.let {
-                                                Text(
-                                                    text = it,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = palette.mutedText,
-                                                )
-                                            }
-                                        }
-                                    },
-                                    onClick = {
-                                        showModeMenu = false
-                                        onSelectAgyMode(mode.id)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Antigravity 权限策略：跟随全局 / 全放行 / 全询问
-                if (agyModes.isNotEmpty() && onSelectAgyPermission != null) {
-                    val permissionLabel =
-                        when (agyPermission) {
-                            "auto" -> "自动"
-                            "ask" -> "询问"
-                            else -> "跟随"
-                        }
-                    Box {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(palette.groupedCard)
-                                .clickable { showPermissionMenu = true }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = permissionLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = if (agyPermission == "auto") palette.success else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "权限策略",
-                                modifier = Modifier.size(14.dp),
-                                tint = palette.mutedText,
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showPermissionMenu,
-                            onDismissRequest = { showPermissionMenu = false },
-                        ) {
-                            listOf(
-                                Triple("follow", "跟随全局", "用宿主机 daemon 的默认策略"),
-                                Triple("auto", "全部自动批准", "不再询问（相当于 skip-permissions）"),
-                                Triple("ask", "全部询问", "每个工具调用都先问我"),
-                            ).forEach { (value, label, desc) ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(label)
-                                            Text(
-                                                text = desc,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.mutedText,
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        showPermissionMenu = false
-                                        onSelectAgyPermission(value)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
                 // Independent Reasoning Tier Pill
                 Box {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(palette.groupedCard)
+                            .background(palette.groupedCard.copy(alpha = 0.78f))
                             .clickable { showThinkingMenu = true },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -625,7 +442,7 @@ fun ThreeTierComposer(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.groupedCard)
+                        .background(palette.groupedCard.copy(alpha = 0.78f))
                         .clickable { onOpenContextSheet() }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -672,10 +489,10 @@ fun ThreeTierComposer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(palette.composer.copy(alpha = 0.36f))
+                    .background(palette.composer.copy(alpha = 0.42f))
                     .border(
-                        width = 0.75.dp,
-                        color = palette.border.copy(alpha = 0.50f),
+                        width = 0.5.dp,
+                        color = palette.separator.copy(alpha = 0.40f),
                         shape = RoundedCornerShape(14.dp),
                     )
                     .clickable(
@@ -685,7 +502,7 @@ fun ThreeTierComposer(
                         inputFocus.requestFocus()
                         keyboard?.show()
                     }
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (pendingAttachments.isNotEmpty() || uploading) {
@@ -820,9 +637,11 @@ fun ThreeTierComposer(
                         decorationBox = { innerTextField ->
                             if (text.isEmpty()) {
                                 Text(
-                                    text = if (isRunning) "输入指令引导当前任务…" else "随便问点什么…（支持 / 指令与 @ 文件）",
+                                    text = if (isRunning) "输入指令引导当前任务…" else "输入消息…（/ 指令 · @ 文件）",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             innerTextField()
@@ -831,14 +650,14 @@ fun ThreeTierComposer(
                 }
             }
 
-            // Tier 3: Bottom Quick Actions + Voice + Send/Abort
+            // Tier 3: Bottom Quick Actions + Secondary Session Pills + Voice + Send/Abort
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box {
@@ -879,16 +698,134 @@ fun ThreeTierComposer(
                     }
                 }
 
+                // 中段可横向滑动区：承载渠道模式、权限策略与额度摘要，不挤压左右按钮也不挤占模型栏。
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (agyModes.isNotEmpty() && onSelectAgyMode != null) {
+                        val currentMode = agyModes.firstOrNull { it.id == agyMode } ?: agyModes.first()
+                        Box {
+                            ComposerMetaChip(
+                                text = currentMode.name.ifBlank { currentMode.id },
+                                textColor = MaterialTheme.colorScheme.onSurface,
+                                containerColor = palette.groupedCard.copy(alpha = 0.72f),
+                                showDropdownArrow = true,
+                                onClick = { showModeMenu = true },
+                            )
+                            DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
+                                for (mode in agyModes) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(mode.name.ifBlank { mode.id })
+                                                mode.description?.takeIf { it.isNotBlank() }?.let {
+                                                    Text(
+                                                        text = it,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.mutedText,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            showModeMenu = false
+                                            onSelectAgyMode(mode.id)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (agyModes.isNotEmpty() && onSelectAgyPermission != null) {
+                        val permissionLabel =
+                            when (agyPermission) {
+                                "auto" -> "自动"
+                                "ask" -> "询问"
+                                else -> "跟随"
+                            }
+                        val permissionColor =
+                            when (agyPermission) {
+                                "auto" -> palette.success
+                                "ask" -> palette.warning
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                        Box {
+                            ComposerMetaChip(
+                                text = permissionLabel,
+                                textColor = permissionColor,
+                                containerColor = palette.groupedCard.copy(alpha = 0.72f),
+                                showDropdownArrow = true,
+                                onClick = { showPermissionMenu = true },
+                            )
+                            DropdownMenu(
+                                expanded = showPermissionMenu,
+                                onDismissRequest = { showPermissionMenu = false },
+                            ) {
+                                listOf(
+                                    Triple("follow", "跟随全局", "用宿主机 daemon 的默认策略"),
+                                    Triple("auto", "全部自动批准", "不再询问（相当于 skip-permissions）"),
+                                    Triple("ask", "全部询问", "每个工具调用都先问我"),
+                                ).forEach { (value, label, desc) ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(label)
+                                                Text(
+                                                    text = desc,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.mutedText,
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            showPermissionMenu = false
+                                            onSelectAgyPermission(value)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (onOpenAgyQuota != null) {
+                        val minFrac = minAgyQuotaFraction(agyQuota)
+                        val quotaTint =
+                            when {
+                                minFrac != null -> quotaLevelColor(minFrac, palette)
+                                agyQuota?.error != null -> palette.warning
+                                else -> palette.secondaryText
+                            }
+                        val quotaLabel =
+                            when {
+                                minFrac != null -> formatQuotaPercent(minFrac)
+                                agyQuota?.error != null -> "异常"
+                                else -> "额度"
+                            }
+                        ComposerMetaChip(
+                            text = quotaLabel,
+                            textColor = quotaTint,
+                            containerColor = quotaTint.copy(alpha = 0.14f),
+                            leadingDotColor = quotaTint,
+                            onClick = onOpenAgyQuota,
+                        )
+                    }
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     IconButton(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .springPress(targetScale = 0.91f)
                             .clip(CircleShape)
-                            .background(palette.cardAlt.copy(alpha = 0.44f)),
+                            .background(palette.cardAlt.copy(alpha = 0.48f)),
                         onClick = {
                             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -957,34 +894,65 @@ private fun QuickChip(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
-    Row(
+    Box(
         modifier = Modifier
+            .size(32.dp)
             .springPress(targetScale = 0.93f, interactionSource = interactionSource)
             .clip(RoundedCornerShape(10.dp))
             .background(palette.cardAlt.copy(alpha = 0.44f))
-            .border(0.5.dp, palette.separator.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .border(0.5.dp, palette.separator.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
             .clickable(
                 interactionSource = interactionSource,
                 indication = androidx.compose.foundation.LocalIndication.current,
             ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
-            }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+            },
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            modifier = Modifier.size(15.dp),
+            modifier = Modifier.size(16.dp),
             tint = palette.secondaryText,
         )
-        if (label != "/" && label != "@") {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.secondaryText,
+    }
+}
+
+@Composable
+private fun ComposerMetaChip(
+    text: String,
+    textColor: Color,
+    containerColor: Color,
+    leadingDotColor: Color? = null,
+    showDropdownArrow: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (leadingDotColor != null) {
+            StatusDot(leadingDotColor)
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = textColor,
+            maxLines = 1,
+        )
+        if (showDropdownArrow) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = palette.mutedText,
             )
         }
     }

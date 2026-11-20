@@ -228,7 +228,7 @@ export class EngineRouter {
 
   getAvailableThinkingLevels(threadId: string): readonly ThinkingLevel[] {
     return this.engineFor(threadId) === "agy"
-      ? this.agy.getAvailableThinkingLevels()
+      ? this.agy.getAvailableThinkingLevels(threadId)
       : this.pi.getAvailableThinkingLevels(threadId);
   }
 
@@ -295,7 +295,7 @@ export class EngineRouter {
     if (input.thinkingLevel) {
       await this.agy.updateThinking(input.threadId, input.thinkingLevel);
     }
-    return { availableThinkingLevels: this.agy.getAvailableThinkingLevels() };
+    return { availableThinkingLevels: this.agy.getAvailableThinkingLevels(input.threadId) };
   }
 
   async updateAgyPermission(threadId: string, permission: "follow" | "auto" | "ask"): Promise<void> {
@@ -306,8 +306,10 @@ export class EngineRouter {
     await this.agy.updateMode(threadId, modeId);
   }
 
-  agyModes(): readonly { readonly id: string; readonly name?: string; readonly description?: string }[] {
-    return this.agy.getModes();
+  agyModes(
+    threadId?: string,
+  ): readonly { readonly id: string; readonly name?: string; readonly description?: string }[] {
+    return this.agy.getModes(threadId);
   }
 
   async respondUiRequest(input: {

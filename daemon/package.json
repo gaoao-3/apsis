@@ -7,7 +7,7 @@
     "dev": "node --watch src/index.ts",
     "start": "node src/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/*.test.ts src/pi/*.test.ts src/agy/*.test.ts src/channels/*.test.ts"
+    "test": "bash scripts/test.sh"
   },
   "dependencies": {
     "hono": "^4.7.0",

@@ -173,7 +173,6 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenFiles: (String) -> Unit,
     onOpenGit: (String) -> Unit,
-    onOpenTerminal: (String) -> Unit,
 ) {
     val state by store.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -258,11 +257,20 @@ fun ChatScreen(
             null
         }
     var agyModels by remember(threadId) { mutableStateOf<List<ModelDescriptor>>(emptyList()) }
-    var agyModes by remember { mutableStateOf<List<AgyModeInfo>>(emptyList()) }
+    var agyModes by remember(threadId) { mutableStateOf<List<AgyModeInfo>>(emptyList()) }
+    var agySandboxAvailable by remember(threadId) { mutableStateOf(true) }
+    LaunchedEffect(threadId, isAgyThread, thread?.agySessionId) {
+        if (!isAgyThread) return@LaunchedEffect
+        val creds = store.currentCreds() ?: return@LaunchedEffect
+        runCatching { store.api.fetchAgyModes(creds, threadId = threadId) }
+            .onSuccess {
+                agyModes = it.modes
+                agySandboxAvailable = it.sandboxAvailable
+            }
+    }
     LaunchedEffect(threadId, isAgyThread) {
         if (!isAgyThread) return@LaunchedEffect
         val creds = store.currentCreds() ?: return@LaunchedEffect
-        runCatching { store.api.fetchAgyModes(creds) }.onSuccess { agyModes = it }
         runCatching { store.api.fetchAgyModels(creds) }.onSuccess { models ->
             agyModels = models.map { model ->
                 ModelDescriptor(
@@ -719,12 +727,6 @@ fun ChatScreen(
                             size = 36.dp,
                         )
                         GlassActionButton(
-                            iconRes = R.drawable.ic_terminal_prompt,
-                            contentDescription = "交互终端",
-                            onClick = { onOpenTerminal(threadId) },
-                            size = 36.dp,
-                        )
-                        GlassActionButton(
                             icon = Icons.Rounded.FolderOpen,
                             contentDescription = "工作区文件",
                             onClick = { onOpenFiles(threadId) },
@@ -794,6 +796,7 @@ fun ChatScreen(
                     models = if (isAgyThread) agyModels else state.models,
                     commands = state.commands,
                     agyModes = if (isAgyThread) agyModes else emptyList(),
+                    agySandboxAvailable = agySandboxAvailable,
                     agyMode = thread?.agyMode,
                     onSelectAgyMode = { modeId ->
                         scope.launch {

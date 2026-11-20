@@ -7,7 +7,15 @@ import test from "node:test";
 import { AgyAcpProcess } from "./AgyAcpProcess.ts";
 import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.ts";
 import { findAgyAccount, listAgyAccounts } from "./accounts.ts";
-import { AgySessionManager, describeToolContent } from "./AgySessionManager.ts";
+import {
+  buildAgySystemPromptAppend,
+  AgySessionManager,
+  describeToolContent,
+  extractAgyTaskMetadata,
+  getFallbackAgyModes,
+  isAgySandboxAvailable,
+  normalizeAgyCliModels,
+} from "./AgySessionManager.ts";
 import type { DaemonConfig } from "../config.ts";
 import { KeyCodeDatabase } from "../db.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
@@ -194,6 +202,7 @@ test("agy 收到任意 session/update 都刷新活性时间并节流合并流式
     };
   };
   const internals = manager as unknown as {
+    sessions: Map<string, FakeSession>;
     onNotification(session: FakeSession, method: string, params: unknown): void;
   };
 
@@ -205,6 +214,7 @@ test("agy 收到任意 session/update 都刷新活性时间并节流合并流式
       streamFlushTimer: null,
       activeTurn: { messageId: "m1", text: "", thinking: "", toolCalls: new Map() },
     };
+    internals.sessions.set(session.threadId, session);
 
     internals.onNotification(session, "session/update", {
       update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "编译" } },
@@ -223,6 +233,7 @@ test("agy 收到任意 session/update 都刷新活性时间并节流合并流式
     assert.equal(deltas.length, 1);
     assert.equal((deltas[0]?.event.payload as { liveStream?: { text?: string } }).liveStream?.text, "编译中");
   } finally {
+    internals.sessions.clear();
     cleanup();
   }
 });
@@ -452,4 +463,208 @@ test("AgyAcpProcess 单块多行 JSON-RPC 分帧无遗漏", async () => {
   } finally {
     proc.kill();
   }
+});
+
+
+test("normalizeAgyCliModels 归并档位后缀并保留真实模型名中的 medium", () => {
+  const normalized = normalizeAgyCliModels([
+    { modelId: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)" },
+    { modelId: "gemini-3.8-flash-medium", name: "Gemini 3.8 Flash (Medium)" },
+    { modelId: "gemini-3.8-flash-low", name: "Gemini 3.8 Flash (Low)" },
+    { modelId: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (Extra)" },
+    { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
+    { modelId: "claude-sonnet-5-xhigh", name: "Claude Sonnet 5 (Extra)" },
+    { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    { modelId: "gpt-oss-120b-medium", name: "GPT OSS 120B" },
+  ]);
+
+  assert.deepEqual(
+    normalized.models.map((model) => model.modelId),
+    [
+      "gemini-3.8-flash",
+      "gemini-4-neon",
+      "claude-sonnet-5",
+      "claude-opus-5-5",
+      "gpt-oss-120b-medium",
+    ],
+  );
+  assert.equal(normalized.models[0]?.name, "Gemini 3.8 Flash");
+  assert.equal(normalized.models[2]?.name, "Claude Sonnet 5");
+  assert.deepEqual(normalized.thinkingLevelsByModel.get("gemini-3.8-flash"), ["low", "medium", "high"]);
+  assert.deepEqual(normalized.thinkingLevelsByModel.get("gemini-4-neon"), ["low", "xhigh"]);
+  assert.deepEqual(normalized.thinkingLevelsByModel.get("claude-sonnet-5"), ["xhigh"]);
+  assert.deepEqual(normalized.thinkingLevelsByModel.get("gpt-oss-120b-medium"), []);
+});
+
+test("沙盒开关决定 auto 模式兜底是否可用", () => {
+  const restricted = isAgySandboxAvailable({
+    readFileSync: (filePath) => (filePath.includes("apparmor_restrict") ? "1\n" : "1\n"),
+  });
+  assert.equal(restricted, false);
+  assert.equal(getFallbackAgyModes(false).some((mode) => mode.id === "auto"), false);
+
+  const available = isAgySandboxAvailable({
+    readFileSync: (filePath) => {
+      if (filePath.includes("apparmor_restrict")) return "0\n";
+      throw new Error("sysctl 不存在");
+    },
+  });
+  assert.equal(available, true);
+  assert.equal(getFallbackAgyModes(true).some((mode) => mode.id === "auto"), true);
+});
+
+
+test("agy systemPrompt 固定携带长命令等待规则并拼接历史摘要", () => {
+  const base = buildAgySystemPromptAppend(null);
+  assert.match(base, /WaitMsBeforeAsync=1800000/);
+  assert.match(base, /RunPersistent=false/);
+  assert.match(base, /daemon\/scripts\/test\.sh/);
+
+  const seeded = buildAgySystemPromptAppend("  历史交接摘要  ");
+  assert.ok(seeded.startsWith(base));
+  assert.ok(seeded.endsWith("历史交接摘要"));
+});
+
+
+test("prompt 返回后仍等待 running 工具终结才完成回合", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  const thread = db.createThread({
+    projectId: null,
+    title: "后台长命令",
+    cwd: "/tmp/keycode",
+    engine: "agy",
+  });
+  let resolvePrompt!: (value: { stopReason: string }) => void;
+  const fakeProc = {
+    isClosed: false,
+    notify() {},
+    kill() {},
+    request() {
+      return new Promise<{ stopReason: string }>((resolve) => {
+        resolvePrompt = resolve;
+      });
+    },
+  };
+  const internals = manager as unknown as {
+    sessions: Map<string, Record<string, unknown>>;
+    startTurn(session: Record<string, unknown>, input: { text: string; images: [] }): void;
+    onNotification(session: Record<string, unknown>, method: string, params: unknown): void;
+  };
+  const session: Record<string, unknown> = {
+    threadId: thread.id,
+    channelId: "agy",
+    proc: fakeProc,
+    sessionId: "s-background",
+    cwd: "/tmp/keycode",
+    accountId: null,
+    modelId: null,
+    lastActivityAt: Date.now(),
+    activeTurn: null,
+    models: [],
+    configOptions: [],
+    availableModes: [],
+    currentModeId: "auto",
+    permission: "follow",
+    settledExternally: false,
+    streamFlushTimer: null,
+    queue: [],
+    pendingPermissions: new Map(),
+  };
+
+  try {
+    internals.sessions.set(thread.id, session);
+    internals.startTurn(session, { text: "跑完整测试", images: [] });
+    internals.onNotification(session, "session/update", {
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "gradle-1",
+        name: "run_command",
+        status: "running",
+        rawInput: { CommandLine: "./gradlew test" },
+      },
+    });
+
+    resolvePrompt({ stopReason: "end_turn" });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.ok(session.activeTurn, "后台工具仍在跑时回合必须保持打开");
+    assert.equal(db.getThreadSummary(thread.id)?.status, "running");
+
+    internals.onNotification(session, "session/update", {
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "gradle-1",
+        status: "completed",
+        rawOutput: { output: "BUILD SUCCESSFUL" },
+      },
+    });
+    assert.equal(session.activeTurn, null);
+    assert.equal(db.getThreadSummary(thread.id)?.status, "idle");
+    const last = db.listMessagesTail(thread.id, 1)[0];
+    assert.equal(last?.toolCalls[0]?.status, "completed");
+    assert.match(last?.toolCalls[0]?.resultText ?? "", /BUILD SUCCESSFUL/);
+  } finally {
+    cleanup();
+  }
+});
+
+
+test("提取子代理与后台任务元数据，普通 run_command 不误判为后台任务", () => {
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "sub-1",
+      name: "invoke_subagent",
+      rawInput: { TypeName: "research", Prompt: "检查测试" },
+      rawOutput: { output: "agent-42 已启动" },
+      status: "running",
+    }),
+    {
+      taskKind: "subagent",
+      taskId: "agent-42",
+      taskAction: "invoke",
+      taskLabel: "research",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "call-2",
+      name: "manage_task",
+      rawInput: { Action: "status", TaskId: "session/task-2" },
+      status: "completed",
+    }),
+    {
+      taskKind: "background",
+      taskId: "session/task-2",
+      taskAction: "status",
+      taskLabel: "session/task-2",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "call-3",
+      name: "run_command",
+      rawInput: { CommandLine: "./gradlew test" },
+      rawOutput: { output: "已转入后台 task-9" },
+      status: "running",
+    }),
+    {
+      taskKind: "background",
+      taskId: "task-9",
+      taskAction: "run",
+      taskLabel: "./gradlew test",
+    },
+  );
+
+  assert.equal(
+    extractAgyTaskMetadata({
+      toolCallId: "call-4",
+      name: "run_command",
+      rawInput: { CommandLine: "ls" },
+      rawOutput: { output: "ok" },
+      status: "completed",
+    }),
+    null,
+  );
 });

@@ -58,9 +58,9 @@
 │       ├─ KeyCodeApi (OkHttp) │◀──────────▶│  ws.ts        WS 订阅与广播（thread 粒度）│
 │       └─ PreferencesStore    │            │  auth.ts      配对码 → 设备 Token        │
 │  Screens: Home / Chat /      │            │  db.ts        SQLite（10 张表）          │
-│  Git / Terminal / Files /    │            │  PiSessionManager                        │
-│  Worktrees / Browser /       │            │   └─ PiRpcProcess ──▶ pi --mode rpc      │
-│  Settings / Pairing          │            │  GitService / FileService / Terminal     │
+│  Git / Files / Worktrees /   │            │  PiSessionManager                        │
+│  Browser / Settings / Pairing│            │   └─ PiRpcProcess ──▶ pi --mode rpc      │
+│                              │            │  GitService / FileService               │
 └─────────────────────────────┘            └──────────────────────────────────────────┘
                                                         │
                                                         ▼
@@ -93,7 +93,7 @@
 
 - 多项目 / 多会话，置顶、重命名、归档、按天自动归结
 - 流式文本 + 可折叠的思考过程 + 工具调用卡片（参数、结果、耗时）
-- 多轮工具调用与多阶段 thinking 合并为单条消息
+- 多轮工具调用与多阶段 thinking 合并为单条消息；agy 子代理与后台任务展示独立任务项
 - Todo 列表卡片、上下文占用与缓存命中率、单轮/累计用量与成本
 - 中断、压缩上下文、清空上下文、切换模型与 thinking 等级
 - 交互式确认（select / confirm / input / editor）在手机上应答
@@ -183,7 +183,7 @@ node src/index.ts pair --label "我的手机"
 **直接下载**：[Releases 页](https://github.com/gaoao-3/keycode/releases) 取最新 APK，或：
 
 ```bash
-# 最新版（0.9.20）
+# 最新版（0.9.21）
 https://github.com/gaoao-3/keycode/releases/latest
 ```
 
@@ -208,17 +208,17 @@ keycode/
 │   ├── app/src/main/java/dev/keycode/app/
 │   │   ├── MainActivity.kt       # 单 Activity，Compose Navigation 路由
 │   │   ├── KeyCodeApp.kt         # Application，持有 KeyCodeStore
-│   │   ├── data/                 # Store / API / 模型 / 偏好 / 终端客户端
+│   │   ├── data/                 # Store / API / 模型 / 偏好
 │   │   ├── service/              # 前台保活 + 通知
 │   │   └── ui/
-│   │       ├── screens/          # Home / Chat / Git / Terminal / Files / ...
+│   │       ├── screens/          # Home / Chat / Git / Files / ...
 │   │       ├── components/       # 玻璃拟态、Markdown、HTML 预览、输入框、滚动条
 │   │       └── theme/            # 调色板、主题预设、动效令牌
 │   ├── app/src/main/assets/katex # 离线公式渲染资源
 │   └── gradle/libs.versions.toml # 依赖版本集中管理
 ├── daemon/                      # TypeScript 守护进程
 │   └── src/
-│       ├── index.ts              # 入口：serve / pair，WS 主通道与终端通道
+│       ├── index.ts              # 入口：serve / pair，WS 主通道
 │       ├── routes.ts             # REST 路由（鉴权、线程、文件、Git、用量、附件）
 │       ├── db.ts                 # SQLite 访问层（10 张表）
 │       ├── auth.ts               # 配对码、Token、哈希
@@ -228,7 +228,6 @@ keycode/
 │       ├── pi/                   # RPC 进程、会话管理、事件处理器（handlers/）、用量与提交
 │       ├── git/                  # Git 状态 / diff / worktree / commit
 │       ├── files/                # 目录浏览、读取、搜索（根目录沙箱）
-│       └── terminal/             # 真实 PTY 会话
 ├── docs/                        # 架构与运维文档
 ├── ops/                         # systemd 单元、日志轮转脚本与说明
 └── dist/                        # APK 输出（git 忽略）
@@ -320,7 +319,7 @@ ls ~/.keycode/logs/                                # 归档（保留最近 10 �
 
 ### 版本
 
-- 当前客户端：`versionName 0.9.20` / `versionCode 60`
+- 当前客户端：`versionName 0.9.21` / `versionCode 61`
 - 版本号维护在 `android/app/build.gradle.kts` 的 `defaultConfig` 中
 - 提交信息遵循 `type(scope): 摘要` 风格，摘要写清用户可见的变化
 

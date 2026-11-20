@@ -5,6 +5,7 @@ import http from "node:http";
 import tls from "node:tls";
 
 import type { AgyAccount } from "./accounts.ts";
+import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
 
 export type AgyQuotaWindowKind = "5h" | "weekly" | "other";
 
@@ -424,15 +425,14 @@ export function isTokenFresh(expiryMs: number | null, nowMs = Date.now()): boole
 }
 
 async function defaultRefreshTokenViaAgy(homePath: string, runtime: AgyRuntimeSpec): Promise<void> {
-  const baseEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith("XDG_")),
-  );
+  prepareShadowHome(homePath, { extraEnv: runtime.env });
+  const env = buildShadowEnv(homePath, { extraEnv: runtime.env });
   await new Promise<void>((resolve, reject) => {
     execFile(
       runtime.binPath,
       ["models"],
       {
-        env: { ...baseEnv, ...runtime.env, HOME: homePath },
+        env,
         timeout: AGY_REFRESH_TIMEOUT_MS,
       },
       (err) => {

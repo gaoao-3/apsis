@@ -914,7 +914,8 @@ private fun ChannelCardItem(
                         buildString {
                             append(probe.version ?: "可用")
                             append(" · ${probe.latencyMs}ms")
-                            if (probe.binPath.isNotBlank()) append(" · ${probe.binPath}")
+                            if (!probe.detail.isNullOrBlank()) append("\n${probe.detail}")
+                            if (probe.binPath.isNotBlank()) append("\n${probe.binPath}")
                         }
                     }
 
@@ -926,7 +927,7 @@ private fun ChannelCardItem(
                 text = probeText,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (probe?.available == false) palette.danger else palette.mutedText,
-                maxLines = 2,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -1320,7 +1321,7 @@ private fun ChannelEditorSheet(
                 }
                 Text("默认会话模式", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("" to "不指定", "default" to "Default", "accept-edits" to "Accept edits", "plan" to "Plan").forEach { (id, label) ->
+                    listOf("" to "不指定", "default" to "Default", "accept-edits" to "Accept edits", "auto" to "Auto", "plan" to "Plan").forEach { (id, label) ->
                         FilterChip(
                             selected = defaultMode == id,
                             onClick = { defaultMode = id },
@@ -1363,7 +1364,11 @@ private fun ChannelEditorSheet(
                     Text(
                         text =
                             if (p != null && p.available) {
-                                "探测成功：${p.version ?: "可用"} · ${p.latencyMs}ms\n${p.binPath}"
+                                buildString {
+                                    append("探测成功：${p.version ?: "可用"} · ${p.latencyMs}ms")
+                                    if (!p.detail.isNullOrBlank()) append("\n${p.detail}")
+                                    if (p.binPath.isNotBlank()) append("\n${p.binPath}")
+                                }
                             } else {
                                 probeError ?: p?.error ?: "探测失败"
                             },

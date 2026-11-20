@@ -22,7 +22,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.ui.screens.BrowserScreen
-import dev.keycode.app.ui.screens.TerminalScreen
 import dev.keycode.app.ui.screens.ChatScreen
 import dev.keycode.app.ui.screens.GitScreen
 import dev.keycode.app.ui.screens.HomeScreen
@@ -136,7 +135,6 @@ class MainActivity : ComponentActivity() {
                                 onBack = { navController.popBackStack() },
                                 onOpenFiles = { navController.navigate("files/$it") },
                                 onOpenGit = { navController.navigate("git/$it") },
-                                onOpenTerminal = { tid -> navController.navigate("terminal/$tid") },
                             )
                         }
                         composable(
@@ -163,17 +161,6 @@ class MainActivity : ComponentActivity() {
                         }
                         composable("browser") {
                             BrowserScreen(onBack = { navController.popBackStack() })
-                        }
-                        composable(
-                            route = "terminal/{threadId}",
-                            arguments = listOf(navArgument("threadId") { type = NavType.StringType }),
-                        ) { entry ->
-                            val tid = entry.arguments?.getString("threadId") ?: return@composable
-                            TerminalScreen(
-                                store = store,
-                                threadId = tid,
-                                onBack = { navController.popBackStack() },
-                            )
                         }
                         composable("settings") {
                             SettingsScreen(

@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
 
 interface JsonRpcMessage {
   readonly jsonrpc?: string;
@@ -32,17 +33,6 @@ export interface AgyAcpOptions {
  * 一个 `agy acp` 子进程：ACP 是换行分隔的 JSON-RPC 2.0，
  * 与 pi 的 RPC 分帧方式不同，但同样不需要任何 SDK 依赖。
  */
-/** 切换到影子 HOME 时必须一并丢掉 XDG 覆盖，否则 agy 仍会读到宿主机的配置。 */
-function buildShadowEnv(home: string): NodeJS.ProcessEnv {
-  const {
-    XDG_CONFIG_HOME: _config,
-    XDG_DATA_HOME: _data,
-    XDG_STATE_HOME: _state,
-    XDG_CACHE_HOME: _cache,
-    ...rest
-  } = process.env;
-  return { ...rest, HOME: home };
-}
 
 export class AgyAcpProcess {
   private readonly child: ChildProcessWithoutNullStreams;
@@ -54,10 +44,15 @@ export class AgyAcpProcess {
 
   constructor(options: AgyAcpOptions) {
     this.options = options;
-    const baseEnv = options.home ? buildShadowEnv(options.home) : { ...process.env };
-    const env = options.env
-      ? { ...baseEnv, ...options.env, ...(options.home ? { HOME: options.home } : {}) }
-      : baseEnv;
+    let env: NodeJS.ProcessEnv;
+    if (options.home) {
+      prepareShadowHome(options.home, { extraEnv: options.env });
+      env = buildShadowEnv(options.home, { extraEnv: options.env });
+    } else if (options.env) {
+      env = { ...process.env, ...options.env };
+    } else {
+      env = { ...process.env };
+    }
     const args = ["acp", ...(options.extraArgs ?? [])];
 
     this.child = spawn(options.bin, args, {
@@ -129,6 +124,7 @@ export class AgyAcpProcess {
   }
 
   private write(message: JsonRpcMessage): void {
+    if (this.closed) return;
     try {
       this.child.stdin.write(`${JSON.stringify(message)}\n`);
     } catch {

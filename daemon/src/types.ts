@@ -138,6 +138,11 @@ export interface ToolCallRecord {
   readonly status: "running" | "completed" | "error";
   readonly resultText: string | null;
   readonly durationMs: number | null;
+  /** agy 子代理 / 后台任务的可选元数据；普通工具调用为 null。 */
+  readonly taskKind?: "subagent" | "background" | null;
+  readonly taskId?: string | null;
+  readonly taskAction?: string | null;
+  readonly taskLabel?: string | null;
 }
 
 export interface AttachmentRef {

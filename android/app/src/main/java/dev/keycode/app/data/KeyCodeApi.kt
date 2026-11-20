@@ -307,11 +307,18 @@ class KeyCodeApi {
             .models
     }
 
-    suspend fun fetchAgyModes(creds: ConnectionCredentials): List<AgyModeInfo> {
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/modes")
-        return KeyCodeJson.instance
-            .decodeFromString(AgyModesResponse.serializer(), raw)
-            .modes
+    suspend fun fetchAgyModes(
+        creds: ConnectionCredentials,
+        threadId: String? = null,
+    ): AgyModesResponse {
+        val path =
+            if (!threadId.isNullOrBlank()) {
+                "/api/antigravity/modes?threadId=${URLEncoder.encode(threadId, "UTF-8")}"
+            } else {
+                "/api/antigravity/modes"
+            }
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path)
+        return KeyCodeJson.instance.decodeFromString(AgyModesResponse.serializer(), raw)
     }
 
     suspend fun updateAgyMode(

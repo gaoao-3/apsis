@@ -161,8 +161,9 @@ fun ThreeTierComposer(
     onSend: (mode: String) -> Unit,
     onAbort: () -> Unit,
     onRefreshModels: (suspend () -> Result<Int>)? = null,
-    /** Antigravity 会话的 ACP 模式（default / accept-edits / plan）。 */
+    /** Antigravity 会话的 ACP 模式（default / accept-edits / auto / plan）。 */
     agyModes: List<AgyModeInfo> = emptyList(),
+    agySandboxAvailable: Boolean = true,
     agyMode: String? = null,
     onSelectAgyMode: ((String) -> Unit)? = null,
     /** 权限策略：follow / auto / ask。 */
@@ -365,27 +366,32 @@ fun ThreeTierComposer(
                     )
                 }
 
-                // Independent Reasoning Tier Pill
+                // Independent Reasoning Tier Pill；模型不支持调档时禁用，不展示伪选项
+                val hasThinkingLevels = availableThinkingLevels.isNotEmpty()
                 Box {
                     Box(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(palette.groupedCard.copy(alpha = 0.78f))
-                            .clickable { showThinkingMenu = true },
+                            .clickable(enabled = hasThinkingLevels) { showThinkingMenu = true },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Psychology,
-                            contentDescription = "思考档位：${THINKING_LABELS[thinkingLevel] ?: thinkingLevel}",
+                            contentDescription = if (hasThinkingLevels) {
+                                "思考档位：${THINKING_LABELS[thinkingLevel] ?: thinkingLevel}"
+                            } else {
+                                "当前模型固定思考档位"
+                            },
                             modifier = Modifier.size(17.dp),
-                            tint = if (thinkingLevel == "off") {
+                            tint = if (!hasThinkingLevels || thinkingLevel == "off") {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
                                 MaterialTheme.colorScheme.primary
                             },
                         )
-                        if (thinkingLevel != "off") {
+                        if (hasThinkingLevels && thinkingLevel != "off") {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
@@ -398,7 +404,7 @@ fun ThreeTierComposer(
                     }
 
                     DropdownMenu(
-                        expanded = showThinkingMenu,
+                        expanded = showThinkingMenu && hasThinkingLevels,
                         onDismissRequest = { showThinkingMenu = false },
                     ) {
                         Text(
@@ -407,9 +413,7 @@ fun ThreeTierComposer(
                             color = palette.mutedText,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
-                        val levels = availableThinkingLevels.ifEmpty {
-                            listOf("off", "minimal", "low", "medium", "high")
-                        }
+                        val levels = availableThinkingLevels
                         for (lv in levels) {
                             DropdownMenuItem(
                                 text = { Text(THINKING_LABELS[lv] ?: lv) },
@@ -438,48 +442,6 @@ fun ThreeTierComposer(
                     }
                 }
 
-                // Context & Cache Pill
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.groupedCard.copy(alpha = 0.78f))
-                        .clickable { onOpenContextSheet() }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    // 数字滚动：百分比变化时平滑过渡，而不是直接跳数。
-                    val animatedContextPct by animateFloatAsState(
-                        targetValue = contextStats.contextPercent.toFloat(),
-                        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
-                        label = "ctx-percent",
-                    )
-                    val animatedCachePct by animateFloatAsState(
-                        targetValue = contextStats.turnCacheHitRate.toFloat(),
-                        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
-                        label = "cache-percent",
-                    )
-                    val pctColor = if (contextStats.contextPercent >= 85.0) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-                    Text(
-                        text = String.format(Locale.US, "%.0f%%", animatedContextPct),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = pctColor,
-                    )
-                    Text(
-                        text = "·",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.0f%%缓存", animatedCachePct),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = palette.success,
-                    )
-                }
             }
 
             // Tier 2: Attachment Strip + Input Card
@@ -706,22 +668,84 @@ fun ThreeTierComposer(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                // Context & Cache Pill
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.groupedCard.copy(alpha = 0.78f))
+                        .clickable { onOpenContextSheet() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    // 数字滚动：百分比变化时平滑过渡，而不是直接跳数。
+                    val animatedContextPct by animateFloatAsState(
+                        targetValue = contextStats.contextPercent.toFloat(),
+                        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+                        label = "ctx-percent",
+                    )
+                    val animatedCachePct by animateFloatAsState(
+                        targetValue = contextStats.turnCacheHitRate.toFloat(),
+                        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+                        label = "cache-percent",
+                    )
+                    val pctColor = if (contextStats.contextPercent >= 85.0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    Text(
+                        text = String.format(Locale.US, "%.0f%%", animatedContextPct),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = pctColor,
+                    )
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.0f%%缓存", animatedCachePct),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.success,
+                    )
+                }
                     if (agyModes.isNotEmpty() && onSelectAgyMode != null) {
-                        val currentMode = agyModes.firstOrNull { it.id == agyMode } ?: agyModes.first()
+                        val currentMode = agyModes.firstOrNull { it.id == agyMode }
+                        val modeLabel =
+                            currentMode?.let { it.name.ifBlank { it.id } }
+                                ?: agyMode?.takeIf { it.isNotBlank() }?.let {
+                                    if (it == "auto" && !agySandboxAvailable) "Auto (受限)" else it
+                                }
+                                ?: agyModes.first().let { it.name.ifBlank { it.id } }
+                        val modeColor =
+                            if (agyMode == "auto" && !agySandboxAvailable) {
+                                palette.warning
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
                         Box {
                             ComposerMetaChip(
-                                text = currentMode.name.ifBlank { currentMode.id },
-                                textColor = MaterialTheme.colorScheme.onSurface,
+                                text = modeLabel,
+                                textColor = modeColor,
                                 containerColor = palette.groupedCard.copy(alpha = 0.72f),
                                 showDropdownArrow = true,
                                 onClick = { showModeMenu = true },
                             )
                             DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
                                 for (mode in agyModes) {
+                                    val modeDisabled = mode.id == "auto" && !agySandboxAvailable
                                     DropdownMenuItem(
+                                        enabled = !modeDisabled,
                                         text = {
                                             Column {
-                                                Text(mode.name.ifBlank { mode.id })
+                                                Text(
+                                                    if (modeDisabled) {
+                                                        "${mode.name.ifBlank { mode.id }}（需开启沙盒）"
+                                                    } else {
+                                                        mode.name.ifBlank { mode.id }
+                                                    },
+                                                )
                                                 mode.description?.takeIf { it.isNotBlank() }?.let {
                                                     Text(
                                                         text = it,
@@ -735,6 +759,19 @@ fun ThreeTierComposer(
                                             showModeMenu = false
                                             onSelectAgyMode(mode.id)
                                         },
+                                    )
+                                }
+                                if (!agySandboxAvailable && agyModes.none { it.id == "auto" }) {
+                                    DropdownMenuItem(
+                                        enabled = false,
+                                        text = {
+                                            Text(
+                                                text = "Auto 模式不可用：宿主机未启用 userns 沙盒",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.mutedText,
+                                            )
+                                        },
+                                        onClick = {},
                                     )
                                 }
                             }

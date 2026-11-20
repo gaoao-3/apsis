@@ -25,7 +25,6 @@
 | `db.ts` | SQLite schema、mapper、查询 | 发事件 |
 | `git/GitService.ts` | git 子进程封装（status/diff/branch/worktree/commit） | 写业务状态 |
 | `files/FileService.ts` | 目录浏览、读文件、搜索，带根目录沙箱 | 越出 `resolveInsideRoot` |
-| `terminal/InteractiveTerminal.ts` | 真实 PTY（`bash`），输出经 WS 直通 | 与 pi 会话共享 stdin |
 | `auth.ts` / `config.ts` | 配对码与 Token、环境变量与地址探测 | — |
 
 **依赖方向**：`index → routes → services → db/types`。没有循环依赖（`project_report` 验证为 0 cycles）。
@@ -106,13 +105,12 @@ main()
  ├─ getOrCreateEnvironmentId()   # meta 表里的稳定 UUID，客户端用它识别宿主机
  ├─ new PiSessionManager()       # 启动 20 分钟空闲回收定时器
  ├─ Hono + createNodeWebSocket
- │   ├─ /ws           主事件通道（带 token）
- │   └─ /ws/terminal  按线程 PTY 通道（带 token + threadId）
+│   └─ /ws           主事件通道（带 token）
  ├─ app.route("/", createApiRouter(...))
  └─ serve() → warmCatalog(homedir())   # 后台预热模型/命令目录
 ```
 
-`SIGINT` / `SIGTERM`：停止所有终端 → `pi.shutdown()`（逐个 dispose）→ `server.close()`，2 秒后强制退出。
+`SIGINT` / `SIGTERM`：`engines.shutdown()`（逐个 dispose）→ `server.close()`，2 秒后强制退出。
 
 ### 2.2 pi 会话生命周期
 
@@ -254,13 +252,6 @@ POST /api/threads/:id/messages
 
 `liveStream` 是**全量快照而非增量**，客户端直接替换；这让重连、丢包、乱序都不会造成文本错乱。
 
-### 4.2 终端通道
-
-`/ws/terminal?threadId=...&token=...`：
-
-- 服务端消息：`terminal.ready`（cwd、shell）、`terminal.output`（原始字节转字符串）、`terminal.exit`（code、signal）。
-- 客户端消息：`{ type: "input", data }`。
-- 关闭 socket 即杀掉 PTY 子进程；不存在后台残留终端。
 
 ---
 

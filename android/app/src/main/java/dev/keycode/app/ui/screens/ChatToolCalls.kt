@@ -283,14 +283,32 @@ internal fun SingleToolItem(tc: ToolCallRecord) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    val toolIcon = when (tc.toolName.lowercase()) {
-        "bash", "sh", "terminal", "zsh" -> "💻"
-        "read", "read_file", "view" -> "📄"
-        "write", "edit", "replace", "insert" -> "✏️"
-        "grep", "search", "find" -> "🔍"
-        "todo" -> "📋"
-        "git" -> "🌿"
-        else -> "🛠️"
+    val toolIcon = when (tc.taskKind) {
+        "subagent" -> "🤖"
+        "background" -> "⏱️"
+        else -> when (tc.toolName.lowercase()) {
+            "bash", "sh", "terminal", "zsh" -> "💻"
+            "read", "read_file", "view" -> "📄"
+            "write", "edit", "replace", "insert" -> "✏️"
+            "grep", "search", "find" -> "🔍"
+            "todo" -> "📋"
+            "git" -> "🌿"
+            else -> "🛠️"
+        }
+    }
+    val toolTitle = when (tc.taskKind) {
+        "subagent" -> "子代理 · ${tc.taskLabel ?: tc.toolName}"
+        "background" -> "后台任务 · ${tc.taskLabel ?: tc.taskId ?: tc.toolName}"
+        else -> tc.toolName
+    }
+    val actionLabel = when (tc.taskAction) {
+        "invoke" -> "调用"
+        "run" -> "运行"
+        "status" -> "查询状态"
+        "kill" -> "停止"
+        "send_input" -> "发送输入"
+        "list" -> "列出任务"
+        else -> tc.taskAction
     }
 
     Column(
@@ -322,7 +340,7 @@ internal fun SingleToolItem(tc: ToolCallRecord) {
                     else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
                 }
                 Text(
-                    text = "$toolIcon ${tc.toolName}",
+                    text = "$toolIcon $toolTitle",
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
@@ -365,6 +383,31 @@ internal fun SingleToolItem(tc: ToolCallRecord) {
                         .size(16.dp)
                         .graphicsLayer { rotationZ = if (expanded) 180f else 0f },
                 )
+            }
+        }
+
+        if (tc.taskKind != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                actionLabel?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent,
+                    )
+                }
+                tc.taskId?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 

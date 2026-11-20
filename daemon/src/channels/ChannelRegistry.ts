@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import type { DaemonConfig } from "../config.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import { listAgyAccounts } from "../agy/accounts.ts";
+import { isAgySandboxAvailable } from "../agy/AgySessionManager.ts";
 import type {
   ChannelCapabilities,
   ChannelConfig,
@@ -336,10 +337,15 @@ export class ChannelRegistry {
           let detail: string | null = null;
           if (driver === "agy") {
             const accounts = listAgyAccounts(this.config.agyAccountsDir);
-            detail =
+            const sandboxOk = isAgySandboxAvailable();
+            const accountHint =
               accounts.length > 0
                 ? `已发现 ${accounts.length} 个影子账号`
                 : "未发现影子账号，将使用默认 HOME";
+            const sandboxHint = sandboxOk
+              ? "沙盒可用（auto 就绪）"
+              : "沙盒不可用（auto 受限，请检查 userns 或改用 accept-edits）";
+            detail = `${accountHint} · ${sandboxHint}`;
           } else {
             detail = "Pi RPC 驱动就绪";
           }

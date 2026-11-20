@@ -13,7 +13,6 @@ import { EngineRouter } from "./engines.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { createApiRouter, extractBearerToken } from "./routes.ts";
 import { CompositeEventBus, SseHub } from "./sse.ts";
-import { InteractiveTerminal } from "./terminal/InteractiveTerminal.ts";
 import { WsHub } from "./ws.ts";
 
 function main(): void {
@@ -92,76 +91,6 @@ function main(): void {
     }),
   );
 
-  const activeTerminals = new Set<InteractiveTerminal>();
-
-  app.get(
-    "/ws/terminal",
-    upgradeWebSocket((c) => {
-      const token =
-        extractBearerToken(c.req.header("authorization")) ??
-        c.req.query("token")?.trim() ??
-        null;
-      const device = token ? db.findDeviceByTokenHash(sha256(token)) : null;
-      const threadId = c.req.query("threadId")?.trim() ?? "";
-      const summary = threadId ? db.getThreadSummary(threadId) : null;
-      let terminal: InteractiveTerminal | null = null;
-
-      return {
-        onOpen(_evt, ws) {
-          if (!device) {
-            ws.close(4401, "Unauthorized");
-            return;
-          }
-          if (!summary) {
-            ws.close(4404, "Thread not found");
-            return;
-          }
-          const cwd = summary.worktreePath || summary.cwd;
-          terminal = new InteractiveTerminal(cwd, {
-            onOutput(data) {
-              try {
-                ws.send(JSON.stringify({ type: "terminal.output", data }));
-              } catch {
-                // socket already closed
-              }
-            },
-            onExit(code, signal) {
-              activeTerminals.delete(terminal!);
-              try {
-                ws.send(JSON.stringify({ type: "terminal.exit", code, signal }));
-                ws.close(1000, "terminal exited");
-              } catch {
-                // socket already closed
-              }
-            },
-          });
-          activeTerminals.add(terminal);
-          terminal.start();
-          ws.send(JSON.stringify({ type: "terminal.ready", cwd, shell: "bash" }));
-        },
-        onMessage(evt) {
-          if (!terminal) return;
-          const text = typeof evt.data === "string" ? evt.data : String(evt.data);
-          let msg: Record<string, unknown>;
-          try {
-            msg = JSON.parse(text) as Record<string, unknown>;
-          } catch {
-            return;
-          }
-          if (msg.type === "input" && typeof msg.data === "string") {
-            terminal.write(msg.data);
-          }
-        },
-        onClose() {
-          if (terminal) {
-            activeTerminals.delete(terminal);
-            terminal.stop();
-            terminal = null;
-          }
-        },
-      };
-    }),
-  );
 
   app.route("/", createApiRouter({ config, db, pi, engines, channels, providers, wsHub, sseHub, environmentId }));
 
@@ -185,8 +114,6 @@ function main(): void {
   injectWebSocket(server);
 
   const gracefulStop = () => {
-    for (const terminal of activeTerminals) terminal.stop();
-    activeTerminals.clear();
     engines.shutdown();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000);

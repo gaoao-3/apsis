@@ -146,7 +146,7 @@ data class ThreadSummary(
     val channelId: String? = null,
     val agySessionId: String? = null,
     val agyAccount: String? = null,
-    /** agy 会话模式：default / accept-edits / plan。 */
+    /** agy 会话模式：default / accept-edits / auto / plan。 */
     val agyMode: String? = null,
     /** 权限策略：follow（跟随全局）/ auto（全放行）/ ask（全部询问）。 */
     val agyPermission: String = "follow",
@@ -294,6 +294,7 @@ data class AgyModeInfo(
 @Serializable
 data class AgyModesResponse(
     val modes: List<AgyModeInfo> = emptyList(),
+    val sandboxAvailable: Boolean = false,
 )
 
 @Serializable
@@ -448,6 +449,11 @@ data class ToolCallRecord(
     val status: String = "running",
     val resultText: String? = null,
     val durationMs: Long? = null,
+    /** agy 子代理 / 后台任务元数据；普通工具调用为 null。 */
+    val taskKind: String? = null,
+    val taskId: String? = null,
+    val taskAction: String? = null,
+    val taskLabel: String? = null,
 )
 
 @Immutable

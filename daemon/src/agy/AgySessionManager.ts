@@ -27,6 +27,7 @@ import {
   updateAgyAccountLabel,
 } from "./accounts.ts";
 import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./quota.ts";
+import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
 
 const IDLE_REAP_MS = 10 * 60_000;
 /** 单个工具的输出上限：保留尾部（报错通常在后面），头部明确标注被截断。 */
@@ -37,7 +38,26 @@ const PROMPT_TIMEOUT_MS =
   Number(process.env.KEYCODE_AGY_PROMPT_TIMEOUT_MS ?? "") || 60 * 60_000;
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
 const STREAM_FLUSH_INTERVAL_MS = 50;
+const VALID_THINKING_LEVELS = new Set<string>([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
 
+const AGY_LONG_COMMAND_INSTRUCTIONS = `执行构建、测试、安装依赖等可能耗时较长的命令时：
+1. run_command 必须设置 WaitMsBeforeAsync=1800000、RunPersistent=false，不得使用 &、nohup 或主动转后台。
+2. 若工具仍将命令转为后台，必须持续读取输出并等待进程退出；未获得最终退出码和成功/失败结果前，不得结束回合，也不得仅回复“仍在运行”。
+3. 在 KeyCode 仓库验证 daemon 时，统一执行 daemon/scripts/test.sh，不要依赖沙盒默认的 node/npx 版本。`;
+
+/** 会话级固定规则与跨引擎历史摘要一起注入 agy 的 systemPrompt.append。 */
+export function buildAgySystemPromptAppend(contextSeed: string | null): string {
+  const seed = contextSeed?.trim();
+  return seed ? `${AGY_LONG_COMMAND_INSTRUCTIONS}\n\n${seed}` : AGY_LONG_COMMAND_INSTRUCTIONS;
+}
 export interface ManagedAgyAccount extends AgyAccountState {
   readonly isDefault: boolean;
   readonly health: ReturnType<AgyAccountHealthStore["get"]>;
@@ -57,7 +77,7 @@ interface AcpToolCall {
   readonly status?: string;
   readonly rawInput?: unknown;
   readonly rawOutput?: { readonly output?: string } | unknown;
-  readonly content?: readonly { readonly content?: { readonly text?: string } }[];
+  readonly content?: readonly AcpToolContent[];
 }
 
 interface ActiveTurn {
@@ -69,6 +89,9 @@ interface ActiveTurn {
   readonly toolStartedAt: Map<string, number>;
   readonly startedAt: number;
   usage: ThreadMessage["usage"];
+  /** session/prompt 已返回但后台工具尚未结束时，先保存结果并继续等工具。 */
+  promptCompleted: boolean;
+  promptUsage: Record<string, number> | null;
   contextUsed: number;
   contextWindow: number;
 }
@@ -93,13 +116,127 @@ interface AcpConfigOption {
   readonly category?: string;
   readonly type?: string;
   readonly currentValue?: string;
-  readonly options?: readonly { readonly value: string; readonly name?: string }[];
+  readonly options?: readonly {
+    readonly value: string;
+    readonly name?: string;
+    readonly description?: string;
+  }[];
 }
 
 interface AcpMode {
   readonly id: string;
   readonly name?: string;
   readonly description?: string;
+}
+
+export function isAgySandboxAvailable(options?: {
+  readonly readFileSync?: (filePath: string, encoding: BufferEncoding) => string;
+}): boolean {
+  const read = options?.readFileSync ?? fs.readFileSync;
+  try {
+    const restrict = read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim();
+    if (restrict === "1") return false;
+  } catch {
+    // 非 AppArmor 内核没有该 sysctl，继续检查通用开关
+  }
+  try {
+    const clone = read("/proc/sys/kernel/unprivileged_userns_clone", "utf8").trim();
+    if (clone === "0") return false;
+  } catch {
+    // 部分发行版不暴露该 sysctl，默认视为可用
+  }
+  return true;
+}
+
+export function getFallbackAgyModes(
+  sandboxAvailable = isAgySandboxAvailable(),
+): readonly AcpMode[] {
+  return [
+    { id: "default", name: "Default", description: "执行前询问（按权限设置）" },
+    { id: "accept-edits", name: "Accept edits", description: "自动批准工作区文件编辑" },
+    ...(sandboxAvailable
+      ? [
+          {
+            id: "auto",
+            name: "Auto",
+            description: "自动批准编辑与安全命令（不可逆操作仍询问）",
+          },
+        ]
+      : []),
+    { id: "plan", name: "Plan", description: "先规划再执行" },
+  ];
+}
+
+const THINKING_ORDER: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const THINKING_SUFFIX_RE = /^(.+)-(off|minimal|low|medium|high|xhigh|max)$/i;
+const THINKING_NAME_SUFFIX_RE = /\s*\((?:Off|Minimal|Low|Medium|High|XHigh|Extra|Max)\)\s*$/i;
+
+/**
+ * 把 `agy models` CLI 返回的带档位后缀列表（如 gemini-4-neon-high、claude-sonnet-5-xhigh）
+ * 归并成 ACP 的基础模型族 ID，并同时提取每个模型支持的思考档位；
+ * gpt-oss-120b-medium 这类后缀属于模型本名的条目保持原样，不误剥。
+ */
+export function normalizeAgyCliModels(entries: readonly AgyModel[]): {
+  readonly models: readonly AgyModel[];
+  readonly thinkingLevelsByModel: ReadonlyMap<string, readonly ThinkingLevel[]>;
+} {
+  interface ParsedEntry {
+    readonly raw: AgyModel;
+    readonly baseId: string;
+    readonly suffix: ThinkingLevel | null;
+  }
+
+  const parsed: ParsedEntry[] = entries.map((entry) => {
+    const match = THINKING_SUFFIX_RE.exec(entry.modelId);
+    if (!match) {
+      return { raw: entry, baseId: entry.modelId, suffix: null };
+    }
+    const baseId = match[1]!;
+    const suffix = match[2]!.toLowerCase() as ThinkingLevel;
+    return { raw: entry, baseId, suffix };
+  });
+
+
+  const models: AgyModel[] = [];
+  const seenIds = new Set<string>();
+  const levelsByBase = new Map<string, Set<ThinkingLevel>>();
+
+  for (const item of parsed) {
+    const collapsible = item.suffix !== null && !item.baseId.startsWith("gpt-oss-");
+    const effectiveId = collapsible ? item.baseId : item.raw.modelId;
+
+    if (collapsible && item.suffix) {
+      let set = levelsByBase.get(effectiveId);
+      if (!set) {
+        set = new Set<ThinkingLevel>();
+        levelsByBase.set(effectiveId, set);
+      }
+      set.add(item.suffix);
+    }
+
+    if (seenIds.has(effectiveId)) continue;
+    seenIds.add(effectiveId);
+
+    const effectiveName = collapsible
+      ? item.raw.name.replace(THINKING_NAME_SUFFIX_RE, "").trim() || effectiveId
+      : item.raw.name;
+    models.push({ modelId: effectiveId, name: effectiveName });
+  }
+
+  const thinkingLevelsByModel = new Map<string, readonly ThinkingLevel[]>();
+  for (const model of models) {
+    const collected = levelsByBase.get(model.modelId);
+    if (!collected) {
+      thinkingLevelsByModel.set(model.modelId, []);
+    } else {
+      thinkingLevelsByModel.set(
+        model.modelId,
+        THINKING_ORDER.filter((level) => collected.has(level)),
+      );
+    }
+  }
+
+  return { models, thinkingLevelsByModel };
 }
 
 /** `session/new` / `session/resume` / `session/load` 的返回结构（agy 1.5.x）。 */
@@ -134,6 +271,7 @@ interface ManagedAgySession {
   configOptions: readonly AcpConfigOption[];
   availableModes: readonly AcpMode[];
   currentModeId: string | null;
+  readonly sandboxAvailableAtStart: boolean;
   /** 权限策略：follow / auto / ask。 */
   permission: "follow" | "auto" | "ask";
   /** 回合已被外部（看门狗 / 用户中断）强行收尾，后续 promise 回包不应再改状态。 */
@@ -155,11 +293,13 @@ interface ManagedAgySession {
 export class AgySessionManager {
   private readonly sessions = new Map<string, ManagedAgySession>();
   private readonly ensureInFlight = new Map<string, Promise<ManagedAgySession>>();
+  private readonly sessionEpochs = new Map<string, number>();
   private readonly reaper: NodeJS.Timeout;
   private readonly health: AgyAccountHealthStore;
   private readonly meta: AgyAccountMetaStore;
   private readonly quota: AgyQuotaService;
   private modelCache: { at: number; models: readonly AgyModel[] } | null = null;
+  private readonly modelThinkingCache = new Map<string, readonly ThinkingLevel[]>();
   private readonly config: DaemonConfig;
   private readonly db: KeyCodeDatabase;
   private readonly bus: DaemonEventBus;
@@ -418,24 +558,96 @@ export class AgySessionManager {
    * agy 1.5.x 把推理档位单独暴露成 `thought_level` 配置项（low/medium/high）；
    * 更老的版本把它编码在模型 id 后缀里，那时这里就没有档位可选。
    */
-  getAvailableThinkingLevels(): readonly ThinkingLevel[] {
-    for (const session of this.sessions.values()) {
-      const option = session.configOptions.find((candidate) => candidate.category === "thought_level");
-      const values = option?.options?.map((entry) => entry.value) ?? [];
-      if (values.length > 0) {
-        return values.filter((value): value is ThinkingLevel =>
-          value === "off" || value === "low" || value === "medium" || value === "high",
-        );
+  private extractThinkingLevels(configOptions: readonly AcpConfigOption[]): readonly ThinkingLevel[] {
+    const option = configOptions.find((candidate) => candidate.category === "thought_level");
+    const values = option?.options?.map((entry) => entry.value) ?? [];
+    return values.filter((value): value is ThinkingLevel => VALID_THINKING_LEVELS.has(value));
+  }
+
+  private inferThinkingLevelsForModel(modelId: string | null | undefined): readonly ThinkingLevel[] {
+    const normalized = modelId?.trim().toLowerCase() ?? "";
+    if (!normalized) {
+      return ["low", "medium", "high", "xhigh"];
+    }
+    if (
+      normalized.startsWith("gpt-oss-") ||
+      normalized.includes("orchestrator") ||
+      /^claude-.*-4(?:-|$)/.test(normalized)
+    ) {
+      return [];
+    }
+    if (
+      normalized.startsWith("gemini-4-neon") ||
+      normalized.startsWith("gemini-4-hydrogen") ||
+      normalized.startsWith("claude-sonnet-5") ||
+      normalized.startsWith("claude-opus-5")
+    ) {
+      return ["low", "medium", "high", "xhigh"];
+    }
+    return ["low", "medium", "high"];
+  }
+
+  private cacheModelThinkingLevels(
+    modelId: string | null | undefined,
+    configOptions: readonly AcpConfigOption[],
+  ): void {
+    const normalized = modelId?.trim();
+    if (!normalized || configOptions.length === 0) return;
+    this.modelThinkingCache.set(normalized, this.extractThinkingLevels(configOptions));
+  }
+
+  private extractCurrentThinkingLevel(
+    configOptions: readonly AcpConfigOption[],
+  ): ThinkingLevel | null {
+    const value = configOptions.find((option) => option.category === "thought_level")?.currentValue;
+    return value && VALID_THINKING_LEVELS.has(value) ? (value as ThinkingLevel) : null;
+  }
+
+  getAvailableThinkingLevels(threadId?: string): readonly ThinkingLevel[] {
+    if (threadId) {
+      const session = this.sessions.get(threadId);
+      if (session && session.configOptions.length > 0) {
+        return this.extractThinkingLevels(session.configOptions);
       }
+      const modelId = this.db.getThreadSummary(threadId)?.modelId;
+      if (modelId) {
+        const cached = this.modelThinkingCache.get(modelId);
+        if (cached) return cached;
+        for (const candidate of this.sessions.values()) {
+          if (candidate.modelId === modelId && candidate.configOptions.length > 0) {
+            return this.extractThinkingLevels(candidate.configOptions);
+          }
+        }
+        return this.inferThinkingLevelsForModel(modelId);
+      }
+      for (const candidate of this.sessions.values()) {
+        if (candidate.configOptions.length > 0) {
+          const levels = this.extractThinkingLevels(candidate.configOptions);
+          if (levels.length > 0) return levels;
+        }
+      }
+      return this.inferThinkingLevelsForModel(null);
+    }
+    for (const session of this.sessions.values()) {
+      const levels = this.extractThinkingLevels(session.configOptions);
+      if (levels.length > 0) return levels;
     }
     return [];
   }
 
-  getModes(): readonly AcpMode[] {
-    for (const session of this.sessions.values()) {
-      if (session.availableModes.length > 0) return session.availableModes;
+  getModes(threadId?: string): readonly AcpMode[] {
+    const sandboxNow = isAgySandboxAvailable();
+    if (threadId) {
+      const session = this.sessions.get(threadId);
+      if (
+        session &&
+        session.availableModes.length > 0 &&
+        (session.activeTurn !== null || session.sandboxAvailableAtStart === sandboxNow)
+      ) {
+        return session.availableModes;
+      }
     }
-    return [];
+    return getFallbackAgyModes(sandboxNow);
   }
 
   /** 模型目录：优先用会话里 ACP 返回的，其次问一次 `agy models`（10 分钟缓存）。 */
@@ -456,21 +668,22 @@ export class AgySessionManager {
         : { binPath: this.config.agyBin, extraArgs: [], env: {} };
     const { execFile } = await import("node:child_process");
     const models = await new Promise<readonly AgyModel[]>((resolve) => {
-      const baseEnv = account
-        ? Object.fromEntries(
-            Object.entries(process.env).filter(([key]) => !key.startsWith("XDG_")),
-          )
-        : { ...process.env };
+      if (account) {
+        prepareShadowHome(account.homePath, { extraEnv: runtime.env });
+      }
+      const env = account
+        ? buildShadowEnv(account.homePath, { extraEnv: runtime.env })
+        : { ...process.env, ...runtime.env };
       execFile(
         runtime.binPath,
         ["models"],
         {
-          env: { ...baseEnv, ...runtime.env, ...(account ? { HOME: account.homePath } : {}) },
+          env,
           timeout: 60_000,
         },
         (err, stdout) => {
           if (err) return resolve(this.getCachedModels());
-          const parsed = String(stdout)
+          const rawParsed = String(stdout)
             .split("\n")
             .map((line) => line.trim())
             .filter((line) => line.includes("\t"))
@@ -481,7 +694,11 @@ export class AgySessionManager {
               return { modelId, name };
             })
             .filter((model) => model.modelId.length > 0);
-          resolve(parsed);
+          const normalized = normalizeAgyCliModels(rawParsed);
+          for (const [modelId, levels] of normalized.thinkingLevelsByModel) {
+            this.modelThinkingCache.set(modelId, levels);
+          }
+          resolve(normalized.models);
         },
       );
     });
@@ -490,6 +707,15 @@ export class AgySessionManager {
   }
 
   getCachedModels(): readonly AgyModel[] {
+    for (const session of this.sessions.values()) {
+      const modelOption = session.configOptions.find((option) => option.category === "model");
+      if (modelOption?.options && modelOption.options.length > 0) {
+        return modelOption.options.map((entry) => ({
+          modelId: entry.value,
+          name: entry.name ?? entry.value,
+        }));
+      }
+    }
     for (const session of this.sessions.values()) {
       if (session.models.length > 0) return session.models;
     }
@@ -509,20 +735,77 @@ export class AgySessionManager {
     return promise;
   }
 
+  private bumpEpoch(threadId: string): number {
+    const next = (this.sessionEpochs.get(threadId) ?? 0) + 1;
+    this.sessionEpochs.set(threadId, next);
+    this.ensureInFlight.delete(threadId);
+    return next;
+  }
+
+  private killSessionResources(managed: ManagedAgySession): void {
+    managed.settledExternally = true;
+    this.clearStreamFlushTimer(managed);
+    this.clearPendingPermissions(managed);
+    managed.queue.length = 0;
+    const hadActiveTurn = managed.activeTurn !== null;
+    managed.activeTurn = null;
+    try {
+      managed.proc.kill();
+    } catch {
+      /* already gone */
+    }
+    const current = this.sessions.get(managed.threadId);
+    const ownsThread = current === managed || current === undefined;
+    if (current === managed) {
+      this.sessions.delete(managed.threadId);
+    }
+    if (!ownsThread) return;
+    this.db.clearPendingRequestsForThread(managed.threadId);
+    if (hadActiveTurn) {
+      this.bus.broadcastThread(managed.threadId, {
+        type: "stream.delta",
+        payload: { threadId: managed.threadId, liveStream: null },
+      });
+    }
+    this.bus.broadcastThread(managed.threadId, {
+      type: "ui.request",
+      payload: { threadId: managed.threadId, request: null },
+    });
+  }
+
   private async createOrReuseSession(threadId: string): Promise<ManagedAgySession> {
+    const epoch = this.sessionEpochs.get(threadId) ?? 0;
+    const assertCurrentEpoch = (): void => {
+      if ((this.sessionEpochs.get(threadId) ?? 0) !== epoch) {
+        throw new Error("会话在建立过程中被重置，请重试");
+      }
+    };
+
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
 
     const channel = this.channels?.resolveChannel(summary.channelId, "agy");
     const channelId = channel?.id ?? summary.channelId ?? "agy";
 
+    const cwd =
+      summary.worktreePath && fs.existsSync(summary.worktreePath)
+        ? summary.worktreePath
+        : summary.cwd;
     const existing = this.sessions.get(threadId);
-    if (existing && !existing.proc.isClosed && existing.channelId === channelId) {
+    const sandboxNow = isAgySandboxAvailable();
+    if (
+      existing &&
+      !existing.proc.isClosed &&
+      existing.channelId === channelId &&
+      existing.cwd === cwd &&
+      (!summary.agyAccount || existing.accountId === summary.agyAccount) &&
+      (existing.activeTurn !== null || existing.sandboxAvailableAtStart === sandboxNow)
+    ) {
       existing.lastActivityAt = Date.now();
       return existing;
     }
     if (existing) {
-      this.disposeSession(threadId);
+      this.killSessionResources(existing);
     }
 
     const accountId =
@@ -545,7 +828,6 @@ export class AgySessionManager {
         ? this.channels.resolveRuntime(channel)
         : { binPath: this.config.agyBin, extraArgs: [], env: {} };
 
-    const cwd = summary.worktreePath ?? summary.cwd;
     // 回调只会在子进程启动之后触发，此时 managed 一定已经赋值，所以这里用声明式断言而不是强转。
     let managed!: ManagedAgySession;
     const proc = new AgyAcpProcess({
@@ -565,13 +847,14 @@ export class AgySessionManager {
       sessionId: null,
       cwd,
       accountId,
-      modelId: summary.modelId,
+      modelId: null,
       lastActivityAt: Date.now(),
       activeTurn: null,
       models: [],
       configOptions: [],
       availableModes: [],
       currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
       permission: summary.agyPermission,
       settledExternally: false,
       streamFlushTimer: null,
@@ -593,6 +876,7 @@ export class AgySessionManager {
         },
         60_000,
       );
+      assertCurrentEpoch();
 
       const resumeId = summary.agySessionId;
       if (resumeId) {
@@ -604,30 +888,35 @@ export class AgySessionManager {
               { sessionId: resumeId, cwd, mcpServers: [] },
               60_000,
             );
+            assertCurrentEpoch();
             managed.sessionId = resumed.sessionId ?? resumeId;
             this.applySessionSetup(managed, resumed);
             break;
-          } catch {
+          } catch (resumeErr) {
+            assertCurrentEpoch();
             managed.sessionId = null;
+            void resumeErr;
           }
         }
       }
 
       if (!managed.sessionId) {
-        // 从别的引擎切过来时，把历史摘要塞进 agy 的系统提示（agy 1.5.x 支持
-        // `_meta.antigravity.systemPrompt.append`，已在 1.5.12 实测生效）。
+        // 固定注入长命令等待规则；跨引擎切换时再拼上历史摘要。
         const contextSeed = this.db.getContextSeed(threadId);
         const created = await proc.request<SessionSetupResult>(
           "session/new",
           {
             cwd,
             mcpServers: [],
-            ...(contextSeed
-              ? { _meta: { antigravity: { systemPrompt: { append: contextSeed } } } }
-              : {}),
+            _meta: {
+              antigravity: {
+                systemPrompt: { append: buildAgySystemPromptAppend(contextSeed) },
+              },
+            },
           },
           120_000,
         );
+        assertCurrentEpoch();
         if (contextSeed) this.db.clearContextSeed(threadId);
         managed.sessionId = created.sessionId ?? null;
         this.applySessionSetup(managed, created);
@@ -636,11 +925,16 @@ export class AgySessionManager {
         }
       }
 
+      if (!managed.sessionId) {
+        throw new Error("Antigravity 未返回有效会话 ID");
+      }
+
       // 恢复会话后把保存的模型/档位/模式重新应用一遍（冷恢复会回到默认值）。
       await this.applySavedSelections(managed, summary);
+      assertCurrentEpoch();
       return managed;
     } catch (error) {
-      this.disposeSession(threadId);
+      this.killSessionResources(managed);
       throw error;
     }
   }
@@ -667,10 +961,10 @@ export class AgySessionManager {
 
     const fromConfig = modelOption?.currentValue;
     const current = fromConfig ?? result.models?.currentModelId;
-    if (!managed.modelId && current) {
+    if (current) {
       managed.modelId = current;
-      this.db.updateThread(managed.threadId, { modelId: current, provider: "agy" });
     }
+    this.cacheModelThinkingLevels(managed.modelId, managed.configOptions);
   }
 
   /** 冷恢复会把 model / thought_level / mode 拨回默认值，这里按库里存的重新应用一遍。 */
@@ -678,17 +972,34 @@ export class AgySessionManager {
     managed: ManagedAgySession,
     summary: { readonly modelId: string | null; readonly thinkingLevel: ThinkingLevel; readonly agyMode: string | null },
   ): Promise<void> {
-    if (summary.modelId) {
+    if (!summary.modelId && managed.modelId) {
+      this.db.updateThread(managed.threadId, { modelId: managed.modelId, provider: "agy" });
+    } else if (summary.modelId && managed.modelId !== summary.modelId) {
       await this.setConfigOption(managed, "model", summary.modelId).catch(() => {});
+      if (managed.modelId && managed.modelId !== summary.modelId) {
+        this.db.updateThread(managed.threadId, { modelId: managed.modelId, provider: "agy" });
+      }
     }
-    if (summary.thinkingLevel) {
-      const hasThought = managed.configOptions.some((option) => option.category === "thought_level");
-      if (hasThought) {
-        await this.setConfigOption(managed, "thought_level", summary.thinkingLevel).catch(() => {});
+    const supportedThoughts = this.extractThinkingLevels(managed.configOptions);
+    if (supportedThoughts.length > 0) {
+      const currentThought = this.extractCurrentThinkingLevel(managed.configOptions);
+      if (summary.thinkingLevel && supportedThoughts.includes(summary.thinkingLevel)) {
+        if (currentThought !== summary.thinkingLevel) {
+          await this.setConfigOption(managed, "thought_level", summary.thinkingLevel).catch(() => {});
+          const appliedThought = this.extractCurrentThinkingLevel(managed.configOptions);
+          if (appliedThought && appliedThought !== summary.thinkingLevel) {
+            this.db.updateThread(managed.threadId, { thinkingLevel: appliedThought });
+          }
+        }
+      } else {
+        const fallbackThought = currentThought ?? supportedThoughts[0];
+        if (fallbackThought && fallbackThought !== summary.thinkingLevel) {
+          this.db.updateThread(managed.threadId, { thinkingLevel: fallbackThought });
+        }
       }
     }
     const mode = summary.agyMode;
-    if (mode && managed.availableModes.some((candidate) => candidate.id === mode)) {
+    if (mode && managed.currentModeId !== mode && managed.availableModes.some((candidate) => candidate.id === mode)) {
       await this.setSessionMode(managed, mode).catch(() => {});
     }
   }
@@ -703,7 +1014,11 @@ export class AgySessionManager {
         30_000,
       );
       if (res?.configOptions) managed.configOptions = res.configOptions;
-      if (configId === "model") managed.modelId = value;
+      if (configId === "model") {
+        const currentModel = res?.configOptions?.find((option) => option.category === "model")?.currentValue;
+        managed.modelId = currentModel || value;
+      }
+      this.cacheModelThinkingLevels(managed.modelId, managed.configOptions);
       return;
     } catch (error) {
       if (configId !== "model") throw error;
@@ -726,12 +1041,29 @@ export class AgySessionManager {
     const managed = await this.ensureSession(threadId);
     managed.permission = permission;
     this.db.updateThread(threadId, { agyPermission: permission });
+    this.broadcastShellSnapshot();
   }
 
   async updateMode(threadId: string, modeId: string): Promise<void> {
     const managed = await this.ensureSession(threadId);
+    if (
+      managed.availableModes.length > 0 &&
+      !managed.availableModes.some((candidate) => candidate.id === modeId)
+    ) {
+      if (modeId === "auto" && !isAgySandboxAvailable()) {
+        throw new Error("当前宿主机未启用非特权 userns 沙盒，无法开启 auto 模式（可使用 accept-edits）");
+      }
+      if (modeId === "auto" && !managed.sandboxAvailableAtStart && isAgySandboxAvailable()) {
+        throw new Error("当前会话启动时宿主机尚未启用沙盒，请等待本轮结束后再切换为 auto 模式");
+      }
+      if (modeId === "auto") {
+        throw new Error("当前 Antigravity 会话未开放 auto 模式（可能受服务端 rollout flag 限制，可使用 accept-edits）");
+      }
+      throw new Error(`当前 Antigravity 会话不支持模式: ${modeId}`);
+    }
     await this.setSessionMode(managed, modeId);
     this.db.updateThread(threadId, { agyMode: modeId });
+    this.broadcastShellSnapshot();
   }
 
   async updateThinking(threadId: string, level: ThinkingLevel): Promise<void> {
@@ -740,21 +1072,21 @@ export class AgySessionManager {
     if (!option) {
       throw new Error("当前模型没有推理档位可选（例如 Claude Thinking 系列）");
     }
+    const supported = this.extractThinkingLevels(managed.configOptions);
+    if (supported.length > 0 && !supported.includes(level)) {
+      throw new Error(`当前模型不支持「${level}」思考档位（可选：${supported.join(" / ")}）`);
+    }
     await this.setConfigOption(managed, "thought_level", level);
-    this.db.updateThread(threadId, { thinkingLevel: level });
+    const applied = this.extractCurrentThinkingLevel(managed.configOptions) ?? level;
+    this.db.updateThread(threadId, { thinkingLevel: applied });
+    this.broadcastShellSnapshot();
   }
 
   disposeSession(threadId: string): void {
+    this.bumpEpoch(threadId);
     const managed = this.sessions.get(threadId);
     if (!managed) return;
-    this.clearStreamFlushTimer(managed);
-    this.clearPendingPermissions(managed);
-    try {
-      managed.proc.kill();
-    } catch {
-      /* already gone */
-    }
-    this.sessions.delete(threadId);
+    this.killSessionResources(managed);
   }
 
   private clearPendingPermissions(managed: ManagedAgySession): void {
@@ -856,6 +1188,8 @@ export class AgySessionManager {
       toolStartedAt: new Map(),
       startedAt: Date.now(),
       usage: null,
+      promptCompleted: false,
+      promptUsage: null,
       contextUsed: previousStats.contextTokens,
       contextWindow: previousStats.contextWindow || 1_048_576,
     };
@@ -875,11 +1209,11 @@ export class AgySessionManager {
         // 用 turn 引用身份判定归属：即使外部中断/收尾后立刻起了下一轮，旧回合迟到的回包也不能误伤新回合。
         if (managed.activeTurn !== turn || managed.settledExternally) return;
         this.health.mark(managed.accountId, "ok");
-        this.finishTurn(managed, result?.usage ?? null, null);
-        this.db.updateThread(threadId, { status: "idle", lastError: null });
-        this.broadcastShellSnapshot();
-        this.emitSettled(threadId, "completed", null);
-        managed.lastActivityAt = Date.now();
+        // agy 可能先让 prompt 返回、把长命令留作后台任务。只要还有 running 工具，
+        // 就不能提交回合或触发 drainQueue，否则 Android 端会提前看到“仍在运行”的假完成。
+        turn.promptCompleted = true;
+        turn.promptUsage = result?.usage ?? null;
+        this.finishPromptWhenReady(managed);
       })
       .catch((error: unknown) => {
         if (managed.activeTurn !== turn || managed.settledExternally) return;
@@ -896,8 +1230,29 @@ export class AgySessionManager {
       .finally(() => this.drainQueue(managed));
   }
 
+  /** prompt 已返回且所有工具都已终结时才真正完成回合；工具仍运行时保持 running。 */
+  private finishPromptWhenReady(managed: ManagedAgySession): void {
+    const turn = managed.activeTurn;
+    if (!turn?.promptCompleted || managed.settledExternally) return;
+    if (this.sessions.get(managed.threadId) !== managed) return;
+    const hasRunningTool = [...turn.toolCalls.values()].some((call) => call.status === "running");
+    if (hasRunningTool) {
+      managed.lastActivityAt = Date.now();
+      this.broadcastShellSnapshot();
+      return;
+    }
+
+    this.finishTurn(managed, turn.promptUsage, null);
+    this.db.updateThread(managed.threadId, { status: "idle", lastError: null });
+    managed.lastActivityAt = Date.now();
+    this.broadcastShellSnapshot();
+    this.emitSettled(managed.threadId, "completed", null);
+    this.drainQueue(managed);
+  }
+
   /** 当前回合结束后自动发出排队中的下一条；队列空了就停下。 */
   private drainQueue(managed: ManagedAgySession): void {
+    if (this.sessions.get(managed.threadId) !== managed) return;
     if (managed.proc.isClosed || managed.activeTurn) return;
     const next = managed.queue.shift();
     if (next) this.startTurn(managed, next);
@@ -914,6 +1269,10 @@ export class AgySessionManager {
     managed.settledExternally = true;
     this.clearPendingPermissions(managed);
     this.db.clearPendingRequestsForThread(threadId);
+    this.bus.broadcastThread(threadId, {
+      type: "ui.request",
+      payload: { threadId, request: null },
+    });
     managed.queue.length = 0;
     if (managed.sessionId) {
       managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
@@ -926,15 +1285,26 @@ export class AgySessionManager {
   /** ACP 没有上下文压缩；清空上下文 = 丢掉 agy 会话，下一轮重新 session/new。 */
   async clearThreadContext(threadId: string): Promise<void> {
     this.disposeSession(threadId);
-    this.db.updateThread(threadId, { agySessionId: null });
+    this.db.clearPendingRequestsForThread(threadId);
+    this.db.updateThread(threadId, { agySessionId: null, status: "idle", lastError: null });
     this.db.clearContextStats(threadId);
+    const stats = this.db.getContextStats(threadId);
+    this.bus.broadcastThread(threadId, {
+      type: "ui.request",
+      payload: { threadId, request: null },
+    });
+    this.bus.broadcastThread(threadId, {
+      type: "context.updated",
+      payload: { threadId, contextStats: stats },
+    });
     this.bus.broadcastThread(threadId, { type: "thread.reset", payload: { threadId } });
+    this.broadcastShellSnapshot();
   }
 
   async updateModel(threadId: string, modelId: string): Promise<void> {
     const managed = await this.ensureSession(threadId);
     await this.setConfigOption(managed, "model", modelId);
-    this.db.updateThread(threadId, { modelId, provider: "agy" });
+    this.db.updateThread(threadId, { modelId: managed.modelId ?? modelId, provider: "agy" });
     this.broadcastShellSnapshot();
   }
 
@@ -977,8 +1347,8 @@ export class AgySessionManager {
   private reapIdle(): void {
     const now = Date.now();
     const cutoff = now - IDLE_REAP_MS;
-    // 无运行中工具时若静默超过 10 分钟，视为 provider/流卡死；
-    // 若已有工具标着 running（如 Gradle 编译、长测试套可能长时间无中间输出），交由 PROMPT_TIMEOUT_MS 兜底，不误杀。
+    // 无运行中工具时若静默超过 10 分钟，视为 provider/流卡死；prompt 未返回且工具仍在跑时不误杀。
+    // prompt 已返回的后台任务若也长期无心跳，则允许收尾，避免 deferred turn 永久悬挂。
     const stallCutoff = now - Math.max(this.config.turnStallMs * 3, 10 * 60_000);
     for (const [threadId, managed] of this.sessions) {
       if (!managed.activeTurn) {
@@ -991,7 +1361,7 @@ export class AgySessionManager {
       const hasRunningTool = [...managed.activeTurn.toolCalls.values()].some(
         (call) => call.status === "running",
       );
-      if (hasRunningTool) continue;
+      if (hasRunningTool && !managed.activeTurn.promptCompleted) continue;
       this.forceSettleStalledTurn(managed);
     }
   }
@@ -1015,6 +1385,7 @@ export class AgySessionManager {
   }
 
   private onNotification(managed: ManagedAgySession, method: string, params: unknown): void {
+    if (this.sessions.get(managed.threadId) !== managed) return;
     // 任何来自 agy 的通知都算「还活着」的证据：跑长命令时只有 tool_call_update 心跳，
     // 若按回合起点计时，reapIdle 会在 10 分钟后误杀正在跑测试的回合。
     managed.lastActivityAt = Date.now();
@@ -1050,6 +1421,7 @@ export class AgySessionManager {
       } else {
         this.scheduleStreamFlush(managed);
       }
+      this.finishPromptWhenReady(managed);
       return;
     }
 
@@ -1276,8 +1648,8 @@ export class AgySessionManager {
     const existing = turn.toolCalls.get(toolCallId);
     const rawOutput = call.rawOutput as { output?: string } | undefined;
     const contentText = describeToolContent(call.content);
-    const status = toolStatus(call.status);
-
+  const status = toolStatus(call.status);
+  const task = extractAgyTaskMetadata(call);
     if (!turn.toolStartedAt.has(toolCallId)) {
       turn.toolStartedAt.set(toolCallId, Date.now());
     }
@@ -1291,6 +1663,10 @@ export class AgySessionManager {
       status,
       resultText: boundToolText(rawOutput?.output ?? contentText ?? existing?.resultText ?? null),
       durationMs: existing?.durationMs ?? (status === "completed" ? Date.now() - startedAt : null),
+      taskKind: task?.taskKind ?? existing?.taskKind ?? null,
+      taskId: task?.taskId ?? existing?.taskId ?? null,
+      taskAction: task?.taskAction ?? existing?.taskAction ?? null,
+      taskLabel: task?.taskLabel ?? existing?.taskLabel ?? null,
     });
     // 新工具出现或状态终结时立刻推一帧，避免卡片出现/结束延迟；中间输出走 50ms 合并节流。
     return !existing || existing.status !== status;
@@ -1357,6 +1733,85 @@ export class AgySessionManager {
       payload: { threads: this.db.listThreadSummaries(false) },
     });
   }
+}
+
+export interface AgyTaskMetadata {
+  readonly taskKind: "subagent" | "background";
+  readonly taskId: string | null;
+  readonly taskAction: string | null;
+  readonly taskLabel: string | null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function firstString(record: Record<string, unknown> | null, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const value = record?.[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+function rawOutputText(rawOutput: unknown): string {
+  if (typeof rawOutput === "string") return rawOutput;
+  const record = asRecord(rawOutput);
+  if (!record) return "";
+  for (const key of ["output", "text", "message", "result"]) {
+    if (typeof record[key] === "string") return record[key] as string;
+  }
+  return JSON.stringify(rawOutput).slice(0, 4_000);
+}
+
+/** 从 ACP 工具调用中提取子代理/后台任务信息，保持普通工具为零额外字段。 */
+export function extractAgyTaskMetadata(call: AcpToolCall): AgyTaskMetadata | null {
+  const name = call.name ?? call.kind ?? "tool";
+  const input = asRecord(call.rawInput);
+  const output = asRecord(call.rawOutput);
+  const outputText = rawOutputText(call.rawOutput);
+  const outputTaskId = outputText.match(/(?:^|[\s/"'=:])((?:task|agent)-[a-zA-Z0-9-]+)/)?.[1] ?? null;
+  const explicitTaskId =
+    firstString(input, ["TaskId", "taskId", "AgentId", "agentId"]) ??
+    firstString(output, ["TaskId", "taskId", "AgentId", "agentId"]) ??
+    outputTaskId ??
+    (call.toolCallId?.match(/^(?:task|agent)-/) ? call.toolCallId : null);
+
+  if (name === "invoke_subagent") {
+    return {
+      taskKind: "subagent",
+      taskId: explicitTaskId,
+      taskAction: "invoke",
+      taskLabel:
+        firstString(input, ["TypeName", "AgentName", "Name"]) ??
+        firstString(input, ["Prompt", "Task", "Description"])?.slice(0, 100) ??
+        "子代理",
+    };
+  }
+
+  if (name === "manage_task") {
+    return {
+      taskKind: "background",
+      taskId: explicitTaskId,
+      taskAction: firstString(input, ["Action", "action"]) ?? "status",
+      taskLabel: explicitTaskId ?? "后台任务",
+    };
+  }
+
+  if (name === "run_command" && (explicitTaskId || input?.RunPersistent === true)) {
+    return {
+      taskKind: "background",
+      taskId: explicitTaskId,
+      taskAction: "run",
+      taskLabel:
+        firstString(input, ["toolSummary", "CommandLine", "command"])?.slice(0, 100) ??
+        "后台命令",
+    };
+  }
+
+  return null;
 }
 
 export type AcpToolContent = {

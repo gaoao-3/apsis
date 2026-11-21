@@ -155,10 +155,39 @@ export function isAgySandboxAvailable(options?: {
   return true;
 }
 
+/**
+ * agy 的模式 id 是稳定英文标识，界面文案统一在这里汉化。
+ * agy 自己返回的 name/description 是英文（Auto / Accept edits / ...），
+ * 因此对外暴露前一律走 localizeAgyModes()；未知 id 保留 agy 原文。
+ */
+const AGY_MODE_LABELS: Readonly<Record<string, { readonly name: string; readonly description: string }>> =
+  {
+    default: { name: "默认", description: "执行前先询问，按权限设置放行" },
+    "accept-edits": {
+      name: "自动接受编辑",
+      description: "自动批准工作区文件编辑，其它操作仍会询问",
+    },
+    auto: {
+      name: "自动",
+      description: "自动批准编辑与安全命令（不可逆操作仍询问）",
+    },
+    plan: { name: "计划", description: "先出方案不动手，确认后再执行" },
+    fast: { name: "快速", description: "精简流程、优先速度的执行模式" },
+  };
+
+export function localizeAgyMode(mode: AcpMode): AcpMode {
+  const label = AGY_MODE_LABELS[mode.id];
+  return label ? { ...mode, name: label.name, description: label.description } : mode;
+}
+
+export function localizeAgyModes(modes: readonly AcpMode[]): AcpMode[] {
+  return modes.map(localizeAgyMode);
+}
+
 export function getFallbackAgyModes(
   sandboxAvailable = isAgySandboxAvailable(),
 ): readonly AcpMode[] {
-  return [
+  return localizeAgyModes([
     { id: "default", name: "Default", description: "执行前询问（按权限设置）" },
     { id: "accept-edits", name: "Accept edits", description: "自动批准工作区文件编辑" },
     ...(sandboxAvailable
@@ -171,7 +200,7 @@ export function getFallbackAgyModes(
         ]
       : []),
     { id: "plan", name: "Plan", description: "先规划再执行" },
-  ];
+  ]);
 }
 
 const THINKING_ORDER: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -651,7 +680,7 @@ export class AgySessionManager {
         session.availableModes.length > 0 &&
         (session.activeTurn !== null || session.sandboxAvailableAtStart === sandboxNow)
       ) {
-        return session.availableModes;
+        return localizeAgyModes(session.availableModes);
       }
     }
     return getFallbackAgyModes(sandboxNow);

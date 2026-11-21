@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.AgySubagentStep
 import dev.keycode.app.data.AgySubagentTranscript
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.ui.components.toolDisplayName
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.delay
 
@@ -162,7 +163,7 @@ private fun SubagentStepRow(step: AgySubagentStep) {
         when (step.kind) {
             "user" -> "🙋 指令" to palette.accent
             "thinking" -> "💭 思考" to palette.mutedText
-            "tool" -> "🛠️ ${step.toolName ?: "工具"}" to palette.secondaryText
+            "tool" -> "🛠️ ${toolDisplayName(step.toolName)}" to palette.secondaryText
             else -> "🤖 回复" to palette.foreground
         }
     Column(

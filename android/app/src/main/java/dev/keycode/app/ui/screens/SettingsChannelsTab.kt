@@ -87,6 +87,8 @@ import dev.keycode.app.data.PiModelProviderSummary
 import dev.keycode.app.data.PiModelProviderTestResult
 import dev.keycode.app.ui.components.AgyAccountQuotaCard
 import dev.keycode.app.ui.components.StatusDot
+import dev.keycode.app.ui.components.agyModeLabel
+import dev.keycode.app.ui.components.agyPermissionLabel
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
 
@@ -962,10 +964,10 @@ private fun ChannelCardItem(
                     ?.let { add("默认账号=$it") }
                 channel.config.defaultMode
                     ?.takeIf { it.isNotBlank() }
-                    ?.let { add("默认模式=$it") }
+                    ?.let { add("默认模式=${agyModeLabel(it)}") }
                 channel.config.defaultPermission
                     ?.takeIf { it.isNotBlank() }
-                    ?.let { add("默认权限=$it") }
+                    ?.let { add("默认权限=${agyPermissionLabel(it)}") }
             }
         if (configSummary.isNotEmpty()) {
             Text(
@@ -1321,7 +1323,8 @@ private fun ChannelEditorSheet(
                 }
                 Text("默认会话模式", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("" to "不指定", "default" to "Default", "accept-edits" to "Accept edits", "auto" to "Auto", "plan" to "Plan").forEach { (id, label) ->
+                    listOf("", "default", "accept-edits", "auto", "plan").forEach { id ->
+                        val label = if (id.isEmpty()) "不指定" else agyModeLabel(id)
                         FilterChip(
                             selected = defaultMode == id,
                             onClick = { defaultMode = id },
@@ -1331,7 +1334,8 @@ private fun ChannelEditorSheet(
                 }
                 Text("默认权限策略", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("" to "跟随全局", "follow" to "Follow", "ask" to "总是询问", "auto" to "全放行").forEach { (id, label) ->
+                    listOf("", "follow", "ask", "auto").forEach { id ->
+                        val label = if (id.isEmpty()) "跟随全局" else agyPermissionLabel(id)
                         FilterChip(
                             selected = defaultPermission == id,
                             onClick = { defaultPermission = id },
@@ -1683,7 +1687,7 @@ private fun PiProviderEditorSheet(
             OutlinedTextField(
                 value = baseUrl,
                 onValueChange = { baseUrl = it },
-                label = { Text("Base URL *") },
+                label = { Text("服务地址 *") },
                 placeholder = { Text("https://api.example.com/v1") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),

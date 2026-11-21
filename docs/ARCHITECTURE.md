@@ -84,6 +84,22 @@ agy 侧同理，但阈值放宽到 `max(3×stallMs, 10min)`，并跳过有待确
 1. `session/new` 的 `cwd` **不会**给进程 chdir，实际执行目录是子进程的 cwd，所以按会话工作目录启动。
 2. ACP 没有 steering / 压缩：跑着时的消息排队到下一轮，压缩提示改用清空上下文。
 
+agy 终端沙盒边界（`--sandbox` / `auto` 模式的前提）：
+
+| 维度 | 事实 | 后果 |
+|---|---|---|
+| 网络命名空间 | 独立 netns：DNS 解析失败（`EAI_AGAIN`）、任意公网 IP 报 `Network is unreachable`、宿主机 `127.0.0.1` 上的服务（mihomo、KeyCode 3888）不可见 | 只能走 agy 注入的 HTTP(S) 代理 |
+| 出网白名单 | 代理按 `read_url(<domain>)` 放行，子域自动继承，未列域名一律 403 | 非 HTTP 协议（SSH、docker、数据库、adb）**不可能**在沙盒内跑通，只能 `BypassSandbox` 或配 `command(...)` 规则到沙盒外执行 |
+| `$HOME` | 沙盒内是只含 `.gemini` / `.gitconfig` / `.nvm` 的只读视图 | 工具必须靠 `buildShadowEnv` 桥接的环境变量（`GRADLE_USER_HOME`、`npm_config_cache`、`GOCACHE`…）定位缓存，别指望写 `$HOME` |
+| 宿主目录 | `write_file(...)` 授权的宿主路径按真实路径挂载为 rw（`~/.gradle`、`~/.android`、`~/.npm`、`~/.cache`…），但影子 HOME 里指向它们的软链在沙盒内是断链 | 缓存走环境变量，不要走 `~/.xxx` 软链 |
+| 配置时效 | 语言服务器常驻，权限配置在进程启动时快照 | 改完白名单必须重起 agy 进程 |
+
+白名单与挂载规则集中在 `daemon/src/agy/shadowHome.ts`（`SANDBOX_READ_DIRS` / `SANDBOX_WRITE_DIRS` /
+`SANDBOX_READ_DOMAINS`），三层幂等合并进 `settings.json`、`config.json`（`userSettings.globalPermissionGrants`）
+与 `default-cli-project.json`。改完跑一次 `cd daemon && npm run agy:sandbox-allowlist` 同步宿主全局。
+`auto` 模式还额外要求宿主机允许非特权 userns（`kernel.apparmor_restrict_unprivileged_userns=0`），
+不满足时 `isAgySandboxAvailable()` 会隐藏该模式。
+
 ### 1.3 客户端（`android/`，Kotlin + Compose）
 
 - 单 Activity（`MainActivity`）+ Compose Navigation，路由在 `PredictiveBackNavHost` 中集中声明。

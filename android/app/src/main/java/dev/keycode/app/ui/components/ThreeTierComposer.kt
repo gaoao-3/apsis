@@ -645,11 +645,12 @@ fun ThreeTierComposer(
                     if (agyModes.isNotEmpty() && onSelectAgyMode != null) {
                         val currentMode = agyModes.firstOrNull { it.id == agyMode }
                         val modeLabel =
-                            currentMode?.let { it.name.ifBlank { it.id } }
-                                ?: agyMode?.takeIf { it.isNotBlank() }?.let {
-                                    if (it == "auto" && !agySandboxAvailable) "Auto (受限)" else it
+                            currentMode?.let { agyModeLabel(it.id, it.name) }
+                                ?: agyMode?.takeIf { it.isNotBlank() }?.let { id ->
+                                    val label = agyModeLabel(id)
+                                    if (id == "auto" && !agySandboxAvailable) "$label（受限）" else label
                                 }
-                                ?: agyModes.first().let { it.name.ifBlank { it.id } }
+                                ?: agyModes.first().let { agyModeLabel(it.id, it.name) }
                         val modeColor =
                             if (agyMode == "auto" && !agySandboxAvailable) {
                                 palette.warning
@@ -673,12 +674,12 @@ fun ThreeTierComposer(
                                             Column {
                                                 Text(
                                                     if (modeDisabled) {
-                                                        "${mode.name.ifBlank { mode.id }}（需开启沙盒）"
+                                                        "${agyModeLabel(mode.id, mode.name)}（需开启沙盒）"
                                                     } else {
-                                                        mode.name.ifBlank { mode.id }
+                                                        agyModeLabel(mode.id, mode.name)
                                                     },
                                                 )
-                                                mode.description?.takeIf { it.isNotBlank() }?.let {
+                                                agyModeDescription(mode.id, mode.description)?.let {
                                                     Text(
                                                         text = it,
                                                         style = MaterialTheme.typography.labelSmall,

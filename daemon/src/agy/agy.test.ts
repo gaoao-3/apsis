@@ -14,6 +14,8 @@ import {
   extractAgyTaskMetadata,
   getFallbackAgyModes,
   isAgySandboxAvailable,
+  localizeAgyMode,
+  localizeAgyModes,
   normalizeAgyCliModels,
 } from "./AgySessionManager.ts";
 import type { DaemonConfig } from "../config.ts";
@@ -511,6 +513,40 @@ test("沙盒开关决定 auto 模式兜底是否可用", () => {
   });
   assert.equal(available, true);
   assert.equal(getFallbackAgyModes(true).some((mode) => mode.id === "auto"), true);
+});
+
+test("agy 模式名与描述统一汉化，未知 id 保留 agy 原文", () => {
+  // agy 自己返回的是英文（Auto / Accept edits），对外暴露前必须汉化。
+  const localized = localizeAgyModes([
+    { id: "default", name: "Default", description: "Ask before acting" },
+    { id: "accept-edits", name: "Accept edits" },
+    { id: "auto", name: "Auto", description: "Auto-approve everything" },
+    { id: "plan", name: "Plan" },
+    { id: "fast", name: "Fast" },
+    { id: "brand-new-mode", name: "Brand new", description: "Keep me" },
+  ]);
+  assert.deepEqual(
+    localized.map((mode) => [mode.id, mode.name]),
+    [
+      ["default", "默认"],
+      ["accept-edits", "自动接受编辑"],
+      ["auto", "自动"],
+      ["plan", "计划"],
+      ["fast", "快速"],
+      ["brand-new-mode", "Brand new"],
+    ],
+  );
+  assert.equal(localized[0]?.description, "执行前先询问，按权限设置放行");
+  assert.equal(localized[5]?.description, "Keep me");
+
+  // 兜底列表同样汉化，且英文原名不再泄漏到界面。
+  const fallback = getFallbackAgyModes(true);
+  assert.deepEqual(
+    fallback.map((mode) => mode.name),
+    ["默认", "自动接受编辑", "自动", "计划"],
+  );
+  assert.equal(fallback.every((mode) => !/^[A-Za-z ]+$/.test(mode.name ?? "")), true);
+  assert.equal(localizeAgyMode({ id: "plan" }).name, "计划");
 });
 
 

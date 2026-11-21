@@ -8,6 +8,7 @@ import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.ConversationScrollbar
 import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.scrollToConversationBottom
+import dev.keycode.app.ui.components.toolDisplayName
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -299,9 +300,9 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
         }
     }
     val toolTitle = when (tc.taskKind) {
-        "subagent" -> "子代理 · ${tc.taskLabel ?: tc.toolName}"
-        "background" -> "后台任务 · ${tc.taskLabel ?: tc.taskId ?: tc.toolName}"
-        else -> tc.toolName
+        "subagent" -> "子代理 · ${tc.taskLabel ?: toolDisplayName(tc.toolName)}"
+        "background" -> "后台任务 · ${tc.taskLabel ?: tc.taskId ?: toolDisplayName(tc.toolName)}"
+        else -> toolDisplayName(tc.toolName)
     }
     val actionLabel = when (tc.taskAction) {
         "invoke" -> "调用"

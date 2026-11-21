@@ -6,6 +6,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
@@ -91,6 +92,32 @@ object EndpointProber {
                 .minByOrNull { it.second }
                 ?.first
         }
+
+    /**
+     * 通过 SOCKS5 代理探测（内置 Tailscale 的用户态节点只在代理内部可见）。
+     * 用来判断 tailnet 数据通路是否真的建好了 —— `status()` 变 running 时仍可能 Dial 超时。
+     */
+    suspend fun probeThroughSocks(
+        port: Int,
+        baseUrl: String,
+    ): HealthResponse? =
+        runCatching {
+            val socksClient =
+                client
+                    .newBuilder()
+                    .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
+                    .build()
+            socksClient
+                .newCall(Request.Builder().url("$baseUrl/health").get().build())
+                .execute()
+                .use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    KeyCodeJson.instance.decodeFromString(
+                        HealthResponse.serializer(),
+                        resp.body?.string().orEmpty(),
+                    )
+                }
+        }.getOrNull()
 
     /** 探测并同时返回 daemon 广播的其它地址，用于补充候选池。 */
     suspend fun probeWithUrls(baseUrl: String): Pair<HealthResponse, List<String>>? {

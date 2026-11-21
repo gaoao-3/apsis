@@ -60,6 +60,10 @@ data class AppPreferences(
     val savedHosts: List<ConnectionCredentials> = emptyList(),
     /** 自动选路的候选地址（租户内多个可达地址，来自 daemon 的 /health 广播）。 */
     val endpointCandidates: List<String> = emptyList(),
+    /** 是否启用内置 Tailscale（tsnet，不占 VPN 槽）。 */
+    val tsnetEnabled: Boolean = false,
+    /** 内置节点用的预授权 key；空表示走交互式登录。 */
+    val tsnetAuthKey: String = "",
     val renderMath: Boolean = true,
     val collapsedProjects: Set<String> = emptySet(),
 )
@@ -99,6 +103,8 @@ class PreferencesStore(
         val WORKTREE_BRANCH_PREFIX = stringPreferencesKey("worktree_branch_prefix")
         val SAVED_HOSTS = stringPreferencesKey("saved_hosts")
         val ENDPOINT_CANDIDATES = stringSetPreferencesKey("endpoint_candidates")
+        val TSNET_ENABLED = booleanPreferencesKey("tsnet_enabled")
+        val TSNET_AUTH_KEY = stringPreferencesKey("tsnet_auth_key")
         val RENDER_MATH = booleanPreferencesKey("render_math")
         val COLLAPSED_PROJECTS = stringSetPreferencesKey("collapsed_projects")
     }
@@ -172,6 +178,8 @@ class PreferencesStore(
                 worktreeBranchPrefix = prefs[Keys.WORKTREE_BRANCH_PREFIX] ?: "kc",
                 savedHosts = allHosts,
                 endpointCandidates = (prefs[Keys.ENDPOINT_CANDIDATES] ?: emptySet()).toList(),
+            tsnetEnabled = prefs[Keys.TSNET_ENABLED] ?: false,
+            tsnetAuthKey = prefs[Keys.TSNET_AUTH_KEY].orEmpty(),
                 collapsedProjects = prefs[Keys.COLLAPSED_PROJECTS] ?: emptySet(),
                 renderMath = prefs[Keys.RENDER_MATH] ?: true,
             )
@@ -185,6 +193,14 @@ class PreferencesStore(
             merged.addAll(urls)
             prefs[Keys.ENDPOINT_CANDIDATES] = merged.toList().takeLast(12).toSet()
         }
+    }
+
+    suspend fun setTsnetEnabled(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.TSNET_ENABLED] = enabled }
+    }
+
+    suspend fun setTsnetAuthKey(key: String) {
+        context.keyCodeDataStore.edit { it[Keys.TSNET_AUTH_KEY] = key.trim() }
     }
 
     suspend fun saveCredentials(creds: ConnectionCredentials) {

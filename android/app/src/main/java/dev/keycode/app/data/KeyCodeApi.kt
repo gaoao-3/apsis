@@ -18,7 +18,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -43,10 +47,38 @@ object KeyCodeJson {
 }
 
 class KeyCodeApi {
+    /**
+     * 内置 Tailscale 的 SOCKS 端口。非空时所有请求（含 WebSocket）走代理，
+     * 从 tailnet 内部发起；用 ProxySelector 而不是重建 client，是因为
+     * WebSocket / SSE 都复用了同一个 [httpClient] 实例。
+     */
+    @Volatile
+    private var socksPort: Int? = null
+
+    private val proxySelector =
+        object : ProxySelector() {
+            override fun select(uri: URI): List<Proxy> {
+                val port = socksPort ?: return listOf(Proxy.NO_PROXY)
+                return listOf(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
+            }
+
+            override fun connectFailed(
+                uri: URI?,
+                sa: SocketAddress?,
+                ioe: IOException?,
+            ) = Unit
+        }
+
+    fun setSocksPort(port: Int?) {
+        socksPort = port
+    }
+
+    fun currentSocksPort(): Int? = socksPort
+
     val httpClient: OkHttpClient =
         OkHttpClient
             .Builder()
-            .proxy(Proxy.NO_PROXY)
+            .proxySelector(proxySelector)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

@@ -39,6 +39,8 @@ data class KeyCodeUiState(
     val hostname: String = "",
     val homeDir: String = "",
     val latencyMs: Long? = null,
+    /** 内置 Tailscale 隧道状态（未启用时为 STOPPED）。 */
+    val tsnetStatus: TsnetTunnel.Status = TsnetTunnel.Status(),
     val projects: List<ProjectRecord> = emptyList(),
     val threads: List<ThreadSummary> = emptyList(),
     val archivedThreads: List<ThreadSummary> = emptyList(),
@@ -274,6 +276,34 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
+    /** 启用/停用内置 Tailscale，并在启用时立即拉起节点。 */
+    fun startTsnetTunnel() {
+        scope.launch {
+            val prefsNow = prefs.flow.first()
+            val key = prefsNow.tsnetAuthKey
+            TsnetTunnel.syncAfterProcessStart()
+            publishTsnetStatus()
+            val port = TsnetTunnel.ensureStarted(appContext, key)
+            publishTsnetStatus()
+            if (port != null) {
+                api.setSocksPort(port)
+                TsnetTunnel.tailnetBaseUrl()?.let { prefs.saveEndpointCandidates(listOf(it)) }
+            }
+            // 隧道就绪后重新走一次连接流程（此时请求会从 tailnet 内部发出）。
+            prefsNow.credentials?.let { connectAndBootstrap(it) }
+        }
+    }
+
+    fun stopTsnetTunnel() {
+        api.setSocksPort(null)
+        TsnetTunnel.stop()
+        publishTsnetStatus()
+    }
+
+    private fun publishTsnetStatus() {
+        _state.update { it.copy(tsnetStatus = TsnetTunnel.status()) }
+    }
+
     private fun connectAndBootstrap(creds: ConnectionCredentials) {
         disconnectWs()
         stopThreadSse()
@@ -291,6 +321,18 @@ class KeyCodeStore(private val appContext: Context) {
                 EndpointProber.normalize(
                     listOf(creds.baseUrl) + prefs.flow.first().endpointCandidates,
                 )
+            // 内置 Tailscale 已就绪时，tailnet 地址只能经代理探测，单独试一次。
+            val socksPort = api.currentSocksPort()
+            val tailnetUrl = TsnetTunnel.tailnetBaseUrl()
+            if (socksPort != null && tailnetUrl != null) {
+                if (EndpointProber.probeThroughSocks(socksPort, tailnetUrl) != null) {
+                    prefs.saveEndpointCandidates(listOf(tailnetUrl))
+                    if (creds.baseUrl != tailnetUrl) {
+                        prefs.saveCredentials(creds.copy(baseUrl = tailnetUrl))
+                        return@launch
+                    }
+                }
+            }
             val best = EndpointProber.pickFastest(candidates)
             if (best != null && best != creds.baseUrl) {
                 EndpointProber.probe(best)?.urls?.takeIf { it.isNotEmpty() }?.let {

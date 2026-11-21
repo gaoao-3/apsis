@@ -35,8 +35,8 @@ android {
         applicationId = "dev.keycode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 62
-        versionName = "0.9.22"
+        versionCode = 63
+        versionName = "0.9.23"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -94,6 +94,8 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // 内置 Tailscale（tsnet）：由 tsnetbridge/ 目录用 gomobile bind 生成，不入库。
+    implementation(files("libs/tsnetbridge.aar"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

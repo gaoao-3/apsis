@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +35,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,6 +56,7 @@ import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.TsnetTunnel
 import kotlinx.coroutines.launch
 
 @Composable
@@ -64,6 +68,7 @@ fun PairingScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val state by store.state.collectAsState()
 
     var hostUrl by remember(initialUrl) { mutableStateOf(initialUrl.ifBlank { "http://127.0.0.1:3888" }) }
     var code by remember(initialCode) { mutableStateOf(initialCode) }
@@ -285,6 +290,87 @@ fun PairingScreen(
                             Spacer(Modifier.width(8.dp))
                         }
                         Text("连接并配对")
+                    }
+                }
+            }
+
+            // 内置 Tailscale：不装官方 App 也能进 tailnet（tsnet userspace，不占 VPN 槽）
+            val tsnet = state.tsnetStatus
+            var authKey by remember { mutableStateOf(state.preferences.tsnetAuthKey) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth(0.78f)) {
+                        Text(
+                            text = "内置 Tailscale",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            text = when (tsnet.phase) {
+                                TsnetTunnel.Phase.READY -> "已就绪 · ${tsnet.address ?: ""}"
+                                TsnetTunnel.Phase.STARTING -> "连接中…（首次约 30-60 秒）"
+                                TsnetTunnel.Phase.NEEDS_LOGIN -> "需要浏览器授权"
+                                TsnetTunnel.Phase.FAILED -> "启动失败：${tsnet.message ?: "未知错误"}"
+                                TsnetTunnel.Phase.STOPPED -> "开启后无需安装 Tailscale App"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.preferences.tsnetEnabled,
+                        onCheckedChange = { on ->
+                            scope.launch {
+                                store.prefs.setTsnetEnabled(on)
+                                if (on) store.startTsnetTunnel() else store.stopTsnetTunnel()
+                            }
+                        },
+                    )
+                }
+                if (state.preferences.tsnetEnabled) {
+                    OutlinedTextField(
+                        value = authKey,
+                        onValueChange = { authKey = it },
+                        label = { Text("预授权 key（tskey-auth-…）") },
+                        placeholder = { Text("留空则走浏览器交互授权") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch { store.prefs.setTsnetAuthKey(authKey) }
+                                store.startTsnetTunnel()
+                            },
+                        ) { Text("启动隧道") }
+                        OutlinedButton(onClick = { store.stopTsnetTunnel() }) { Text("停止") }
+                    }
+                    tsnet.authUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                        Text(
+                            text = "在浏览器打开以授权：$url",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    tsnet.message?.takeIf { it.isNotBlank() && tsnet.phase != TsnetTunnel.Phase.FAILED }?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

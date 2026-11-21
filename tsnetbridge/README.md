@@ -65,6 +65,16 @@ go run ./cmd/probe -state /tmp/keycode-tsnet -host keycode-phone -probe 100.120.
 # 首次会打印 AuthURL；也可以 TS_AUTHKEY=tskey-auth-... 直接登录
 ```
 
+## Android 上的两个坑（已解决）
+
+1. **`netlinkrib: permission denied`** —— Android 11+ 禁止应用进程 bind `NETLINK_ROUTE`，
+   Go 的 `net.Interfaces()` 直接失败，tsnet 读接口表就崩。解法：`netmon.RegisterInterfaceGetter`
+   换成 libc 的 `getifaddrs(3)`（见 `ifgetaddrs_android.go`，Java 的 `NetworkInterface` 也是这条路）。
+   上游 issue：tailscale/tailscale#17311。
+2. **`panic: no safe place found to store log state`** —— Android 没有 `$HOME`/`TMPDIR`，
+   tailscale 的 logpolicy 找不到可写目录就 panic。解法：启动前把 App 私有目录设成 `HOME`
+   和 `TMPDIR`（`Start()` 里做，state 目录的父目录 + `tmp/`）。
+
 ## 已知限制
 
 - **体积**：arm64 单 ABI 的 AAR 15MB。`libgojni.so` 未压缩 30MB，已用

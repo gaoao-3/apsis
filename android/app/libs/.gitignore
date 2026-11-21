@@ -1,2 +1,3 @@
 # gomobile 产物（15MB/ABI），CI 或本地用 tsnetbridge/README.md 的命令重建
-libs/tsnetbridge.aar
+tsnetbridge.aar
+tsnetbridge-sources.jar

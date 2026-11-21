@@ -277,17 +277,35 @@ class KeyCodeStore(private val appContext: Context) {
     }
 
     /** 启用/停用内置 Tailscale，并在启用时立即拉起节点。 */
-    fun startTsnetTunnel() {
+    fun startTsnetTunnel(preferredProbe: String? = null) {
         scope.launch {
             val prefsNow = prefs.flow.first()
             val key = prefsNow.tsnetAuthKey
             TsnetTunnel.syncAfterProcessStart()
             publishTsnetStatus()
-            val port = TsnetTunnel.ensureStarted(appContext, key)
+            // 探测目标是 daemon：优先用已学到的 tailnet/局域网候选，再补一条当前地址。
+            val probeTargets =
+                (listOfNotNull(preferredProbe) +
+                    prefsNow.endpointCandidates +
+                    listOfNotNull(prefsNow.credentials?.baseUrl))
+                    .let { EndpointProber.normalize(it) }
+            // 启动/预热可能耗时 90 秒，期间持续把内部状态推给界面。
+            val statusPoller =
+                scope.launch {
+                    while (isActive) {
+                        publishTsnetStatus()
+                        delay(1000)
+                    }
+                }
+            val port =
+                try {
+                    TsnetTunnel.ensureStarted(appContext, key, probeTargets)
+                } finally {
+                    statusPoller.cancel()
+                }
             publishTsnetStatus()
             if (port != null) {
                 api.setSocksPort(port)
-                TsnetTunnel.tailnetBaseUrl()?.let { prefs.saveEndpointCandidates(listOf(it)) }
             }
             // 隧道就绪后重新走一次连接流程（此时请求会从 tailnet 内部发出）。
             prefsNow.credentials?.let { connectAndBootstrap(it) }

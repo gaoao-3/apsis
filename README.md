@@ -183,7 +183,7 @@ node src/index.ts pair --label "我的手机"
 **直接下载**：[Releases 页](https://github.com/gaoao-3/keycode/releases) 取最新 APK，或：
 
 ```bash
-# 最新版（0.9.24）
+# 最新版（0.9.25）
 https://github.com/gaoao-3/keycode/releases/latest
 ```
 
@@ -319,7 +319,7 @@ ls ~/.keycode/logs/                                # 归档（保留最近 10 �
 
 ### 版本
 
-- 当前客户端：`versionName 0.9.24` / `versionCode 64`
+- 当前客户端：`versionName 0.9.25` / `versionCode 65`
 - 版本号维护在 `android/app/build.gradle.kts` 的 `defaultConfig` 中
 - 提交信息遵循 `type(scope): 摘要` 风格，摘要写清用户可见的变化
 

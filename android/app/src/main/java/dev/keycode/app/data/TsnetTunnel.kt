@@ -46,7 +46,8 @@ object TsnetTunnel {
     suspend fun ensureStarted(
         context: Context,
         authKey: String,
-        probeUrl: String? = null,
+        /** daemon 的候选地址（tailnet 地址优先）；用来判断数据通路是否真的通了。 */
+        probeCandidates: List<String> = emptyList(),
     ): Int? =
         withContext(Dispatchers.IO) {
             status.proxyPort?.let { return@withContext it }
@@ -57,12 +58,25 @@ object TsnetTunnel {
                 runCatching { Tsnetbridge.start(dir.absolutePath, NODE_NAME, authKey) }
                     .getOrElse { err ->
                         Log.w(TAG, "tsnet start failed", err)
+                        Log.w(TAG, runCatching { Tsnetbridge.logs() }.getOrDefault("(no logs)"))
                         status = Status(phase = Phase.FAILED, message = err.message)
                         return@withContext null
                     }
 
             if (!authUrl.isNullOrBlank()) {
                 status = Status(phase = Phase.NEEDS_LOGIN, authUrl = authUrl)
+                return@withContext null
+            }
+
+            // 节点可能还在 Starting（Start 只等到拿到登录 URL 或超时），这里等它真正 Running。
+            val nodeUp = awaitRunning()
+            if (!nodeUp) {
+                status =
+                    Status(
+                        phase = Phase.STARTING,
+                        message = "tailnet 节点尚未就绪（状态 ${runCatching { Tsnetbridge.status() }.getOrDefault("?")}）",
+                    )
+                Log.w(TAG, "node not running:\n" + runCatching { Tsnetbridge.logs() }.getOrDefault("(no logs)"))
                 return@withContext null
             }
 
@@ -75,9 +89,17 @@ object TsnetTunnel {
                     }
             val address = runCatching { Tsnetbridge.address() }.getOrNull()?.takeIf { it.isNotBlank() }
 
-            // 只有探测成功后数据通路才算真的可用：status 变 running 时 Dial 仍可能超时。
-            val target = probeUrl ?: address?.let { "http://$it:3888" }
-            val ready = target != null && awaitReachable(port, target)
+            // 有 daemon 候选地址时，必须探测成功才算就绪（status 变 running 时 Dial 仍可能超时）；
+            // 还没配对（没有候选）时，节点上线 + 代理就绪即视为可用，连通性留到配对时验证。
+            val selfUrl = address?.let { "http://$it:3888" }
+            // 本节点自己的地址不是 daemon，探测它永远不通（早期版本曾把两者搞混）。
+            val targets = EndpointProber.normalize(probeCandidates).filter { it != selfUrl }
+            val ready =
+                if (targets.isEmpty()) {
+                    address != null
+                } else {
+                    awaitReachable(port, targets)
+                }
             status =
                 if (ready) {
                     Status(phase = Phase.READY, address = address, proxyPort = port)
@@ -90,21 +112,47 @@ object TsnetTunnel {
                         message = "tailnet 数据通路尚未就绪",
                     )
                 }
+            Log.d(
+                TAG,
+                "ready=$ready address=$address candidates=${probeCandidates.size} " +
+                    "status=${runCatching { Tsnetbridge.status() }.getOrDefault("?")}",
+            )
+            if (status.phase != Phase.READY) {
+                // 把 Go 侧的 tsnet 日志打到 logcat，方便真机排查（gomobile 的 stderr 不进 logcat）。
+                Log.w(TAG, "tunnel not ready:\n" + runCatching { Tsnetbridge.logs() }.getOrDefault("(no logs)"))
+            }
             status.proxyPort
         }
 
-    /** 通过 SOCKS 代理反复探测，直到成功或超时。 */
+    /** 等 Go 侧 backend 进入 running（或超时）。 */
+    private suspend fun awaitRunning(): Boolean {
+        val deadline = System.currentTimeMillis() + 60_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (runCatching { Tsnetbridge.status() }.getOrNull() == "running") return true
+            delay(500)
+        }
+        return false
+    }
+
+    /** 通过 SOCKS 代理反复探测候选地址，任一可用即算就绪。 */
     private suspend fun awaitReachable(
         port: Int,
-        url: String,
+        candidates: List<String>,
     ): Boolean {
+        val urls = EndpointProber.normalize(candidates)
+        if (urls.isEmpty()) return false
         val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
-            if (EndpointProber.probeThroughSocks(port, url) != null) return true
+            for (url in urls) {
+                if (EndpointProber.probeThroughSocks(port, url) != null) return true
+            }
             delay(READY_POLL_MS)
         }
         return false
     }
+
+    /** 本节点在 tailnet 里的地址（就绪后有效），用于给 daemon 候选池补一条。 */
+    fun selfBaseUrl(): String? = status.address?.let { "http://$it:3888" }
 
     /** 记下节点地址对应的 baseUrl，便于自动选路复用。 */
     fun tailnetBaseUrl(): String? = status.address?.let { "http://$it:3888" }

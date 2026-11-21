@@ -14,9 +14,12 @@ package tsnetbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -25,6 +28,8 @@ import (
 )
 
 var (
+	logMu    sync.Mutex
+	logBuf   []string
 	mu       sync.Mutex
 	server   *tsnet.Server
 	proxyLn  net.Listener
@@ -46,19 +51,30 @@ func Start(dir string, hostname string, authKey string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	// Android 没有 $HOME / TMPDIR，tailscale 的 logpolicy 找不到可写目录会直接 panic
+	// （"no safe place found to store log state"）。把 App 私有目录伪装成 HOME 和临时目录。
+	root := filepath.Dir(dir)
+	tmpDir := filepath.Join(root, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return "", err
+	}
+	os.Setenv("HOME", root)
+	os.Setenv("TMPDIR", tmpDir)
 	stateDir = dir
 	srv := &tsnet.Server{
-		Dir:       dir,
-		Hostname:  hostname,
-		AuthKey:   authKey,
-		Logf:      func(string, ...any) {}, // 保持安静，需要排查时改回 log.Printf
-		UserLogf:  func(string, ...any) {},
+		Dir:      dir,
+		Hostname: hostname,
+		AuthKey:  authKey,
+		// 打到 stderr，gomobile 会把 Go 的 stderr 转发到 logcat（tag: GoLog），
+		// 出问题时有据可查；正常运行时噪声不大。
+		Logf:      func(format string, args ...any) { log.Printf("[tsnet] "+format, args...) },
+		UserLogf:  func(format string, args ...any) { log.Printf("[tsnet-user] "+format, args...) },
 		Ephemeral: false,
 	}
 	server = srv
 
-	// 启动后台服务并短暂等待状态：新节点会很快进入 NeedsLogin 并给出 AuthURL。
-	return pollAuthURL(8 * time.Second), nil
+	// 新节点通常几秒内进入 NeedsLogin；网络差时给到 30 秒，避免误判成"已登录"。
+	return pollAuthURL(30 * time.Second), nil
 }
 
 // pollAuthURL 轮询节点状态，返回交互式登录 URL（已登录或超时则返回空串）。
@@ -69,12 +85,16 @@ func pollAuthURL(wait time.Duration) string {
 	}
 	lc, err := srv.LocalClient()
 	if err != nil {
+		appendLog("LocalClient error: " + err.Error())
 		return ""
 	}
 	deadline := time.Now().Add(wait)
 	for {
 		st, err := lc.Status(context.Background())
-		if err == nil && st != nil {
+		if err != nil {
+			appendLog("Status error: " + err.Error())
+		} else if st != nil {
+			appendLog("state=" + st.BackendState + " auth=" + st.AuthURL + " ips=" + fmt.Sprint(st.TailscaleIPs))
 			if st.AuthURL != "" {
 				return st.AuthURL
 			}
@@ -87,6 +107,30 @@ func pollAuthURL(wait time.Duration) string {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// appendLog 把 tsnet 的日志留在内存环里：gomobile 的 stderr 不会进 logcat，
+// 出问题时 App 侧可以调 Logs() 取回来打日志或上报。
+func appendLog(line string) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	logBuf = append(logBuf, line)
+	if len(logBuf) > 400 {
+		logBuf = logBuf[len(logBuf)-400:]
+	}
+}
+
+// Logs 返回最近的 tsnet 日志（含错误原因），用于 App 侧排查。
+//
+//export Logs
+func Logs() string {
+	logMu.Lock()
+	defer logMu.Unlock()
+	out := ""
+	for _, line := range logBuf {
+		out += line + "\n"
+	}
+	return out
 }
 
 func authURL() string {

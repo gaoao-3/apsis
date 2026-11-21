@@ -35,8 +35,8 @@ android {
         applicationId = "dev.keycode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 63
-        versionName = "0.9.23"
+        versionCode = 64
+        versionName = "0.9.24"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -88,6 +88,11 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        // 内置 Tailscale 的 libgojni.so 未压缩有 30MB；压缩打包后 APK 体积减半以上，
+        // 代价是首次安装时解压一次（个人项目，值得）。
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 }

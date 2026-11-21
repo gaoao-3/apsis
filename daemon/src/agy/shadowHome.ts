@@ -108,6 +108,11 @@ export function buildShadowEnv(
     setIfAvailable("PIP_CACHE_DIR", path.join(".cache", "pip"));
     setIfAvailable("GOPATH", "go");
     setIfAvailable("GOCACHE", path.join(".cache", "go-build"));
+    // 本机直连 proxy.golang.org / sum.golang.org 完全不通（Google 系只走代理），
+    // 沙盒内更是只能裸连，因此默认指向可达镜像；显式设置过的不覆盖。
+    if (baseEnv.GOPROXY === undefined && extraEnv.GOPROXY === undefined) {
+      bridged.set("GOPROXY", "https://goproxy.cn,direct");
+    }
 
     // Git 身份与 gh 凭据按配置共享
     if (isGitAuthShared(baseEnv, extraEnv, options.shareGitAuth)) {
@@ -370,14 +375,57 @@ const SANDBOX_WRITE_DIRS = [
   "go",
 ] as const;
 
+/**
+ * 沙盒出网白名单。agy 在独立 netns 里跑命令，除白名单外一律 403（子域自动继承），
+ * 且规则只在进程启动时读取，因此这里一次性覆盖常见研发流量：
+ * 构建工具、包管理器、Git 托管与 release 资产。
+ * 不加 `command(...)` 放行，命令审批边界保持原样。
+ */
 const SANDBOX_READ_DOMAINS = [
+  // Gradle / Maven / Android 构建
   "services.gradle.org",
   "downloads.gradle.org",
   "plugins.gradle.org",
   "dl.google.com",
   "maven.google.com",
   "repo.maven.apache.org",
+  "repo1.maven.org",
+  "jitpack.io",
+  // Node / npm / bun / yarn
   "registry.npmjs.org",
+  "registry.yarnpkg.com",
+  "nodejs.org",
+  "npmjs.com",
+  "unpkg.com",
+  "esm.sh",
+  // Git 托管与 GitHub API（clone / push / gh / release 资产）
+  "github.com",
+  "githubusercontent.com",
+  "codeload.github.com",
+  "gitlab.com",
+  "bitbucket.org",
+  // Python
+  "pypi.org",
+  "files.pythonhosted.org",
+  // Go
+  "proxy.golang.org",
+  "sum.golang.org",
+  "go.dev",
+  "storage.googleapis.com",
+  // Rust
+  "crates.io",
+  "index.crates.io",
+  "static.crates.io",
+  "static.rust-lang.org",
+  // 静态资源与文档
+  "jsdelivr.net",
+  "googleapis.com",
+  // 国内镜像：本机直连 Google 系（proxy.golang.org / sum.golang.org）完全不通，
+  // 因此额外放行可直接连通的镜像站，供沙盒内 go / pip / npm 兜底。
+  "goproxy.cn",
+  "mirrors.aliyun.com",
+  "registry.npmmirror.com",
+  "pypi.tuna.tsinghua.edu.cn",
 ] as const;
 
 type JsonObject = Record<string, unknown>;
@@ -453,9 +501,7 @@ function mergeAllowRulesIntoJsonFile(
  * write_file 目录可写、read_file 目录只读、read_url 域名允许出网。
  * 只增不删，保留账号已有的 allow/ask/deny 与其它设置；坏 JSON 或符号链接不强行改写。
  */
-function ensureSandboxPermissions(shadowHome: string, hostHome: string, enabled: boolean): number {
-  if (!enabled || !hostHome || path.resolve(hostHome) === path.resolve(shadowHome)) return 0;
-
+function buildSandboxAllowRules(hostHome: string): Set<string> {
   const rules = new Set<string>();
   // Node 与 Android SDK 只读挂载；动态链接库仍走沙盒默认的 /usr、/lib 系统挂载。
   for (const relPath of SANDBOX_READ_DIRS) {
@@ -472,20 +518,24 @@ function ensureSandboxPermissions(shadowHome: string, hostHome: string, enabled:
   for (const domain of SANDBOX_READ_DOMAINS) {
     rules.add(`read_url(${domain})`);
   }
+  return rules;
+}
 
+/** 把同一套沙盒规则幂等写进某个 HOME 的三层 grant 文件，返回新增条数。 */
+function applySandboxAllowRules(home: string, rules: ReadonlySet<string>): number {
   let added = 0;
   added += mergeAllowRulesIntoJsonFile(
-    path.join(shadowHome, ".gemini", "antigravity-cli", "settings.json"),
+    path.join(home, ".gemini", "antigravity-cli", "settings.json"),
     ["permissions"],
     rules,
   );
   added += mergeAllowRulesIntoJsonFile(
-    path.join(shadowHome, ".gemini", "config", "config.json"),
+    path.join(home, ".gemini", "config", "config.json"),
     ["userSettings", "globalPermissionGrants"],
     rules,
   );
   added += mergeAllowRulesIntoJsonFile(
-    path.join(shadowHome, ".gemini", "config", "projects", "default-cli-project.json"),
+    path.join(home, ".gemini", "config", "projects", "default-cli-project.json"),
     ["permissionGrants", "permissionGrants"],
     rules,
     {
@@ -495,6 +545,20 @@ function ensureSandboxPermissions(shadowHome: string, hostHome: string, enabled:
     },
   );
   return added;
+}
+
+function ensureSandboxPermissions(shadowHome: string, hostHome: string, enabled: boolean): number {
+  if (!enabled || !hostHome || path.resolve(hostHome) === path.resolve(shadowHome)) return 0;
+  return applySandboxAllowRules(shadowHome, buildSandboxAllowRules(hostHome));
+}
+
+/**
+ * 把同一套沙盒规则写进宿主真实 HOME 的全局 grant 文件，
+ * 让手动 `agy` 与 KeyCode 里的会话拥有一致的沙盒边界。
+ */
+export function ensureHostSandboxPermissions(hostHome = resolveHostHome(process.env)): number {
+  if (!hostHome) return 0;
+  return applySandboxAllowRules(hostHome, buildSandboxAllowRules(hostHome));
 }
 
 /**

@@ -4,7 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
+import {
+  buildShadowEnv,
+  ensureHostSandboxPermissions,
+  prepareShadowHome,
+} from "./shadowHome.ts";
 
 function makeTempPair(): {
   readonly root: string;
@@ -324,6 +328,44 @@ test("prepareShadowHome 不覆盖损坏的 settings.json 或跟随其符号链�
     prepareShadowHome(shadowHome, { hostHome, pruneIntervalMs: 0 });
     assert.equal(fs.readFileSync(target, "utf8"), "{}\n");
     assert.equal(fs.readFileSync(target, "utf8"), "{}\n");
+  } finally {
+    cleanup();
+  }
+});
+
+test("ensureHostSandboxPermissions 把同一套规则写进宿主全局 grant 且幂等", () => {
+  const { hostHome, cleanup } = makeTempPair();
+  try {
+    fs.mkdirSync(path.join(hostHome, ".gradle"), { recursive: true });
+    fs.mkdirSync(path.join(hostHome, ".gemini", "config"), { recursive: true });
+    const globalSettings = path.join(hostHome, ".gemini", "antigravity-cli", "settings.json");
+    fs.mkdirSync(path.dirname(globalSettings), { recursive: true });
+    fs.writeFileSync(globalSettings, JSON.stringify({ theme: "dark" }));
+    const globalConfigPath = path.join(hostHome, ".gemini", "config", "config.json");
+    fs.writeFileSync(globalConfigPath, JSON.stringify({ plugins: { swarm: { enabled: true } } }));
+
+    const added = ensureHostSandboxPermissions(hostHome);
+    assert.ok(added > 0);
+
+    const settings = JSON.parse(fs.readFileSync(globalSettings, "utf8"));
+    assert.equal(settings.theme, "dark");
+    // 沙盒网络白名单必须覆盖 Git 托管，否则沙盒内 git clone / push 一律 403
+    assert.ok(settings.permissions.allow.includes("read_url(github.com)"));
+    assert.ok(settings.permissions.allow.includes("read_url(pypi.org)"));
+    assert.ok(settings.permissions.allow.includes("read_url(proxy.golang.org)"));
+    assert.ok(settings.permissions.allow.includes(`write_file(${path.join(hostHome, ".gradle")})`));
+
+    const globalConfig = JSON.parse(fs.readFileSync(globalConfigPath, "utf8"));
+    assert.equal(globalConfig.plugins.swarm.enabled, true);
+    assert.ok(globalConfig.userSettings.globalPermissionGrants.allow.includes("read_url(github.com)"));
+
+    const projectConfig = JSON.parse(fs.readFileSync(
+      path.join(hostHome, ".gemini", "config", "projects", "default-cli-project.json"),
+      "utf8",
+    ));
+    assert.ok(projectConfig.permissionGrants.permissionGrants.allow.includes("read_url(github.com)"));
+
+    assert.equal(ensureHostSandboxPermissions(hostHome), 0);
   } finally {
     cleanup();
   }

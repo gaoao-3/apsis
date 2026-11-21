@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -277,6 +278,28 @@ class KeyCodeStore(private val appContext: Context) {
         disconnectWs()
         stopThreadSse()
         scope.launch {
+            // 当前地址能用就直接连；不能用就并发探测一遍候选地址（局域网 / Tailscale / 上次成功的），
+            // 挑最快的写回 prefs —— 写回会再次触发这里，于是自动完成"换网络后的重新选路"。
+            val current = EndpointProber.probeWithUrls(creds.baseUrl)
+            if (current != null) {
+                val (_, advertised) = current
+                if (advertised.isNotEmpty()) prefs.saveEndpointCandidates(advertised)
+                refreshBootstrap()
+                return@launch
+            }
+            val candidates =
+                EndpointProber.normalize(
+                    listOf(creds.baseUrl) + prefs.flow.first().endpointCandidates,
+                )
+            val best = EndpointProber.pickFastest(candidates)
+            if (best != null && best != creds.baseUrl) {
+                EndpointProber.probe(best)?.urls?.takeIf { it.isNotEmpty() }?.let {
+                    prefs.saveEndpointCandidates(it)
+                }
+                prefs.saveCredentials(creds.copy(baseUrl = best))
+                return@launch
+            }
+            // 全部不可达：照常走原流程，让界面显示真实错误。
             refreshBootstrap()
         }
     }

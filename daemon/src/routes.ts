@@ -26,6 +26,7 @@ import type { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import type { EngineRouter } from "./engines.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
+import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
@@ -1087,6 +1088,23 @@ export function createApiRouter(ctx: AppContext): Hono {
       modes,
       sandboxAvailable: isAgySandboxAvailable(),
     });
+  });
+
+  // 子代理的完整原生对话（只读）。agy 把子代理单独记在 brain/<id>/ 下，
+  // 手机端点开任务项时按需拉取，不塞进父会话上下文。
+  app.get("/api/threads/:id/subagent/:childId", (c) => {
+    const threadId = c.req.param("id");
+    const childId = c.req.param("childId");
+    try {
+      const transcript = ctx.engines.readAgySubagentTranscript(threadId, childId);
+      return c.json(transcript);
+    } catch (err) {
+      if (err instanceof AgySubagentError) {
+        const status = err.code === "NOT_FOUND" ? 404 : err.code === "FORBIDDEN" ? 403 : 400;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "读取子代理对话失败" }, 500);
+    }
   });
 
   app.post("/api/threads/:id/mode", async (c) => {

@@ -157,6 +157,8 @@ internal fun ToolCallList(
     toolCalls: List<ToolCallRecord>,
     mode: ToolDisplayMode,
     isStreaming: Boolean = false,
+    /** 子代理任务项的「完整对话」入口；null 表示不提供（例如 pi 会话）。 */
+    onOpenSubagent: ((String) -> Unit)? = null,
 ) {
     if (toolCalls.isEmpty()) return
 
@@ -267,7 +269,7 @@ internal fun ToolCallList(
                 HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
 
                 for (tc in toolCalls) {
-                    SingleToolItem(tc)
+                    SingleToolItem(tc, onOpenSubagent)
                 }
             }
         }
@@ -275,7 +277,7 @@ internal fun ToolCallList(
 }
 
 @Composable
-internal fun SingleToolItem(tc: ToolCallRecord) {
+internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Unit)? = null) {
     var expanded by remember(tc.toolCallId) { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
     val palette = LocalKeyCodePalette.current
@@ -406,6 +408,18 @@ internal fun SingleToolItem(tc: ToolCallRecord) {
                         color = palette.mutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (tc.taskKind == "subagent" && !tc.taskId.isNullOrBlank() && onOpenSubagent != null) {
+                    val childId = tc.taskId
+                    Text(
+                        text = "查看完整对话 ›",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.accent,
+                        modifier = Modifier.clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenSubagent(childId)
+                        },
                     )
                 }
             }

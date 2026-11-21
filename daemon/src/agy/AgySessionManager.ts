@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 
 import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "../config.ts";
@@ -28,6 +29,12 @@ import {
 } from "./accounts.ts";
 import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./quota.ts";
 import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
+import {
+  AgySubagentError,
+  type AgySubagentTranscript,
+  findNativeSubagentId,
+  readAgySubagentTranscript,
+} from "./subagentTranscript.ts";
 
 const IDLE_REAP_MS = 10 * 60_000;
 /** 单个工具的输出上限：保留尾部（报错通常在后面），头部明确标注被截断。 */
@@ -650,6 +657,19 @@ export class AgySessionManager {
     return getFallbackAgyModes(sandboxNow);
   }
 
+
+  /** 读取子代理的完整原生对话；纯只读，找不到记录属于正常状态。 */
+  readSubagentTranscript(threadId: string, childId: string): AgySubagentTranscript {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new AgySubagentError("NOT_FOUND", `会话不存在: ${threadId}`);
+    const session = this.sessions.get(threadId);
+    const parentId = session?.sessionId ?? summary.agySessionId ?? null;
+    if (!parentId) throw new AgySubagentError("NOT_FOUND", "当前会话还没有 Antigravity 会话 ID");
+    const accountId = session?.accountId ?? summary.agyAccount ?? null;
+    const account = accountId ? findAgyAccount(this.config.agyAccountsDir, accountId) : null;
+    const homePath = account?.homePath ?? os.homedir();
+    return readAgySubagentTranscript({ homePath, parentId, childId });
+  }
   /** 模型目录：优先用会话里 ACP 返回的，其次问一次 `agy models`（10 分钟缓存）。 */
   async listModels(force = false): Promise<readonly AgyModel[]> {
     const cached = this.modelCache;
@@ -1782,7 +1802,8 @@ export function extractAgyTaskMetadata(call: AcpToolCall): AgyTaskMetadata | nul
   if (name === "invoke_subagent") {
     return {
       taskKind: "subagent",
-      taskId: explicitTaskId,
+      // 子代理的原生会话 ID 藏在工具输出里（subagent_id 等），拿到后才能读它的完整对话。
+      taskId: findNativeSubagentId(call.rawOutput) ?? explicitTaskId,
       taskAction: "invoke",
       taskLabel:
         firstString(input, ["TypeName", "AgentName", "Name"]) ??

@@ -259,6 +259,18 @@ fun ChatScreen(
     var agyModels by remember(threadId) { mutableStateOf<List<ModelDescriptor>>(emptyList()) }
     var agyModes by remember(threadId) { mutableStateOf<List<AgyModeInfo>>(emptyList()) }
     var agySandboxAvailable by remember(threadId) { mutableStateOf(true) }
+    // 子代理完整对话：点开任务项时按需拉取，只读不改会话状态。
+    var openSubagent by remember(threadId) { mutableStateOf<Pair<String, String?>?>(null) }
+    // 任务项里只带固定 ID，点开时再从工具记录里取一次标题用于弹层标题。
+    val openSubagentSheet: (String) -> Unit = { childId ->
+        val label =
+            detail?.messages.orEmpty()
+                .asSequence()
+                .flatMap { it.toolCalls.asSequence() }
+                .firstOrNull { it.taskId == childId }
+                ?.taskLabel
+        openSubagent = childId to label
+    }
     LaunchedEffect(threadId, isAgyThread, thread?.agySessionId) {
         if (!isAgyThread) return@LaunchedEffect
         val creds = store.currentCreds() ?: return@LaunchedEffect
@@ -617,6 +629,7 @@ fun ChatScreen(
                                     Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                                 }
                             },
+                            onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
                         )
                     }
                     if (liveStream != null) {
@@ -632,6 +645,7 @@ fun ChatScreen(
                                 modelName = thread?.modelId,
                                 driver = currentDriver,
                                 onRunCode = runCodeOnHost,
+                                onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
                             )
                         }
                     }
@@ -945,6 +959,16 @@ fun ChatScreen(
         }
     }
 
+
+    openSubagent?.let { (childId, label) ->
+        SubagentTranscriptSheet(
+            store = store,
+            threadId = threadId,
+            childId = childId,
+            title = label,
+            onDismiss = { openSubagent = null },
+        )
+    }
     if (showContextSheet && detail != null) {
         ContextDetailsSheet(
             stats = detail.contextStats,

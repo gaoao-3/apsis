@@ -5,8 +5,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -22,77 +22,99 @@ import java.net.Proxy
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-class ApiException(val code: Int, override val message: String) : IOException(message)
-
+class ApiException(
+    val code: Int,
+    override val message: String,
+) : IOException(message)
 
 /** 打开会话时先要的最近消息条数（服务端默认一页的上限是 200）。 */
 const val DEFAULT_DETAIL_MESSAGE_LIMIT = 60
+
 /** 上滚翻历史时每次补的条数。 */
 const val OLDER_MESSAGES_PAGE_SIZE = 40
+
 object KeyCodeJson {
-    val instance = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        isLenient = true
-    }
+    val instance =
+        Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            isLenient = true
+        }
 }
 
 class KeyCodeApi {
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .proxy(Proxy.NO_PROXY)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
-        .build()
+    val httpClient: OkHttpClient =
+        OkHttpClient
+            .Builder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
+            .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-    suspend fun probeHealth(baseUrl: String): HealthResponse =
-        request(baseUrl, null, "GET", "/health")
+    suspend fun probeHealth(baseUrl: String): HealthResponse = request(baseUrl, null, "GET", "/health")
 
     suspend fun exchangePair(
         baseUrl: String,
         code: String,
         deviceLabel: String,
     ): PairExchangeResponse {
-        val body = buildJsonObject {
-            put("code", JsonPrimitive(code))
-            put("deviceLabel", JsonPrimitive(deviceLabel))
-        }
+        val body =
+            buildJsonObject {
+                put("code", JsonPrimitive(code))
+                put("deviceLabel", JsonPrimitive(deviceLabel))
+            }
         return request(baseUrl, null, "POST", "/api/pair/exchange", body.toString())
     }
 
-    suspend fun bootstrap(creds: ConnectionCredentials, archived: Boolean = false): BootstrapResponse =
-        request(creds.baseUrl, creds.accessToken, "GET", "/api/bootstrap${if (archived) "?archived=1" else ""}")
+    suspend fun bootstrap(
+        creds: ConnectionCredentials,
+        archived: Boolean = false,
+    ): BootstrapResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/bootstrap${if (archived) "?archived=1" else ""}")
 
     suspend fun refreshCatalog(creds: ConnectionCredentials): CatalogResponse =
         request(creds.baseUrl, creds.accessToken, "POST", "/api/catalog/refresh", "{}")
 
-    suspend fun browseHostFolders(creds: ConnectionCredentials, path: String?): BrowseFoldersResponse {
+    suspend fun browseHostFolders(
+        creds: ConnectionCredentials,
+        path: String?,
+    ): BrowseFoldersResponse {
         val q = if (path.isNullOrBlank()) "" else "?path=${enc(path)}"
         return request(creds.baseUrl, creds.accessToken, "GET", "/api/fs/browse$q")
     }
 
-    suspend fun createProject(creds: ConnectionCredentials, rootPath: String, name: String? = null): ProjectRecord {
-        val body = buildJsonObject {
-            put("rootPath", JsonPrimitive(rootPath))
-            if (!name.isNullOrBlank()) put("name", JsonPrimitive(name))
-        }
+    suspend fun createProject(
+        creds: ConnectionCredentials,
+        rootPath: String,
+        name: String? = null,
+    ): ProjectRecord {
+        val body =
+            buildJsonObject {
+                put("rootPath", JsonPrimitive(rootPath))
+                if (!name.isNullOrBlank()) put("name", JsonPrimitive(name))
+            }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/projects", body.toString())
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         return KeyCodeJson.instance.decodeFromJsonElement(ProjectRecord.serializer(), obj["project"]!!)
     }
 
-    suspend fun deleteProject(creds: ConnectionCredentials, projectId: String) {
+    suspend fun deleteProject(
+        creds: ConnectionCredentials,
+        projectId: String,
+    ) {
         requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/projects/$projectId")
     }
 
     suspend fun getHostStatus(creds: ConnectionCredentials): HostStatusResponse =
         request(creds.baseUrl, creds.accessToken, "GET", "/api/host/status")
 
-    suspend fun getUsage(creds: ConnectionCredentials, days: Int = 30): UsageResponse =
-        request(creds.baseUrl, creds.accessToken, "GET", "/api/usage?days=$days")
+    suspend fun getUsage(
+        creds: ConnectionCredentials,
+        days: Int = 30,
+    ): UsageResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/usage?days=$days")
 
     suspend fun createThread(
         creds: ConnectionCredentials,
@@ -107,23 +129,24 @@ class KeyCodeApi {
         channelId: String? = null,
         agyAccount: String? = null,
     ): ThreadSummary {
-        val body = buildJsonObject {
-            if (!projectId.isNullOrBlank()) put("projectId", JsonPrimitive(projectId))
-            if (!title.isNullOrBlank()) put("title", JsonPrimitive(title))
-            if (!cwd.isNullOrBlank()) put("cwd", JsonPrimitive(cwd))
-            if (!createWorktreeBranch.isNullOrBlank()) {
-                put("createWorktreeBranch", JsonPrimitive(createWorktreeBranch))
+        val body =
+            buildJsonObject {
+                if (!projectId.isNullOrBlank()) put("projectId", JsonPrimitive(projectId))
+                if (!title.isNullOrBlank()) put("title", JsonPrimitive(title))
+                if (!cwd.isNullOrBlank()) put("cwd", JsonPrimitive(cwd))
+                if (!createWorktreeBranch.isNullOrBlank()) {
+                    put("createWorktreeBranch", JsonPrimitive(createWorktreeBranch))
+                }
+                if (!provider.isNullOrBlank()) put("provider", JsonPrimitive(provider))
+                if (!modelId.isNullOrBlank()) put("modelId", JsonPrimitive(modelId))
+                if (!thinkingLevel.isNullOrBlank()) put("thinkingLevel", JsonPrimitive(thinkingLevel))
+                if (!channelId.isNullOrBlank()) {
+                    put("channelId", JsonPrimitive(channelId))
+                } else if (engine != "pi") {
+                    put("engine", JsonPrimitive(engine))
+                }
+                if (!agyAccount.isNullOrBlank()) put("agyAccount", JsonPrimitive(agyAccount))
             }
-            if (!provider.isNullOrBlank()) put("provider", JsonPrimitive(provider))
-            if (!modelId.isNullOrBlank()) put("modelId", JsonPrimitive(modelId))
-            if (!thinkingLevel.isNullOrBlank()) put("thinkingLevel", JsonPrimitive(thinkingLevel))
-            if (!channelId.isNullOrBlank()) {
-                put("channelId", JsonPrimitive(channelId))
-            } else if (engine != "pi") {
-                put("engine", JsonPrimitive(engine))
-            }
-            if (!agyAccount.isNullOrBlank()) put("agyAccount", JsonPrimitive(agyAccount))
-        }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads", body.toString())
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         return KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), obj["thread"]!!)
@@ -163,17 +186,21 @@ class KeyCodeApi {
         pinned: Boolean? = null,
         archived: Boolean? = null,
     ): ThreadSummary {
-        val body = buildJsonObject {
-            if (title != null) put("title", JsonPrimitive(title))
-            if (pinned != null) put("pinned", JsonPrimitive(pinned))
-            if (archived != null) put("archived", JsonPrimitive(archived))
-        }
+        val body =
+            buildJsonObject {
+                if (title != null) put("title", JsonPrimitive(title))
+                if (pinned != null) put("pinned", JsonPrimitive(pinned))
+                if (archived != null) put("archived", JsonPrimitive(archived))
+            }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "PATCH", "/api/threads/$threadId", body.toString())
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         return KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), obj["thread"]!!)
     }
 
-    suspend fun deleteThread(creds: ConnectionCredentials, threadId: String) {
+    suspend fun deleteThread(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ) {
         requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/threads/$threadId")
     }
 
@@ -184,25 +211,35 @@ class KeyCodeApi {
         mode: String = "auto",
         attachmentIds: List<String> = emptyList(),
     ) {
-        val body = buildJsonObject {
-            put("text", JsonPrimitive(text))
-            put("mode", JsonPrimitive(mode))
-            if (attachmentIds.isNotEmpty()) {
-                put("attachmentIds", buildJsonArray { attachmentIds.forEach { add(JsonPrimitive(it)) } })
+        val body =
+            buildJsonObject {
+                put("text", JsonPrimitive(text))
+                put("mode", JsonPrimitive(mode))
+                if (attachmentIds.isNotEmpty()) {
+                    put("attachmentIds", buildJsonArray { attachmentIds.forEach { add(JsonPrimitive(it)) } })
+                }
             }
-        }
         requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/messages", body.toString())
     }
 
-    suspend fun abortThread(creds: ConnectionCredentials, threadId: String) {
+    suspend fun abortThread(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ) {
         requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/abort", "{}")
     }
 
-    suspend fun compactThread(creds: ConnectionCredentials, threadId: String) {
+    suspend fun compactThread(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ) {
         requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/compact", "{}")
     }
 
-    suspend fun clearThreadContext(creds: ConnectionCredentials, threadId: String) {
+    suspend fun clearThreadContext(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ) {
         requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/clear", "{}")
     }
 
@@ -211,8 +248,7 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
     }
 
-    suspend fun fetchAgyAccounts(creds: ConnectionCredentials): List<AgyAccountInfo> =
-        fetchAgyAccountInventory(creds).accounts
+    suspend fun fetchAgyAccounts(creds: ConnectionCredentials): List<AgyAccountInfo> = fetchAgyAccountInventory(creds).accounts
 
     suspend fun setAgyAccountEnabled(
         creds: ConnectionCredentials,
@@ -268,13 +304,14 @@ class KeyCodeApi {
         force: Boolean = false,
         cachedOnly: Boolean = false,
     ): AgyQuotaResponse {
-        val params = buildList {
-            if (!accountId.isNullOrBlank()) {
-                add("accountId=${URLEncoder.encode(accountId, "UTF-8")}")
+        val params =
+            buildList {
+                if (!accountId.isNullOrBlank()) {
+                    add("accountId=${URLEncoder.encode(accountId, "UTF-8")}")
+                }
+                if (force) add("force=1")
+                if (cachedOnly) add("cached=1")
             }
-            if (force) add("force=1")
-            if (cachedOnly) add("cached=1")
-        }
         val query = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/quota$query")
         return KeyCodeJson.instance.decodeFromString(AgyQuotaResponse.serializer(), raw)
@@ -299,7 +336,10 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AgyQuotaResponse.serializer(), raw)
     }
 
-    suspend fun fetchAgyModels(creds: ConnectionCredentials, force: Boolean = false): List<AgyModelInfo> {
+    suspend fun fetchAgyModels(
+        creds: ConnectionCredentials,
+        force: Boolean = false,
+    ): List<AgyModelInfo> {
         val path = if (force) "/api/antigravity/models?force=1" else "/api/antigravity/models"
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path)
         return KeyCodeJson.instance
@@ -321,6 +361,19 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AgyModesResponse.serializer(), raw)
     }
 
+    /** 读取子代理的完整原生对话；404 表示 agy 还没写出记录。 */
+    suspend fun fetchAgySubagentTranscript(
+        creds: ConnectionCredentials,
+        threadId: String,
+        childId: String,
+    ): AgySubagentTranscript {
+        val path =
+            "/api/threads/${URLEncoder.encode(threadId, "UTF-8")}" +
+                "/subagent/${URLEncoder.encode(childId, "UTF-8")}"
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path)
+        return KeyCodeJson.instance.decodeFromString(AgySubagentTranscript.serializer(), raw)
+    }
+
     suspend fun updateAgyMode(
         creds: ConnectionCredentials,
         threadId: String,
@@ -335,8 +388,11 @@ class KeyCodeApi {
                 "/api/threads/$threadId/mode",
                 body.toString(),
             )
-        return KeyCodeJson.instance.parseToJsonElement(raw).jsonObject["modeId"]
-            ?.jsonPrimitive?.content ?: modeId
+        return KeyCodeJson.instance
+            .parseToJsonElement(raw)
+            .jsonObject["modeId"]
+            ?.jsonPrimitive
+            ?.content ?: modeId
     }
 
     suspend fun switchEngine(
@@ -397,8 +453,11 @@ class KeyCodeApi {
                 "/api/threads/$threadId/permission",
                 body.toString(),
             )
-        return KeyCodeJson.instance.parseToJsonElement(raw).jsonObject["policy"]
-            ?.jsonPrimitive?.content ?: policy
+        return KeyCodeJson.instance
+            .parseToJsonElement(raw)
+            .jsonObject["policy"]
+            ?.jsonPrimitive
+            ?.content ?: policy
     }
 
     suspend fun updateModelAndThinking(
@@ -408,15 +467,16 @@ class KeyCodeApi {
         modelId: String? = null,
         thinkingLevel: String? = null,
     ): List<String> {
-        val body = buildJsonObject {
-            if (provider != null && modelId != null) {
-                put("provider", JsonPrimitive(provider))
-                put("modelId", JsonPrimitive(modelId))
+        val body =
+            buildJsonObject {
+                if (provider != null && modelId != null) {
+                    put("provider", JsonPrimitive(provider))
+                    put("modelId", JsonPrimitive(modelId))
+                }
+                if (thinkingLevel != null) {
+                    put("thinkingLevel", JsonPrimitive(thinkingLevel))
+                }
             }
-            if (thinkingLevel != null) {
-                put("thinkingLevel", JsonPrimitive(thinkingLevel))
-            }
-        }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/model", body.toString())
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         val arr = obj["availableThinkingLevels"] as? JsonArray ?: return emptyList()
@@ -431,25 +491,34 @@ class KeyCodeApi {
         confirmed: Boolean? = null,
         cancelled: Boolean = false,
     ) {
-        val body = buildJsonObject {
-            put("requestId", JsonPrimitive(requestId))
-            if (cancelled) put("cancelled", JsonPrimitive(true))
-            if (confirmed != null) put("confirmed", JsonPrimitive(confirmed))
-            if (value != null) put("value", JsonPrimitive(value))
-        }
+        val body =
+            buildJsonObject {
+                put("requestId", JsonPrimitive(requestId))
+                if (cancelled) put("cancelled", JsonPrimitive(true))
+                if (confirmed != null) put("confirmed", JsonPrimitive(confirmed))
+                if (value != null) put("value", JsonPrimitive(value))
+            }
         requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/ui-response", body.toString())
     }
 
-    suspend fun runBash(creds: ConnectionCredentials, threadId: String, command: String): BashResponse {
+    suspend fun runBash(
+        creds: ConnectionCredentials,
+        threadId: String,
+        command: String,
+    ): BashResponse {
         val body = buildJsonObject { put("command", JsonPrimitive(command)) }
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/bash", body.toString())
     }
 
-    suspend fun getGitStatus(creds: ConnectionCredentials, threadId: String): GitStatusResponse =
-        request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/git/status")
+    suspend fun getGitStatus(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): GitStatusResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/git/status")
 
-    suspend fun getGitDiff(creds: ConnectionCredentials, threadId: String): GitDiffResponse =
-        request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/git/diff")
+    suspend fun getGitDiff(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): GitDiffResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/git/diff")
 
     suspend fun createWorktree(
         creds: ConnectionCredentials,
@@ -457,10 +526,11 @@ class KeyCodeApi {
         branchName: String,
         baseRef: String? = null,
     ): ThreadSummary {
-        val body = buildJsonObject {
-            put("branchName", JsonPrimitive(branchName))
-            if (!baseRef.isNullOrBlank()) put("baseRef", JsonPrimitive(baseRef))
-        }
+        val body =
+            buildJsonObject {
+                put("branchName", JsonPrimitive(branchName))
+                if (!baseRef.isNullOrBlank()) put("baseRef", JsonPrimitive(baseRef))
+            }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/worktree", body.toString())
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         return KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), obj["thread"]!!)
@@ -472,12 +542,13 @@ class KeyCodeApi {
         message: String,
         files: List<String> = emptyList(),
     ): GitCommitResponse {
-        val body = buildJsonObject {
-            put("message", JsonPrimitive(message))
-            if (files.isNotEmpty()) {
-                put("files", buildJsonArray { files.forEach { add(JsonPrimitive(it)) } })
+        val body =
+            buildJsonObject {
+                put("message", JsonPrimitive(message))
+                if (files.isNotEmpty()) {
+                    put("files", buildJsonArray { files.forEach { add(JsonPrimitive(it)) } })
+                }
             }
-        }
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/commit", body.toString())
     }
 
@@ -494,8 +565,7 @@ class KeyCodeApi {
         creds: ConnectionCredentials,
         threadId: String,
         relPath: String,
-    ): FilePreviewResponse =
-        request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/files/content?path=${enc(relPath)}")
+    ): FilePreviewResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/files/content?path=${enc(relPath)}")
 
     suspend fun searchWorkspaceFiles(
         creds: ConnectionCredentials,
@@ -514,11 +584,12 @@ class KeyCodeApi {
         mimeType: String,
         dataBase64: String,
     ): AttachmentRef {
-        val body = buildJsonObject {
-            put("name", JsonPrimitive(name))
-            put("mimeType", JsonPrimitive(mimeType))
-            put("dataBase64", JsonPrimitive(dataBase64))
-        }
+        val body =
+            buildJsonObject {
+                put("name", JsonPrimitive(name))
+                put("mimeType", JsonPrimitive(mimeType))
+                put("dataBase64", JsonPrimitive(dataBase64))
+            }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/attachments", body.toString())
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         return KeyCodeJson.instance.decodeFromJsonElement(AttachmentRef.serializer(), obj["attachment"]!!)
@@ -541,32 +612,37 @@ class KeyCodeApi {
         method: String,
         path: String,
         jsonBody: String? = null,
-    ): String = withContext(Dispatchers.IO) {
-        val cleanBase = baseUrl.trimEnd('/')
-        val builder = Request.Builder().url("$cleanBase$path")
-        if (!token.isNullOrBlank()) {
-            builder.header("Authorization", "Bearer $token")
-        }
-        when (method) {
-            "GET" -> builder.get()
-            "DELETE" -> if (jsonBody != null) builder.delete(jsonBody.toRequestBody(jsonMedia)) else builder.delete()
-            "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(jsonMedia))
-            "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody(jsonMedia))
-            else -> builder.method(method, jsonBody?.toRequestBody(jsonMedia))
-        }
-        val response = httpClient.newCall(builder.build()).execute()
-        response.use { resp ->
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val errMsg = runCatching {
-                    KeyCodeJson.instance.parseToJsonElement(bodyStr)
-                        .jsonObject["error"]?.jsonPrimitive?.contentOrNull
-                }.getOrNull() ?: "请求失败 (${resp.code})"
-                throw ApiException(resp.code, errMsg)
+    ): String =
+        withContext(Dispatchers.IO) {
+            val cleanBase = baseUrl.trimEnd('/')
+            val builder = Request.Builder().url("$cleanBase$path")
+            if (!token.isNullOrBlank()) {
+                builder.header("Authorization", "Bearer $token")
             }
-            bodyStr
+            when (method) {
+                "GET" -> builder.get()
+                "DELETE" -> if (jsonBody != null) builder.delete(jsonBody.toRequestBody(jsonMedia)) else builder.delete()
+                "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(jsonMedia))
+                "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody(jsonMedia))
+                else -> builder.method(method, jsonBody?.toRequestBody(jsonMedia))
+            }
+            val response = httpClient.newCall(builder.build()).execute()
+            response.use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val errMsg =
+                        runCatching {
+                            KeyCodeJson.instance
+                                .parseToJsonElement(bodyStr)
+                                .jsonObject["error"]
+                                ?.jsonPrimitive
+                                ?.contentOrNull
+                        }.getOrNull() ?: "请求失败 (${resp.code})"
+                    throw ApiException(resp.code, errMsg)
+                }
+                bodyStr
+            }
         }
-    }
 
     // --- Agent Channels & Pi API Model Providers ---
 
@@ -576,20 +652,23 @@ class KeyCodeApi {
     suspend fun probeAllChannels(creds: ConnectionCredentials): List<AgentChannel> =
         request<ChannelsResponse>(creds.baseUrl, creds.accessToken, "POST", "/api/channels/probe-all", "{}").channels
 
-    suspend fun probeChannel(creds: ConnectionCredentials, channelId: String): ChannelProbeResponse =
-        request(creds.baseUrl, creds.accessToken, "POST", "/api/channels/$channelId/probe", "{}")
+    suspend fun probeChannel(
+        creds: ConnectionCredentials,
+        channelId: String,
+    ): ChannelProbeResponse = request(creds.baseUrl, creds.accessToken, "POST", "/api/channels/$channelId/probe", "{}")
 
     suspend fun probeChannelDraft(
         creds: ConnectionCredentials,
         driver: String,
         config: ChannelConfig? = null,
     ): ChannelProbeResult {
-        val body = buildJsonObject {
-            put("driver", JsonPrimitive(driver))
-            if (config != null) {
-                put("config", KeyCodeJson.instance.encodeToJsonElement(ChannelConfig.serializer(), config))
+        val body =
+            buildJsonObject {
+                put("driver", JsonPrimitive(driver))
+                if (config != null) {
+                    put("config", KeyCodeJson.instance.encodeToJsonElement(ChannelConfig.serializer(), config))
+                }
             }
-        }
         return request<ChannelDraftProbeResponse>(
             creds.baseUrl,
             creds.accessToken,
@@ -608,14 +687,15 @@ class KeyCodeApi {
         isDefault: Boolean = false,
         config: ChannelConfig = ChannelConfig(),
     ): ChannelActionResponse {
-        val body = buildJsonObject {
-            put("driver", JsonPrimitive(driver))
-            put("name", JsonPrimitive(name))
-            put("description", JsonPrimitive(description))
-            put("enabled", JsonPrimitive(enabled))
-            put("isDefault", JsonPrimitive(isDefault))
-            put("config", KeyCodeJson.instance.encodeToJsonElement(ChannelConfig.serializer(), config))
-        }
+        val body =
+            buildJsonObject {
+                put("driver", JsonPrimitive(driver))
+                put("name", JsonPrimitive(name))
+                put("description", JsonPrimitive(description))
+                put("enabled", JsonPrimitive(enabled))
+                put("isDefault", JsonPrimitive(isDefault))
+                put("config", KeyCodeJson.instance.encodeToJsonElement(ChannelConfig.serializer(), config))
+            }
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/channels", body.toString())
     }
 
@@ -628,22 +708,28 @@ class KeyCodeApi {
         isDefault: Boolean? = null,
         config: ChannelConfig? = null,
     ): ChannelActionResponse {
-        val body = buildJsonObject {
-            if (name != null) put("name", JsonPrimitive(name))
-            if (description != null) put("description", JsonPrimitive(description))
-            if (enabled != null) put("enabled", JsonPrimitive(enabled))
-            if (isDefault != null) put("isDefault", JsonPrimitive(isDefault))
-            if (config != null) {
-                put("config", KeyCodeJson.instance.encodeToJsonElement(ChannelConfig.serializer(), config))
+        val body =
+            buildJsonObject {
+                if (name != null) put("name", JsonPrimitive(name))
+                if (description != null) put("description", JsonPrimitive(description))
+                if (enabled != null) put("enabled", JsonPrimitive(enabled))
+                if (isDefault != null) put("isDefault", JsonPrimitive(isDefault))
+                if (config != null) {
+                    put("config", KeyCodeJson.instance.encodeToJsonElement(ChannelConfig.serializer(), config))
+                }
             }
-        }
         return request(creds.baseUrl, creds.accessToken, "PATCH", "/api/channels/$channelId", body.toString())
     }
 
-    suspend fun setDefaultChannel(creds: ConnectionCredentials, channelId: String): ChannelActionResponse =
-        request(creds.baseUrl, creds.accessToken, "POST", "/api/channels/$channelId/default", "{}")
+    suspend fun setDefaultChannel(
+        creds: ConnectionCredentials,
+        channelId: String,
+    ): ChannelActionResponse = request(creds.baseUrl, creds.accessToken, "POST", "/api/channels/$channelId/default", "{}")
 
-    suspend fun deleteChannel(creds: ConnectionCredentials, channelId: String): List<AgentChannel> {
+    suspend fun deleteChannel(
+        creds: ConnectionCredentials,
+        channelId: String,
+    ): List<AgentChannel> {
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/channels/$channelId")
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         return KeyCodeJson.instance.decodeFromJsonElement(
@@ -664,18 +750,22 @@ class KeyCodeApi {
         authHeader: Boolean? = null,
         headers: Map<String, String>? = null,
     ): PiModelProviderTestResult {
-        val body = buildJsonObject {
-            if (!id.isNullOrBlank()) put("id", JsonPrimitive(id))
-            if (!api.isNullOrBlank()) put("api", JsonPrimitive(api))
-            if (!baseUrl.isNullOrBlank()) put("baseUrl", JsonPrimitive(baseUrl))
-            if (apiKey != null) put("apiKey", JsonPrimitive(apiKey))
-            if (authHeader != null) put("authHeader", JsonPrimitive(authHeader))
-            if (headers != null) {
-                put("headers", buildJsonObject {
-                    headers.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
-                })
+        val body =
+            buildJsonObject {
+                if (!id.isNullOrBlank()) put("id", JsonPrimitive(id))
+                if (!api.isNullOrBlank()) put("api", JsonPrimitive(api))
+                if (!baseUrl.isNullOrBlank()) put("baseUrl", JsonPrimitive(baseUrl))
+                if (apiKey != null) put("apiKey", JsonPrimitive(apiKey))
+                if (authHeader != null) put("authHeader", JsonPrimitive(authHeader))
+                if (headers != null) {
+                    put(
+                        "headers",
+                        buildJsonObject {
+                            headers.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+                        },
+                    )
+                }
             }
-        }
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/pi/providers/test", body.toString())
     }
 
@@ -690,35 +780,42 @@ class KeyCodeApi {
         headers: Map<String, String>? = null,
         models: List<PiModelEntry>? = null,
     ): PiProviderActionResponse {
-        val body = buildJsonObject {
-            put("id", JsonPrimitive(id))
-            put("api", JsonPrimitive(api))
-            put("baseUrl", JsonPrimitive(baseUrl))
-            when {
-                clearApiKey -> put("apiKey", JsonNull)
-                !apiKey.isNullOrBlank() -> put("apiKey", JsonPrimitive(apiKey.trim()))
+        val body =
+            buildJsonObject {
+                put("id", JsonPrimitive(id))
+                put("api", JsonPrimitive(api))
+                put("baseUrl", JsonPrimitive(baseUrl))
+                when {
+                    clearApiKey -> put("apiKey", JsonNull)
+                    !apiKey.isNullOrBlank() -> put("apiKey", JsonPrimitive(apiKey.trim()))
+                }
+                if (authHeader != null) put("authHeader", JsonPrimitive(authHeader))
+                if (headers != null) {
+                    put(
+                        "headers",
+                        buildJsonObject {
+                            headers.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+                        },
+                    )
+                }
+                if (models != null) {
+                    put(
+                        "models",
+                        buildJsonArray {
+                            models.forEach { entry ->
+                                add(KeyCodeJson.instance.encodeToJsonElement(PiModelEntry.serializer(), entry))
+                            }
+                        },
+                    )
+                }
             }
-            if (authHeader != null) put("authHeader", JsonPrimitive(authHeader))
-            if (headers != null) {
-                put("headers", buildJsonObject {
-                    headers.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
-                })
-            }
-            if (models != null) {
-                put(
-                    "models",
-                    buildJsonArray {
-                        models.forEach { entry ->
-                            add(KeyCodeJson.instance.encodeToJsonElement(PiModelEntry.serializer(), entry))
-                        }
-                    },
-                )
-            }
-        }
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/pi/providers", body.toString())
     }
 
-    suspend fun deletePiProvider(creds: ConnectionCredentials, id: String): List<PiModelProviderSummary> {
+    suspend fun deletePiProvider(
+        creds: ConnectionCredentials,
+        id: String,
+    ): List<PiModelProviderSummary> {
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/pi/providers/$id")
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         return KeyCodeJson.instance.decodeFromJsonElement(
@@ -726,5 +823,6 @@ class KeyCodeApi {
             obj["providers"] ?: JsonArray(emptyList()),
         )
     }
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

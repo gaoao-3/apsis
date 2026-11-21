@@ -184,7 +184,6 @@ fun ThreeTierComposer(
     var showModelPicker by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showPermissionMenu by remember { mutableStateOf(false) }
-    var showThinkingMenu by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var atSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var showSlashMenu by remember { mutableStateOf(false) }
@@ -327,7 +326,7 @@ fun ThreeTierComposer(
                 }
             }
 
-            // Tier 1: Top Meta Row (Model + Thinking + Context/Cache Pill)
+            // Tier 1: 模型 + 思考档位合并成一枚 chip，点开同一个弹层调整
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -358,89 +357,22 @@ fun ThreeTierComposer(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    // 档位直接显示在 chip 上，点开弹层再调；模型不支持调档时不显示。
+                    if (availableThinkingLevels.isNotEmpty()) {
+                        Text(
+                            text = THINKING_LABELS[thinkingLevel] ?: thinkingLevel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (thinkingLevel == "off") palette.mutedText else palette.accent,
+                        )
+                    }
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "选择模型",
+                        contentDescription = "选择模型与思考档位",
                         modifier = Modifier.size(16.dp),
                         tint = palette.mutedText,
                     )
                 }
 
-                // Independent Reasoning Tier Pill；模型不支持调档时禁用，不展示伪选项
-                val hasThinkingLevels = availableThinkingLevels.isNotEmpty()
-                Box {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.groupedCard.copy(alpha = 0.78f))
-                            .clickable(enabled = hasThinkingLevels) { showThinkingMenu = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Psychology,
-                            contentDescription = if (hasThinkingLevels) {
-                                "思考档位：${THINKING_LABELS[thinkingLevel] ?: thinkingLevel}"
-                            } else {
-                                "当前模型固定思考档位"
-                            },
-                            modifier = Modifier.size(17.dp),
-                            tint = if (!hasThinkingLevels || thinkingLevel == "off") {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                        )
-                        if (hasThinkingLevels && thinkingLevel != "off") {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 5.dp, bottom = 5.dp)
-                                    .size(4.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                            )
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = showThinkingMenu && hasThinkingLevels,
-                        onDismissRequest = { showThinkingMenu = false },
-                    ) {
-                        Text(
-                            "选择思考档位",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedText,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                        val levels = availableThinkingLevels
-                        for (lv in levels) {
-                            DropdownMenuItem(
-                                text = { Text(THINKING_LABELS[lv] ?: lv) },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Rounded.Psychology,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                },
-                                trailingIcon = {
-                                    if (lv == thinkingLevel) {
-                                        Icon(
-                                            Icons.Rounded.Check,
-                                            contentDescription = "当前档位",
-                                            modifier = Modifier.size(17.dp),
-                                        )
-                                    }
-                                },
-                                onClick = {
-                                    showThinkingMenu = false
-                                    onSelectThinking(lv)
-                                },
-                            )
-                        }
-                    }
-                }
 
             }
 
@@ -915,6 +847,9 @@ fun ThreeTierComposer(
                 onSelectModel(m)
             },
             driver = driver,
+            thinkingLevel = thinkingLevel,
+            thinkingLevels = availableThinkingLevels,
+            onSelectThinking = onSelectThinking,
             onRefreshModels = onRefreshModels,
             onDismiss = { showModelPicker = false },
         )
@@ -1075,6 +1010,10 @@ private fun ModelPickerSheet(
     onDismiss: () -> Unit,
     onRefreshModels: (suspend () -> Result<Int>)? = null,
     driver: String = "pi",
+    /** 与模型同层展示的思考档位；列表为空表示该模型不支持调档。 */
+    thinkingLevel: String = "off",
+    thinkingLevels: List<String> = emptyList(),
+    onSelectThinking: ((String) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var search by remember { mutableStateOf("") }
@@ -1179,6 +1118,35 @@ private fun ModelPickerSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            // 思考档位与模型放在同一层：选完模型顺手就能调档，不再单独占顶部按钮。
+            if (thinkingLevels.isNotEmpty() && onSelectThinking != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "思考档位",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (level in thinkingLevels) {
+                            FilterChip(
+                                selected = level == thinkingLevel,
+                                onClick = { onSelectThinking(level) },
+                                label = { Text(THINKING_LABELS[level] ?: level) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = palette.accentSoft,
+                                    selectedLabelColor = palette.accent,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
             if (groups.size > 1) {
                 Row(
                     modifier = Modifier

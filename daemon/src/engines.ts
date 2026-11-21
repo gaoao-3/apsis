@@ -312,6 +312,11 @@ export class EngineRouter {
     return this.agy.getModes(threadId);
   }
 
+  /** 读取 agy 子代理的原生完整对话（纯只读）。 */
+  readAgySubagentTranscript(threadId: string, childId: string) {
+    return this.agy.readSubagentTranscript(threadId, childId);
+  }
+
   async respondUiRequest(input: {
     readonly threadId: string;
     readonly requestId: string;

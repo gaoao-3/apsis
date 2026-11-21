@@ -235,6 +235,8 @@ internal fun MessageItem(
     onRunCode: ((String, String) -> Unit)? = null,
     /** Tap a failed optimistic bubble to send it again. Null when there's nothing to retry. */
     onRetryMessage: ((String) -> Unit)? = null,
+    /** 子代理任务项的「完整对话」入口。 */
+    onOpenSubagent: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -384,7 +386,12 @@ internal fun MessageItem(
                     ThinkingCollapseBox(thinking = message.thinking, initiallyExpanded = false, isStreaming = false)
                     }
 
-                    ToolCallList(message.toolCalls, toolDisplayMode, isStreaming = false)
+                    ToolCallList(
+                        message.toolCalls,
+                        toolDisplayMode,
+                        isStreaming = false,
+                        onOpenSubagent = onOpenSubagent,
+                    )
 
                     if (message.text.isNotBlank()) {
                         MarkdownView(
@@ -568,6 +575,7 @@ internal fun LiveStreamItem(
     modelName: String? = null,
     driver: String = "pi",
     onRunCode: ((String, String) -> Unit)? = null,
+    onOpenSubagent: ((String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val fontSize = when (chatFontSize) {
@@ -604,7 +612,12 @@ internal fun LiveStreamItem(
             if (showThinking && streamedThinking.isNotBlank()) {
                 ThinkingCollapseBox(thinking = streamedThinking, initiallyExpanded = true, isStreaming = true)
             }
-            ToolCallList(toolCalls, toolDisplayMode, isStreaming = true)
+            ToolCallList(
+                toolCalls,
+                toolDisplayMode,
+                isStreaming = true,
+                onOpenSubagent = onOpenSubagent,
+            )
             if (text.isNotBlank()) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     MarkdownView(

@@ -1,7 +1,7 @@
 package dev.keycode.app.data
 
-import kotlinx.serialization.Serializable
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 
 @Serializable
 data class HealthResponse(
@@ -295,6 +295,25 @@ data class AgyModeInfo(
 data class AgyModesResponse(
     val modes: List<AgyModeInfo> = emptyList(),
     val sandboxAvailable: Boolean = false,
+)
+
+/** 子代理的完整原生对话（只读）。 */
+@Immutable
+@Serializable
+data class AgySubagentStep(
+    val kind: String,
+    val text: String,
+    val toolName: String? = null,
+    val status: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AgySubagentTranscript(
+    val childId: String = "",
+    val parentId: String = "",
+    val status: String = "unknown",
+    val steps: List<AgySubagentStep> = emptyList(),
 )
 
 @Serializable

@@ -1,0 +1,23 @@
+# KeyCode 公网 HTTPS（Caddy 反向代理）—— 本机实际部署
+#
+# 安装位置：/etc/caddy/Caddyfile
+#
+# 背景：运营商（中国电信家宽）封了 80/443 入站，Let's Encrypt 的 HTTP-01 与 TLS-ALPN-01
+# 都拿不到（ACME 服务器连不上 36.26.225.255:80/443）。因此：
+#   - 证书走 acme.sh 的 Cloudflare DNS-01（见 keycode-cert-renew.sh）
+#   - 服务监听非标端口 12443（9443 被 tailscaled 占用，8443 留给 DSH）
+#   - 路由器端口映射：TCP 12443 → 192.168.1.141:12443
+
+https://kc.hina123.ggff.net:12443 {
+	tls /etc/caddy/ssl/kc.crt /etc/caddy/ssl/kc.key
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3888 {
+		flush_interval -1
+	}
+	log {
+		output file /var/log/caddy/keycode.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+	}
+}

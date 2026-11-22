@@ -94,6 +94,11 @@ agy 终端沙盒边界（`--sandbox` / `auto` 模式的前提）：
 | 宿主目录 | `write_file(...)` 授权的宿主路径按真实路径挂载为 rw（`~/.gradle`、`~/.android`、`~/.npm`、`~/.cache`…），但影子 HOME 里指向它们的软链在沙盒内是断链 | 缓存走环境变量，不要走 `~/.xxx` 软链 |
 | 配置时效 | 语言服务器常驻，权限配置在进程启动时快照 | 改完白名单必须重起 agy 进程 |
 
+沙盒内物理上做不到的那几类命令走 `command(...)` 放行（`SANDBOX_COMMAND_ALLOWLIST`：
+`ssh` / `scp` / `rsync` / `git` / `adb` / `docker` / `docker-compose` / `systemctl`）。
+实测效果：agent 先在沙盒里失败，然后带 `BypassSandbox: true` 重试，**该申请被自动批准**，
+命令落到宿主机执行，全程不出现权限卡片。刻意不含 `sudo` 与任何包管理器——那等于取消沙盒。
+
 白名单与挂载规则集中在 `daemon/src/agy/shadowHome.ts`（`SANDBOX_READ_DIRS` / `SANDBOX_WRITE_DIRS` /
 `SANDBOX_READ_DOMAINS`），三层幂等合并进 `settings.json`、`config.json`（`userSettings.globalPermissionGrants`）
 与 `default-cli-project.json`。改完跑一次 `cd daemon && npm run agy:sandbox-allowlist` 同步宿主全局。

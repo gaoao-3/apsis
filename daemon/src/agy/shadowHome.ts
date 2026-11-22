@@ -362,6 +362,26 @@ function seedShadowSettings(shadowHome: string, hostHome: string, enabled: boole
   }
 }
 
+/**
+ * 沙盒里物理上不可能、但真实开发需要的命令。
+ *
+ * 沙盒是独立 netns：非 HTTP 协议（SSH/SCP/RSYNC）与宿主设备（adb）根本出不去，
+ * docker/systemctl 又要摸宿主 socket 与 systemd。给它们 `command(...)` 允许规则后，
+ * agy 为这些命令申请的 `BypassSandbox` 会被自动批准，从而在宿主机执行。
+ *
+ * 刻意不包含 `sudo` 与任何包管理器：那等于把整个宿主机交出去，属于另一档决策。
+ */
+const SANDBOX_COMMAND_ALLOWLIST = [
+  "ssh",
+  "scp",
+  "rsync",
+  "git",
+  "adb",
+  "docker",
+  "docker-compose",
+  "systemctl",
+] as const;
+
 const SANDBOX_READ_DIRS = [".nvm", path.join("Android", "Sdk")] as const;
 
 const SANDBOX_WRITE_DIRS = [
@@ -514,6 +534,9 @@ function buildSandboxAllowRules(hostHome: string): Set<string> {
   for (const relPath of SANDBOX_WRITE_DIRS) {
     const target = path.join(hostHome, relPath);
     if (fs.existsSync(target)) rules.add(`write_file(${target})`);
+  }
+  for (const command of SANDBOX_COMMAND_ALLOWLIST) {
+    rules.add(`command(${command})`);
   }
   for (const domain of SANDBOX_READ_DOMAINS) {
     rules.add(`read_url(${domain})`);

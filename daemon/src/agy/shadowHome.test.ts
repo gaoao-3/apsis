@@ -284,6 +284,12 @@ test("prepareShadowHome 幂等合并沙盒权限并保留账号已有规则", ()
     assert.ok(merged.permissions.allow.includes("read_url(services.gradle.org)"));
     assert.ok(merged.permissions.allow.includes("read_url(repo.maven.apache.org)"));
     assert.ok(merged.permissions.allow.includes("read_url(registry.npmjs.org)"));
+    // 沙盒内物理上不可能的命令（SSH/docker/adb）用 command(...) 放到宿主机跑
+    assert.ok(merged.permissions.allow.includes("command(ssh)"));
+    assert.ok(merged.permissions.allow.includes("command(adb)"));
+    assert.ok(merged.permissions.allow.includes("command(systemctl)"));
+    // 绝不放行 sudo：那等于取消沙盒
+    assert.equal(merged.permissions.allow.includes("command(sudo)"), false);
     const globalConfig = JSON.parse(fs.readFileSync(
       path.join(shadowHome, ".gemini", "config", "config.json"),
       "utf8",
@@ -354,6 +360,8 @@ test("ensureHostSandboxPermissions 把同一套规则写进宿主全局 grant �
     assert.ok(settings.permissions.allow.includes("read_url(pypi.org)"));
     assert.ok(settings.permissions.allow.includes("read_url(proxy.golang.org)"));
     assert.ok(settings.permissions.allow.includes(`write_file(${path.join(hostHome, ".gradle")})`));
+    assert.ok(settings.permissions.allow.includes("command(ssh)"));
+    assert.ok(settings.permissions.allow.includes("command(docker)"));
 
     const globalConfig = JSON.parse(fs.readFileSync(globalConfigPath, "utf8"));
     assert.equal(globalConfig.plugins.swarm.enabled, true);

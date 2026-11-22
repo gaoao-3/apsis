@@ -1465,7 +1465,7 @@ export class AgySessionManager {
 
     if (kind === "tool_call" || kind === "tool_call_update") {
       if (!turn) return;
-      const shouldFlushImmediately = this.upsertToolCall(turn, update as AcpToolCall);
+      const shouldFlushImmediately = this.upsertToolCall(managed, turn, update as AcpToolCall);
       if (shouldFlushImmediately) {
         this.flushStream(managed);
       } else {
@@ -1693,7 +1693,11 @@ export class AgySessionManager {
     });
   }
 
-  private upsertToolCall(turn: ActiveTurn, call: AcpToolCall): boolean {
+  private upsertToolCall(
+    managed: ManagedAgySession,
+    turn: ActiveTurn,
+    call: AcpToolCall,
+  ): boolean {
     const toolCallId = call.toolCallId ?? call.title ?? crypto.randomUUID();
     const existing = turn.toolCalls.get(toolCallId);
     const rawOutput = call.rawOutput as { output?: string } | undefined;
@@ -1717,7 +1721,16 @@ export class AgySessionManager {
       taskId: task?.taskId ?? existing?.taskId ?? null,
       taskAction: task?.taskAction ?? existing?.taskAction ?? null,
       taskLabel: task?.taskLabel ?? existing?.taskLabel ?? null,
+      // 沙盒被绕过是既成事实，后续 update 帧不再重复携带 rawInput 也要保持标记。
+      bypassedSandbox: extractBypassSandbox(call.rawInput) || (existing?.bypassedSandbox ?? false),
     });
+    // 沙盒被突破必须留下痕迹：日志给运维，bypassedSandbox 给界面标红。
+    if (turn.toolCalls.get(toolCallId)?.bypassedSandbox && !existing?.bypassedSandbox) {
+      const summary = turn.toolCalls.get(toolCallId)?.argsSummary ?? "";
+      console.warn(
+        `[AgySessionManager] 沙盒绕过 · thread=${managed.threadId} tool=${call.name ?? call.kind ?? "tool"} ${summary}`.trim(),
+      );
+    }
     // 新工具出现或状态终结时立刻推一帧，避免卡片出现/结束延迟；中间输出走 50ms 合并节流。
     return !existing || existing.status !== status;
   }
@@ -1814,6 +1827,17 @@ function rawOutputText(rawOutput: unknown): string {
     if (typeof record[key] === "string") return record[key] as string;
   }
   return JSON.stringify(rawOutput).slice(0, 4_000);
+}
+
+/**
+ * agy 用 `run_command` 的参数 `BypassSandbox: true` 表达"这条命令到宿主机跑"。
+ * 这是沙盒被突破的唯一事实来源，必须原样记下来，别在主流程里靠输出字符串猜。
+ */
+export function extractBypassSandbox(input: unknown): boolean {
+  const record = asRecord(input);
+  if (!record) return false;
+  const value = record.BypassSandbox ?? record.bypassSandbox ?? record.bypass_sandbox;
+  return value === true || value === "true";
 }
 
 /** 从 ACP 工具调用中提取子代理/后台任务信息，保持普通工具为零额外字段。 */

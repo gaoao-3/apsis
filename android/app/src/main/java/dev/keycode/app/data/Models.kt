@@ -473,6 +473,8 @@ data class ToolCallRecord(
     val taskId: String? = null,
     val taskAction: String? = null,
     val taskLabel: String? = null,
+    /** agy 用 `BypassSandbox: true` 把命令放到宿主机执行——绕过了终端沙盒，界面必须标出来。 */
+    val bypassedSandbox: Boolean = false,
 )
 
 @Immutable

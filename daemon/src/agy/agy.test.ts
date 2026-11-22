@@ -12,6 +12,7 @@ import {
   AgySessionManager,
   describeToolContent,
   extractAgyTaskMetadata,
+  extractBypassSandbox,
   getFallbackAgyModes,
   isAgySandboxAvailable,
   localizeAgyMode,
@@ -513,6 +514,18 @@ test("沙盒开关决定 auto 模式兜底是否可用", () => {
   });
   assert.equal(available, true);
   assert.equal(getFallbackAgyModes(true).some((mode) => mode.id === "auto"), true);
+});
+
+test("BypassSandbox 参数被识别为沙盒突破", () => {
+  // agy 用它表达"这条命令到宿主机跑"，必须能被审计链识别。
+  assert.equal(extractBypassSandbox({ BypassSandbox: true, CommandLine: "ssh host" }), true);
+  assert.equal(extractBypassSandbox({ bypass_sandbox: true }), true);
+  assert.equal(extractBypassSandbox({ BypassSandbox: "true" }), true);
+  // 普通工具调用不能被误判成突破，否则界面会满屏红标。
+  assert.equal(extractBypassSandbox({ BypassSandbox: false, CommandLine: "ls" }), false);
+  assert.equal(extractBypassSandbox({ CommandLine: "ls" }), false);
+  assert.equal(extractBypassSandbox(null), false);
+  assert.equal(extractBypassSandbox("BypassSandbox: true"), false);
 });
 
 test("agy 模式名与描述统一汉化，未知 id 保留 agy 原文", () => {

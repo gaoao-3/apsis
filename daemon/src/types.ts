@@ -143,6 +143,11 @@ export interface ToolCallRecord {
   readonly taskId?: string | null;
   readonly taskAction?: string | null;
   readonly taskLabel?: string | null;
+  /**
+   * agy 的 `run_command` 带 `BypassSandbox: true` 时表示这条命令绕过终端沙盒、在宿主机执行。
+   * 属于"沙盒被突破"的事实，界面必须标出来，不能混进普通工具调用。
+   */
+  readonly bypassedSandbox?: boolean;
 }
 
 export interface AttachmentRef {

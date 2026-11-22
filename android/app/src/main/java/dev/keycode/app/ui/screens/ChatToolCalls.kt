@@ -364,6 +364,17 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (tc.bypassedSandbox) {
+                    Text(
+                        text = "宿主机执行",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = palette.warning,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.warning.copy(alpha = 0.16f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
                 if (tc.durationMs != null) {
                     Box(
                         modifier = Modifier
@@ -435,6 +446,13 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
                 modifier = Modifier.padding(top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (tc.bypassedSandbox) {
+                    Text(
+                        text = "⚠️ 这条命令绕过了 agy 终端沙盒，直接在宿主机执行。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.warning,
+                    )
+                }
                 if (tc.argsJson.isNotBlank()) {
                     Box(
                         modifier = Modifier

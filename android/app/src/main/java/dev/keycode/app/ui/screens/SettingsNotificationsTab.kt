@@ -94,7 +94,10 @@ import kotlinx.coroutines.launch
 internal fun NotificationsTab(
     prefs: dev.keycode.app.data.AppPreferences,
     hasPerm: Boolean,
+    canPostPromoted: Boolean,
     onToggleMaster: (Boolean) -> Unit,
+    onToggleLiveUpdates: (Boolean) -> Unit,
+    onToggleLiveUpdatesDetails: (Boolean) -> Unit,
     onToggleNotifyComplete: (Boolean) -> Unit,
     onToggleNotifyError: (Boolean) -> Unit,
     onToggleNotifyApproval: (Boolean) -> Unit,
@@ -163,6 +166,39 @@ internal fun NotificationsTab(
                 supportingContent = { Text(if (hasPerm) "已授权 · 点击前往系统调整提示音与横幅" else "未授权 · 点击前往系统手动开启") },
                 modifier = Modifier.clickable(onClick = onOpenSystemSettings),
             )
+        }
+
+        SectionCard("流体云 / 实况通知 (Live Updates)") {
+            ListItem(
+                headlineContent = { Text("状态栏实时胶囊与锁屏实况卡") },
+                supportingContent = {
+                    val statusHint = when {
+                        Build.VERSION.SDK_INT < 36 -> "当前系统低于 Android 16，将自动退化为常驻进度通知卡"
+                        canPostPromoted -> "已获得 Android 16 实况通知权限 · 支持胶囊进度、快捷回复与一键审批"
+                        else -> "Android 16 需在系统通知设置中允许「实况通知 / 流体云」上岛"
+                    }
+                    Text(statusHint)
+                },
+                trailingContent = {
+                    Switch(
+                        checked = prefs.liveUpdatesEnabled && effectiveChecked,
+                        enabled = effectiveChecked,
+                        onCheckedChange = onToggleLiveUpdates,
+                    )
+                },
+            )
+            if (prefs.liveUpdatesEnabled && effectiveChecked) {
+                ListItem(
+                    headlineContent = { Text("实况卡展示任务与回答详情") },
+                    supportingContent = { Text("关闭后仅显示脱敏的运行/待审批数量，保护锁屏隐私") },
+                    trailingContent = {
+                        Switch(
+                            checked = prefs.liveUpdatesShowDetails,
+                            onCheckedChange = onToggleLiveUpdatesDetails,
+                        )
+                    },
+                )
+            }
         }
 
         SectionCard("触感反馈") {

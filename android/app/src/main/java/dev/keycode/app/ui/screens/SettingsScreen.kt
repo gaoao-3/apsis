@@ -220,6 +220,7 @@ fun SettingsScreen(
                     NotificationsTab(
                         prefs = prefs,
                         hasPerm = hasPerm,
+                        canPostPromoted = store.fluidCloud.canPostPromoted(),
                         onToggleMaster = { next ->
                             if (!next) {
                                 scope.launch { store.prefs.setBackgroundNotifications(false) }
@@ -229,6 +230,8 @@ fun SettingsScreen(
                                 scope.launch { store.prefs.setBackgroundNotifications(true) }
                             }
                         },
+                        onToggleLiveUpdates = { scope.launch { store.prefs.setLiveUpdatesEnabled(it) } },
+                        onToggleLiveUpdatesDetails = { scope.launch { store.prefs.setLiveUpdatesShowDetails(it) } },
                         onToggleNotifyComplete = { scope.launch { store.prefs.setNotifyOnComplete(it) } },
                         onToggleNotifyError = { scope.launch { store.prefs.setNotifyOnError(it) } },
                         onToggleNotifyApproval = { scope.launch { store.prefs.setNotifyOnApproval(it) } },

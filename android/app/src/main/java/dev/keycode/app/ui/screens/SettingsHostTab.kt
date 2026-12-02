@@ -84,6 +84,7 @@ import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.StatusDot
+import dev.keycode.app.ui.components.TsnetTunnelCard
 import dev.keycode.app.ui.components.UsageQuerySheet
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -175,6 +176,19 @@ internal fun HostTab(
                 leadingContent = { Icon(Icons.Rounded.Analytics, contentDescription = null, tint = palette.accent) },
                 trailingContent = { Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.mutedText) },
                 modifier = Modifier.clickable(onClick = onOpenUsage),
+            )
+        }
+
+        // Section 1.5: 内置 Tailscale 隧道控制
+        SectionCard("网络隧道") {
+            TsnetTunnelCard(
+                store = store,
+                tsnetStatus = state.tsnetStatus,
+                enabled = state.preferences.tsnetEnabled,
+                savedAuthKey = state.preferences.tsnetAuthKey,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             )
         }
 
@@ -314,6 +328,121 @@ internal fun HostTab(
                 Spacer(Modifier.width(6.dp))
                 Text("断开并清除当前配对")
             }
+        }
+
+        SectionCard("应用与守护进程更新") {
+            val appUpdateState by store.appUpdater.state.collectAsState()
+            val availableRelease by store.appUpdater.availableRelease.collectAsState()
+            var daemonUpdateInfo by remember { mutableStateOf<dev.keycode.app.data.DaemonUpdateCheckResponse?>(null) }
+            var daemonChecking by remember { mutableStateOf(false) }
+            var daemonApplying by remember { mutableStateOf(false) }
+            var daemonMessage by remember { mutableStateOf<String?>(null) }
+
+            ListItem(
+                headlineContent = { Text("Android 客户端") },
+                supportingContent = {
+                    val statusText = when (val st = appUpdateState) {
+                        is dev.keycode.app.service.AppUpdateState.Checking -> "正在检查 GitHub Releases…"
+                        is dev.keycode.app.service.AppUpdateState.Available -> "发现新版本 v${st.release.version}，点击下载安装"
+                        is dev.keycode.app.service.AppUpdateState.Downloading -> "正在下载 v${st.release.version} (${(st.progress * 100).toInt()}%)"
+                        is dev.keycode.app.service.AppUpdateState.UpToDate -> "当前 v${BuildConfig.VERSION_NAME} 已是最新"
+                        is dev.keycode.app.service.AppUpdateState.Failed -> st.message
+                        else -> "当前版本 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                    }
+                    Text(statusText, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                },
+                trailingContent = {
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (availableRelease != null) {
+                                store.appUpdater.openDialog()
+                            } else {
+                                store.appUpdater.checkForUpdates(manual = true)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.chrome),
+                    ) {
+                        Text(
+                            if (availableRelease != null) "安装新版" else "检查更新",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.accent,
+                        )
+                    }
+                },
+            )
+
+            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+            ListItem(
+                headlineContent = { Text("宿主机 Daemon") },
+                supportingContent = {
+                    val info = daemonUpdateInfo
+                    val text = when {
+                        daemonApplying -> "正在宿主机拉取更新并重启服务…"
+                        daemonChecking -> "正在向宿主机查询版本与 GitHub Releases…"
+                        daemonMessage != null -> daemonMessage!!
+                        info != null -> buildString {
+                            append("当前 v${info.currentVersion}")
+                            info.gitCommit?.let { append(" ($it)") }
+                            if (info.updateAvailable && info.latestVersion != null) {
+                                append(" · 可升级至 v${info.latestVersion}")
+                            } else if (info.latestVersion != null) {
+                                append(" · 已是最新")
+                            }
+                            info.reason?.let { append("\n$it") }
+                        }
+                        else -> "支持远程检查 GitHub Releases 并一键 ff-only 更新重启"
+                    }
+                    Text(text, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                },
+                trailingContent = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(
+                            enabled = !daemonChecking && !daemonApplying && isConnected,
+                            onClick = {
+                                daemonChecking = true
+                                daemonMessage = null
+                                scope.launch {
+                                    val c = store.currentCreds()
+                                    if (c != null) {
+                                        runCatching { store.api.checkDaemonUpdate(c) }
+                                            .onSuccess { daemonUpdateInfo = it }
+                                            .onFailure { daemonMessage = it.message ?: "检查失败" }
+                                    }
+                                    daemonChecking = false
+                                }
+                            },
+                        ) {
+                            Text("检查", style = MaterialTheme.typography.labelMedium)
+                        }
+                        if (daemonUpdateInfo?.canSelfUpdate == true && daemonUpdateInfo?.updateAvailable == true) {
+                            Button(
+                                enabled = !daemonApplying,
+                                onClick = {
+                                    daemonApplying = true
+                                    scope.launch {
+                                        val c = store.currentCreds()
+                                        if (c != null) {
+                                            runCatching { store.api.applyDaemonUpdate(c) }
+                                                .onSuccess {
+                                                    daemonMessage = it.message
+                                                    Toast.makeText(context, it.message, Toast.LENGTH_LONG).show()
+                                                }
+                                                .onFailure {
+                                                    daemonMessage = it.message ?: "更新失败"
+                                                }
+                                        }
+                                        daemonApplying = false
+                                    }
+                                },
+                            ) {
+                                Text("一键更新", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                },
+            )
         }
 
         SectionCard("关于 KeyCode") {

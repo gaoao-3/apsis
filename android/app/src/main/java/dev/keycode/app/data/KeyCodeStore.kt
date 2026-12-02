@@ -6,7 +6,19 @@ import android.os.Build
 import android.os.SystemClock
 import kotlinx.coroutines.isActive
 import dev.keycode.app.service.AgentKeepAliveService
+import dev.keycode.app.service.AppUpdateController
+import dev.keycode.app.service.FluidCloudLiveUpdates
+import dev.keycode.app.service.FluidCloudMarkdown
 import dev.keycode.app.service.NotificationHelper
+import dev.keycode.app.share.SharedDraftPayload
+import dev.keycode.app.ui.components.QueuedMessageItem
+import dev.keycode.app.widget.WidgetQuotaEntry
+import dev.keycode.app.widget.WidgetQuotaSnapshot
+import dev.keycode.app.widget.WidgetSessionItem
+import dev.keycode.app.widget.WidgetSessionsSnapshot
+import dev.keycode.app.widget.WidgetSnapshotStore
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,12 +72,16 @@ data class KeyCodeUiState(
     val showArchived: Boolean = false,
     val hostStatus: HostStatusResponse? = null,
     val usageStats: UsageResponse? = null,
+    /** 按会话 ID 存储的客户端待发消息队列（运行中排队，回合结束后自动发送）。 */
+    val queuedMessagesByThread: Map<String, List<QueuedMessageItem>> = emptyMap(),
 )
 
 class KeyCodeStore(private val appContext: Context) {
     val api = KeyCodeApi()
     private val sseClient = ThreadSseClient(api.httpClient)
     val prefs = PreferencesStore(appContext)
+    val fluidCloud = FluidCloudLiveUpdates(appContext)
+    val appUpdater = AppUpdateController(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _state = MutableStateFlow(KeyCodeUiState())
@@ -73,9 +89,20 @@ class KeyCodeStore(private val appContext: Context) {
 
     /** Mode ("auto"/"steer"/"follow_up") used for each optimistic bubble, so a retry resends the same way. */
     private val localModes = mutableMapOf<String, String>()
+    /** 系统分享页暂存到指定会话的草稿（文本 + 本地拷贝文件），打开 ChatScreen 时消费。 */
+    private val stagedSharedDrafts = ConcurrentHashMap<String, SharedDraftPayload>()
+
+    fun stageSharedDraft(threadId: String, payload: SharedDraftPayload) {
+        stagedSharedDrafts[threadId] = payload
+    }
+
+    fun consumeSharedDraft(threadId: String): SharedDraftPayload? = stagedSharedDrafts.remove(threadId)
 
     private var webSocket: WebSocket? = null
     private var reconnectJob: Job? = null
+    private var connectJob: Job? = null
+    private var tsnetJob: Job? = null
+    private var tsnetAutoBootstrapped = false
     private var sseJob: Job? = null
     @Volatile private var sseActiveThreadId: String? = null
     @Volatile private var sseConnected: Boolean = false
@@ -88,8 +115,19 @@ class KeyCodeStore(private val appContext: Context) {
     init {
         startPingLoop()
         scope.launch {
+            TsnetTunnel.statusFlow.collect { tsStatus ->
+                _state.update { it.copy(tsnetStatus = tsStatus) }
+            }
+        }
+        scope.launch {
             prefs.flow.collectLatest { pref ->
                 _state.update { it.copy(preferences = pref) }
+                if (!tsnetAutoBootstrapped) {
+                    tsnetAutoBootstrapped = true
+                    if (pref.tsnetEnabled && tsnetJob == null && TsnetTunnel.status().phase == TsnetTunnel.Phase.STOPPED) {
+                        startTsnetTunnel()
+                    }
+                }
                 val prevCreds = activeCredentials
                 activeCredentials = pref.credentials
                 if (pref.credentials == null) {
@@ -130,12 +168,183 @@ class KeyCodeStore(private val appContext: Context) {
     }
 
     private fun syncKeepAliveService() {
-        val pref = _state.value.preferences
+        val st = _state.value
+        val pref = st.preferences
         val shouldRun = pref.credentials != null && pref.backgroundNotificationsEnabled && keepAlivePermissionGranted
-        val activeRuns = _state.value.threads.count {
+        val activeRuns = st.threads.count {
             it.archivedAt == null && (it.status == "running" || it.status == "waiting")
         }
+        fluidCloud.sync(
+            enabled = pref.credentials != null && pref.backgroundNotificationsEnabled,
+            liveUpdatesEnabled = pref.liveUpdatesEnabled,
+            hasPermission = keepAlivePermissionGranted,
+            showDetails = pref.liveUpdatesShowDetails,
+            threads = st.threads,
+            hostname = st.hostname.ifBlank { pref.credentials?.hostname.orEmpty() },
+            suppressedThreadId = if (NotificationHelper.isAppForeground) NotificationHelper.visibleThreadId else null,
+            notifyOnComplete = pref.notifyOnComplete,
+            notifyOnError = pref.notifyOnError,
+            notifyOnApproval = pref.notifyOnApproval,
+        )
         AgentKeepAliveService.sync(appContext, shouldRun, activeRuns)
+        syncHomeScreenWidgets(st)
+        drainQueuedMessagesForIdleThreads(st.threads)
+    }
+
+    private fun syncHomeScreenWidgets(st: KeyCodeUiState) {
+        val hostLabel = st.hostname.ifBlank { st.preferences.credentials?.hostname.orEmpty() }.ifBlank { "KeyCode" }
+        val activeThreads = st.threads.filter { it.archivedAt == null }
+        val waitingCount = activeThreads.count { it.status == "waiting" || it.pendingRequest != null }
+        val runningCount = activeThreads.count { it.status == "running" && it.pendingRequest == null }
+        val top = activeThreads
+            .sortedWith(
+                compareByDescending<ThreadSummary> { it.status == "waiting" || it.pendingRequest != null }
+                    .thenByDescending { it.status == "running" }
+                    .thenByDescending { it.updatedAt },
+            )
+            .take(3)
+            .map { t ->
+                WidgetSessionItem(
+                    id = t.id,
+                    title = t.title.ifBlank { "未命名会话" },
+                    subtitle = listOfNotNull(
+                        t.projectName?.takeIf { it.isNotBlank() },
+                        t.todoSummary.activeSubject?.takeIf { it.isNotBlank() }
+                            ?: t.latestAssistantPreview?.take(30)?.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ").ifBlank { t.engine.uppercase() },
+                    waiting = t.status == "waiting" || t.pendingRequest != null,
+                    running = t.status == "running",
+                )
+            }
+        WidgetSnapshotStore.saveSessions(
+            appContext,
+            WidgetSessionsSnapshot(
+                hostname = hostLabel,
+                waitingCount = waitingCount,
+                runningCount = runningCount,
+                topSessions = top,
+            ),
+        )
+
+        val quotaEntries = buildList {
+            st.agyAccounts.forEach { acct ->
+                val buckets = acct.quota?.groups.orEmpty().flatMap { it.buckets }
+                val tightest = buckets.minByOrNull { it.remainingFraction }
+                if (tightest != null) {
+                    val pct = (tightest.remainingFraction * 100.0).toInt().coerceIn(0, 100)
+                    add(
+                        WidgetQuotaEntry(
+                            name = acct.label?.takeIf { it.isNotBlank() } ?: acct.email.substringBefore('@'),
+                            detail = tightest.displayName.ifBlank { tightest.window },
+                            percentText = "$pct%",
+                        ),
+                    )
+                }
+            }
+            if (isEmpty() && st.usageStats != null) {
+                val u = st.usageStats
+                val totalM = u.totalProcessed / 1_000_000.0
+                add(
+                    WidgetQuotaEntry(
+                        name = "近 ${u.rangeDays} 天用量",
+                        detail = "缓存命中 ${(u.overallCacheHitRate * 100).toInt()}%",
+                        percentText = String.format(java.util.Locale.US, "%.1fM", totalM),
+                    ),
+                )
+            }
+        }.take(3)
+        WidgetSnapshotStore.saveQuota(
+            appContext,
+            WidgetQuotaSnapshot(
+                hostname = hostLabel,
+                updatedAt = "",
+                entries = quotaEntries,
+            ),
+        )
+    }
+
+    fun enqueueMessage(
+        threadId: String,
+        text: String,
+        attachments: List<AttachmentRef>,
+    ) {
+        if (text.isBlank() && attachments.isEmpty()) return
+        val item = QueuedMessageItem(
+            id = UUID.randomUUID().toString(),
+            text = text,
+            attachments = attachments,
+        )
+        _state.update { st ->
+            val current = st.queuedMessagesByThread[threadId].orEmpty()
+            st.copy(queuedMessagesByThread = st.queuedMessagesByThread + (threadId to (current + item)))
+        }
+    }
+
+    fun removeQueuedMessage(threadId: String, itemId: String) {
+        _state.update { st ->
+            val next = st.queuedMessagesByThread[threadId].orEmpty().filterNot { it.id == itemId }
+            val nextMap = if (next.isEmpty()) st.queuedMessagesByThread - threadId else st.queuedMessagesByThread + (threadId to next)
+            st.copy(queuedMessagesByThread = nextMap)
+        }
+    }
+
+    fun clearQueuedMessages(threadId: String) {
+        _state.update { st ->
+            st.copy(queuedMessagesByThread = st.queuedMessagesByThread - threadId)
+        }
+    }
+
+    fun sendQueuedNow(
+        threadId: String,
+        itemId: String,
+        isRunning: Boolean,
+        onFailure: (String) -> Unit,
+    ) {
+        val item = _state.value.queuedMessagesByThread[threadId].orEmpty().firstOrNull { it.id == itemId } ?: return
+        removeQueuedMessage(threadId, itemId)
+        val mode = if (isRunning) "steer" else "auto"
+        sendOptimistic(threadId, item.text, mode, item.attachments, onFailure)
+    }
+
+    private fun drainQueuedMessagesForIdleThreads(threads: List<ThreadSummary>) {
+        val queueMap = _state.value.queuedMessagesByThread
+        if (queueMap.isEmpty()) return
+        for ((threadId, items) in queueMap) {
+            if (items.isEmpty()) continue
+            val summary = threads.firstOrNull { it.id == threadId } ?: continue
+            val isIdle = summary.status == "idle" && summary.pendingRequest == null
+            if (!isIdle) continue
+            val head = items.first()
+            removeQueuedMessage(threadId, head.id)
+            sendOptimistic(threadId, head.text, "auto", head.attachments) {}
+        }
+    }
+
+    suspend fun stopThreadFromNotification(threadId: String) {
+        val creds = activeCredentials ?: return
+        runCatching { api.abortThread(creds, threadId) }
+    }
+
+    suspend fun quickReplyFromNotification(threadId: String, text: String, isRunning: Boolean) {
+        val creds = activeCredentials ?: return
+        val mode = if (isRunning) "steer" else "auto"
+        fluidCloud.recordQuickReply(threadId, text)
+        runCatching { api.sendMessage(creds, threadId, text, mode, emptyList()) }
+        syncKeepAliveService()
+    }
+
+    suspend fun respondApprovalFromNotification(threadId: String, requestId: String, confirmed: Boolean) {
+        val creds = activeCredentials ?: return
+        runCatching {
+            api.respondUiRequest(
+                creds = creds,
+                threadId = threadId,
+                requestId = requestId,
+                value = null,
+                confirmed = confirmed,
+                cancelled = !confirmed,
+            )
+        }
     }
 
     fun parsePairingInput(raw: String): Pair<String, String>? {
@@ -276,92 +485,84 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
-    /** 启用/停用内置 Tailscale，并在启用时立即拉起节点。 */
-    fun startTsnetTunnel(preferredProbe: String? = null) {
-        scope.launch {
-            val prefsNow = prefs.flow.first()
-            val key = prefsNow.tsnetAuthKey
-            TsnetTunnel.syncAfterProcessStart()
-            publishTsnetStatus()
-            // 探测目标是 daemon：优先用已学到的 tailnet/局域网候选，再补一条当前地址。
-            val probeTargets =
-                (listOfNotNull(preferredProbe) +
-                    prefsNow.endpointCandidates +
-                    listOfNotNull(prefsNow.credentials?.baseUrl))
-                    .let { EndpointProber.normalize(it) }
-            // 启动/预热可能耗时 90 秒，期间持续把内部状态推给界面。
-            val statusPoller =
-                scope.launch {
-                    while (isActive) {
-                        publishTsnetStatus()
-                        delay(1000)
+    /** 启用/停用内置 Tailscale，并在启用时拉起节点。 */
+    fun startTsnetTunnel(
+        preferredProbe: String? = null,
+        forceRestart: Boolean = false,
+    ) {
+        if (!forceRestart && tsnetJob?.isActive == true) return
+        tsnetJob?.cancel()
+        if (forceRestart) {
+            api.setSocksPort(null)
+            TsnetTunnel.stop()
+        }
+        tsnetJob =
+            scope.launch {
+                val prefsNow = prefs.flow.first()
+                val key = prefsNow.tsnetAuthKey
+                // 探测目标是 daemon：优先用已学到的候选，再补一条当前地址。
+                val probeTargets =
+                    (listOfNotNull(preferredProbe) +
+                        prefsNow.endpointCandidates +
+                        listOfNotNull(prefsNow.credentials?.baseUrl))
+                        .let { EndpointProber.normalize(it) }
+                val port = TsnetTunnel.ensureStarted(appContext, key, probeTargets)
+                if (port != null) {
+                    api.setSocksPort(port)
+                    val creds = activeCredentials ?: prefs.flow.first().credentials
+                    if (creds != null && _state.value.connectionState != ConnectionState.CONNECTED) {
+                        connectAndBootstrap(creds)
                     }
                 }
-            val port =
-                try {
-                    TsnetTunnel.ensureStarted(appContext, key, probeTargets)
-                } finally {
-                    statusPoller.cancel()
-                }
-            publishTsnetStatus()
-            if (port != null) {
-                api.setSocksPort(port)
             }
-            // 隧道就绪后重新走一次连接流程（此时请求会从 tailnet 内部发出）。
-            prefsNow.credentials?.let { connectAndBootstrap(it) }
-        }
     }
 
     fun stopTsnetTunnel() {
+        tsnetJob?.cancel()
+        tsnetJob = null
         api.setSocksPort(null)
         TsnetTunnel.stop()
-        publishTsnetStatus()
-    }
-
-    private fun publishTsnetStatus() {
-        _state.update { it.copy(tsnetStatus = TsnetTunnel.status()) }
     }
 
     private fun connectAndBootstrap(creds: ConnectionCredentials) {
+        connectJob?.cancel()
         disconnectWs()
         stopThreadSse()
-        scope.launch {
-            // 当前地址能用就直接连；不能用就并发探测一遍候选地址（局域网 / Tailscale / 上次成功的），
-            // 挑最快的写回 prefs —— 写回会再次触发这里，于是自动完成"换网络后的重新选路"。
-            val current = EndpointProber.probeWithUrls(creds.baseUrl)
-            if (current != null) {
-                val (_, advertised) = current
-                if (advertised.isNotEmpty()) prefs.saveEndpointCandidates(advertised)
-                refreshBootstrap()
-                return@launch
-            }
-            val candidates =
-                EndpointProber.normalize(
-                    listOf(creds.baseUrl) + prefs.flow.first().endpointCandidates,
-                )
-            // 内置 Tailscale 已就绪时，tailnet 地址只能经代理探测，单独试一次。
-            val socksPort = api.currentSocksPort()
-            val tailnetUrl = TsnetTunnel.tailnetBaseUrl()
-            if (socksPort != null && tailnetUrl != null) {
-                if (EndpointProber.probeThroughSocks(socksPort, tailnetUrl) != null) {
-                    prefs.saveEndpointCandidates(listOf(tailnetUrl))
-                    if (creds.baseUrl != tailnetUrl) {
-                        prefs.saveCredentials(creds.copy(baseUrl = tailnetUrl))
-                        return@launch
+        connectJob =
+            scope.launch {
+                val socksPort = api.currentSocksPort()
+                val selfUrl = TsnetTunnel.selfBaseUrl()
+                // 当前地址能用就直接连；不能用就并发探测一遍候选地址（局域网 / Tailscale / 上次成功的），
+                // 挑最快的写回 prefs —— 写回会再次触发这里，于是自动完成"换网络后的重新选路"。
+                val current = EndpointProber.probeWithUrls(creds.baseUrl, socksPort)
+                if (current != null) {
+                    val (_, advertised) = current
+                    val filtered = advertised.filterNot { it == selfUrl }
+                    if (filtered.isNotEmpty()) prefs.saveEndpointCandidates(filtered)
+                    if (activeCredentials == creds) refreshBootstrap()
+                    return@launch
+                }
+                val candidates =
+                    EndpointProber.normalize(
+                        listOf(creds.baseUrl) + prefs.flow.first().endpointCandidates,
+                    )
+                val best =
+                    EndpointProber.pickFastest(
+                        candidates = candidates,
+                        socksPort = socksPort,
+                        excludeUrls = setOfNotNull(selfUrl),
+                    )
+                if (best != null && best != creds.baseUrl) {
+                    EndpointProber.probe(best, socksPort)?.urls?.takeIf { it.isNotEmpty() }?.let { urls ->
+                        val filtered = EndpointProber.normalize(urls).filterNot { it == selfUrl }
+                        if (filtered.isNotEmpty()) prefs.saveEndpointCandidates(filtered)
                     }
+                    prefs.saveCredentials(creds.copy(baseUrl = best))
+                    return@launch
                 }
+                // 全部不可达：照常走原流程，让界面显示真实错误。
+                if (activeCredentials == creds) refreshBootstrap()
             }
-            val best = EndpointProber.pickFastest(candidates)
-            if (best != null && best != creds.baseUrl) {
-                EndpointProber.probe(best)?.urls?.takeIf { it.isNotEmpty() }?.let {
-                    prefs.saveEndpointCandidates(it)
-                }
-                prefs.saveCredentials(creds.copy(baseUrl = best))
-                return@launch
-            }
-            // 全部不可达：照常走原流程，让界面显示真实错误。
-            refreshBootstrap()
-        }
     }
 
     private fun disconnectWs() {
@@ -551,8 +752,16 @@ class KeyCodeStore(private val appContext: Context) {
         retryAttempt += 1
         reconnectJob = scope.launch {
             delay(delayMs)
+            reconnectJob = null
             if (activeCredentials == creds) {
-                refreshBootstrap()
+                val tsPhase = TsnetTunnel.status().phase
+                if (
+                    _state.value.preferences.tsnetEnabled &&
+                    (tsPhase == TsnetTunnel.Phase.STOPPED || tsPhase == TsnetTunnel.Phase.FAILED)
+                ) {
+                    startTsnetTunnel()
+                }
+                connectAndBootstrap(creds)
             }
         }
     }
@@ -651,6 +860,13 @@ class KeyCodeStore(private val appContext: Context) {
                 val msg = runCatching { KeyCodeJson.instance.decodeFromJsonElement(ThreadMessage.serializer(), msgEl) }.getOrNull() ?: return
                 scope.launch {
                     reconcileOptimisticMessages(tid, msg)
+                    fluidCloud.updateDigest(tid) { prev ->
+                        when (msg.role) {
+                            "user" -> prev.copy(latestPrompt = FluidCloudMarkdown.cleanPrompt(msg.text))
+                            "assistant" -> prev.copy(latestReply = FluidCloudMarkdown.stripMarkdownSummary(msg.text))
+                            else -> prev
+                        }
+                    }
                     _state.update { st ->
                         val cur = st.activeThreadDetail
                         if (cur?.thread?.id == tid) {
@@ -660,6 +876,7 @@ class KeyCodeStore(private val appContext: Context) {
                             st
                         }
                     }
+                    syncKeepAliveService()
                 }
             }
 
@@ -668,6 +885,7 @@ class KeyCodeStore(private val appContext: Context) {
                 val arr = payload["todos"]?.jsonArray ?: return
                 val todos = arr.mapNotNull { runCatching { KeyCodeJson.instance.decodeFromJsonElement(TodoItem.serializer(), it) }.getOrNull() }
                 scope.launch {
+                    fluidCloud.updateDigest(tid) { it.copy(todoItems = todos) }
                     _state.update { st ->
                         val cur = st.activeThreadDetail
                         if (cur?.thread?.id == tid) {
@@ -676,6 +894,7 @@ class KeyCodeStore(private val appContext: Context) {
                             st
                         }
                     }
+                    syncKeepAliveService()
                 }
             }
 
@@ -753,6 +972,16 @@ class KeyCodeStore(private val appContext: Context) {
         // Keep bubbles the daemon hasn't acknowledged yet, so a reload doesn't lose them. A "sending"
         // bubble older than 5 minutes is a dead request, so it's dropped instead of lingering forever.
         val cutoff = java.time.Instant.now().minusSeconds(300).toString()
+        val latestUserPrompt = detail.messages.lastOrNull { it.role == "user" }?.text
+        val latestAssistantReply = detail.liveStream?.text?.takeIf { it.isNotBlank() }
+            ?: detail.messages.lastOrNull { it.role == "assistant" }?.text
+        fluidCloud.updateDigest(threadId) { prev ->
+            prev.copy(
+                latestPrompt = FluidCloudMarkdown.cleanPrompt(latestUserPrompt) ?: prev.latestPrompt,
+                latestReply = FluidCloudMarkdown.stripMarkdownSummary(latestAssistantReply) ?: prev.latestReply,
+                todoItems = detail.todos,
+            )
+        }
         val previous = _state.value.activeThreadDetail?.takeIf { it.thread.id == threadId }
         val pending =
             previous?.messages?.filter { m ->

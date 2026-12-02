@@ -8,4 +8,5 @@ enum class ThemePreset {
     EMBER,
     IRIS,
     MATERIAL_YOU,
+    CUSTOM,
 }

@@ -4,7 +4,13 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1053,6 +1059,7 @@ private fun MarkdownBlockList(
                 )
 
             is MdBlock.ListItemBlock -> {
+                val codeFont = LocalCodeFontFamily.current
                 Row(
                     modifier = Modifier.padding(start = (block.depth * 14).dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1064,11 +1071,13 @@ private fun MarkdownBlockList(
                             MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = fontSize,
                                 lineHeight = (fontSize.value * 1.45f).sp,
-                                fontFamily = if (block.ordered) FontFamily.Monospace else FontFamily.Default,
+                                fontFamily = if (block.ordered) codeFont else FontFamily.Default,
                             ),
                         color = colors.link,
-                        modifier = Modifier.widthIn(min = 14.dp),
+                        modifier = Modifier.widthIn(min = if (block.ordered) 24.dp else 14.dp),
                         textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     Text(
                         text = renderInline(block.inline, colors),
@@ -1325,32 +1334,97 @@ private fun MarkdownImageBlock(
     }
 
     if (showFull) {
+        val clipboard = LocalClipboardManager.current
+        val context = LocalContext.current
         Dialog(
             onDismissRequest = { showFull = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
+            var scale by remember(url) { mutableStateOf(1f) }
+            var offset by remember(url) { mutableStateOf(Offset.Zero) }
+
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.94f))
-                        .clickable { showFull = false },
+                        .background(Color.Black.copy(alpha = 0.96f))
+                        .pointerInput(url) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                scale = nextScale
+                                offset = if (nextScale <= 1.01f) {
+                                    Offset.Zero
+                                } else {
+                                    Offset(
+                                        x = (offset.x + pan.x).coerceIn(-1200f, 1200f),
+                                        y = (offset.y + pan.y).coerceIn(-1200f, 1200f),
+                                    )
+                                }
+                            }
+                        }
+                        .pointerInput(url) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.2f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                },
+                                onTap = {
+                                    if (scale <= 1.05f) showFull = false
+                                },
+                            )
+                        },
                 contentAlignment = Alignment.Center,
             ) {
                 AsyncImage(
                     model = url,
                     contentDescription = alt.ifBlank { "图片" },
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
                 )
-                IconButton(
-                    onClick = { showFull = false },
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(12.dp),
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                    Text(
+                        text = buildString {
+                            append(alt.ifBlank { "图片预览" })
+                            if (scale > 1.05f) append(" · ${String.format("%.1fx", scale)}")
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(url))
+                                Toast.makeText(context, "已复制图片链接", Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "复制链接", tint = Color.White)
+                        }
+                        IconButton(onClick = { showFull = false }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                        }
+                    }
                 }
             }
         }

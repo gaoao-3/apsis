@@ -165,9 +165,11 @@ fun ThreeTierComposer(
     agyModes: List<AgyModeInfo> = emptyList(),
     agySandboxAvailable: Boolean = true,
     agyMode: String? = null,
+    pendingAgyMode: String? = null,
     onSelectAgyMode: ((String) -> Unit)? = null,
     /** 权限策略：follow / auto / ask。 */
     agyPermission: String = "follow",
+    pendingAgyPermission: String? = null,
     onSelectAgyPermission: ((String) -> Unit)? = null,
     driver: String = "pi",
     agyQuota: AgyAccountQuota? = null,
@@ -643,26 +645,29 @@ fun ThreeTierComposer(
                     )
                 }
                     if (agyModes.isNotEmpty() && onSelectAgyMode != null) {
-                        val currentMode = agyModes.firstOrNull { it.id == agyMode }
-                        val modeLabel =
+                        val effectiveModeId = pendingAgyMode ?: agyMode
+                        val isModePending = pendingAgyMode != null && pendingAgyMode != agyMode
+                        val currentMode = agyModes.firstOrNull { it.id == effectiveModeId }
+                        val baseModeLabel =
                             currentMode?.let { agyModeLabel(it.id, it.name) }
-                                ?: agyMode?.takeIf { it.isNotBlank() }?.let { id ->
+                                ?: effectiveModeId?.takeIf { it.isNotBlank() }?.let { id ->
                                     val label = agyModeLabel(id)
                                     if (id == "auto" && !agySandboxAvailable) "$label（受限）" else label
                                 }
                                 ?: agyModes.first().let { agyModeLabel(it.id, it.name) }
+                        val modeLabel = if (isModePending) "切换中·$baseModeLabel" else baseModeLabel
                         val modeColor =
-                            if (agyMode == "auto" && !agySandboxAvailable) {
-                                palette.warning
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
+                            when {
+                                isModePending -> palette.accent
+                                effectiveModeId == "auto" && !agySandboxAvailable -> palette.warning
+                                else -> MaterialTheme.colorScheme.onSurface
                             }
                         Box {
                             ComposerMetaChip(
                                 text = modeLabel,
                                 textColor = modeColor,
-                                containerColor = palette.groupedCard.copy(alpha = 0.72f),
-                                showDropdownArrow = true,
+                                containerColor = if (isModePending) palette.accentSoft else palette.groupedCard.copy(alpha = 0.72f),
+                                showDropdownArrow = !isModePending,
                                 onClick = { showModeMenu = true },
                             )
                             DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
@@ -712,24 +717,28 @@ fun ThreeTierComposer(
                     }
 
                     if (agyModes.isNotEmpty() && onSelectAgyPermission != null) {
-                        val permissionLabel =
-                            when (agyPermission) {
+                        val effectivePerm = pendingAgyPermission ?: agyPermission
+                        val isPermPending = pendingAgyPermission != null && pendingAgyPermission != agyPermission
+                        val basePermLabel =
+                            when (effectivePerm) {
                                 "auto" -> "自动"
                                 "ask" -> "询问"
                                 else -> "跟随"
                             }
+                        val permissionLabel = if (isPermPending) "切换中·$basePermLabel" else basePermLabel
                         val permissionColor =
-                            when (agyPermission) {
-                                "auto" -> palette.success
-                                "ask" -> palette.warning
+                            when {
+                                isPermPending -> palette.accent
+                                effectivePerm == "auto" -> palette.success
+                                effectivePerm == "ask" -> palette.warning
                                 else -> MaterialTheme.colorScheme.onSurface
                             }
                         Box {
                             ComposerMetaChip(
                                 text = permissionLabel,
                                 textColor = permissionColor,
-                                containerColor = palette.groupedCard.copy(alpha = 0.72f),
-                                showDropdownArrow = true,
+                                containerColor = if (isPermPending) palette.accentSoft else palette.groupedCard.copy(alpha = 0.72f),
+                                showDropdownArrow = !isPermPending,
                                 onClick = { showPermissionMenu = true },
                             )
                             DropdownMenu(

@@ -138,6 +138,7 @@ import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.AgyQuotaSheet
+import dev.keycode.app.ui.components.ComposerFloatingCapsulesBar
 import dev.keycode.app.ui.components.ContextDetailsSheet
 import dev.keycode.app.ui.components.EngineSwitchSheet
 import dev.keycode.app.ui.components.ConversationScrollbar
@@ -150,6 +151,7 @@ import dev.keycode.app.ui.components.ReconnectionBanner
 import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.TodoListCard
 import dev.keycode.app.ui.components.ambientCanvas
+import dev.keycode.app.ui.components.extractSubagentEntries
 import dev.keycode.app.ui.components.formatCleanModelName
 import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.scrollToConversationBottom
@@ -192,6 +194,34 @@ fun ChatScreen(
         loadingError = null
         store.openThread(threadId).onFailure {
             loadingError = it.message ?: "无法加载会话"
+        }
+        // 消费从系统 ShareActivity 分享进来的草稿文本与本地缓存附件
+        store.consumeSharedDraft(threadId)?.let { draft ->
+            if (draft.text.isNotBlank()) {
+                inputText.value = if (inputText.value.isBlank()) draft.text else "${inputText.value}\n${draft.text}"
+            }
+            val creds = store.currentCreds()
+            if (creds != null && draft.files.isNotEmpty()) {
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    draft.files.forEach { fileCopy ->
+                        try {
+                            val b64 = fileCopy.readBase64()
+                            if (b64 != null) {
+                                runCatching { store.api.uploadAttachment(creds, fileCopy.name, fileCopy.mimeType, b64) }
+                                    .onSuccess { uploaded ->
+                                        withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            pendingAttachments.add(uploaded)
+                                        }
+                                    }
+                            }
+                        } finally {
+                            fileCopy.discard()
+                        }
+                    }
+                }
+            } else {
+                draft.files.forEach { it.discard() }
+            }
         }
     }
 
@@ -769,12 +799,42 @@ fun ChatScreen(
                         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                         .onSizeChanged { bottomBarHeightPx = it.height },
             ) {
-                if (todos.isNotEmpty()) {
-                    TodoListCard(
-                        todos = todos,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                val subagentEntries = remember(messages, liveStream?.toolCalls) {
+                    if (isAgyThread) {
+                        extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty())
+                    } else {
+                        emptyList()
+                    }
                 }
+                val queuedForThread = state.queuedMessagesByThread[threadId].orEmpty()
+                val isThreadBusy = thread?.status == "running" || thread?.status == "waiting"
+
+                ComposerFloatingCapsulesBar(
+                    todos = todos,
+                    subagents = subagentEntries,
+                    queuedMessages = queuedForThread,
+                    onOpenSubagent = openSubagentSheet,
+                    onSendQueuedNow = { item ->
+                        stickToBottom = true
+                        forceScrollTrigger = SystemClock.uptimeMillis()
+                        store.sendQueuedNow(threadId, item.id, isRunning = isThreadBusy) { err ->
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onEditQueued = { item ->
+                        store.removeQueuedMessage(threadId, item.id)
+                        inputText.value = if (inputText.value.isBlank()) item.text else "${inputText.value}\n${item.text}"
+                        if (item.attachments.isNotEmpty()) {
+                            pendingAttachments.addAll(item.attachments)
+                        }
+                    },
+                    onRemoveQueued = { item ->
+                        store.removeQueuedMessage(threadId, item.id)
+                    },
+                    onClearQueue = {
+                        store.clearQueuedMessages(threadId)
+                    },
+                )
 
                 thread?.pendingRequest?.let { pending ->
                     PendingRequestBanner(
@@ -799,6 +859,15 @@ fun ChatScreen(
                     )
                 }
 
+                var pendingAgyMode by remember(threadId) { mutableStateOf<String?>(null) }
+                var pendingAgyPermission by remember(threadId) { mutableStateOf<String?>(null) }
+                LaunchedEffect(thread?.agyMode) {
+                    if (pendingAgyMode != null && thread?.agyMode == pendingAgyMode) pendingAgyMode = null
+                }
+                LaunchedEffect(thread?.agyPermission) {
+                    if (pendingAgyPermission != null && thread?.agyPermission == pendingAgyPermission) pendingAgyPermission = null
+                }
+
                 ThreeTierComposer(
                     textState = inputText,
                     onTextChange = { inputText.value = it },
@@ -812,23 +881,35 @@ fun ChatScreen(
                     agyModes = if (isAgyThread) agyModes else emptyList(),
                     agySandboxAvailable = agySandboxAvailable,
                     agyMode = thread?.agyMode,
+                    pendingAgyMode = pendingAgyMode,
                     onSelectAgyMode = { modeId ->
+                        pendingAgyMode = modeId
                         scope.launch {
-                            val creds = store.currentCreds() ?: return@launch
+                            val creds = store.currentCreds() ?: run {
+                                pendingAgyMode = null
+                                return@launch
+                            }
                             runCatching { store.api.updateAgyMode(creds, threadId, modeId) }
                                 .onSuccess { store.openThread(threadId) }
                                 .onFailure {
+                                    pendingAgyMode = null
                                     Toast.makeText(context, it.message ?: "切换模式失败", Toast.LENGTH_SHORT).show()
                                 }
                         }
                     },
                     agyPermission = thread?.agyPermission ?: "follow",
+                    pendingAgyPermission = pendingAgyPermission,
                     onSelectAgyPermission = { policy ->
+                        pendingAgyPermission = policy
                         scope.launch {
-                            val creds = store.currentCreds() ?: return@launch
+                            val creds = store.currentCreds() ?: run {
+                                pendingAgyPermission = null
+                                return@launch
+                            }
                             runCatching { store.api.updateAgyPermission(creds, threadId, policy) }
                                 .onSuccess { store.openThread(threadId) }
                                 .onFailure {
+                                    pendingAgyPermission = null
                                     Toast.makeText(context, it.message ?: "更新权限策略失败", Toast.LENGTH_SHORT).show()
                                 }
                         }
@@ -915,10 +996,18 @@ fun ChatScreen(
 
                         inputText.value = ""
                         pendingAttachments.clear()
-                        stickToBottom = true
-                        forceScrollTrigger = SystemClock.uptimeMillis()
-                        store.sendOptimistic(threadId, outgoing, mode, pendingAttachmentsSnapshot) { err ->
-                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        val shouldQueueLocally =
+                            (thread?.status == "running" || thread?.status == "waiting") &&
+                                (mode == "follow_up" || (isAgyThread && mode != "steer"))
+                        if (shouldQueueLocally) {
+                            store.enqueueMessage(threadId, outgoing, pendingAttachmentsSnapshot)
+                            Toast.makeText(context, "已加入待发队列，本轮结束后自动发送", Toast.LENGTH_SHORT).show()
+                        } else {
+                            stickToBottom = true
+                            forceScrollTrigger = SystemClock.uptimeMillis()
+                            store.sendOptimistic(threadId, outgoing, mode, pendingAttachmentsSnapshot) { err ->
+                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     },
                     onAbort = {

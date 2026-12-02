@@ -684,3 +684,29 @@ data class ThreadUpdatedEvent(
     val threadId: String = "",
     val thread: ThreadSummary? = null,
 )
+
+@Serializable
+data class DaemonUpdateCheckResponse(
+    val currentVersion: String = "",
+    val gitBranch: String? = null,
+    val gitCommit: String? = null,
+    val workingTreeClean: Boolean = false,
+    val latestVersion: String? = null,
+    val latestTag: String? = null,
+    val releaseUrl: String? = null,
+    val releaseNotes: String? = null,
+    val updateAvailable: Boolean = false,
+    val canSelfUpdate: Boolean = false,
+    val reason: String? = null,
+    val checkedAt: String = "",
+)
+
+@Serializable
+data class DaemonUpdateApplyResponse(
+    val ok: Boolean = false,
+    val updated: Boolean = false,
+    val previousCommit: String? = null,
+    val currentCommit: String? = null,
+    val restarting: Boolean = false,
+    val message: String = "",
+)

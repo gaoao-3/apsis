@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exchangePairingCode, mintPairingToken, sha256 } from "./auth.ts";
+import { applyDaemonUpdate, checkDaemonUpdate } from "./update.ts";
 import { detectAdvertiseUrls, type DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase } from "./db.ts";
 import {
@@ -1317,6 +1318,23 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
     ctx.db.saveAttachment(attachment);
     return c.json({ attachment });
+  });
+
+  // --- System Self-Update (GitHub Releases + git ff-only + systemd restart) ---
+
+  app.get("/api/system/update/check", async (c) => {
+    const status = await checkDaemonUpdate();
+    return c.json(status);
+  });
+
+  app.post("/api/system/update/apply", async (c) => {
+    try {
+      const result = await applyDaemonUpdate();
+      return c.json(result, result.ok ? 200 : 409);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return c.json({ ok: false, updated: false, restarting: false, message }, 500);
+    }
   });
 
   return app;

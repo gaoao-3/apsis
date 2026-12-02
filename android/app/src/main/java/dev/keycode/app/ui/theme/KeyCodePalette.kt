@@ -233,7 +233,11 @@ private val IrisDark = palette(
     warning = Color(0xFFFFB900), danger = Color(0xFFFF6467), dangerSoft = Color(0xFF40202E),
 )
 
-fun staticPalette(preset: ThemePreset, dark: Boolean): KeyCodePalette = when (preset) {
+fun staticPalette(
+    preset: ThemePreset,
+    dark: Boolean,
+    customAccentArgb: Long = KeyCodeThemeOptions.DEFAULT_CUSTOM_ACCENT_ARGB,
+): KeyCodePalette = when (preset) {
     ThemePreset.T3_CODE -> if (dark) T3CodeDark else T3CodeLight
     ThemePreset.T3_CHAT -> if (dark) T3ChatDark else T3ChatLight
     ThemePreset.GROVE -> if (dark) GroveDark else GroveLight
@@ -241,6 +245,7 @@ fun staticPalette(preset: ThemePreset, dark: Boolean): KeyCodePalette = when (pr
     ThemePreset.EMBER -> if (dark) EmberDark else EmberLight
     ThemePreset.IRIS -> if (dark) IrisDark else IrisLight
     ThemePreset.MATERIAL_YOU -> if (dark) T3CodeDark else T3CodeLight
+    ThemePreset.CUSTOM -> generateCustomPalette(customAccentArgb, dark)
 }
 
 fun dynamicPalette(scheme: ColorScheme, dark: Boolean): KeyCodePalette = KeyCodePalette(

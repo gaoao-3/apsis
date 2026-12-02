@@ -57,6 +57,7 @@ private val THEME_CARDS = listOf(
     ThemeCardMeta(ThemePreset.OCEAN, "Ocean", Color(0xFF63A7E2), Color(0xFF193C5F)),
     ThemeCardMeta(ThemePreset.EMBER, "Ember", Color(0xFFDF916D), Color(0xFF562A17)),
     ThemeCardMeta(ThemePreset.IRIS, "Iris", Color(0xFFAF93F6), Color(0xFF3F2770)),
+    ThemeCardMeta(ThemePreset.CUSTOM, "自定义调色", Color(0xFF346BF1), Color(0xFF0A0A0D)),
 )
 
 @Composable

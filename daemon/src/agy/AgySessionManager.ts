@@ -185,6 +185,79 @@ export function localizeAgyModes(modes: readonly AcpMode[]): AcpMode[] {
   return modes.map(localizeAgyMode);
 }
 
+export interface AgyPermissionDecisionInput {
+  readonly permission: "follow" | "auto" | "ask";
+  readonly globalAutoApprove: boolean;
+  readonly currentModeId: string | null;
+  readonly isQuestion: boolean;
+  readonly toolKind: string | null | undefined;
+}
+
+/**
+ * 判断 agy 发起的 `session/request_permission` 是否应由 daemon 自动批准（参考 Kettu 原生 auto 策略）：
+ * - 原生提问（`interaction_*`）绝不自动批准；
+ * - 显式 `permission="auto"`（全放行）自动批准；`permission="ask"` 一律交由用户确认；
+ * - 当会话处于原生 `mode="auto"` 且 `permission="follow"` 时，说明 agy 自身的自动审批引擎已判定
+ *   此次调用存在风险并主动升级，此时不再由 `globalAutoApprove` 绕过，交由手机端风险卡片确认。
+ */
+export function shouldAutoApproveAgyPermission(input: AgyPermissionDecisionInput): boolean {
+  if (input.isQuestion) return false;
+  if (input.permission === "auto") return true;
+  if (input.permission === "ask") return false;
+  if (input.currentModeId === "plan") return true;
+  if (input.currentModeId === "auto") return false;
+  const editsOnly = (input.toolKind ?? "").toLowerCase().includes("edit");
+  if (input.currentModeId === "accept-edits" && editsOnly) return true;
+  return input.globalAutoApprove;
+}
+
+export interface AgyPermissionRiskMeta {
+  readonly riskLevel: "safe" | "caution" | "danger";
+  readonly bypassedSandbox: boolean;
+  readonly summary: string | null;
+}
+
+const DANGER_COMMAND_RE =
+  /\b(rm\s+-[^\n]*r[^\n]*f|rm\s+-rf|git\s+push\s+[^\n]*--force|git\s+reset\s+--hard|sudo\b|mkfs\b|dd\s+if=|chmod\s+777|shutdown\b|reboot\b)/i;
+
+export function classifyAgyPermissionRisk(toolCall?: AcpToolCall): AgyPermissionRiskMeta {
+  const raw = toolCall?.rawInput;
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  const bypassedSandbox = obj?.BypassSandbox === true || obj?.bypassSandbox === true;
+  const command =
+    typeof obj?.CommandLine === "string"
+      ? obj.CommandLine
+      : typeof obj?.command === "string"
+        ? obj.command
+        : null;
+  const targetPath =
+    typeof obj?.Path === "string"
+      ? obj.Path
+      : typeof obj?.TargetFile === "string"
+        ? obj.TargetFile
+        : typeof obj?.path === "string"
+          ? obj.path
+          : null;
+
+  const titleAndKind = `${toolCall?.title ?? ""} ${toolCall?.name ?? ""} ${toolCall?.kind ?? ""}`.toLowerCase();
+  let riskLevel: "safe" | "caution" | "danger" = "caution";
+  if (bypassedSandbox || (command && DANGER_COMMAND_RE.test(command)) || (targetPath && /\.env(\.|$)/i.test(targetPath))) {
+    riskLevel = "danger";
+  } else if (/read|list|search|grep|find|view/i.test(titleAndKind) && !command) {
+    riskLevel = "safe";
+  }
+
+  const summary = command
+    ? `$ ${command}`
+    : targetPath
+      ? targetPath
+      : obj
+        ? JSON.stringify(obj).slice(0, 400)
+        : null;
+
+  return { riskLevel, bypassedSandbox, summary };
+}
+
 export function getFallbackAgyModes(
   sandboxAvailable = isAgySandboxAvailable(),
 ): readonly AcpMode[] {
@@ -1555,32 +1628,42 @@ export class AgySessionManager {
       options.find((option) => option.kind === "allow_always") ??
       options.find((option) => /allow|approve/i.test(option.name));
 
-    // accept-edits 模式下文件编辑自动放行，命令仍然会问（与 t3code 的策略一致）。
-    const modeAllowsEdits = managed.currentModeId === "accept-edits";
-    const editsOnly = (payload.toolCall?.kind ?? "").toLowerCase().includes("edit");
-
-    const autoApprove =
-      managed.permission === "auto" ||
-      (managed.permission !== "ask" && this.config.agyAutoApprove);
-    // plan 模式下 agy 只是「规划」，但工具请求仍会走到这里：一律放行让它自由规划。
-    const planMode = managed.currentModeId === "plan";
-    if (!isQuestion && (autoApprove || planMode || (modeAllowsEdits && editsOnly))) {
+    if (
+      shouldAutoApproveAgyPermission({
+        permission: managed.permission,
+        globalAutoApprove: this.config.agyAutoApprove,
+        currentModeId: managed.currentModeId,
+        isQuestion,
+        toolKind: payload.toolCall?.kind,
+      })
+    ) {
       if (!allowOption) {
         return { outcome: { outcome: "cancelled" } };
       }
       return { outcome: { outcome: "selected", optionId: allowOption.optionId } };
     }
 
+    const risk = classifyAgyPermissionRisk(payload.toolCall);
+    const riskPrefix = risk.bypassedSandbox
+      ? "[高危·突破沙箱] "
+      : risk.riskLevel === "danger"
+        ? "[高危] "
+        : risk.riskLevel === "safe"
+          ? "[安全] "
+          : "";
+
     // 手机端批准之前先记录下来，App 里就是一个待确认卡片。
     const requestId = crypto.randomUUID();
     this.db.savePendingRequest({
       id: requestId,
       threadId: managed.threadId,
-      method: "confirm",
-      title: payload.toolCall?.title ?? payload.toolCall?.name ?? "Antigravity 请求权限",
-      message: typeof payload.toolCall?.rawInput === "object"
-        ? JSON.stringify(payload.toolCall?.rawInput).slice(0, 400)
-        : null,
+      method: isQuestion && options.length > 0 ? "select" : "confirm",
+      title: `${riskPrefix}${payload.toolCall?.title ?? payload.toolCall?.name ?? "Antigravity 请求权限"}`,
+      message: risk.summary
+        ? risk.summary.slice(0, 500)
+        : typeof payload.toolCall?.rawInput === "object"
+          ? JSON.stringify(payload.toolCall?.rawInput).slice(0, 400)
+          : null,
       options: options.map((option) => option.name),
       placeholder: null,
       prefill: null,

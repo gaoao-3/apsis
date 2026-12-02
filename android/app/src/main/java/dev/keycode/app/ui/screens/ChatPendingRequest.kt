@@ -152,15 +152,92 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.conflate
 import java.util.Locale
 
+internal enum class ApprovalRiskLevel { SAFE, CAUTION, DANGER }
+
+internal data class ApprovalCardPresentation(
+    val riskLevel: ApprovalRiskLevel,
+    val isSandboxBypass: Boolean,
+    val cleanTitle: String,
+    val detailPreview: String?,
+)
+
+internal fun analyzePendingRequest(request: PendingUiRequest): ApprovalCardPresentation {
+    val rawTitle = request.title.trim()
+    val rawMsg = request.message?.trim().orEmpty()
+    val combined = "$rawTitle $rawMsg"
+    val isSandboxBypass =
+        rawTitle.contains("突破沙箱") ||
+            combined.contains("BypassSandbox", ignoreCase = true) ||
+            combined.contains("bypassSandbox", ignoreCase = true)
+    val risk = when {
+        isSandboxBypass ||
+            rawTitle.startsWith("[高危") ||
+            Regex("\\b(rm\\s+-rf|git\\s+push\\s+.*--force|git\\s+reset\\s+--hard|sudo\\b|mkfs\\b|chmod\\s+777)\\b", RegexOption.IGNORE_CASE)
+                .containsMatchIn(combined) -> ApprovalRiskLevel.DANGER
+        rawTitle.startsWith("[安全]") -> ApprovalRiskLevel.SAFE
+        else -> ApprovalRiskLevel.CAUTION
+    }
+    val cleanTitle = rawTitle
+        .removePrefix("[高危·突破沙箱]")
+        .removePrefix("[高危]")
+        .removePrefix("[安全]")
+        .trim()
+        .ifBlank { rawTitle }
+
+    val prettyDetail = formatApprovalDetail(rawMsg)
+    return ApprovalCardPresentation(
+        riskLevel = risk,
+        isSandboxBypass = isSandboxBypass,
+        cleanTitle = cleanTitle,
+        detailPreview = prettyDetail,
+    )
+}
+
+internal fun formatApprovalDetail(rawMessage: String): String? {
+    val trimmed = rawMessage.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        val cmdMatch = Regex("\"(?:CommandLine|command)\"\\s*:\\s*\"([^\"]+)\"").find(trimmed)
+        if (cmdMatch != null) {
+            return "$ ${cmdMatch.groupValues[1].replace("\\\"", "\"").replace("\\n", "\n")}"
+        }
+        val pathMatch = Regex("\"(?:Path|TargetFile|path)\"\\s*:\\s*\"([^\"]+)\"").find(trimmed)
+        if (pathMatch != null) {
+            return pathMatch.groupValues[1]
+        }
+    }
+    return trimmed
+}
+
+internal fun shouldStackApprovalButtons(availableWidthDp: Float, primaryLabel: String, secondaryLabel: String): Boolean {
+    return availableWidthDp < 320f || (primaryLabel.length + secondaryLabel.length) > 16
+}
+
 @Composable
 internal fun PendingRequestBanner(
     request: PendingUiRequest,
     onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
 ) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
+    val presentation = remember(request.id, request.title, request.message) { analyzePendingRequest(request) }
     var inputVal by remember(request.id) { mutableStateOf(request.prefill.orEmpty()) }
+
+    val accentColor = when (presentation.riskLevel) {
+        ApprovalRiskLevel.DANGER -> palette.danger
+        ApprovalRiskLevel.CAUTION -> palette.warning
+        ApprovalRiskLevel.SAFE -> palette.success
+    }
+    val containerBg = when (presentation.riskLevel) {
+        ApprovalRiskLevel.DANGER -> palette.dangerSoft.copy(alpha = 0.92f)
+        ApprovalRiskLevel.CAUTION -> palette.card
+        ApprovalRiskLevel.SAFE -> palette.card
+    }
+
     Surface(
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
+        color = containerBg,
         shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -169,24 +246,105 @@ internal fun PendingRequestBanner(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(16.dp))
-                Text(
-                    text = request.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = if (presentation.riskLevel == ApprovalRiskLevel.DANGER) Icons.Rounded.Error else Icons.Rounded.Build,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp),
                 )
+                Text(
+                    text = presentation.cleanTitle,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = palette.foreground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                val badgeText = when {
+                    presentation.isSandboxBypass -> "突破沙箱"
+                    presentation.riskLevel == ApprovalRiskLevel.DANGER -> "高危"
+                    presentation.riskLevel == ApprovalRiskLevel.SAFE -> "安全"
+                    else -> "需确认"
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(accentColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = accentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
-            if (!request.message.isNullOrBlank()) {
-                Text(request.message, style = MaterialTheme.typography.bodySmall)
+
+            if (!presentation.detailPreview.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 120.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.codeBackground)
+                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = presentation.detailPreview,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = codeFont,
+                            lineHeight = 17.sp,
+                        ),
+                        color = palette.codeText,
+                    )
+                }
             }
+
             when (request.method) {
                 "confirm" -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onRespond(null, true, false) }, modifier = Modifier.weight(1f)) {
-                            Text("批准 / 确认")
-                        }
-                        OutlinedButton(onClick = { onRespond(null, false, false) }, modifier = Modifier.weight(1f)) {
-                            Text("拒绝")
+                    val approveText = if (presentation.riskLevel == ApprovalRiskLevel.DANGER) "确认放行（高危）" else "批准 / 确认"
+                    val denyText = "拒绝"
+                    androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stack = shouldStackApprovalButtons(maxWidth.value, approveText, denyText)
+                        if (stack) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(
+                                    onClick = { onRespond(null, true, false) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(approveText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { onRespond(null, false, false) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(denyText, maxLines = 1)
+                                }
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onRespond(null, true, false) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(approveText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { onRespond(null, false, false) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(denyText, maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
@@ -197,7 +355,7 @@ internal fun PendingRequestBanner(
                                 onClick = { onRespond(opt, null, false) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(opt)
+                                Text(opt, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                             }
                         }
                         OutlinedButton(

@@ -27,17 +27,17 @@ import androidx.core.view.WindowCompat
 import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.data.ThemePreset
 
-private val KeyCodeTypography = Typography(
-    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
-    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
-    labelLarge = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
-    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
-    headlineSmall = TextStyle(fontSize = 23.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
+private fun buildKeyCodeTypography(fontFamily: FontFamily) = Typography(
+    titleLarge = TextStyle(fontFamily = fontFamily, fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontFamily = fontFamily, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    bodyLarge = TextStyle(fontFamily = fontFamily, fontSize = 15.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal),
+    bodyMedium = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal),
+    bodySmall = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
+    labelLarge = TextStyle(fontFamily = fontFamily, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
+    labelMedium = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontFamily = fontFamily, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
+    headlineSmall = TextStyle(fontFamily = fontFamily, fontSize = 23.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
 )
 
 private val KeyCodeShapes = Shapes(
@@ -53,6 +53,8 @@ fun KeyCodeTheme(
     themeMode: ThemeMode,
     themePreset: ThemePreset = ThemePreset.T3_CODE,
     dynamicColors: Boolean,
+    themeOptions: KeyCodeThemeOptions = KeyCodeThemeOptions.Default,
+    fontConfig: KeyCodeFontConfig = KeyCodeFontConfig(),
     content: @Composable () -> Unit,
 ) {
     val systemDark = LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
@@ -69,12 +71,13 @@ fun KeyCodeTheme(
     } else {
         null
     }
-    val palette = if (dynamicScheme != null) {
+    val basePalette = if (dynamicScheme != null) {
         dynamicPalette(dynamicScheme, isDark)
     } else {
-        staticPalette(themePreset, isDark)
+        staticPalette(themePreset, isDark, customAccentArgb = themeOptions.customAccentArgb)
     }
-    val scheme = if (dynamicScheme != null) {
+    val palette = applyThemeCustomization(basePalette, themeOptions, isDark)
+    val scheme = if (dynamicScheme != null && !themeOptions.hasAdvancedOverrides) {
         dynamicScheme
     } else if (isDark) {
         darkColorScheme(
@@ -142,10 +145,23 @@ fun KeyCodeTheme(
         }
     }
 
-    CompositionLocalProvider(LocalKeyCodePalette provides palette) {
+    val uiFontFamily = androidx.compose.runtime.remember(fontConfig) {
+        KeyCodeFontManager.resolveUiFontFamily(fontConfig)
+    }
+    val codeFontFamily = androidx.compose.runtime.remember(fontConfig) {
+        KeyCodeFontManager.resolveCodeFontFamily(fontConfig)
+    }
+    val typography = androidx.compose.runtime.remember(uiFontFamily) {
+        buildKeyCodeTypography(uiFontFamily)
+    }
+
+    CompositionLocalProvider(
+        LocalKeyCodePalette provides palette,
+        LocalCodeFontFamily provides codeFontFamily,
+    ) {
         MaterialTheme(
             colorScheme = scheme,
-            typography = KeyCodeTypography,
+            typography = typography,
             shapes = KeyCodeShapes,
             content = content,
         )

@@ -9,6 +9,7 @@ import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.t
 import { findAgyAccount, listAgyAccounts } from "./accounts.ts";
 import {
   buildAgySystemPromptAppend,
+  classifyAgyPermissionRisk,
   AgySessionManager,
   describeToolContent,
   extractAgyTaskMetadata,
@@ -18,6 +19,7 @@ import {
   localizeAgyMode,
   localizeAgyModes,
   normalizeAgyCliModels,
+  shouldAutoApproveAgyPermission,
 } from "./AgySessionManager.ts";
 import type { DaemonConfig } from "../config.ts";
 import { KeyCodeDatabase } from "../db.ts";
@@ -716,4 +718,59 @@ test("提取子代理与后台任务元数据，普通 run_command 不误判为�
     }),
     null,
   );
+});
+
+test("shouldAutoApproveAgyPermission 在原生 auto 模式下尊重 agy 升级的权限询问", () => {
+  // 原生 auto 模式下 permission=follow 时，即便全局开启 agyAutoApprove 也不绕过 agy 主动升级的询问
+  assert.equal(
+    shouldAutoApproveAgyPermission({
+      permission: "follow",
+      globalAutoApprove: true,
+      currentModeId: "auto",
+      isQuestion: false,
+      toolKind: "command",
+    }),
+    false,
+  );
+  // 显式 permission=auto 强制放行（非提问）
+  assert.equal(
+    shouldAutoApproveAgyPermission({
+      permission: "auto",
+      globalAutoApprove: false,
+      currentModeId: "auto",
+      isQuestion: false,
+      toolKind: "command",
+    }),
+    true,
+  );
+  // 原生提问绝不自动放行
+  assert.equal(
+    shouldAutoApproveAgyPermission({
+      permission: "auto",
+      globalAutoApprove: true,
+      currentModeId: "plan",
+      isQuestion: true,
+      toolKind: "question",
+    }),
+    false,
+  );
+});
+
+test("classifyAgyPermissionRisk 识别突破沙箱、高危命令与安全只读工具", () => {
+  const bypass = classifyAgyPermissionRisk({
+    toolCallId: "c1",
+    name: "run_command",
+    rawInput: { CommandLine: "docker ps", BypassSandbox: true },
+  });
+  assert.equal(bypass.riskLevel, "danger");
+  assert.equal(bypass.bypassedSandbox, true);
+  assert.equal(bypass.summary, "$ docker ps");
+
+  const safe = classifyAgyPermissionRisk({
+    toolCallId: "c2",
+    name: "read_file",
+    rawInput: { Path: "src/index.ts" },
+  });
+  assert.equal(safe.riskLevel, "safe");
+  assert.equal(safe.bypassedSandbox, false);
 });

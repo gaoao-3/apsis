@@ -48,6 +48,15 @@ class AgentKeepAliveService : Service() {
         @Volatile
         private var lastActiveRuns = -1
 
+        @Volatile
+        private var attachedNotificationId: Int = FOREGROUND_ID
+
+        fun detachIfUsing(notificationId: Int) {
+            if (attachedNotificationId == notificationId) {
+                attachedNotificationId = FOREGROUND_ID
+            }
+        }
+
         private fun buildNotification(context: Context, activeRuns: Int): Notification {
             val launchIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

@@ -3,7 +3,9 @@ package dev.keycode.app.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -38,9 +40,30 @@ data class AppPreferences(
     val notifyOnApproval: Boolean = true,
     val notifySound: Boolean = true,
     val notifyVibration: Boolean = true,
+    /** Android 16+ 流体云 / 实况通知总开关。 */
+    val liveUpdatesEnabled: Boolean = true,
+    /** 锁屏/胶囊展示会话详情（关闭则仅显示脱敏计数）。 */
+    val liveUpdatesShowDetails: Boolean = true,
+    /** 屏幕刷新率策略：auto（120Hz LTPO 智能高刷）或 system（跟随系统）。 */
+    val frameRateMode: String = "auto",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val themePreset: ThemePreset = ThemePreset.T3_CODE,
     val dynamicColors: Boolean = true,
+    /** 自定义调色盘主色 ARGB（当 themePreset == CUSTOM 时生效）。 */
+    val customAccentArgb: Long = 0xFF346BF1L,
+    /** 覆盖任意主题预设的强调色 ARGB（null 表示沿用预设）。 */
+    val accentOverrideArgb: Long? = null,
+    /** 可选表面染色 ARGB（null 表示关闭）。 */
+    val surfaceTintArgb: Long? = null,
+    val surfaceTintStrength: Float = 0.22f,
+    val contrastBoost: Float = 0f,
+    val oledPureBlack: Boolean = false,
+    /** UI 字体预设：system / sans / serif / mono / custom。 */
+    val uiFontPreset: String = "system",
+    /** 导入的自定义 UI 字体文件路径（位于 filesDir/fonts）。 */
+    val customUiFontPath: String = "",
+    /** 导入的自定义代码字体文件路径（位于 filesDir/fonts）。 */
+    val customCodeFontPath: String = "",
     val toolDisplayMode: ToolDisplayMode = ToolDisplayMode.ALL,
     val showThinking: Boolean = true,
     val chatFontSize: String = "medium",
@@ -87,6 +110,18 @@ class PreferencesStore(
         val NOTIFY_APPROVAL = booleanPreferencesKey("notify_approval")
         val NOTIFY_SOUND = booleanPreferencesKey("notify_sound")
         val NOTIFY_VIBRATION = booleanPreferencesKey("notify_vibration")
+        val LIVE_UPDATES_ENABLED = booleanPreferencesKey("live_updates_enabled")
+        val LIVE_UPDATES_SHOW_DETAILS = booleanPreferencesKey("live_updates_show_details")
+        val FRAME_RATE_MODE = stringPreferencesKey("frame_rate_mode")
+        val CUSTOM_ACCENT_ARGB = longPreferencesKey("custom_accent_argb")
+        val ACCENT_OVERRIDE_ARGB = longPreferencesKey("accent_override_argb")
+        val SURFACE_TINT_ARGB = longPreferencesKey("surface_tint_argb")
+        val SURFACE_TINT_STRENGTH = floatPreferencesKey("surface_tint_strength")
+        val CONTRAST_BOOST = floatPreferencesKey("contrast_boost")
+        val OLED_PURE_BLACK = booleanPreferencesKey("oled_pure_black")
+        val UI_FONT_PRESET = stringPreferencesKey("ui_font_preset")
+        val CUSTOM_UI_FONT_PATH = stringPreferencesKey("custom_ui_font_path")
+        val CUSTOM_CODE_FONT_PATH = stringPreferencesKey("custom_code_font_path")
         val CHAT_FONT_SIZE = stringPreferencesKey("chat_font_size")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
         val CODE_BLOCK_WRAP = booleanPreferencesKey("code_block_wrap")
@@ -149,6 +184,9 @@ class PreferencesStore(
                 notifyOnApproval = prefs[Keys.NOTIFY_APPROVAL] ?: true,
                 notifySound = prefs[Keys.NOTIFY_SOUND] ?: true,
                 notifyVibration = prefs[Keys.NOTIFY_VIBRATION] ?: true,
+                liveUpdatesEnabled = prefs[Keys.LIVE_UPDATES_ENABLED] ?: true,
+                liveUpdatesShowDetails = prefs[Keys.LIVE_UPDATES_SHOW_DETAILS] ?: true,
+                frameRateMode = prefs[Keys.FRAME_RATE_MODE] ?: "auto",
                 themeMode =
                     prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
                         ?: ThemeMode.SYSTEM,
@@ -157,6 +195,15 @@ class PreferencesStore(
                         runCatching { ThemePreset.valueOf(it) }.getOrNull()
                     } ?: ThemePreset.T3_CODE,
                 dynamicColors = prefs[Keys.DYNAMIC_COLORS] ?: true,
+                customAccentArgb = prefs[Keys.CUSTOM_ACCENT_ARGB] ?: 0xFF346BF1L,
+                accentOverrideArgb = prefs[Keys.ACCENT_OVERRIDE_ARGB],
+                surfaceTintArgb = prefs[Keys.SURFACE_TINT_ARGB],
+                surfaceTintStrength = (prefs[Keys.SURFACE_TINT_STRENGTH] ?: 0.22f).coerceIn(0f, 1f),
+                contrastBoost = (prefs[Keys.CONTRAST_BOOST] ?: 0f).coerceIn(0f, 1f),
+                oledPureBlack = prefs[Keys.OLED_PURE_BLACK] ?: false,
+                uiFontPreset = prefs[Keys.UI_FONT_PRESET] ?: "system",
+                customUiFontPath = prefs[Keys.CUSTOM_UI_FONT_PATH].orEmpty(),
+                customCodeFontPath = prefs[Keys.CUSTOM_CODE_FONT_PATH].orEmpty(),
                 toolDisplayMode =
                     prefs[Keys.TOOL_DISPLAY]?.let {
                         runCatching { ToolDisplayMode.valueOf(it) }.getOrNull()
@@ -377,5 +424,67 @@ class PreferencesStore(
 
     suspend fun setWorktreeBranchPrefix(prefix: String) {
         context.keyCodeDataStore.edit { it[Keys.WORKTREE_BRANCH_PREFIX] = prefix }
+    }
+
+    suspend fun setLiveUpdatesEnabled(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.LIVE_UPDATES_ENABLED] = enabled }
+    }
+
+    suspend fun setLiveUpdatesShowDetails(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.LIVE_UPDATES_SHOW_DETAILS] = enabled }
+    }
+
+    suspend fun setFrameRateMode(mode: String) {
+        context.keyCodeDataStore.edit { it[Keys.FRAME_RATE_MODE] = mode }
+    }
+
+    suspend fun setCustomAccentArgb(argb: Long) {
+        context.keyCodeDataStore.edit { it[Keys.CUSTOM_ACCENT_ARGB] = argb }
+    }
+
+    suspend fun setAccentOverrideArgb(argb: Long?) {
+        context.keyCodeDataStore.edit {
+            if (argb == null) it.remove(Keys.ACCENT_OVERRIDE_ARGB) else it[Keys.ACCENT_OVERRIDE_ARGB] = argb
+        }
+    }
+
+    suspend fun setSurfaceTintArgb(argb: Long?) {
+        context.keyCodeDataStore.edit {
+            if (argb == null) it.remove(Keys.SURFACE_TINT_ARGB) else it[Keys.SURFACE_TINT_ARGB] = argb
+        }
+    }
+
+    suspend fun setSurfaceTintStrength(strength: Float) {
+        context.keyCodeDataStore.edit { it[Keys.SURFACE_TINT_STRENGTH] = strength.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setContrastBoost(boost: Float) {
+        context.keyCodeDataStore.edit { it[Keys.CONTRAST_BOOST] = boost.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setOledPureBlack(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.OLED_PURE_BLACK] = enabled }
+    }
+
+    suspend fun resetThemeCustomization() {
+        context.keyCodeDataStore.edit {
+            it.remove(Keys.ACCENT_OVERRIDE_ARGB)
+            it.remove(Keys.SURFACE_TINT_ARGB)
+            it[Keys.SURFACE_TINT_STRENGTH] = 0.22f
+            it[Keys.CONTRAST_BOOST] = 0f
+            it[Keys.OLED_PURE_BLACK] = false
+        }
+    }
+
+    suspend fun setUiFontPreset(preset: String) {
+        context.keyCodeDataStore.edit { it[Keys.UI_FONT_PRESET] = preset }
+    }
+
+    suspend fun setCustomUiFontPath(path: String) {
+        context.keyCodeDataStore.edit { it[Keys.CUSTOM_UI_FONT_PATH] = path }
+    }
+
+    suspend fun setCustomCodeFontPath(path: String) {
+        context.keyCodeDataStore.edit { it[Keys.CUSTOM_CODE_FONT_PATH] = path }
     }
 }

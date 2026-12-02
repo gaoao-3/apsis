@@ -59,6 +59,8 @@ class KeyCodeApi {
         object : ProxySelector() {
             override fun select(uri: URI): List<Proxy> {
                 val port = socksPort ?: return listOf(Proxy.NO_PROXY)
+                // 只把 Tailscale 目标地址导流到内置 SOCKS5，局域网与 127.0.0.1（adb reverse）保持直连。
+                if (!EndpointProber.isTailnetHost(uri.host)) return listOf(Proxy.NO_PROXY)
                 return listOf(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
             }
 
@@ -855,6 +857,12 @@ class KeyCodeApi {
             obj["providers"] ?: JsonArray(emptyList()),
         )
     }
+
+    suspend fun checkDaemonUpdate(creds: ConnectionCredentials): DaemonUpdateCheckResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/system/update/check")
+
+    suspend fun applyDaemonUpdate(creds: ConnectionCredentials): DaemonUpdateApplyResponse =
+        request(creds.baseUrl, creds.accessToken, "POST", "/api/system/update/apply", "{}")
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

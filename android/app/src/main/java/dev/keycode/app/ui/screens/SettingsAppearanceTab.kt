@@ -81,6 +81,8 @@ import dev.keycode.app.BuildConfig
 import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.service.DisplayFrameRateController
+import dev.keycode.app.service.FrameRateMode
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.StatusDot
@@ -113,6 +115,59 @@ internal fun AppearanceTab(
                 onPresetChange = { preset -> scope.launch { store.prefs.setThemePreset(preset) } },
                 onDynamicChange = { enabled -> scope.launch { store.prefs.setDynamicColors(enabled) } },
             )
+        }
+
+        // Section 1.2: 自定义调色盘与 OLED 纯黑
+        SectionCard("自定义调色盘") {
+            dev.keycode.app.ui.components.ThemeCustomizationPanel(
+                prefs = prefs,
+                scope = scope,
+                store = store,
+            )
+        }
+
+        // Section 1.3: 自定义字体
+        SectionCard("自定义字体") {
+            dev.keycode.app.ui.components.FontCustomizationPanel(
+                prefs = prefs,
+                scope = scope,
+                store = store,
+            )
+        }
+
+        // Section 1.5: 屏幕刷新率与高刷调度 (参考 Kettu 120Hz LTPO ARR)
+        val context = LocalContext.current
+        val peakHzBadge = remember(context) { DisplayFrameRateController.formatPeakHzBadge(context) }
+        SectionCard("屏幕刷新率与动效调度 ($peakHzBadge)") {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        FrameRateMode.Auto to "自动（智能高刷）",
+                        FrameRateMode.System to "跟随系统",
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = prefs.frameRateMode == mode.key,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setFrameRateMode(mode.key) }
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Text(
+                    text = "自动模式在触摸、滚动与页面转场时动态拉升至面板峰值刷新率（$peakHzBadge），静置 1.2 秒或开启省电模式时自动回落以节省电量。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryText,
+                )
+            }
         }
 
         // Section 2: Text (matching 120168.jpg)

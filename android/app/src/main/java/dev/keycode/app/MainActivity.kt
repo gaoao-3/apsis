@@ -4,11 +4,17 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.FrameMetrics
+import android.view.MotionEvent
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -25,7 +31,10 @@ import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import dev.keycode.app.service.DisplayFrameRateController
+import dev.keycode.app.service.FrameRateMode
 import dev.keycode.app.service.NotificationHelper
+import dev.keycode.app.ui.components.AppUpdateDialog
 import dev.keycode.app.ui.components.LiquidGlassBackdrop
 import dev.keycode.app.ui.screens.BrowserScreen
 import dev.keycode.app.ui.screens.ChatScreen
@@ -35,25 +44,32 @@ import dev.keycode.app.ui.screens.PairingScreen
 import dev.keycode.app.ui.screens.SettingsScreen
 import dev.keycode.app.ui.screens.WorkspaceFilesScreen
 import dev.keycode.app.ui.screens.WorktreesScreen
+import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
 import dev.keycode.app.ui.theme.KeyCodeTheme
+import dev.keycode.app.ui.theme.LocalMotionScheduler
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = mutableStateOf<String?>(null)
+    private lateinit var frameRateController: DisplayFrameRateController
+    private var frameMetricsThread: HandlerThread? = null
+    private var frameMetricsListener: Window.OnFrameMetricsAvailableListener? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        frameRateController = DisplayFrameRateController(this)
+        KeyCodeMotionScheduler.Global.bindBoostCallback { frameRateController.notifyMotionActive() }
+        attachFrameMetricsMonitor()
         pendingDeepLink.value = intent?.dataString
 
-        // Chromium start-up is expensive and main-thread bound; do it once the UI is up.
-        window.decorView.postDelayed(
-            {
+        // Chromium start-up is expensive and main-thread bound; run inside a guaranteed quiet VSync slice.
+        lifecycleScope.launch {
+            KeyCodeMotionScheduler.Global.runInIdleSlice(initialDelayMs = 900L) {
                 dev.keycode.app.ui.components.EmbeddedWebWarmer
-                    .prepare(this)
-            },
-            1200L,
-        )
+                    .prepare(this@MainActivity)
+            }
+        }
 
         val store = (application as KeyCodeApp).store
 
@@ -73,11 +89,11 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            // Markdown 图片：Coil 需要显式注册 OkHttp 网络取数器，否则远程图片一律失败。
+            // Markdown 图片：Coil 复用 KeyCodeApi.httpClient，确保内置 Tailscale 代理也生效。
             setSingletonImageLoaderFactory { ctx ->
                 ImageLoader
                     .Builder(ctx)
-                    .components { add(OkHttpNetworkFetcherFactory()) }
+                    .components { add(OkHttpNetworkFetcherFactory(callFactory = { store.api.httpClient })) }
                     .crossfade(true)
                     .build()
             }
@@ -121,10 +137,34 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(state.preferences.frameRateMode) {
+                frameRateController.setMode(FrameRateMode.fromKey(state.preferences.frameRateMode))
+            }
+
+            LaunchedEffect(state.preferences.credentials) {
+                if (state.preferences.credentials != null) {
+                    store.appUpdater.checkForUpdates(manual = false)
+                }
+            }
+
+            CompositionLocalProvider(LocalMotionScheduler provides KeyCodeMotionScheduler.Global) {
             KeyCodeTheme(
                 themeMode = state.preferences.themeMode,
                 themePreset = state.preferences.themePreset,
                 dynamicColors = state.preferences.dynamicColors,
+                themeOptions = dev.keycode.app.ui.theme.KeyCodeThemeOptions(
+                    customAccentArgb = state.preferences.customAccentArgb,
+                    accentOverrideArgb = state.preferences.accentOverrideArgb,
+                    surfaceTintArgb = state.preferences.surfaceTintArgb,
+                    surfaceTintStrength = state.preferences.surfaceTintStrength,
+                    contrastBoost = state.preferences.contrastBoost,
+                    oledPureBlack = state.preferences.oledPureBlack,
+                ),
+                fontConfig = dev.keycode.app.ui.theme.KeyCodeFontConfig(
+                    uiPreset = dev.keycode.app.ui.theme.UiFontPreset.fromKey(state.preferences.uiFontPreset),
+                    customUiFontPath = state.preferences.customUiFontPath,
+                    customCodeFontPath = state.preferences.customCodeFontPath,
+                ),
             ) {
                 LiquidGlassBackdrop {
                     val creds = state.preferences.credentials
@@ -199,9 +239,38 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    AppUpdateDialog(controller = store.appUpdater)
                 }
             }
+            }
         }
+    }
+
+    private fun attachFrameMetricsMonitor() {
+        val thread = HandlerThread("keycode-frame-metrics").apply { start() }
+        frameMetricsThread = thread
+        val peakHz = DisplayFrameRateController.detectMaxRefreshRateHz(this).coerceAtLeast(60f)
+        val targetBudgetNs = (1_000_000_000.0 / peakHz.toDouble()).toLong()
+        val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+            val totalNs = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+            if (totalNs > 0L) {
+                KeyCodeMotionScheduler.Global.recordFrameDurationNs(totalNs, targetBudgetNs)
+            }
+        }
+        frameMetricsListener = listener
+        runCatching { window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper)) }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev != null && (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE)) {
+            frameRateController.notifyMotionActive()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        frameRateController.start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -213,11 +282,22 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         NotificationHelper.isAppForeground = true
-        (application as KeyCodeApp).store.onPermissionStatusChanged()
+        val store = (application as KeyCodeApp).store
+        store.onPermissionStatusChanged()
+        store.appUpdater.onActivityResumed()
     }
 
     override fun onStop() {
         super.onStop()
+        frameRateController.stop()
         NotificationHelper.isAppForeground = false
+    }
+
+    override fun onDestroy() {
+        frameMetricsListener?.let { runCatching { window.removeOnFrameMetricsAvailableListener(it) } }
+        frameMetricsListener = null
+        frameMetricsThread?.quitSafely()
+        frameMetricsThread = null
+        super.onDestroy()
     }
 }

@@ -80,7 +80,7 @@ go run ./cmd/probe -state /tmp/keycode-tsnet -host keycode-phone -probe 100.120.
 - **体积**：arm64 单 ABI 的 AAR 15MB（不入库：android/app/libs/.gitignore 已排除 aar 与 sources jar）。`libgojni.so` 未压缩 30MB，已用
   `packaging.jniLibs.useLegacyPackaging = true` 压缩打包 —— Release APK 从 34MB 降到 **18MB**，
   代价是安装时解压一次。若要再小，只能砍 tsnet 依赖或用 `-tags` 裁剪。
-- **CI**：需要 Go + gomobile + NDK，目前仓库 CI 还没接。
+- **CI**：已接入 [`.github/workflows/build.yml`](../.github/workflows/build.yml)（每次构建由 Go + gomobile + NDK 现编 `tsnetbridge.aar`）。
 - **登录态**：`tailscaled.state` 必须落在 App 私有目录；删掉等于重新登录。
 - **后台**：长连接建议挂在既有 `AgentKeepAliveService` 前台通知下，否则进程被杀后要重新预热。
 - **节点清理**：原型期间在 tailnet 里留下的节点（如 `keycode-phone`）需在管理后台手动删除。

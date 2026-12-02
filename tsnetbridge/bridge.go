@@ -133,7 +133,8 @@ func Logs() string {
 	return out
 }
 
-func authURL() string {
+// AuthURL 返回当前挂起的交互式登录 URL（未处于需要登录状态时为空）。
+func AuthURL() string {
 	return pollAuthURL(0)
 }
 

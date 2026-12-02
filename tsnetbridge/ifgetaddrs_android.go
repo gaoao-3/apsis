@@ -10,6 +10,7 @@ package tsnetbridge
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -109,14 +110,17 @@ func androidInterfaces() ([]netmon.Interface, error) {
 		}
 		entry, ok := byName[name]
 		if !ok {
-			mtu := int(C.kc_mtu(C.CString(name)))
+			cName := C.CString(name)
+			mtu := int(C.kc_mtu(cName))
+			ifIndex := int(C.kc_if_index(cName))
+			C.free(unsafe.Pointer(cName))
 			if mtu <= 0 {
 				mtu = 1500
 			}
 			entry = &acc{
 				ifi: &net.Interface{
 					Name:  name,
-					Index: int(C.kc_if_index(C.CString(name))),
+					Index: ifIndex,
 					MTU:   mtu,
 					Flags: net.Flags(C.kc_flags(a)),
 				},

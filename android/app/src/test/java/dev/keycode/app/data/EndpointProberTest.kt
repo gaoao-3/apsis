@@ -2,7 +2,9 @@ package dev.keycode.app.data
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EndpointProberTest {
@@ -30,8 +32,39 @@ class EndpointProberTest {
     }
 
     @Test
-    fun `pickFastest 在候选为空时返回 null`() =
+    fun `isTailnetHost 精确识别 CGNAT 与 MagicDNS 域名并放行局域网`() {
+        assertTrue(EndpointProber.isTailnetHost("100.64.0.1"))
+        assertTrue(EndpointProber.isTailnetHost("100.120.121.32"))
+        assertTrue(EndpointProber.isTailnetHost("100.127.255.254"))
+        assertTrue(EndpointProber.isTailnetHost("my-mac.tail12345.ts.net"))
+        assertTrue(EndpointProber.isTailnetHost("[fd7a:115c:a1e0::1]"))
+
+        assertFalse(EndpointProber.isTailnetHost("100.63.255.255"))
+        assertFalse(EndpointProber.isTailnetHost("100.128.0.1"))
+        assertFalse(EndpointProber.isTailnetHost("192.168.1.141"))
+        assertFalse(EndpointProber.isTailnetHost("127.0.0.1"))
+        assertFalse(EndpointProber.isTailnetHost("localhost"))
+        assertFalse(EndpointProber.isTailnetHost("example.com"))
+        assertFalse(EndpointProber.isTailnetHost(null))
+    }
+
+    @Test
+    fun `isTailnetUrl 解析 URL 主机名`() {
+        assertTrue(EndpointProber.isTailnetUrl("http://100.120.121.32:3888"))
+        assertTrue(EndpointProber.isTailnetUrl("https://ser.tailabc.ts.net:3888/health"))
+        assertFalse(EndpointProber.isTailnetUrl("http://192.168.1.141:3888"))
+        assertFalse(EndpointProber.isTailnetUrl("http://127.0.0.1:3888"))
+    }
+
+    @Test
+    fun `pickFastest 在候选为空或全被排除时返回 null`() =
         runBlocking {
             assertNull(EndpointProber.pickFastest(emptyList()))
+            assertNull(
+                EndpointProber.pickFastest(
+                    candidates = listOf("http://100.64.0.1:3888"),
+                    excludeUrls = setOf("http://100.64.0.1:3888/"),
+                ),
+            )
         }
 }

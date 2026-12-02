@@ -268,30 +268,23 @@ fun ThreeTierComposer(
     }
 
     val palette = LocalKeyCodePalette.current
-    val isDark = palette.canvas.luminance() < 0.18f
-    val surfaceAlpha = if (isDark) 0.68f else 0.76f
+    val composerShape = RoundedCornerShape(22.dp)
 
     Surface(
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        color = Color.Transparent,
+        shadowElevation = 2.dp,
+        shape = composerShape,
+        color = palette.composer,
+        border = androidx.compose.foundation.BorderStroke(0.75.dp, palette.border),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, top = 0.dp, end = 10.dp, bottom = 6.dp)
-            .liquidGlass(
-                shape = RoundedCornerShape(22.dp),
-                baseColor = palette.chrome,
-                dark = isDark,
-                shadowElevation = 6.dp,
-                surfaceAlpha = surfaceAlpha,
-                blurRadius = 14.dp,
-            ),
+            .padding(start = 12.dp, top = 0.dp, end = 12.dp, bottom = 8.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
             val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
@@ -339,9 +332,9 @@ fun ThreeTierComposer(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.groupedCard.copy(alpha = 0.78f))
+                        .background(palette.cardAlt.copy(alpha = 0.65f))
                         .clickable { showModelPicker = true }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -378,19 +371,12 @@ fun ThreeTierComposer(
 
             }
 
-            // Tier 2: Attachment Strip + Input Card
+            // Tier 2: Attachment Strip + Borderless Input Area
             val inputFocus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.composer.copy(alpha = 0.42f))
-                    .border(
-                        width = 0.5.dp,
-                        color = palette.separator.copy(alpha = 0.40f),
-                        shape = RoundedCornerShape(14.dp),
-                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -398,7 +384,7 @@ fun ThreeTierComposer(
                         inputFocus.requestFocus()
                         keyboard?.show()
                     }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (pendingAttachments.isNotEmpty() || uploading) {
@@ -606,9 +592,9 @@ fun ThreeTierComposer(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.groupedCard.copy(alpha = 0.78f))
+                        .background(palette.cardAlt.copy(alpha = 0.72f))
                         .clickable { onOpenContextSheet() }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -839,7 +825,7 @@ fun ThreeTierComposer(
                             contentDescription = if (isRunning) "引导发送" else "发送",
                             onClick = { if (canSend) onSend(if (isRunning) "steer" else "auto") },
                             enabled = canSend,
-                            containerColor = if (canSend) palette.prominentAction else palette.groupedCard,
+                            containerColor = if (canSend) palette.prominentAction else palette.cardAlt,
                             contentColor = if (canSend) palette.onProminentAction else palette.mutedText,
                         )
                     }
@@ -879,10 +865,9 @@ private fun QuickChip(
     Box(
         modifier = Modifier
             .size(32.dp)
-            .springPress(targetScale = 0.93f, interactionSource = interactionSource)
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.cardAlt.copy(alpha = 0.44f))
-            .border(0.5.dp, palette.separator.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
+            .springPress(targetScale = 0.92f, interactionSource = interactionSource)
+            .clip(CircleShape)
+            .background(palette.cardAlt.copy(alpha = 0.65f))
             .clickable(
                 interactionSource = interactionSource,
                 indication = androidx.compose.foundation.LocalIndication.current,

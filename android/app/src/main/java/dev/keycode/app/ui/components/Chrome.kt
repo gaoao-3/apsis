@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,9 +73,8 @@ fun KeyCodeHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val palette = LocalKeyCodePalette.current
-    val isDark = palette.canvas.luminance() < 0.18f
     val separatorAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (scrolled) 0.75f else 0.32f,
+        targetValue = if (scrolled) 1f else 0f,
         animationSpec = MotionTokens.FadeTween,
         label = "header-sep-alpha",
     )
@@ -82,19 +82,15 @@ fun KeyCodeHeader(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .liquidGlassBar(
-                    baseColor = palette.chrome,
-                    dark = isDark,
-                    scrolled = scrolled,
-                ),
+                .background(palette.chrome),
     ) {
         Column(modifier = Modifier.statusBarsPadding()) {
             Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
-                        .padding(horizontal = 6.dp),
+                        .height(56.dp)
+                        .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when {
@@ -108,13 +104,13 @@ fun KeyCodeHeader(
                         }
 
                     showLogo -> {
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         GradientVectorIcon(
                             iconRes = R.drawable.ic_launcher_foreground,
                             contentDescription = null,
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(26.dp),
                         )
-                        Spacer(Modifier.width(7.dp))
+                        Spacer(Modifier.width(8.dp))
                     }
 
                     else -> Spacer(Modifier.width(10.dp))
@@ -122,7 +118,11 @@ fun KeyCodeHeader(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = if (showLogo || onBack == null) {
+                            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                        } else {
+                            MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                        },
                         color = palette.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -141,7 +141,7 @@ fun KeyCodeHeader(
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     content = actions,
                 )
             }
@@ -149,16 +149,9 @@ fun KeyCodeHeader(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .height(0.75.dp)
-                        .background(
-                            androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                listOf(
-                                    Color.Transparent,
-                                    palette.separator.copy(alpha = separatorAlpha),
-                                    Color.Transparent,
-                                ),
-                            ),
-                        ),
+                        .height(0.5.dp)
+                        .graphicsLayer { alpha = separatorAlpha }
+                        .background(palette.separator),
             )
         }
     }
@@ -171,13 +164,15 @@ fun KeyCodePanel(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
             .clip(shape)
             .background(if (selected) palette.accentSoft else palette.card)
-            .border(1.dp, if (selected) palette.accent.copy(alpha = 0.45f) else palette.separator, shape)
-            .padding(12.dp),
+            .then(
+                if (selected) Modifier.border(1.dp, palette.accent.copy(alpha = 0.35f), shape) else Modifier,
+            )
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
     )
@@ -191,22 +186,22 @@ fun KeyCodeSearchField(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.groupedCard)
-            .border(1.dp, palette.separator, RoundedCornerShape(10.dp))
-            .padding(horizontal = 11.dp),
+            .height(42.dp)
+            .clip(shape)
+            .background(palette.card)
+            .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             Icons.Rounded.Search,
             contentDescription = null,
             tint = palette.mutedText,
-            modifier = Modifier.size(17.dp),
+            modifier = Modifier.size(18.dp),
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(9.dp))
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
@@ -225,6 +220,22 @@ fun KeyCodeSearchField(
                 inner()
             },
         )
+        if (value.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable { onValueChange("") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "清除搜索",
+                    tint = palette.mutedText,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
     }
 }
 

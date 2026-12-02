@@ -132,7 +132,13 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.keycode.app.ui.components.LocalLiquidBackdrop
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import dev.keycode.app.ui.components.ambientCanvas
+import androidx.compose.ui.graphics.RectangleShape
+import dev.keycode.app.ui.components.EditorialCard
+import dev.keycode.app.ui.components.EditorialHairline
+import dev.keycode.app.ui.components.EditorialSectionHeader
+import dev.keycode.app.ui.components.EditorialSegmentedControl
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import dev.keycode.app.R
 import kotlinx.coroutines.launch
@@ -146,6 +152,7 @@ fun HomeScreen(
     onOpenBrowser: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWorkspace: (String) -> Unit,
+    embeddedInShell: Boolean = false,
 ) {
     val state by store.state.collectAsState()
     val collapsedProjects = state.preferences.collapsedProjects
@@ -157,6 +164,7 @@ fun HomeScreen(
     var newThreadPresetProjectId by remember { mutableStateOf<String?>(null) }
     var showAddProjectSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
+    var headerMenuOpen by remember { mutableStateOf(false) }
 
     // 展开项目分组时的一次性错峰显影（只在此刻播放，不绑列表滚动）。
     var expandBurstGroup by remember { mutableStateOf<String?>(null) }
@@ -199,10 +207,14 @@ fun HomeScreen(
 
     val workingThreads = remember(filteredThreads, state.showArchived) {
         if (state.showArchived) emptyList()
-        else filteredThreads.filter { it.status == "running" || it.status == "waiting" }
+        else filteredThreads
+            .filter { it.status == "waiting" || it.status == "running" }
+            .sortedWith(
+                compareBy<ThreadSummary> { if (it.status == "waiting") 0 else 1 }
+                    .thenByDescending { it.updatedAt },
+            )
     }
 
-    // 「只看进行中」只收窄展示范围，项目分组逻辑保持不变。
     LaunchedEffect(workingThreads.isEmpty()) {
         if (workingThreads.isEmpty()) activeOnly = false
     }
@@ -213,12 +225,11 @@ fun HomeScreen(
     val groupedByProject = remember(visibleThreads, state.projects, searchQuery, activeOnly) {
         val byProj = visibleThreads.groupBy { it.projectId }
 
-        // 进行中/等待中的会话必须留在各自项目里（并排在最前）：
-        // 之前把它们抽到「进行中」区块后，项目就只剩下「暂无会话」，看起来像 bug。
         fun rank(thread: ThreadSummary): Int = when {
-            thread.status == "running" || thread.status == "waiting" -> 0
-            thread.pinnedAt != null -> 1
-            else -> 2
+            thread.status == "waiting" -> 0
+            thread.status == "running" -> 1
+            thread.pinnedAt != null -> 2
+            else -> 3
         }
         val order = compareBy<ThreadSummary> { rank(it) }.thenByDescending { it.updatedAt }
 
@@ -231,25 +242,145 @@ fun HomeScreen(
             sections += null to ungrouped
         }
 
-        // 搜索或「只看进行中」时只保留有内容的项目，避免满屏「暂无会话」。
         if (searchQuery.isBlank() && !activeOnly) sections else sections.filter { it.second.isNotEmpty() }
     }
 
     val palette = LocalKeyCodePalette.current
-    val density = LocalDensity.current
-    val homeBackdrop = rememberLayerBackdrop()
     val homeListState = rememberLazyListState()
-    var topBarHeightPx by remember { mutableIntStateOf(0) }
-    val topBarHeightDp = with(density) { if (topBarHeightPx > 0) topBarHeightPx.toDp() else 84.dp }
     var isRefreshing by remember { mutableStateOf(false) }
     val pullState = rememberPullToRefreshState()
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvas),
     ) {
-        // 底层内容区：铺满全屏并带氛围光晕，被 homeBackdrop 捕获，供毛玻璃顶栏与悬浮按钮实时模糊折射。
+        KeyCodeHeader(
+            title = "KeyCode",
+            showLogo = true,
+            scrolled = homeListState.canScrollBackward,
+            subtitleContent = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    val latency = state.latencyMs
+                    val isConnected = state.connectionState == ConnectionState.CONNECTED
+                    val dotColor = when {
+                        !isConnected -> palette.danger
+                        latency == null -> palette.mutedText
+                        latency < 80L -> palette.success
+                        latency < 250L -> palette.warning
+                        else -> palette.danger
+                    }
+                    StatusDot(dotColor)
+                    val hostText = buildString {
+                        append(state.hostname.ifBlank { "hina-SER" })
+                        if (isConnected && latency != null) {
+                            append(" · ${latency}ms")
+                        } else if (!isConnected) {
+                            append(" · 未连接")
+                        }
+                    }
+                    Text(
+                        hostText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
+            actions = {
+                Row(
+                    modifier = Modifier
+                        .springPress(targetScale = 0.94f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.accentSoft)
+                        .clickable {
+                            newThreadPresetProjectId = state.projects.firstOrNull()?.id
+                            showNewThreadSheet = true
+                        }
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "新建会话",
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "新建",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.accent,
+                    )
+                }
+                Spacer(Modifier.width(2.dp))
+                Box {
+                    GlassActionButton(
+                        icon = Icons.Rounded.MoreVert,
+                        contentDescription = "更多操作",
+                        onClick = { headerMenuOpen = true },
+                        size = 38.dp,
+                    )
+                    DropdownMenu(
+                        expanded = headerMenuOpen,
+                        onDismissRequest = { headerMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("添加项目") },
+                            leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                headerMenuOpen = false
+                                showAddProjectSheet = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("用量查询") },
+                            leadingIcon = { Icon(Icons.Rounded.Analytics, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                headerMenuOpen = false
+                                showUsageSheet = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("内置浏览器") },
+                            leadingIcon = { Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                headerMenuOpen = false
+                                onOpenBrowser()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("刷新列表") },
+                            leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                headerMenuOpen = false
+                                scope.launch { store.refreshBootstrap() }
+                            },
+                        )
+                        if (!embeddedInShell) {
+                            DropdownMenuItem(
+                                text = { Text("设置") },
+                                leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    headerMenuOpen = false
+                                    onOpenSettings()
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+        )
+        ReconnectionBanner(
+            connectionState = state.connectionState,
+            connectionError = state.connectionError,
+            onRetry = { scope.launch { store.refreshBootstrap() } },
+        )
+
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             state = pullState,
@@ -267,451 +398,321 @@ fun HomeScreen(
                 PullToRefreshDefaults.Indicator(
                     state = pullState,
                     isRefreshing = isRefreshing,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = topBarHeightDp),
+                    modifier = Modifier.align(Alignment.TopCenter),
                 )
             },
             modifier = Modifier
-                .fillMaxSize()
-                .layerBackdrop(homeBackdrop)
-                .ambientCanvas(palette),
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-
-                if (showHomeSkeleton) {
-                    HomePreloadSkeleton(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = topBarHeightDp),
-                    )
-                } else if (filteredThreads.isEmpty() && state.projects.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = topBarHeightDp)
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center,
+            if (showHomeSkeleton) {
+                HomePreloadSkeleton(modifier = Modifier.fillMaxSize())
+            } else if (filteredThreads.isEmpty() && state.projects.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                text = if (state.showArchived) "暂无已归档会话" else "还没有项目和会话",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            )
-                            Text(
-                                text = "先添加一个电脑上的代码文件夹作为项目，或者直接点右下角「新建会话」开始对话。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(onClick = { showAddProjectSheet = true }) {
-                                    Text("添加项目")
-                                }
-                                Button(onClick = { showNewThreadSheet = true }) {
-                                    Text("新建会话")
-                                }
+                        Text(
+                            text = if (state.showArchived) "暂无已归档会话" else "还没有项目和会话",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                        Text(
+                            text = "先添加一个电脑上的代码文件夹作为项目，或者直接点右上角「新建」开始对话。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(onClick = { showAddProjectSheet = true }) {
+                                Text("添加项目")
                             }
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        state = homeListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = topBarHeightDp + 8.dp,
-                            bottom = 104.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        item(key = "search-bar") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                KeyCodeSearchField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    placeholder = "搜索会话、项目或分支…",
-                                    modifier = Modifier.weight(1f),
-                                )
-                                FilterChip(
-                                    selected = state.showArchived,
-                                    onClick = { store.setShowArchived(!state.showArchived) },
-                                    label = { Text(if (state.showArchived) "已归档" else "活跃") },
-                                )
-                            }
-                        }
-                        if (workingThreads.isNotEmpty()) {
-                            item(key = "header-working") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(palette.accentSoft.copy(alpha = if (activeOnly) 0.55f else 0.28f))
-                                        .border(
-                                            0.75.dp,
-                                            palette.accent.copy(alpha = if (activeOnly) 0.55f else 0.25f),
-                                            RoundedCornerShape(12.dp),
-                                        )
-                                        .clickable { activeOnly = !activeOnly }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    RunningPulse(
-                                        color = palette.accent,
-                                        size = 12.dp,
-                                    )
-                                    Text(
-                                        text = if (activeOnly) {
-                                            "只看进行中（${workingThreads.size}）"
-                                        } else {
-                                            "${workingThreads.size} 个会话进行中"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = palette.accent,
-                                    )
-                                    Spacer(Modifier.weight(1f))
-                                    Text(
-                                        text = if (activeOnly) "显示全部" else "只看这些",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.secondaryText,
-                                    )
-                                }
-                            }
-                        }
-
-                        for ((proj, items) in groupedByProject) {
-                            item(key = "proj-header-${proj?.id ?: "none"}") {
-                                val groupKey = proj?.id ?: "none"
-                                val isCollapsed =
-                                    groupKey in collapsedProjects && searchQuery.isBlank() && !activeOnly
-                                val runningCount = items.count {
-                                    it.status == "running" || it.status == "waiting"
-                                }
-                                val headerShape = RoundedCornerShape(14.dp)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 6.dp)
-                                        .clip(headerShape)
-                                        .background(palette.groupedCard.copy(alpha = 0.72f))
-                                        .border(0.75.dp, palette.separator.copy(alpha = 0.65f), headerShape)
-                                        .clickable {
-                                            scope.launch {
-                                                val next = if (groupKey in collapsedProjects) {
-                                                    collapsedProjects - groupKey
-                                                } else {
-                                                    collapsedProjects + groupKey
-                                                }
-                                                store.prefs.setCollapsedProjects(next)
-                                            }
-                                        }
-                                        .padding(horizontal = 11.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(
-                                                if (runningCount > 0) palette.accentSoft else palette.cardAlt,
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = if (proj != null) Icons.Rounded.FolderOpen else Icons.Rounded.Source,
-                                            contentDescription = null,
-                                            tint = if (runningCount > 0) palette.accent else palette.secondaryText,
-                                            modifier = Modifier.size(17.dp),
-                                        )
-                                    }
-                                    val searchHighlightColor = palette.accent
-                                    val searchHighlightBackground = palette.accentSoft
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = remember(searchQuery, proj?.name) {
-                                                    highlightMatches(
-                                                        proj?.name ?: "独立会话",
-                                                        searchQuery,
-                                                        searchHighlightColor,
-                                                        searchHighlightBackground,
-                                                    )
-                                                },
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = palette.foreground,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (items.isNotEmpty()) {
-                                                Text(
-                                                    text = if (runningCount > 0) "${items.size} · $runningCount 运行" else "${items.size}",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = if (runningCount > 0) palette.accent else palette.mutedText,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .background(
-                                                            if (runningCount > 0) palette.accentSoft.copy(alpha = 0.7f) else palette.cardAlt,
-                                                        )
-                                                        .padding(horizontal = 6.dp, vertical = 1.dp),
-                                                )
-                                            }
-                                        }
-                                        if (proj != null) {
-                                            Text(
-                                                text = remember(searchQuery, proj.rootPath) {
-                                                    highlightMatches(
-                                                        proj.rootPath,
-                                                        searchQuery,
-                                                        searchHighlightColor,
-                                                        searchHighlightBackground,
-                                                    )
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.mutedText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    if (proj != null && !state.showArchived) {
-                                        Row(
-                                            modifier = Modifier
-                                                .springPress(targetScale = 0.93f)
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(palette.accentSoft.copy(alpha = 0.65f))
-                                                .clickable {
-                                                    newThreadPresetProjectId = proj.id
-                                                    showNewThreadSheet = true
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Add,
-                                                contentDescription = "新建会话",
-                                                tint = palette.accent,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            Text(
-                                                "新会话",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = palette.accent,
-                                            )
-                                        }
-                                    }
-                                    val chevronRotation by animateFloatAsState(
-                                        targetValue = if (isCollapsed) 0f else 180f,
-                                        animationSpec = MotionTokens.MicroSpring,
-                                        label = "project-chevron",
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.ExpandMore,
-                                        contentDescription = if (isCollapsed) "展开项目" else "折叠项目",
-                                        tint = palette.mutedText,
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .graphicsLayer { rotationZ = chevronRotation },
-                                    )
-                                }
-                            }
-
-                            val groupKeyForItems = proj?.id ?: "none"
-                            val collapsedForItems =
-                                groupKeyForItems in collapsedProjects && searchQuery.isBlank() && !activeOnly
-                            if (collapsedForItems) {
-                                // 折叠中：只保留标题行。
-                            } else if (items.isEmpty() && proj != null && !state.showArchived) {
-                                item(key = "empty-${proj.id}") {
-                                    Text(
-                                        text = "暂无会话，点击右侧「新会话」开始。",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                                    )
-                                }
-                            } else {
-                                itemsIndexed(items, key = { _, thread -> thread.id }) { index, thread ->
-                                    val staggerDelay =
-                                        if (expandBurstGroup == groupKeyForItems) index.coerceAtMost(6) * 26 else 0
-                                    val cardReveal = rememberRevealProgress(
-                                        key = if (staggerDelay > 0) "$expandBurstGroup-${thread.id}" else null,
-                                        delayMs = staggerDelay,
-                                    )
-                                    val threadChannel =
-                                        state.channels.find { it.id == (thread.channelId ?: thread.engine) }
-                                            ?: state.channels.find { it.driver == thread.engine }
-                                    val threadChannelLabel =
-                                        when {
-                                            threadChannel != null && (!threadChannel.isDefault || threadChannel.driver != "pi") -> threadChannel.name
-                                            thread.engine == "agy" -> "Antigravity"
-                                            else -> null
-                                        }
-                                    ThreadCard(
-                                        modifier = Modifier.animateItem(
-                                            fadeInSpec = tween(150),
-                                            placementSpec = MotionTokens.PlacementSpring,
-                                            fadeOutSpec = tween(120),
-                                        )
-                                            .revealProgress(cardReveal),
-                                        thread = thread,
-                                        channelLabel = threadChannelLabel,
-                                        onClick = { onOpenThread(thread.id) },
-                                        onRename = { renamingThread = thread },
-                                        highlight = searchQuery,
-                                        onOpenWorkspace = onOpenWorkspace,
-                                        onTogglePin = {
-                                            scope.launch {
-                                                val creds = store.currentCreds() ?: return@launch
-                                                runCatching {
-                                                    store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null)
-                                                }
-                                            }
-                                        },
-                                        onToggleArchive = {
-                                            scope.launch {
-                                                val creds = store.currentCreds() ?: return@launch
-                                                runCatching {
-                                                    store.api.patchThread(creds, thread.id, archived = thread.archivedAt == null)
-                                                    store.refreshBootstrap()
-                                                }
-                                            }
-                                        },
-                                        onDelete = {
-                                            scope.launch {
-                                                val creds = store.currentCreds() ?: return@launch
-                                                runCatching { store.api.deleteThread(creds, thread.id) }
-                                            }
-                                        },
-                                    )
-                                }
+                            Button(onClick = { showNewThreadSheet = true }) {
+                                Text("新建会话")
                             }
                         }
                     }
                 }
-            }
-        }
-
-        // 上层玻璃悬浮层：顶栏与新建会话 FAB 消费 homeBackdrop 实时模糊折射。
-        CompositionLocalProvider(LocalLiquidBackdrop provides homeBackdrop) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { topBarHeightPx = it.height },
-            ) {
-                KeyCodeHeader(
-                    title = "KeyCode",
-                    showLogo = true,
-                    scrolled = homeListState.canScrollBackward,
-                    subtitleContent = {
+            } else {
+                LazyColumn(
+                    state = homeListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 10.dp,
+                        bottom = if (embeddedInShell) 24.dp else 96.dp,
+                    ),
+                ) {
+                    // 搜索栏 + 活跃/归档分段切换
+                    item(key = "search-bar") {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val latency = state.latencyMs
-                            val isConnected = state.connectionState == ConnectionState.CONNECTED
-                            val dotColor = when {
-                                !isConnected -> palette.danger
-                                latency == null -> palette.mutedText
-                                latency < 80L -> palette.success
-                                latency < 250L -> palette.warning
-                                else -> palette.danger
-                            }
-                            StatusDot(dotColor)
-                            val hostText = buildString {
-                                append(state.hostname.ifBlank { "hina-SER" })
-                                if (isConnected && latency != null) {
-                                    append(" · ${latency}ms")
-                                } else if (!isConnected) {
-                                    append(" · 未连接")
-                                }
-                            }
-                            Text(
-                                hostText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            KeyCodeSearchField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = "搜索会话、项目或分支…",
+                                modifier = Modifier.weight(1f),
+                            )
+                            EditorialSegmentedControl(
+                                items = listOf("活跃", "归档"),
+                                selectedIndex = if (state.showArchived) 1 else 0,
+                                onSelect = { idx -> store.setShowArchived(idx == 1) },
+                                modifier = Modifier.width(106.dp),
                             )
                         }
-                    },
-                    actions = {
-                        GlassActionButton(
-                            iconRes = R.drawable.ic_browser_globe,
-                            contentDescription = "内置浏览器",
-                            onClick = onOpenBrowser,
-                            size = 36.dp,
-                        )
-                        GlassActionButton(
-                            icon = Icons.Rounded.Analytics,
-                            contentDescription = "用量查询",
-                            onClick = { showUsageSheet = true },
-                            size = 36.dp,
-                        )
-                        GlassActionButton(
-                            icon = Icons.Rounded.CreateNewFolder,
-                            contentDescription = "添加项目",
-                            onClick = { showAddProjectSheet = true },
-                            size = 36.dp,
-                        )
-                        GlassActionButton(
-                            icon = Icons.Rounded.Settings,
-                            contentDescription = "设置",
-                            onClick = onOpenSettings,
-                            size = 36.dp,
-                        )
-                    },
-                )
-                ReconnectionBanner(
-                    connectionState = state.connectionState,
-                    connectionError = state.connectionError,
-                    onRetry = { scope.launch { store.refreshBootstrap() } },
-                )
-            }
+                    }
 
-            FloatingActionButton(
-                onClick = {
-                    newThreadPresetProjectId = state.projects.firstOrNull()?.id
-                    showNewThreadSheet = true
-                },
-                shape = RoundedCornerShape(16.dp),
-                containerColor = palette.prominentAction,
-                contentColor = palette.onProminentAction,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 16.dp)
-                    .springPress(targetScale = 0.93f),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    GradientVectorIcon(
-                        iconRes = R.drawable.ic_sparkles_gradient,
-                        contentDescription = null,
-                        modifier = Modifier.size(21.dp),
-                    )
-                    Text("新建会话", style = MaterialTheme.typography.labelLarge)
+                    // 置顶焦点区：待你处理 / 运行中
+                    if (workingThreads.isNotEmpty() && !state.showArchived) {
+                        val waitingCount = workingThreads.count { it.status == "waiting" }
+                        val runningCount = workingThreads.size - waitingCount
+                        val focusTitle = when {
+                            waitingCount > 0 && runningCount > 0 -> "待你处理 $waitingCount · 运行中 $runningCount"
+                            waitingCount > 0 -> "待你处理 · $waitingCount"
+                            else -> "运行中 · $runningCount"
+                        }
+                        item(key = "focus-header") {
+                            EditorialSectionHeader(
+                                title = focusTitle,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                                leading = {
+                                    RunningPulse(
+                                        color = if (waitingCount > 0) palette.warning else palette.accent,
+                                        size = 10.dp,
+                                    )
+                                },
+                                trailing = {
+                                    Text(
+                                        text = if (activeOnly) "显示全部" else "只看进行中",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { activeOnly = !activeOnly }
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    )
+                                },
+                            )
+                        }
+                        item(key = "focus-card") {
+                            EditorialCard(modifier = Modifier.padding(bottom = 14.dp)) {
+                                workingThreads.forEachIndexed { idx, thread ->
+                                    val projectLabel = state.projects.find { it.id == thread.projectId }?.name
+                                    FocusThreadRow(
+                                        thread = thread,
+                                        projectLabel = projectLabel,
+                                        onClick = { onOpenThread(thread.id) },
+                                    )
+                                    if (idx < workingThreads.lastIndex) {
+                                        EditorialHairline(startIndent = 38.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 项目分组（Kettu 风格：项目名轻标题在卡片外，组内全部会话合一卡片 + 极细分隔线）
+                    for ((proj, items) in groupedByProject) {
+                        val groupKey = proj?.id ?: "none"
+                        val isCollapsed =
+                            groupKey in collapsedProjects && searchQuery.isBlank() && !activeOnly
+                        val runningCount = items.count {
+                            it.status == "running" || it.status == "waiting"
+                        }
+
+                        item(key = "proj-header-$groupKey") {
+                            val searchHighlightColor = palette.accent
+                            val searchHighlightBackground = palette.accentSoft
+                            val chevronRotation by animateFloatAsState(
+                                targetValue = if (isCollapsed) -90f else 0f,
+                                animationSpec = MotionTokens.MicroSpring,
+                                label = "project-chevron",
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 10.dp, bottom = 5.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        scope.launch {
+                                            val next = if (groupKey in collapsedProjects) {
+                                                collapsedProjects - groupKey
+                                            } else {
+                                                collapsedProjects + groupKey
+                                            }
+                                            store.prefs.setCollapsedProjects(next)
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (proj != null) Icons.Rounded.FolderOpen else Icons.Rounded.Source,
+                                        contentDescription = null,
+                                        tint = if (runningCount > 0) palette.accent else palette.mutedText,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = remember(searchQuery, proj?.name) {
+                                            highlightMatches(
+                                                proj?.name ?: "独立会话",
+                                                searchQuery,
+                                                searchHighlightColor,
+                                                searchHighlightBackground,
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (items.isNotEmpty()) {
+                                        Text(
+                                            text = if (runningCount > 0) "${items.size} · $runningCount 运行" else "${items.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (runningCount > 0) palette.accent else palette.mutedText,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                if (proj != null && !state.showArchived) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .springPress(targetScale = 0.90f)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                newThreadPresetProjectId = proj.id
+                                                showNewThreadSheet = true
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Add,
+                                            contentDescription = "新建会话",
+                                            tint = palette.secondaryText,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ExpandMore,
+                                    contentDescription = if (isCollapsed) "展开项目" else "折叠项目",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .graphicsLayer { rotationZ = chevronRotation },
+                                )
+                            }
+                        }
+
+                        if (isCollapsed) {
+                            // 折叠中：只保留轻标题行。
+                        } else if (items.isEmpty() && proj != null && !state.showArchived) {
+                            item(key = "empty-${proj.id}") {
+                                EditorialCard(
+                                    modifier = Modifier
+                                        .padding(bottom = 8.dp)
+                                        .clickable {
+                                            newThreadPresetProjectId = proj.id
+                                            showNewThreadSheet = true
+                                        },
+                                ) {
+                                    Text(
+                                        text = "暂无会话，点击开始新对话",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.mutedText,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            itemsIndexed(items, key = { _, thread -> thread.id }) { index, thread ->
+                                val isFirst = index == 0
+                                val isLast = index == items.lastIndex
+                                val cardShape = when {
+                                    isFirst && isLast -> RoundedCornerShape(18.dp)
+                                    isFirst -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                                    isLast -> RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)
+                                    else -> RectangleShape
+                                }
+                                val staggerDelay =
+                                    if (expandBurstGroup == groupKey) index.coerceAtMost(6) * 24 else 0
+                                val cardReveal = rememberRevealProgress(
+                                    key = if (staggerDelay > 0) "$expandBurstGroup-${thread.id}" else null,
+                                    delayMs = staggerDelay,
+                                )
+                                val threadChannel =
+                                    state.channels.find { it.id == (thread.channelId ?: thread.engine) }
+                                        ?: state.channels.find { it.driver == thread.engine }
+                                val threadChannelLabel =
+                                    when {
+                                        threadChannel != null && (!threadChannel.isDefault || threadChannel.driver != "pi") -> threadChannel.name
+                                        thread.engine == "agy" -> "Antigravity"
+                                        else -> null
+                                    }
+                                EditorialThreadRow(
+                                    modifier = Modifier
+                                        .padding(bottom = if (isLast) 8.dp else 0.dp)
+                                        .animateItem(
+                                            fadeInSpec = tween(150),
+                                            placementSpec = MotionTokens.PlacementSpring,
+                                            fadeOutSpec = tween(120),
+                                        )
+                                        .revealProgress(cardReveal),
+                                    thread = thread,
+                                    shape = cardShape,
+                                    showBottomDivider = !isLast,
+                                    channelLabel = threadChannelLabel,
+                                    onClick = { onOpenThread(thread.id) },
+                                    onRename = { renamingThread = thread },
+                                    highlight = searchQuery,
+                                    onOpenWorkspace = onOpenWorkspace,
+                                    onTogglePin = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching {
+                                                store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null)
+                                            }
+                                        }
+                                    },
+                                    onToggleArchive = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching {
+                                                store.api.patchThread(creds, thread.id, archived = thread.archivedAt == null)
+                                                store.refreshBootstrap()
+                                            }
+                                        }
+                                    },
+                                    onDelete = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching { store.api.deleteThread(creds, thread.id) }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -806,9 +807,81 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ThreadCard(
+private fun FocusThreadRow(
+    thread: ThreadSummary,
+    projectLabel: String?,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val isWaiting = thread.status == "waiting"
+    val accent = if (isWaiting) palette.warning else palette.accent
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        RunningPulse(color = accent, size = 12.dp)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = thread.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (!projectLabel.isNullOrBlank()) {
+                    Text(
+                        text = projectLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                        maxLines = 1,
+                    )
+                }
+            }
+            val sub = if (isWaiting && thread.pendingRequest != null) {
+                thread.pendingRequest.title
+            } else {
+                thread.latestAssistantPreview
+            }
+            if (!sub.isNullOrBlank()) {
+                Text(
+                    text = sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isWaiting) palette.warning else palette.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            text = if (isWaiting) "待处理" else "运行中",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = accent,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(accent.copy(alpha = 0.14f))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun EditorialThreadRow(
     modifier: Modifier = Modifier,
     thread: ThreadSummary,
+    shape: androidx.compose.ui.graphics.Shape,
+    showBottomDivider: Boolean,
     channelLabel: String? = null,
     onClick: () -> Unit,
     onRename: () -> Unit,
@@ -822,7 +895,6 @@ private fun ThreadCard(
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    // 菜单弹簧入场：只在打开时播一次，关闭交给 DropdownMenu 自己的淡出。
     val menuScale = remember { Animatable(0.88f) }
     val menuAlpha = remember { Animatable(0f) }
     LaunchedEffect(menuOpen) {
@@ -837,169 +909,174 @@ private fun ThreadCard(
     val isRunning = thread.status == "running"
     val isWaiting = thread.status == "waiting"
     val isError = thread.status == "error"
-    val shape = RoundedCornerShape(14.dp)
-    val borderColor = when {
-        isRunning -> palette.accent.copy(alpha = 0.55f)
-        isWaiting -> palette.warning.copy(alpha = 0.65f)
-        isError -> palette.danger.copy(alpha = 0.55f)
-        else -> palette.separator
-    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .springPress(targetScale = 0.98f)
             .clip(shape)
-            .background(
-                when {
-                    isWaiting -> palette.warning.copy(alpha = 0.13f)
-                    isError -> palette.danger.copy(alpha = 0.10f)
-                    isRunning -> palette.accentSoft.copy(alpha = 0.22f)
-                    else -> palette.card
-                },
-            )
-            .border(if (isRunning || isWaiting || isError) 1.dp else 0.75.dp, borderColor, shape)
-            .border(1.dp, palette.separator, shape)
+            .background(palette.card)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     menuOpen = true
                 },
-            )
-            .padding(start = 13.dp, end = 6.dp, top = 11.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            ),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            when {
-                isRunning -> RunningPulse(color = palette.accent, size = 14.dp)
-                // 等待用户处理：琥珀色脉冲，和 running 的强调色区分开。
-                isWaiting -> RunningPulse(color = palette.warning, size = 14.dp)
-                thread.pinnedAt != null -> Icon(
-                    Icons.Rounded.PushPin,
-                    contentDescription = "已置顶",
-                    tint = palette.accent,
-                    modifier = Modifier.size(13.dp),
-                )
-                else -> StatusDot(if (isError) palette.danger else palette.mutedText)
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = remember(thread.title, highlight) {
-                    highlightMatches(thread.title, highlight, palette.accent, palette.accentSoft)
-                },
-                style = MaterialTheme.typography.titleSmall,
-                color = palette.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        Icons.Rounded.MoreVert,
-                        contentDescription = "操作",
-                        modifier = Modifier.size(17.dp),
-                        tint = palette.mutedText,
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                    modifier = Modifier.graphicsLayer {
-                        scaleX = menuScale.value
-                        scaleY = menuScale.value
-                        alpha = menuAlpha.value
-                    },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(if (thread.pinnedAt != null) "取消置顶" else "置顶会话") },
-                        onClick = { menuOpen = false; onTogglePin() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("重命名") },
-                        onClick = { menuOpen = false; onRename() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("打开工作区") },
-                        onClick = { menuOpen = false; onOpenWorkspace(thread.id) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("复制会话 ID") },
-                        onClick = {
-                            menuOpen = false
-                            clipboard.setText(AnnotatedString(thread.id))
-                            Toast.makeText(context, "会话 ID 已复制", Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (thread.archivedAt != null) "恢复会话" else "归档会话") },
-                        onClick = { menuOpen = false; onToggleArchive() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("删除会话", color = palette.danger) },
-                        onClick = { menuOpen = false; onDelete() },
-                    )
-                }
-            }
-        }
-
-        val preview = when {
-            isWaiting && thread.pendingRequest != null -> "等待处理：${thread.pendingRequest.title}"
-            isError && !thread.lastError.isNullOrBlank() -> thread.lastError
-            else -> thread.latestAssistantPreview
-        }
-        if (!preview.isNullOrBlank()) {
-            Text(
-                text = remember(preview, highlight) {
-                    highlightMatches(preview, highlight, palette.accent, palette.accentSoft)
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = when {
-                    isWaiting -> palette.warning
-                    isError -> palette.danger
-                    else -> palette.secondaryText
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 8.dp),
-            )
-        }
-
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (!channelLabel.isNullOrBlank()) {
-                MetaLabel(
-                    text = channelLabel,
-                    color = palette.accent,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.width(18.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    when {
+                        isRunning -> RunningPulse(color = palette.accent, size = 12.dp)
+                        isWaiting -> RunningPulse(color = palette.warning, size = 12.dp)
+                        thread.pinnedAt != null -> Icon(
+                            Icons.Rounded.PushPin,
+                            contentDescription = "已置顶",
+                            tint = palette.accent,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        isError -> StatusDot(palette.danger)
+                        else -> StatusDot(palette.mutedText.copy(alpha = 0.55f))
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = remember(thread.title, highlight) {
+                        highlightMatches(thread.title, highlight, palette.accent, palette.accentSoft)
+                    },
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Box {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "操作",
+                            modifier = Modifier.size(16.dp),
+                            tint = palette.mutedText.copy(alpha = 0.72f),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = menuScale.value
+                            scaleY = menuScale.value
+                            alpha = menuAlpha.value
+                        },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (thread.pinnedAt != null) "取消置顶" else "置顶会话") },
+                            onClick = { menuOpen = false; onTogglePin() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("重命名") },
+                            onClick = { menuOpen = false; onRename() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("打开工作区") },
+                            onClick = { menuOpen = false; onOpenWorkspace(thread.id) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("复制会话 ID") },
+                            onClick = {
+                                menuOpen = false
+                                clipboard.setText(AnnotatedString(thread.id))
+                                Toast.makeText(context, "会话 ID 已复制", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (thread.archivedAt != null) "恢复会话" else "归档会话") },
+                            onClick = { menuOpen = false; onToggleArchive() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("删除会话", color = palette.danger) },
+                            onClick = { menuOpen = false; onDelete() },
+                        )
+                    }
+                }
+            }
+
+            val preview = when {
+                isWaiting && thread.pendingRequest != null -> "等待处理：${thread.pendingRequest.title}"
+                isError && !thread.lastError.isNullOrBlank() -> thread.lastError
+                else -> thread.latestAssistantPreview
+            }
+            if (!preview.isNullOrBlank()) {
+                Text(
+                    text = remember(preview, highlight) {
+                        highlightMatches(preview, highlight, palette.accent, palette.accentSoft)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when {
+                        isWaiting -> palette.warning
+                        isError -> palette.danger
+                        else -> palette.secondaryText
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 24.dp, end = 10.dp),
                 )
             }
-            if (!thread.branch.isNullOrBlank()) {
-                MetaLabel(
-                    text = if (thread.worktreePath != null) "WT:${thread.branch}" else thread.branch,
-                    color = if (thread.worktreePath != null) palette.accent else palette.mutedText,
-                )
+
+            val metaParts = remember(channelLabel, thread.branch, thread.worktreePath, thread.todoSummary, thread.contextPercent, thread.cacheHitRate) {
+                buildList {
+                    if (!channelLabel.isNullOrBlank()) add(channelLabel to true)
+                    if (!thread.branch.isNullOrBlank()) {
+                        val b = if (thread.worktreePath != null) "WT:${thread.branch}" else thread.branch
+                        add(b to (thread.worktreePath != null))
+                    }
+                    if (thread.todoSummary.total > 0) {
+                        add("待办 ${thread.todoSummary.completed}/${thread.todoSummary.total}" to false)
+                    }
+                    if (thread.contextPercent > 0) {
+                        add(String.format(Locale.US, "%.0f%% · %.0f%%缓存", thread.contextPercent, thread.cacheHitRate) to false)
+                    }
+                }
             }
-            if (thread.todoSummary.total > 0) {
-                MetaLabel(
-                    text = "待办 ${thread.todoSummary.completed}/${thread.todoSummary.total}",
-                    color = palette.success,
-                )
+            if (metaParts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 10.dp, top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    metaParts.forEachIndexed { i, (label, accented) ->
+                        if (i > 0) {
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedText.copy(alpha = 0.6f),
+                            )
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (accented) palette.accent else palette.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
-            if (thread.contextPercent > 0) {
-                MetaLabel(
-                    text = String.format(Locale.US, "%.0f%% · %.0f%%缓存", thread.contextPercent, thread.cacheHitRate),
-                    color = palette.mutedText,
-                )
-            }
+        }
+        if (showBottomDivider) {
+            EditorialHairline(startIndent = 38.dp)
         }
     }
 }

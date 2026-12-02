@@ -240,44 +240,39 @@ internal fun ThinkingCollapseBox(
     val charCount = thinking.length
     val countLabel = if (charCount >= 1000) String.format(Locale.US, "%.1fk", charCount / 1000.0) else "$charCount"
     val headerTitle = when {
-        isStreaming -> if (phases.size > 1) "正在深度思考中… (阶段 ${phases.size})" else "正在深度思考中…"
-        phases.size > 1 -> "多阶段思考 · ${phases.size} 步 · $countLabel 字"
-        else -> "深度思考过程 · $countLabel 字"
+        isStreaming -> if (phases.size > 1) "正在思考… (阶段 ${phases.size})" else "正在思考…"
+        phases.size > 1 -> "已思考 · ${phases.size} 步 · $countLabel 字"
+        else -> "已思考 · $countLabel 字"
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.cardAlt.copy(alpha = 0.50f))
-            .border(1.dp, palette.separator.copy(alpha = 0.6f), shape),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     expanded = !expanded
                 }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 4.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Psychology,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = palette.accent,
+                    modifier = Modifier.size(15.dp),
+                    tint = if (isStreaming) palette.accent else palette.mutedText,
                 )
                 Text(
                     text = headerTitle,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.accent,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = if (isStreaming) palette.accent else palette.secondaryText,
                 )
                 if (!expanded && previewLine.isNotBlank()) {
                     Text(
@@ -291,24 +286,14 @@ internal fun ThinkingCollapseBox(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = if (expanded) "收起" else "展开",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mutedText,
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(17.dp)
-                        .graphicsLayer { rotationZ = chevronRotation },
-                    tint = palette.mutedText,
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "收起思考" else "展开思考",
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
+                tint = palette.mutedText,
+            )
         }
 
         AnimatedVisibility(
@@ -316,159 +301,85 @@ internal fun ThinkingCollapseBox(
             enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(tween(MotionTokens.FadeDurationMs)),
             exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs, easing = FastOutSlowInEasing)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = if (fullExpand) 800.dp else 260.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(start = 10.dp, top = 2.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HorizontalDivider(color = palette.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .heightIn(min = 24.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(palette.accent.copy(alpha = 0.32f)),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(max = if (fullExpand) 800.dp else 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = if (phases.size > 1) "共 ${phases.size} 个推理阶段" else "模型深度推理链",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.mutedText,
-                    )
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (charCount > 350) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (charCount > 350) {
+                                Text(
+                                    text = if (fullExpand) "收拢高度" else "完整展开",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.accent,
+                                    modifier = Modifier.clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        fullExpand = !fullExpand
+                                    },
+                                )
+                            }
                             Text(
-                                text = if (fullExpand) "限制视口" else "全部展开",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.accent,
+                                text = "复制",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.mutedText,
                                 modifier = Modifier.clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    fullExpand = !fullExpand
+                                    clipboard.setText(AnnotatedString(thinking))
+                                    Toast.makeText(context, "思考过程已复制", Toast.LENGTH_SHORT).show()
                                 },
                             )
                         }
-                        Text(
-                            text = "复制思考",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.accent,
-                            modifier = Modifier.clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                clipboard.setText(AnnotatedString(thinking))
-                                Toast.makeText(context, "思考过程已复制", Toast.LENGTH_SHORT).show()
-                            },
-                        )
                     }
-                }
 
-                if (phases.size <= 1) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(2.5.dp)
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(1.dp))
-                                .background(palette.accent.copy(alpha = 0.6f)),
-                        )
+                    if (phases.size <= 1) {
                         Text(
                             text = thinking,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 lineHeight = 19.sp,
-                                fontStyle = FontStyle.Italic,
                             ),
                             color = palette.secondaryText,
                         )
-                    }
-                } else {
-                    phases.forEachIndexed { idx, phase ->
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    } else {
+                        phases.forEachIndexed { idx, phase ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.accentSoft),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${idx + 1}",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        color = palette.accent,
-                                    )
-                                }
                                 Text(
-                                    text = phase.title,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    text = "${idx + 1}. ${phase.title}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = palette.foreground,
                                 )
                                 Text(
-                                    text = "${phase.content.length} 字",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.mutedText,
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 9.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                if (idx < phases.lastIndex) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(1.5.dp)
-                                            .height(32.dp)
-                                            .background(palette.separator.copy(alpha = 0.7f)),
-                                    )
-                                } else {
-                                    Spacer(Modifier.width(1.5.dp))
-                                }
-
-                                Text(
                                     text = phase.content,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        lineHeight = 18.sp,
-                                        fontStyle = FontStyle.Italic,
-                                    ),
+                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                                     color = palette.secondaryText,
-                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
-                    }
-                }
-
-                if (charCount > 350) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                fullExpand = !fullExpand
-                            }
-                            .padding(vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (fullExpand) "恢复适中高度" else "展开完整思考 (共 $charCount 字)",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.accent,
-                        )
                     }
                 }
             }

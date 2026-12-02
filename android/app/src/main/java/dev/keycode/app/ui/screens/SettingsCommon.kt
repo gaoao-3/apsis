@@ -90,24 +90,46 @@ import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
+import androidx.compose.material3.ListItemColors
+import androidx.compose.material3.ListItemDefaults
+
+@Composable
+internal fun editorialListItemColors(): ListItemColors {
+    val palette = LocalKeyCodePalette.current
+    return ListItemDefaults.colors(
+        containerColor = Color.Transparent,
+        headlineColor = palette.foreground,
+        supportingColor = palette.mutedText,
+        leadingIconColor = palette.secondaryText,
+        trailingIconColor = palette.mutedText,
+        overlineColor = palette.mutedText,
+    )
+}
+
 @Composable
 internal fun SectionCard(title: String, content: @Composable () -> Unit) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.cardAlt.copy(alpha = 0.50f))
-            .border(1.dp, palette.separator.copy(alpha = 0.55f), shape),
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = palette.mutedText,
-            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
-        )
-        content()
+        if (title.isNotBlank()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.mutedText,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.card),
+        ) {
+            content()
+        }
     }
 }
 

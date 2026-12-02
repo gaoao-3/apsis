@@ -194,19 +194,13 @@ internal fun ChatScrollOverlay(
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 12.dp),
         ) {
-            val isDark = palette.canvas.luminance() < 0.18f
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(40.dp)
                     .springPress(targetScale = 0.90f)
-                    .liquidGlass(
-                        shape = CircleShape,
-                        baseColor = palette.cardAlt,
-                        dark = isDark,
-                        shadowElevation = 4.dp,
-                        surfaceAlpha = if (isDark) 0.62f else 0.72f,
-                        blurRadius = 10.dp,
-                    )
+                    .clip(CircleShape)
+                    .background(palette.card)
+                    .border(0.75.dp, palette.border, CircleShape)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onJumpToBottom()
@@ -216,8 +210,8 @@ internal fun ChatScrollOverlay(
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "回到底部",
-                    tint = palette.accent,
-                    modifier = Modifier.size(24.dp),
+                    tint = palette.foreground,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
@@ -257,8 +251,7 @@ internal fun MessageItem(
             Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 Surface(
                     color = palette.userBubble,
-                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.separator.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
                     modifier = Modifier
                         .widthIn(max = bubbleMaxWidth)
                         .combinedClickable(
@@ -267,7 +260,7 @@ internal fun MessageItem(
                         ),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (message.attachments.isNotEmpty()) {
@@ -354,109 +347,105 @@ internal fun MessageItem(
         else -> {
             var showActions by remember { mutableStateOf(false) }
             var selectableText by remember { mutableStateOf(false) }
-            Row(
-                modifier = modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Column(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = { if (selectableText) selectableText = false },
+                        onLongClick = { showActions = true },
+                    ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(modifier = Modifier.padding(top = 2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                     PiBrandBadge(
-                        size = 28.dp,
+                        size = 20.dp,
                         containerColor = palette.accentSoft,
                         contentColor = palette.accent,
                         driver = driver,
                     )
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .combinedClickable(
-                            onClick = { if (selectableText) selectableText = false },
-                            onLongClick = { showActions = true },
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
                     Text(
                         text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "KeyCode",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = palette.foreground,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.secondaryText,
                     )
+                }
 
-                    if (showThinking && !message.thinking.isNullOrBlank()) {
+                if (showThinking && !message.thinking.isNullOrBlank()) {
                     ThinkingCollapseBox(thinking = message.thinking, initiallyExpanded = false, isStreaming = false)
-                    }
+                }
 
-                    ToolCallList(
-                        message.toolCalls,
-                        toolDisplayMode,
-                        isStreaming = false,
-                        onOpenSubagent = onOpenSubagent,
+                ToolCallList(
+                    message.toolCalls,
+                    toolDisplayMode,
+                    isStreaming = false,
+                    onOpenSubagent = onOpenSubagent,
+                )
+
+                if (message.text.isNotBlank()) {
+                    MarkdownView(
+                        text = message.text,
+                        wrapCode = codeBlockWrap,
+                        fontSize = fontSize,
+                        onRunCode = onRunCode,
+                        selectable = selectableText,
                     )
+                }
 
-                    if (message.text.isNotBlank()) {
-                        MarkdownView(
-                            text = message.text,
-                            wrapCode = codeBlockWrap,
-                            fontSize = fontSize,
-                            onRunCode = onRunCode,
-                            selectable = selectableText,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    message.usage?.let { u ->
+                        val animInput by animateIntAsState(
+                            u.inputTokens,
+                            animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+                            label = "usage-input",
                         )
-                    }
+                        val animCached by animateIntAsState(
+                            u.cachedTokens,
+                            animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+                            label = "usage-cached",
+                        )
+                        val animOutput by animateIntAsState(
+                            u.outputTokens,
+                            animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+                            label = "usage-output",
+                        )
+                        val denom = u.inputTokens + u.cachedTokens
+                        val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "输入 %s · 缓存 %s (%.0f%%) · 输出 %s",
+                                fmtTokenNum(animInput),
+                                fmtTokenNum(animCached),
+                                hitRate,
+                                fmtTokenNum(animOutput),
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                        )
+                    } ?: Spacer(Modifier.width(1.dp))
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(message.text))
+                            Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(28.dp),
                     ) {
-                        message.usage?.let { u ->
-                            // token 数首次出现时滚动到位，避免成品文本「啪」地冒出来。
-                            val animInput by animateIntAsState(
-                                u.inputTokens,
-                                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
-                                label = "usage-input",
-                            )
-                            val animCached by animateIntAsState(
-                                u.cachedTokens,
-                                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
-                                label = "usage-cached",
-                            )
-                            val animOutput by animateIntAsState(
-                                u.outputTokens,
-                                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
-                                label = "usage-output",
-                            )
-                            val denom = u.inputTokens + u.cachedTokens
-                            val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
-                            Text(
-                                text = String.format(
-                                    Locale.US,
-                                    "输入 %s · 缓存 %s (%.0f%%) · 输出 %s",
-                                    fmtTokenNum(animInput),
-                                    fmtTokenNum(animCached),
-                                    hitRate,
-                                    fmtTokenNum(animOutput),
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.mutedText,
-                            )
-                        } ?: Spacer(Modifier.width(1.dp))
-
-                        IconButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(message.text))
-                                Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = "复制回复",
-                                tint = palette.mutedText,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "复制回复",
+                            tint = palette.mutedText,
+                            modifier = Modifier.size(15.dp),
+                        )
                     }
                 }
             }
@@ -586,63 +575,60 @@ internal fun LiveStreamItem(
     val streamedText = rememberThrottled(text)
     val streamedThinking = rememberThrottled(thinking)
 
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(modifier = Modifier.padding(top = 2.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
             PiBrandBadge(
-                size = 28.dp,
+                size = 20.dp,
                 containerColor = palette.accentSoft,
                 contentColor = palette.accent,
                 driver = driver,
             )
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
             Text(
                 text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "KeyCode",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = palette.foreground,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.secondaryText,
             )
+        }
 
-            if (showThinking && streamedThinking.isNotBlank()) {
-                ThinkingCollapseBox(thinking = streamedThinking, initiallyExpanded = true, isStreaming = true)
+        if (showThinking && streamedThinking.isNotBlank()) {
+            ThinkingCollapseBox(thinking = streamedThinking, initiallyExpanded = true, isStreaming = true)
+        }
+        ToolCallList(
+            toolCalls,
+            toolDisplayMode,
+            isStreaming = true,
+            onOpenSubagent = onOpenSubagent,
+        )
+        if (text.isNotBlank()) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                MarkdownView(
+                    text = streamedText,
+                    wrapCode = codeBlockWrap,
+                    fontSize = fontSize,
+                    onRunCode = onRunCode,
+                    isStreaming = true,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                StreamingCursor()
             }
-            ToolCallList(
-                toolCalls,
-                toolDisplayMode,
-                isStreaming = true,
-                onOpenSubagent = onOpenSubagent,
-            )
-            if (text.isNotBlank()) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    MarkdownView(
-                        text = streamedText,
-                        wrapCode = codeBlockWrap,
-                        fontSize = fontSize,
-                        onRunCode = onRunCode,
-                        isStreaming = true,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    StreamingCursor()
-                }
-            } else if (toolCalls.isEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(vertical = 4.dp),
-                ) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = "正在思考并组织回复…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+        } else if (toolCalls.isEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                Text(
+                    text = "正在思考并组织回复…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
             }
         }
     }

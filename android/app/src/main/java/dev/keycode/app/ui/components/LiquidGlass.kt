@@ -82,24 +82,6 @@ fun LiquidGlassBackdrop(content: @Composable () -> Unit) {
     val palette = LocalKeyCodePalette.current
     val backdrop = rememberCanvasBackdrop {
         drawRect(palette.canvas)
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(palette.accent.copy(alpha = 0.30f), Color.Transparent),
-                center = Offset(size.width * 0.12f, size.height * 0.18f),
-                radius = size.maxDimension * 0.82f,
-            ),
-            radius = size.maxDimension * 0.82f,
-            center = Offset(size.width * 0.12f, size.height * 0.18f),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(palette.accentSoft.copy(alpha = 0.22f), Color.Transparent),
-                center = Offset(size.width * 0.92f, size.height * 0.86f),
-                radius = size.maxDimension * 0.72f,
-            ),
-            radius = size.maxDimension * 0.72f,
-            center = Offset(size.width * 0.92f, size.height * 0.86f),
-        )
     }
     CompositionLocalProvider(LocalLiquidBackdrop provides backdrop) {
         content()
@@ -204,34 +186,13 @@ fun Modifier.liquidGlass(
 }
 
 /**
- * 为使用 layerBackdrop 的页面底层画布铺上柔和的氛围光晕，让顶栏毛玻璃与玻璃按钮在静止时
- * 也能折射出通透的层次感，而不是死黑底上的灰框。
+ * 沉静极简画布背景（Kettu 风格，无霓虹氛围光晕）。
  */
 fun Modifier.ambientCanvas(palette: KeyCodePalette): Modifier =
-    this
-        .background(palette.canvas)
-        .drawWithCache {
-            val topGlow = Brush.radialGradient(
-                listOf(palette.accent.copy(alpha = 0.18f), Color.Transparent),
-                center = Offset(size.width * 0.14f, size.height * 0.10f),
-                radius = size.maxDimension * 0.68f,
-            )
-            val bottomGlow = Brush.radialGradient(
-                listOf(palette.accentSoft.copy(alpha = 0.14f), Color.Transparent),
-                center = Offset(size.width * 0.88f, size.height * 0.88f),
-                radius = size.maxDimension * 0.62f,
-            )
-            onDrawBehind {
-                drawRect(topGlow)
-                drawRect(bottomGlow)
-            }
-        }
+    this.background(palette.canvas)
 
 /**
- * 全宽顶栏/底栏专用的高斯模糊毛玻璃条：
- * - 32dp 高斯模糊把背后滚动的文字彻底化开成柔和光晕；
- * - 顶部状态栏区域略稳重、标题栏区域更通透的垂直渐变着色，兼顾时间/标题可读性与毛玻璃质感；
- * - 表面微弱环境反光 + 底边 0.75dp 玻璃高光棱线。
+ * 极简克制的顶栏/底栏底色：未滚动时与画布无缝衔接，滚动后微幅收敛透明度。
  */
 @Composable
 fun Modifier.liquidGlassBar(
@@ -239,69 +200,12 @@ fun Modifier.liquidGlassBar(
     dark: Boolean,
     scrolled: Boolean = false,
 ): Modifier {
-    val backdrop = LocalLiquidBackdrop.current
-    val bottomAlpha by animateFloatAsState(
-        targetValue =
-            when {
-                backdrop == null -> if (scrolled) 0.96f else 0.92f
-                scrolled -> if (dark) 0.60f else 0.68f
-                else -> if (dark) 0.52f else 0.60f
-            },
+    val alpha by animateFloatAsState(
+        targetValue = if (scrolled) 0.96f else 1f,
         animationSpec = MotionTokens.FadeTween,
-        label = "glass-bar-bottom-alpha",
+        label = "editorial-bar-alpha",
     )
-    val topAlpha by animateFloatAsState(
-        targetValue =
-            when {
-                backdrop == null -> if (scrolled) 0.98f else 0.95f
-                scrolled -> if (dark) 0.90f else 0.92f
-                else -> if (dark) 0.86f else 0.88f
-            },
-        animationSpec = MotionTokens.FadeTween,
-        label = "glass-bar-top-alpha",
-    )
-    if (backdrop != null) {
-        return this.drawBackdrop(
-            backdrop = backdrop,
-            shape = { androidx.compose.ui.graphics.RectangleShape },
-            effects = {
-                vibrancy()
-                blur(24.dp.toPx(), if (dark) TileMode.Decal else TileMode.Mirror)
-            },
-            onDrawSurface = {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            baseColor.copy(alpha = topAlpha),
-                            baseColor.copy(alpha = bottomAlpha),
-                        ),
-                    ),
-                )
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (dark) 0.055f else 0.32f),
-                            Color.Transparent,
-                        ),
-                    ),
-                )
-                val edgeY = size.height - 0.5.dp.toPx()
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (dark) 0.04f else 0.20f),
-                            Color.White.copy(alpha = if (dark) 0.16f else 0.55f),
-                            Color.White.copy(alpha = if (dark) 0.04f else 0.20f),
-                        ),
-                    ),
-                    start = Offset(0f, edgeY),
-                    end = Offset(size.width, edgeY),
-                    strokeWidth = 0.75.dp.toPx(),
-                )
-            },
-        )
-    }
-    return this.background(baseColor.copy(alpha = bottomAlpha))
+    return this.background(baseColor.copy(alpha = alpha))
 }
 
 @Composable
@@ -351,23 +255,18 @@ fun GlassActionButton(
     size: Dp = 38.dp,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(12.dp)
     val interactionSource = rememberPressSource()
     val tint = when {
-        !enabled -> palette.mutedText.copy(alpha = 0.45f)
+        !enabled -> palette.mutedText.copy(alpha = 0.40f)
         selected -> palette.accent
-        else -> palette.foreground
+        else -> palette.secondaryText
     }
     Box(
         modifier = modifier
             .size(size)
-            .springPress(targetScale = 0.91f, interactionSource = interactionSource)
-            .liquidGlass(
-                shape = shape,
-                baseColor = if (selected) palette.accentSoft else palette.cardAlt,
-                dark = palette.canvas.luminance() < 0.18f,
-                shadowElevation = 2.dp,
-            )
+            .springPress(targetScale = 0.90f, interactionSource = interactionSource)
+            .clip(CircleShape)
+            .background(if (selected) palette.accentSoft else Color.Transparent)
             .semantics(mergeDescendants = true) {
                 this.contentDescription = contentDescription
                 role = Role.Button
@@ -384,7 +283,7 @@ fun GlassActionButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -402,18 +301,14 @@ fun GlassIconChip(
     Row(
         modifier = modifier
             .springPress(targetScale = 0.94f, interactionSource = interactionSource)
-            .liquidGlass(
-                shape = RoundedCornerShape(11.dp),
-                baseColor = palette.cardAlt,
-                dark = palette.canvas.luminance() < 0.18f,
-                shadowElevation = 1.dp,
-            )
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.cardAlt)
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -448,13 +343,9 @@ fun GlassActionButton(
     Box(
         modifier = modifier
             .size(size)
-            .springPress(targetScale = 0.91f, interactionSource = interactionSource)
-            .liquidGlass(
-                shape = RoundedCornerShape(12.dp),
-                baseColor = if (selected) palette.accentSoft else palette.cardAlt,
-                dark = palette.canvas.luminance() < 0.18f,
-                shadowElevation = 2.dp,
-            )
+            .springPress(targetScale = 0.90f, interactionSource = interactionSource)
+            .clip(CircleShape)
+            .background(if (selected) palette.accentSoft else Color.Transparent)
             .semantics(mergeDescendants = true) {
                 this.contentDescription = contentDescription
                 role = Role.Button

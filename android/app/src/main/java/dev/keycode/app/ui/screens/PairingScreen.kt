@@ -54,8 +54,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import dev.keycode.app.R
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.ui.components.EditorialCard
+import dev.keycode.app.ui.components.GradientVectorIcon
 import dev.keycode.app.ui.components.TsnetTunnelCard
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
 
 @Composable
@@ -117,8 +121,9 @@ fun PairingScreen(
         else Toast.makeText(context, "需要相机权限才能扫描二维码", Toast.LENGTH_SHORT).show()
     }
 
+    val palette = LocalKeyCodePalette.current
     Surface(
-        color = MaterialTheme.colorScheme.background,
+        color = palette.canvas,
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(
@@ -127,207 +132,218 @@ fun PairingScreen(
                 .statusBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = 20.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(46.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(palette.accentSoft),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Terminal,
+                    GradientVectorIcon(
+                        iconRes = R.drawable.ic_launcher_foreground,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(30.dp),
                     )
                 }
                 Spacer(Modifier.width(14.dp))
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "KeyCode",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.foreground,
                     )
                     Text(
                         text = "随身编程助手 · 直连你的本地主机",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
                     )
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Text(
-                    text = "配对开发主机",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilledTonalButton(
-                        onClick = {
-                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                                PackageManager.PERMISSION_GRANTED
-                            ) {
-                                launchScanner()
-                            } else {
-                                camPermLauncher.launch(Manifest.permission.CAMERA)
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("扫码配对")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            val clip = clipboard.getText()?.text.orEmpty().trim()
-                            val parsed = store.parsePairingInput(clip)
-                            if (parsed != null) {
-                                hostUrl = parsed.first
-                                code = parsed.second
-                                Toast.makeText(context, "已从剪贴板识别配对链接", Toast.LENGTH_SHORT).show()
-                            } else if (clip.isNotEmpty()) {
-                                code = clip
-                            } else {
-                                Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.ContentPaste, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("粘贴链接")
-                    }
-                }
-
-                OutlinedTextField(
-                    value = hostUrl,
-                    onValueChange = {
-                        hostUrl = it
-                        probeStatus = null
-                    },
-                    label = { Text("服务器地址") },
-                    placeholder = { Text("http://100.x.x.x:3888 或 http://127.0.0.1:3888") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it.uppercase() },
-                    label = { Text("一次性配对码") },
-                    placeholder = { Text("在电脑端运行 pair 命令获取") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (probeStatus != null) {
-                    Text(
-                        text = probeStatus!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                }
-
-                if (errorMsg != null) {
-                    Text(
-                        text = errorMsg!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+            EditorialCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                errorMsg = null
-                                probeStatus = "正在探测…"
-                                runCatching {
-                                    val normalized = hostUrl.trim().trimEnd('/').let {
-                                        if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
-                                    }
-                                    store.api.probeHealth(normalized)
-                                }.onSuccess {
-                                    probeStatus = "主机在线：${it.hostname} (v${it.version})"
-                                }.onFailure {
-                                    probeStatus = null
-                                    errorMsg = "无法连接主机：${it.message}"
+                    Text(
+                        text = "配对开发主机",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.foreground,
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                    PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    launchScanner()
+                                } else {
+                                    camPermLauncher.launch(Manifest.permission.CAMERA)
                                 }
-                            }
-                        },
-                    ) {
-                        Text("测试连通")
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("扫码配对")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val clip = clipboard.getText()?.text.orEmpty().trim()
+                                val parsed = store.parsePairingInput(clip)
+                                if (parsed != null) {
+                                    hostUrl = parsed.first
+                                    code = parsed.second
+                                    Toast.makeText(context, "已从剪贴板识别配对链接", Toast.LENGTH_SHORT).show()
+                                } else if (clip.isNotEmpty()) {
+                                    code = clip
+                                } else {
+                                    Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("粘贴链接")
+                        }
                     }
 
-                    Button(
-                        onClick = { submitPair(hostUrl, code) },
-                        enabled = !connecting,
-                        modifier = Modifier.weight(1f),
+                    OutlinedTextField(
+                        value = hostUrl,
+                        onValueChange = {
+                            hostUrl = it
+                            probeStatus = null
+                        },
+                        label = { Text("服务器地址") },
+                        placeholder = { Text("http://100.x.x.x:3888 或 http://127.0.0.1:3888") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { code = it.uppercase() },
+                        label = { Text("一次性配对码") },
+                        placeholder = { Text("在电脑端运行 pair 命令获取") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    if (probeStatus != null) {
+                        Text(
+                            text = probeStatus!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.success,
+                        )
+                    }
+
+                    if (errorMsg != null) {
+                        Text(
+                            text = errorMsg!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (connecting) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    errorMsg = null
+                                    probeStatus = "正在探测…"
+                                    runCatching {
+                                        val normalized = hostUrl.trim().trimEnd('/').let {
+                                            if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
+                                        }
+                                        store.api.probeHealth(normalized)
+                                    }.onSuccess {
+                                        probeStatus = "主机在线：${it.hostname} (v${it.version})"
+                                    }.onFailure {
+                                        probeStatus = null
+                                        errorMsg = "无法连接主机：${it.message}"
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text("测试连通")
                         }
-                        Text("连接并配对")
+
+                        Button(
+                            onClick = { submitPair(hostUrl, code) },
+                            enabled = !connecting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (connecting) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                    color = palette.onAccent,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text("连接并配对")
+                        }
                     }
                 }
             }
 
             // 内置 Tailscale：不装官方 App 也能进 tailnet（tsnet userspace，不占 VPN 槽）
-            TsnetTunnelCard(
-                store = store,
-                tsnetStatus = state.tsnetStatus,
-                enabled = state.preferences.tsnetEnabled,
-                savedAuthKey = state.preferences.tsnetAuthKey,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                    .padding(14.dp),
-            )
+            EditorialCard {
+                TsnetTunnelCard(
+                    store = store,
+                    tsnetStatus = state.tsnetStatus,
+                    enabled = state.preferences.tsnetEnabled,
+                    savedAuthKey = state.preferences.tsnetAuthKey,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                )
+            }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = "如何在电脑端生成配对码？",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                )
-                Text(
-                    text = "node src/index.ts pair",
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "支持局域网 IP、Tailscale IP 或 USB adb reverse (127.0.0.1:3888)。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            EditorialCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "如何在电脑端生成配对码？",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = "node src/index.ts pair",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = palette.accent,
+                    )
+                    Text(
+                        text = "支持局域网 IP、Tailscale IP 或 USB adb reverse (127.0.0.1:3888)。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                    )
+                }
             }
             Spacer(Modifier.height(16.dp))
         }

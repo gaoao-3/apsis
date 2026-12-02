@@ -183,11 +183,11 @@ fun applyThemeCustomization(
         result = result.copy(
             canvas = Color.Black,
             chrome = Color.Black,
-            card = Color(0xFF0A0A0C),
-            cardAlt = Color(0xFF121215),
-            groupedCard = Color(0xFF101013),
-            composer = Color(0xFF111114),
-            codeBackground = Color(0xFF08080A),
+            card = Color(0xFF121215),
+            cardAlt = Color(0xFF1B1B20),
+            groupedCard = Color(0xFF121215),
+            composer = Color(0xFF141418),
+            codeBackground = Color(0xFF0C0C0E),
         )
     }
 

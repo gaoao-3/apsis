@@ -189,71 +189,55 @@ internal fun ToolCallList(
         label = "tools-chevron",
     )
 
-    val shape = RoundedCornerShape(12.dp)
     val totalDuration = toolCalls.mapNotNull { it.durationMs }.sum()
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.cardAlt.copy(alpha = 0.55f))
-            .border(1.dp, palette.separator.copy(alpha = 0.5f), shape),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     groupExpanded = !groupExpanded
                 }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 4.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 when {
-                    hasRunning -> CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp), color = palette.accent)
-                    hasError -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
-                    else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(16.dp))
+                    hasRunning -> CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp), color = palette.accent)
+                    hasError -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(15.dp))
+                    else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
                 }
 
                 Text(
                     text = buildString {
                         append("工具调用 (${toolCalls.size})")
-                        if (allCompleted) append(" · 全部完成")
+                        if (allCompleted) append(" · 已完成")
                         else if (hasRunning) append(" · 执行中…")
-                        else if (hasError) append(" · 执行出错")
+                        else if (hasError) append(" · 出错")
                         if (totalDuration > 0) append(" · ${totalDuration}ms")
                     },
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.foreground,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = palette.secondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = if (groupExpanded) "收起" else "展开",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mutedText,
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = palette.mutedText,
-                    modifier = Modifier
-                        .size(17.dp)
-                        .graphicsLayer { rotationZ = chevronRotation },
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = if (groupExpanded) "收起工具调用" else "展开工具调用",
+                tint = palette.mutedText,
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
+            )
         }
 
         AnimatedVisibility(
@@ -264,11 +248,9 @@ internal fun ToolCallList(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(start = 10.dp, top = 2.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-
                 for (tc in toolCalls) {
                     SingleToolItem(tc, onOpenSubagent)
                 }
@@ -318,13 +300,12 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(palette.groupedCard)
-            .border(1.dp, palette.separator.copy(alpha = 0.4f), shape)
+            .background(palette.card)
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 expanded = !expanded
             }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 11.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(

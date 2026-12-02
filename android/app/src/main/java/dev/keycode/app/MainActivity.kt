@@ -40,8 +40,10 @@ import dev.keycode.app.ui.screens.BrowserScreen
 import dev.keycode.app.ui.screens.ChatScreen
 import dev.keycode.app.ui.screens.GitScreen
 import dev.keycode.app.ui.screens.HomeScreen
+import dev.keycode.app.ui.screens.MainShellScreen
 import dev.keycode.app.ui.screens.PairingScreen
 import dev.keycode.app.ui.screens.SettingsScreen
+import dev.keycode.app.ui.screens.SettingsSubPageScreen
 import dev.keycode.app.ui.screens.WorkspaceFilesScreen
 import dev.keycode.app.ui.screens.WorktreesScreen
 import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
@@ -178,12 +180,13 @@ class MainActivity : ComponentActivity() {
                     } else {
                         dev.keycode.app.ui.components.PredictiveBackNavHost(navController = navController, startDestination = "home") {
                             composable("home") {
-                                HomeScreen(
+                                MainShellScreen(
                                     store = store,
                                     onOpenThread = { tid -> navController.navigate("chat/$tid") },
                                     onOpenBrowser = { navController.navigate("browser") },
-                                    onOpenSettings = { navController.navigate("settings") },
                                     onOpenWorkspace = { tid -> navController.navigate("files/$tid") },
+                                    onOpenSettingsSubPage = { section -> navController.navigate("settings/$section") },
+                                    onNavigateToWorktrees = { navController.navigate("worktrees") },
                                 )
                             }
                             composable(
@@ -227,6 +230,18 @@ class MainActivity : ComponentActivity() {
                             composable("settings") {
                                 SettingsScreen(
                                     store = store,
+                                    onBack = { navController.popBackStack() },
+                                    onNavigateToWorktrees = { navController.navigate("worktrees") },
+                                )
+                            }
+                            composable(
+                                route = "settings/{section}",
+                                arguments = listOf(navArgument("section") { type = NavType.StringType }),
+                            ) { entry ->
+                                val section = entry.arguments?.getString("section") ?: "appearance"
+                                SettingsSubPageScreen(
+                                    store = store,
+                                    section = section,
                                     onBack = { navController.popBackStack() },
                                     onNavigateToWorktrees = { navController.navigate("worktrees") },
                                 )

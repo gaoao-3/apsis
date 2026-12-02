@@ -5,57 +5,27 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Chat
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,62 +35,169 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.keycode.app.BuildConfig
-import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
-import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.data.ThemeMode
+import dev.keycode.app.service.AppUpdateState
 import dev.keycode.app.service.NotificationHelper
+import dev.keycode.app.ui.components.EditorialHairline
+import dev.keycode.app.ui.components.EditorialNavigationRow
 import dev.keycode.app.ui.components.KeyCodeHeader
-import dev.keycode.app.ui.components.StatusDot
-import dev.keycode.app.ui.components.UsageQuerySheet
-import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-private enum class SettingsTab(val title: String, val icon: ImageVector) {
-    APPEARANCE("外观", Icons.Rounded.Palette),
-    CHAT("对话", Icons.Rounded.Chat),
-    CHANNELS("渠道", Icons.Rounded.Tune),
-    NOTIFICATIONS("通知", Icons.Rounded.Notifications),
-    HOST("主机", Icons.Rounded.Dns),
+@Composable
+fun SettingsRootScreen(
+    store: KeyCodeStore,
+    onOpenAppearance: () -> Unit,
+    onOpenChat: () -> Unit,
+    onOpenChannels: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    onNavigateToWorktrees: () -> Unit,
+    onBack: (() -> Unit)? = null,
+) {
+    val state by store.state.collectAsState()
+    val prefs = state.preferences
+    val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    val scrollState = rememberScrollState()
+    val appUpdateState by store.appUpdater.state.collectAsState()
+    val availableRelease by store.appUpdater.availableRelease.collectAsState()
+
+    val themeModeLabel = when (prefs.themeMode) {
+        ThemeMode.DARK -> "深色"
+        ThemeMode.LIGHT -> "浅色"
+        ThemeMode.SYSTEM -> "跟随系统"
+    }
+    val workspaceLabel = if (prefs.defaultWorkspaceMode == "worktree") "Worktree" else "主目录"
+    val notifEnabled = prefs.backgroundNotificationsEnabled && NotificationHelper.hasNotificationPermission(context)
+    val updateTrailing = when (val st = appUpdateState) {
+        is AppUpdateState.Checking -> "检查中…"
+        is AppUpdateState.Available -> "v${st.release.version} 可用"
+        is AppUpdateState.Downloading -> "${(st.progress * 100).toInt()}%"
+        is AppUpdateState.UpToDate -> "已是最新"
+        else -> "v${BuildConfig.VERSION_NAME}"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .then(if (onBack != null) Modifier.navigationBarsPadding() else Modifier),
+    ) {
+        KeyCodeHeader(
+            title = "设置",
+            scrolled = scrollState.canScrollBackward,
+            onBack = onBack,
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            SectionCard("外观与阅读") {
+                EditorialNavigationRow(
+                    icon = Icons.Rounded.Palette,
+                    title = "外观、配色与字体",
+                    subtitle = "主题、自定义调色盘、OLED 纯黑与高刷",
+                    trailingValue = themeModeLabel,
+                    onClick = onOpenAppearance,
+                )
+                EditorialHairline(startIndent = 64.dp)
+                EditorialNavigationRow(
+                    icon = Icons.Rounded.Chat,
+                    title = "对话与工作区",
+                    subtitle = "字号、思考过程、权限模式与键盘行为",
+                    trailingValue = workspaceLabel,
+                    onClick = onOpenChat,
+                )
+            }
+
+            SectionCard("引擎与提醒") {
+                EditorialNavigationRow(
+                    icon = Icons.Rounded.Tune,
+                    title = "模型渠道与账号",
+                    subtitle = "Agent 渠道、Pi 提供商与 Antigravity 额度",
+                    trailingValue = "${state.channels.size} 个",
+                    onClick = onOpenChannels,
+                )
+                EditorialHairline(startIndent = 64.dp)
+                EditorialNavigationRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = "通知与流体云实况",
+                    subtitle = "后台保活、Android 16 实况胶囊与触感反馈",
+                    trailingValue = if (notifEnabled) "已开启" else "已关闭",
+                    onClick = onOpenNotifications,
+                )
+                EditorialHairline(startIndent = 64.dp)
+                EditorialNavigationRow(
+                    icon = Icons.Rounded.AccountTree,
+                    title = "Git Worktrees 策略",
+                    subtitle = "远端基线跟踪、子模块与分支命名前缀",
+                    onClick = onNavigateToWorktrees,
+                )
+            }
+
+            SectionCard("版本与更新") {
+                EditorialNavigationRow(
+                    icon = Icons.Rounded.SystemUpdate,
+                    title = "检查客户端更新",
+                    subtitle = if (availableRelease != null) {
+                        "发现新版本 v${availableRelease?.version}，点击立即升级"
+                    } else {
+                        "GitHub Releases 应用内直装更新"
+                    },
+                    trailingValue = updateTrailing,
+                    iconTint = if (availableRelease != null) palette.success else palette.accent,
+                    iconContainer = if (availableRelease != null) palette.success.copy(alpha = 0.14f) else palette.accentSoft,
+                    onClick = {
+                        if (availableRelease != null) {
+                            store.appUpdater.openDialog()
+                        } else {
+                            store.appUpdater.checkForUpdates(manual = true)
+                        }
+                    },
+                )
+            }
+
+            Text(
+                text = "KeyCode v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${Build.MODEL}",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 16.dp),
+            )
+        }
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(
+fun SettingsSubPageScreen(
     store: KeyCodeStore,
+    section: String,
     onBack: () -> Unit,
     onNavigateToWorktrees: () -> Unit = {},
 ) {
     val state by store.state.collectAsState()
     val prefs = state.preferences
+    val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val palette = LocalKeyCodePalette.current
-    val haptic = LocalHapticFeedback.current
 
-    var showUsageSheet by remember { mutableStateOf(false) }
     var hasPerm by remember(state) {
         mutableStateOf(NotificationHelper.hasNotificationPermission(context))
     }
     var showGoSettingsDialog by remember { mutableStateOf(false) }
-    var showDisconnectDialog by remember { mutableStateOf(false) }
-
-    val pagerState = rememberPagerState { SettingsTab.entries.size }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasPerm = granted
@@ -144,136 +221,52 @@ fun SettingsScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            Column {
-                KeyCodeHeader(title = "设置", onBack = onBack)
-
-                // Segmented Tab Capsule Row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.cardAlt.copy(alpha = 0.55f))
-                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SettingsTab.entries.forEachIndexed { index, tab ->
-                        val selected = pagerState.currentPage == index
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) palette.chrome else Color.Transparent)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch { pagerState.animateScrollToPage(index) }
-                                }
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = null,
-                                    tint = if (selected) palette.accent else palette.mutedText,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = tab.title,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                    color = if (selected) palette.foreground else palette.mutedText,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    ) { padding ->
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) { page ->
-            when (SettingsTab.entries[page]) {
-                SettingsTab.APPEARANCE -> {
-                    AppearanceTab(prefs, scope, store)
-                }
-                SettingsTab.CHAT -> {
-                    ChatTab(prefs, scope, store, onNavigateToWorktrees)
-                }
-                SettingsTab.CHANNELS -> {
-                    ChannelsTab(state, store)
-                }
-                SettingsTab.NOTIFICATIONS -> {
-                    NotificationsTab(
-                        prefs = prefs,
-                        hasPerm = hasPerm,
-                        canPostPromoted = store.fluidCloud.canPostPromoted(),
-                        onToggleMaster = { next ->
-                            if (!next) {
-                                scope.launch { store.prefs.setBackgroundNotifications(false) }
-                            } else if (!hasPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                scope.launch { store.prefs.setBackgroundNotifications(true) }
-                            }
-                        },
-                        onToggleLiveUpdates = { scope.launch { store.prefs.setLiveUpdatesEnabled(it) } },
-                        onToggleLiveUpdatesDetails = { scope.launch { store.prefs.setLiveUpdatesShowDetails(it) } },
-                        onToggleNotifyComplete = { scope.launch { store.prefs.setNotifyOnComplete(it) } },
-                        onToggleNotifyError = { scope.launch { store.prefs.setNotifyOnError(it) } },
-                        onToggleNotifyApproval = { scope.launch { store.prefs.setNotifyOnApproval(it) } },
-                        onToggleNotifySound = { scope.launch { store.prefs.setNotifySound(it) } },
-                        onToggleNotifyVibration = { scope.launch { store.prefs.setNotifyVibration(it) } },
-                        onToggleHaptic = { scope.launch { store.prefs.setHapticFeedback(it) } },
-                        onOpenSystemSettings = openSystemNotificationSettings,
-                    )
-                }
-                SettingsTab.HOST -> {
-                    HostTab(
-                        state = state,
-                        store = store,
-                        onOpenUsage = { showUsageSheet = true },
-                        onDisconnectClick = { showDisconnectDialog = true },
-                    )
-                }
-            }
-        }
+    val pageTitle = when (section) {
+        "appearance" -> "外观、配色与字体"
+        "chat" -> "对话与工作区"
+        "channels" -> "模型渠道与账号"
+        "notifications" -> "通知与流体云实况"
+        else -> "设置"
     }
 
-    if (showUsageSheet) {
-        UsageQuerySheet(
-            threads = state.threads,
-            archivedThreads = state.archivedThreads,
-            activeContextStats = state.activeThreadDetail?.contextStats,
-            hostname = state.hostname.ifBlank { "hina-SER" },
-            latencyMs = state.latencyMs,
-            onOpenThread = { showUsageSheet = false },
-            onRefresh = { scope.launch { store.refreshBootstrap() } },
-            onSelectDays = { days -> store.fetchUsageStats(days) },
-            usageStats = state.usageStats,
-            agyAccounts = state.agyAccounts,
-            agyQuotaRefreshingAll = state.agyQuotaRefreshingAll,
-            agyQuotaRefreshingIds = state.agyQuotaRefreshingIds,
-            onLoadAgyQuotas = { scope.launch { store.loadAgyQuotas(force = false) } },
-            onRefreshAgyQuotasAll = { scope.launch { store.loadAgyQuotas(force = true) } },
-            onRefreshAgyQuotaAccount = { accountId ->
-                scope.launch { store.loadAgyQuotas(accountId = accountId, force = true) }
-            },
-            onDismiss = { showUsageSheet = false },
-        )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .navigationBarsPadding(),
+    ) {
+        KeyCodeHeader(title = pageTitle, onBack = onBack)
+        Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (section) {
+                "appearance" -> AppearanceTab(prefs, scope, store)
+                "chat" -> ChatTab(prefs, scope, store, onNavigateToWorktrees)
+                "channels" -> ChannelsTab(state, store)
+                "notifications" -> NotificationsTab(
+                    prefs = prefs,
+                    hasPerm = hasPerm,
+                    canPostPromoted = store.fluidCloud.canPostPromoted(),
+                    onToggleMaster = { next ->
+                        if (!next) {
+                            scope.launch { store.prefs.setBackgroundNotifications(false) }
+                        } else if (!hasPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            scope.launch { store.prefs.setBackgroundNotifications(true) }
+                        }
+                    },
+                    onToggleLiveUpdates = { scope.launch { store.prefs.setLiveUpdatesEnabled(it) } },
+                    onToggleLiveUpdatesDetails = { scope.launch { store.prefs.setLiveUpdatesShowDetails(it) } },
+                    onToggleNotifyComplete = { scope.launch { store.prefs.setNotifyOnComplete(it) } },
+                    onToggleNotifyError = { scope.launch { store.prefs.setNotifyOnError(it) } },
+                    onToggleNotifyApproval = { scope.launch { store.prefs.setNotifyOnApproval(it) } },
+                    onToggleNotifySound = { scope.launch { store.prefs.setNotifySound(it) } },
+                    onToggleNotifyVibration = { scope.launch { store.prefs.setNotifyVibration(it) } },
+                    onToggleHaptic = { scope.launch { store.prefs.setHapticFeedback(it) } },
+                    onOpenSystemSettings = openSystemNotificationSettings,
+                )
+                else -> AppearanceTab(prefs, scope, store)
+            }
+        }
     }
 
     if (showGoSettingsDialog) {
@@ -298,28 +291,32 @@ fun SettingsScreen(
             },
         )
     }
+}
 
-    if (showDisconnectDialog) {
-        AlertDialog(
-            onDismissRequest = { showDisconnectDialog = false },
-            title = { Text("断开并清除配对？") },
-            text = { Text("清除后将退出当前工作区并返回配对页，下次连接需重新扫码或输入配对码。") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDisconnectDialog = false
-                        scope.launch { store.disconnect() }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text("确认断开")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDisconnectDialog = false }) {
-                    Text("取消")
-                }
-            },
+@Composable
+fun SettingsScreen(
+    store: KeyCodeStore,
+    onBack: () -> Unit,
+    onNavigateToWorktrees: () -> Unit = {},
+) {
+    var activeSection by remember { mutableStateOf<String?>(null) }
+    val current = activeSection
+    if (current != null) {
+        SettingsSubPageScreen(
+            store = store,
+            section = current,
+            onBack = { activeSection = null },
+            onNavigateToWorktrees = onNavigateToWorktrees,
+        )
+    } else {
+        SettingsRootScreen(
+            store = store,
+            onOpenAppearance = { activeSection = "appearance" },
+            onOpenChat = { activeSection = "chat" },
+            onOpenChannels = { activeSection = "channels" },
+            onOpenNotifications = { activeSection = "notifications" },
+            onNavigateToWorktrees = onNavigateToWorktrees,
+            onBack = onBack,
         )
     }
 }

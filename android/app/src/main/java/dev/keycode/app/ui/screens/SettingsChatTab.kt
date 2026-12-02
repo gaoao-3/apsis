@@ -98,6 +98,7 @@ internal fun ChatTab(
     onNavigateToWorktrees: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val listItemColors = editorialListItemColors()
     val haptic = LocalHapticFeedback.current
     Column(
         modifier = Modifier
@@ -124,6 +125,7 @@ internal fun ChatTab(
             }
 
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("显示模型思考过程") },
                 supportingContent = { Text("展示可折叠的 Reasoning 深度思考块") },
                 trailingContent = {
@@ -155,6 +157,7 @@ internal fun ChatTab(
             }
 
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("代码块自动换行") },
                 supportingContent = { Text("关闭则保持横向滚动查看完整代码") },
                 trailingContent = {
@@ -166,6 +169,7 @@ internal fun ChatTab(
             )
 
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("生成时保持屏幕常亮") },
                 supportingContent = { Text("模型流式输出过程中防止手机自动熄屏") },
                 trailingContent = {
@@ -475,6 +479,7 @@ internal fun ChatTab(
         )
         SectionCard("自动归结") {
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("长期不活跃自动归结") },
                 supportingContent = { Text("会话闲置达到设定天数后自动移至已归档列表") },
                 trailingContent = {

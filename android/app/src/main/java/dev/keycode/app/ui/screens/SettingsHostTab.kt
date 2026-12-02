@@ -82,7 +82,9 @@ import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.service.NotificationHelper
+import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.ReconnectionBanner
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.TsnetTunnelCard
 import dev.keycode.app.ui.components.UsageQuerySheet
@@ -92,13 +94,114 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
+fun HostRootScreen(
+    store: KeyCodeStore,
+    onOpenThread: (String) -> Unit,
+) {
+    val state by store.state.collectAsState()
+    val palette = LocalKeyCodePalette.current
+    val scope = rememberCoroutineScope()
+    var showUsageSheet by remember { mutableStateOf(false) }
+    var showDisconnectDialog by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+
+    val isConnected = state.connectionState == ConnectionState.CONNECTED
+    val subtitle = buildString {
+        append(state.hostname.ifBlank { state.preferences.credentials?.hostname ?: "开发主机" })
+        if (isConnected && state.latencyMs != null) {
+            append(" · ${state.latencyMs}ms")
+        } else if (!isConnected) {
+            append(" · 未连接")
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.canvas),
+    ) {
+        KeyCodeHeader(
+            title = "主机",
+            subtitle = subtitle,
+            scrolled = scrollState.canScrollBackward,
+        )
+        ReconnectionBanner(
+            connectionState = state.connectionState,
+            connectionError = state.connectionError,
+            onRetry = { scope.launch { store.refreshBootstrap() } },
+        )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            HostTab(
+                state = state,
+                store = store,
+                onOpenUsage = { showUsageSheet = true },
+                onDisconnectClick = { showDisconnectDialog = true },
+                scrollState = scrollState,
+            )
+        }
+    }
+
+    if (showUsageSheet) {
+        UsageQuerySheet(
+            threads = state.threads,
+            archivedThreads = state.archivedThreads,
+            activeContextStats = state.activeThreadDetail?.contextStats,
+            hostname = state.hostname.ifBlank { "hina-SER" },
+            latencyMs = state.latencyMs,
+            onOpenThread = { tid ->
+                showUsageSheet = false
+                onOpenThread(tid)
+            },
+            onRefresh = { scope.launch { store.refreshBootstrap() } },
+            onSelectDays = { days -> store.fetchUsageStats(days) },
+            usageStats = state.usageStats,
+            agyAccounts = state.agyAccounts,
+            agyQuotaRefreshingAll = state.agyQuotaRefreshingAll,
+            agyQuotaRefreshingIds = state.agyQuotaRefreshingIds,
+            onLoadAgyQuotas = { scope.launch { store.loadAgyQuotas(force = false) } },
+            onRefreshAgyQuotasAll = { scope.launch { store.loadAgyQuotas(force = true) } },
+            onRefreshAgyQuotaAccount = { accountId ->
+                scope.launch { store.loadAgyQuotas(accountId = accountId, force = true) }
+            },
+            onDismiss = { showUsageSheet = false },
+        )
+    }
+
+    if (showDisconnectDialog) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectDialog = false },
+            title = { Text("断开并清除配对？") },
+            text = { Text("清除后将退出当前工作区并返回配对页，下次连接需重新扫码或输入配对码。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDisconnectDialog = false
+                        scope.launch { store.disconnect() }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("确认断开")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisconnectDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+}
+
+@Composable
 internal fun HostTab(
     state: dev.keycode.app.data.KeyCodeUiState,
     store: KeyCodeStore,
     onOpenUsage: () -> Unit,
     onDisconnectClick: () -> Unit,
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
 ) {
     val palette = LocalKeyCodePalette.current
+    val listItemColors = editorialListItemColors()
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -119,19 +222,20 @@ internal fun HostTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .verticalScroll(scrollState)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         // Section 1: 当前活跃主机状态与操作
         SectionCard("当前活跃主机") {
             ListItem(
+                colors = listItemColors,
                 headlineContent = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusDot(dotColor)
                         Text(
                             text = creds?.hostname?.let { it.ifBlank { "开发主机" } } ?: "未配对",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.foreground,
                         )
                         if (isConnected && latency != null) {
@@ -151,26 +255,25 @@ internal fun HostTab(
                     )
                 },
                 trailingContent = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                store.triggerManualPing()
-                                Toast.makeText(context, "正在测试 RTT 延迟…", Toast.LENGTH_SHORT).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.chrome),
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("测速", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
-                        }
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            store.triggerManualPing()
+                            Toast.makeText(context, "正在测试 RTT 延迟…", Toast.LENGTH_SHORT).show()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.cardAlt),
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("测速", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
                     }
                 },
             )
 
-            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+            EditorialHairline(startIndent = 16.dp)
 
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("用量查询仪表盘") },
                 supportingContent = { Text("查看全局 Token 消耗、缓存节省率与会话排行") },
                 leadingContent = { Icon(Icons.Rounded.Analytics, contentDescription = null, tint = palette.accent) },
@@ -339,6 +442,7 @@ internal fun HostTab(
             var daemonMessage by remember { mutableStateOf<String?>(null) }
 
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("Android 客户端") },
                 supportingContent = {
                     val statusText = when (val st = appUpdateState) {
@@ -361,7 +465,7 @@ internal fun HostTab(
                                 store.appUpdater.checkForUpdates(manual = true)
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.chrome),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.cardAlt),
                     ) {
                         Text(
                             if (availableRelease != null) "安装新版" else "检查更新",
@@ -372,9 +476,10 @@ internal fun HostTab(
                 },
             )
 
-            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+            EditorialHairline(startIndent = 16.dp)
 
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("宿主机 Daemon") },
                 supportingContent = {
                     val info = daemonUpdateInfo
@@ -447,14 +552,19 @@ internal fun HostTab(
 
         SectionCard("关于 KeyCode") {
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("版本") },
-                trailingContent = { Text("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodyMedium) },
+                trailingContent = { Text("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodyMedium, color = palette.mutedText) },
             )
+            EditorialHairline(startIndent = 16.dp)
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("构建环境") },
-                trailingContent = { Text(if (BuildConfig.DEBUG) "Debug 开发版" else "Release 旗舰高刷版", style = MaterialTheme.typography.bodyMedium) },
+                trailingContent = { Text(if (BuildConfig.DEBUG) "Debug 开发版" else "Release 旗舰高刷版", style = MaterialTheme.typography.bodyMedium, color = palette.mutedText) },
             )
+            EditorialHairline(startIndent = 16.dp)
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("设备引擎") },
                 supportingContent = { Text("${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})") },
             )

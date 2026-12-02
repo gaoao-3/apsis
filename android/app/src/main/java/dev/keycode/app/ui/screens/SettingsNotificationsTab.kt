@@ -107,16 +107,18 @@ internal fun NotificationsTab(
     onOpenSystemSettings: () -> Unit,
 ) {
     val effectiveChecked = prefs.backgroundNotificationsEnabled && hasPerm
+    val listItemColors = editorialListItemColors()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         SectionCard("后台提醒与保活") {
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("后台本地通知") },
                 supportingContent = {
                     Text(
@@ -140,28 +142,34 @@ internal fun NotificationsTab(
 
             if (effectiveChecked) {
                 ListItem(
+                    colors = listItemColors,
                     headlineContent = { Text("任务完成提醒") },
                     trailingContent = { Switch(checked = prefs.notifyOnComplete, onCheckedChange = onToggleNotifyComplete) },
                 )
                 ListItem(
+                    colors = listItemColors,
                     headlineContent = { Text("执行异常提醒") },
                     trailingContent = { Switch(checked = prefs.notifyOnError, onCheckedChange = onToggleNotifyError) },
                 )
                 ListItem(
+                    colors = listItemColors,
                     headlineContent = { Text("等待审批提醒") },
                     trailingContent = { Switch(checked = prefs.notifyOnApproval, onCheckedChange = onToggleNotifyApproval) },
                 )
                 ListItem(
+                    colors = listItemColors,
                     headlineContent = { Text("提示音效") },
                     trailingContent = { Switch(checked = prefs.notifySound, onCheckedChange = onToggleNotifySound) },
                 )
                 ListItem(
+                    colors = listItemColors,
                     headlineContent = { Text("系统振动") },
                     trailingContent = { Switch(checked = prefs.notifyVibration, onCheckedChange = onToggleNotifyVibration) },
                 )
             }
 
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("系统通知渠道设置") },
                 supportingContent = { Text(if (hasPerm) "已授权 · 点击前往系统调整提示音与横幅" else "未授权 · 点击前往系统手动开启") },
                 modifier = Modifier.clickable(onClick = onOpenSystemSettings),
@@ -170,6 +178,7 @@ internal fun NotificationsTab(
 
         SectionCard("流体云 / 实况通知 (Live Updates)") {
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("状态栏实时胶囊与锁屏实况卡") },
                 supportingContent = {
                     val statusHint = when {
@@ -189,6 +198,7 @@ internal fun NotificationsTab(
             )
             if (prefs.liveUpdatesEnabled && effectiveChecked) {
                 ListItem(
+                    colors = listItemColors,
                     headlineContent = { Text("实况卡展示任务与回答详情") },
                     supportingContent = { Text("关闭后仅显示脱敏的运行/待审批数量，保护锁屏隐私") },
                     trailingContent = {
@@ -203,6 +213,7 @@ internal fun NotificationsTab(
 
         SectionCard("触感反馈") {
             ListItem(
+                colors = listItemColors,
                 headlineContent = { Text("线性微触觉反馈") },
                 supportingContent = { Text("发送消息、按键点击、指令补全时的触感段落感") },
                 trailingContent = {

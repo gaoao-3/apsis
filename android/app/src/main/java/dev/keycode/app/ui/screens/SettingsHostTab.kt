@@ -97,6 +97,7 @@ import kotlinx.coroutines.launch
 fun HostRootScreen(
     store: KeyCodeStore,
     onOpenThread: (String) -> Unit,
+    onBack: (() -> Unit)? = null,
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
@@ -121,9 +122,10 @@ fun HostRootScreen(
             .background(palette.canvas),
     ) {
         KeyCodeHeader(
-            title = "主机",
+            title = "主机与隧道",
             subtitle = subtitle,
             scrolled = scrollState.canScrollBackward,
+            onBack = onBack,
         )
         ReconnectionBanner(
             connectionState = state.connectionState,

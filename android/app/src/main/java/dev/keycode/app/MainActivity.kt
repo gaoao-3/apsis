@@ -40,6 +40,7 @@ import dev.keycode.app.ui.screens.BrowserScreen
 import dev.keycode.app.ui.screens.ChatScreen
 import dev.keycode.app.ui.screens.GitScreen
 import dev.keycode.app.ui.screens.HomeScreen
+import dev.keycode.app.ui.screens.HostRootScreen
 import dev.keycode.app.ui.screens.MainShellScreen
 import dev.keycode.app.ui.screens.PairingScreen
 import dev.keycode.app.ui.screens.SettingsScreen
@@ -185,8 +186,18 @@ class MainActivity : ComponentActivity() {
                                     onOpenThread = { tid -> navController.navigate("chat/$tid") },
                                     onOpenBrowser = { navController.navigate("browser") },
                                     onOpenWorkspace = { tid -> navController.navigate("files/$tid") },
+                                    onOpenGit = { tid -> navController.navigate("git/$tid") },
+                                    onOpenHost = { navController.navigate("host") },
+                                    onOpenSettings = { navController.navigate("settings") },
                                     onOpenSettingsSubPage = { section -> navController.navigate("settings/$section") },
                                     onNavigateToWorktrees = { navController.navigate("worktrees") },
+                                )
+                            }
+                            composable("host") {
+                                HostRootScreen(
+                                    store = store,
+                                    onOpenThread = { tid -> navController.navigate("chat/$tid") },
+                                    onBack = { navController.popBackStack() },
                                 )
                             }
                             composable(

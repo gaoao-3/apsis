@@ -316,14 +316,13 @@ fun UsageQuerySheet(
                 }
             }
 
-            // Big Card: Raw token cost + Histogram (matching 120169.jpg)
-            val cardShape = RoundedCornerShape(20.dp)
+            // Big Card: Raw token cost + Histogram (borderless 22dp Gemini tonal surface)
+            val cardShape = RoundedCornerShape(22.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(cardShape)
-                    .background(palette.cardAlt.copy(alpha = 0.55f))
-                    .border(1.dp, palette.separator.copy(alpha = 0.5f), cardShape)
+                    .background(palette.card)
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -371,22 +370,22 @@ fun UsageQuerySheet(
                             .fillMaxWidth()
                             .height(130.dp),
                     ) {
-                    val count = barRatios.size
+                    val count = barRatios.size.coerceAtLeast(1)
                     val totalWidth = size.width
-                    val barWidth = (totalWidth / count) * 0.72f
-                    val spacing = (totalWidth / count) * 0.28f
+                    val slotWidth = totalWidth / count
+                    val barWidth = (slotWidth * 0.68f).coerceAtMost(20.dp.toPx()).coerceAtLeast(4.dp.toPx())
                     val maxHeight = size.height - 10.dp.toPx()
 
                     barRatios.forEachIndexed { i, ratio ->
                         if (ratio > 0f) {
-                            val h = (maxHeight * ratio).coerceAtLeast(4.dp.toPx())
-                            val x = i * (barWidth + spacing)
+                            val h = (maxHeight * ratio).coerceAtLeast(6.dp.toPx())
+                            val x = i * slotWidth + (slotWidth - barWidth) / 2f
                             val y = size.height - h
                             drawRoundRect(
                                 color = barColor,
                                 topLeft = Offset(x, y),
                                 size = Size(barWidth, h),
-                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
                             )
                         }
                     }
@@ -432,9 +431,8 @@ fun UsageQuerySheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(palette.cardAlt.copy(alpha = 0.55f))
-                    .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(palette.card)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -489,9 +487,8 @@ fun UsageQuerySheet(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.cardAlt.copy(alpha = 0.55f))
-                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(palette.card)
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -503,9 +500,8 @@ fun UsageQuerySheet(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.cardAlt.copy(alpha = 0.55f))
-                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(palette.card)
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -530,9 +526,8 @@ fun UsageQuerySheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.cardAlt.copy(alpha = 0.55f))
-                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(palette.card)
                         .padding(vertical = 4.dp),
                 ) {
                     topThreads.forEachIndexed { index, thread ->

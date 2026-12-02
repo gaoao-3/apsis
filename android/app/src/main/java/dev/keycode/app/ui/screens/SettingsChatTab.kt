@@ -107,63 +107,15 @@ internal fun ChatTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        SectionCard("对话与文本排版") {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("对话字体大小", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("small" to "小 (13.5sp)", "medium" to "标准 (15sp)", "large" to "大 (17sp)").forEach { (sizeKey, label) ->
-                        FilterChip(
-                            selected = prefs.chatFontSize == sizeKey,
-                            onClick = { scope.launch { store.prefs.setChatFontSize(sizeKey) } },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-            }
-
+        SectionCard("推理与思考过程") {
             ListItem(
                 colors = listItemColors,
                 headlineContent = { Text("显示模型思考过程") },
-                supportingContent = { Text("展示可折叠的 Reasoning 深度思考块") },
+                supportingContent = { Text("展示可折叠的 Reasoning 深度思考块（字号、换行与工具显示请在「外观」中实时预览调整）") },
                 trailingContent = {
                     Switch(
                         checked = prefs.showThinking,
                         onCheckedChange = { scope.launch { store.prefs.setShowThinking(it) } },
-                    )
-                },
-            )
-
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("工具调用显示模式", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        ToolDisplayMode.ALL to "全部展示",
-                        ToolDisplayMode.HIDE_SUCCESS to "仅报错",
-                        ToolDisplayMode.MINIMAL to "极简折叠",
-                    ).forEach { (mode, label) ->
-                        FilterChip(
-                            selected = prefs.toolDisplayMode == mode,
-                            onClick = { scope.launch { store.prefs.setToolDisplayMode(mode) } },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-            }
-
-            ListItem(
-                colors = listItemColors,
-                headlineContent = { Text("代码块自动换行") },
-                supportingContent = { Text("关闭则保持横向滚动查看完整代码") },
-                trailingContent = {
-                    Switch(
-                        checked = prefs.codeBlockWrap,
-                        onCheckedChange = { scope.launch { store.prefs.setCodeBlockWrap(it) } },
                     )
                 },
             )

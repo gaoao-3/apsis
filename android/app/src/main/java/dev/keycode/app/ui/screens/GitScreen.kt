@@ -285,14 +285,14 @@ fun GitScreen(
 @Composable
 private fun DiffFileCard(file: GitDiffFile) {
     var expanded by remember(file.path) { mutableStateOf(true) }
-    val shape = RoundedCornerShape(14.dp)
+    val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(20.dp)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), shape),
+            .background(palette.card),
     ) {
         Row(
             modifier = Modifier
@@ -345,13 +345,20 @@ private fun DiffFileCard(file: GitDiffFile) {
         }
 
         AnimatedVisibility(visible = expanded) {
-            val patchLines = remember(file.patch) { file.patch.split('\n') }
+            val patchLines = remember(file.patch) {
+                file.patch.split('\n').filterNot { ln ->
+                    ln.startsWith("diff --git ") ||
+                        ln.startsWith("index ") ||
+                        ln.startsWith("--- ") ||
+                        ln.startsWith("+++ ")
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .background(palette.codeBackground)
                     .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
+                    .padding(vertical = 8.dp),
             ) {
                 for (line in patchLines) {
                     val isAdd = line.startsWith("+") && !line.startsWith("+++")

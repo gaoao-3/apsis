@@ -32,12 +32,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import dev.keycode.app.R
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.foundation.layout.defaultMinSize
@@ -184,9 +193,11 @@ fun ThreeTierComposer(
     val scope = rememberCoroutineScope()
 
     var showModelPicker by remember { mutableStateOf(false) }
+    var showThinkingMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showPermissionMenu by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
+    var isInputFocused by remember { mutableStateOf(false) }
     var atSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var showSlashMenu by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
@@ -268,110 +279,68 @@ fun ThreeTierComposer(
     }
 
     val palette = LocalKeyCodePalette.current
-    val composerShape = RoundedCornerShape(22.dp)
+    val dark = palette.canvas.luminance() < 0.18f
+    val composerShape = RoundedCornerShape(28.dp)
+    val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
+    val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
 
-    Surface(
-        tonalElevation = 0.dp,
-        shadowElevation = 2.dp,
-        shape = composerShape,
-        color = palette.composer,
-        border = androidx.compose.foundation.BorderStroke(0.75.dp, palette.border),
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, top = 0.dp, end = 12.dp, bottom = 8.dp),
+            .padding(start = 10.dp, top = 0.dp, end = 10.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // Independent Floating 22dp Liquid Glass Autocomplete Popover (8dp gap above Composer)
+        AnimatedVisibility(
+            visible = showSlashAutocomplete || showAtAutocomplete,
+            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(animationSpec = tween(140)) + fadeOut(MotionTokens.ExitFadeTween),
+        ) {
+            if (showSlashAutocomplete) {
+                AutocompleteCard(
+                    title = "斜杠快捷指令",
+                    iconRes = R.drawable.ic_kc_terminal,
+                    items = matchedCommands.map { "/${it.name}" to it.description },
+                    onPick = { picked ->
+                        showSlashMenu = false
+                        onTextChange("$picked ")
+                    },
+                    onDismiss = { showSlashMenu = false },
+                )
+            } else if (showAtAutocomplete) {
+                AutocompleteCard(
+                    title = "引用工作区文件",
+                    iconRes = R.drawable.ic_kc_file_code,
+                    items = atSuggestions.map { it to "工作区文件" },
+                    onPick = { picked ->
+                        val lastAt = text.lastIndexOf('@')
+                        val next = if (lastAt != -1) {
+                            "${text.substring(0, lastAt)}@$picked "
+                        } else {
+                            "$text@$picked "
+                        }
+                        onTextChange(next)
+                        atSuggestions = emptyList()
+                    },
+                    onDismiss = { atSuggestions = emptyList() },
+                )
+            }
+        }
+
+        // THE 28dp TWO-ROW LIQUID GLASS PILL COMPOSER (Gemini Web v6)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .liquidGlassComposer(
+                    shape = composerShape,
+                    focused = isInputFocused,
+                    dark = dark,
+                    baseColor = palette.composer,
+                )
+                .padding(start = 15.dp, end = 12.dp, top = 11.dp, bottom = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
-            val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
-            // Slash / @ Autocomplete overlay above composer
-            AnimatedVisibility(
-                visible = showSlashAutocomplete || showAtAutocomplete,
-                enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
-                exit = shrinkVertically(animationSpec = tween(140)) + fadeOut(MotionTokens.ExitFadeTween),
-            ) {
-                if (showSlashAutocomplete) {
-                    AutocompleteCard(
-                        items = matchedCommands.map { "/${it.name}" to it.description },
-                        onPick = { picked ->
-                            showSlashMenu = false
-                            onTextChange("$picked ")
-                        },
-                        onDismiss = { showSlashMenu = false },
-                    )
-                } else if (showAtAutocomplete) {
-                    AutocompleteCard(
-                        items = atSuggestions.map { it to "工作区文件" },
-                        onPick = { picked ->
-                            val lastAt = text.lastIndexOf('@')
-                            val next = if (lastAt != -1) {
-                                "${text.substring(0, lastAt)}@$picked "
-                            } else {
-                                "$text@$picked "
-                            }
-                            onTextChange(next)
-                            atSuggestions = emptyList()
-                        },
-                        onDismiss = { atSuggestions = emptyList() },
-                    )
-                }
-            }
-
-            // Tier 1: 模型 + 思考档位合并成一枚 chip，点开同一个弹层调整
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                // Model Pill
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.cardAlt.copy(alpha = 0.65f))
-                        .clickable { showModelPicker = true }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PiBrandBadge(
-                        size = 18.dp,
-                        containerColor = palette.accentSoft,
-                        contentColor = palette.accent,
-                        driver = driver,
-                    )
-                    Text(
-                        text = cleanModelTitle,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    // 档位直接显示在 chip 上，点开弹层再调；模型不支持调档时不显示。
-                    if (availableThinkingLevels.isNotEmpty()) {
-                        Text(
-                            text = THINKING_LABELS[thinkingLevel] ?: thinkingLevel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (thinkingLevel == "off") palette.mutedText else palette.accent,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "选择模型与思考档位",
-                        modifier = Modifier.size(16.dp),
-                        tint = palette.mutedText,
-                    )
-                }
-
-
-            }
-
-            // Tier 2: Attachment Strip + Borderless Input Area
+            // Row 1: Inline Attachments Strip + Borderless Expanding Input Area
             val inputFocus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
             Column(
@@ -383,9 +352,8 @@ fun ThreeTierComposer(
                     ) {
                         inputFocus.requestFocus()
                         keyboard?.show()
-                    }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    },
+                verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 if (pendingAttachments.isNotEmpty() || uploading) {
                     Row(
@@ -393,37 +361,57 @@ fun ThreeTierComposer(
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (uploading) {
-                            Text(
-                                text = "正在上传附件…",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.8.dp,
+                                    color = palette.onAccentSoft,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "上传中…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.onAccentSoft,
+                                )
+                            }
                         }
                         for (att in pendingAttachments) {
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.cardAlt.copy(alpha = 0.85f))
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
+                                KcIcon(
+                                    resId = R.drawable.ic_kc_file_code,
+                                    size = 13.dp,
+                                    tint = palette.accent,
+                                )
                                 Text(
                                     text = att.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(Modifier.width(4.dp))
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "移除附件",
                                     modifier = Modifier
                                         .size(14.dp)
                                         .clickable { onRemoveAttachment(att.id) },
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    tint = palette.mutedText,
                                 )
                             }
                         }
@@ -434,7 +422,7 @@ fun ThreeTierComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 28.dp)
-                        .heightIn(max = 140.dp)
+                        .heightIn(max = 122.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -466,15 +454,16 @@ fun ThreeTierComposer(
                                 atSuggestions = emptyList()
                             }
                         },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = palette.foreground,
                         ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        cursorBrush = SolidColor(palette.accent),
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
                             .defaultMinSize(minHeight = 28.dp)
                             .focusRequester(inputFocus)
+                            .onFocusChanged { isInputFocused = it.isFocused }
                             .onPreviewKeyEvent { event ->
                                 if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
                                     if (isSendOnEnter) {
@@ -519,9 +508,9 @@ fun ThreeTierComposer(
                         decorationBox = { innerTextField ->
                             if (text.isEmpty()) {
                                 Text(
-                                    text = if (isRunning) "输入指令引导当前任务…" else "输入消息…（/ 指令 · @ 文件）",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = if (isRunning) "输入指令引导当前任务…" else "向 KeyCode 提问，输入 / 指令或 @ 文件…",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = palette.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -532,104 +521,127 @@ fun ThreeTierComposer(
                 }
             }
 
-            // Tier 3: Bottom Quick Actions + Secondary Session Pills + Voice + Send/Abort
+            // Row 2: Single Bottom Control Rail
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // Left Horizontally-Scrollable Tool Strip: + Menu / Thinking Level / agy Mode / Perm / Quota
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // Unified "+" Quick Action Button
                     Box {
-                        QuickChip(icon = Icons.Rounded.Add, label = "附件") {
-                            showAttachMenu = true
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .springPress(0.90f)
+                                .clip(CircleShape)
+                                .background(if (showAttachMenu) palette.accentSoft else palette.cardAlt.copy(alpha = 0.72f))
+                                .clickable { showAttachMenu = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KcIcon(
+                                resId = R.drawable.ic_kc_plus,
+                                size = 16.dp,
+                                tint = if (showAttachMenu) palette.onAccentSoft else palette.secondaryText,
+                            )
                         }
                         DropdownMenu(
                             expanded = showAttachMenu,
                             onDismissRequest = { showAttachMenu = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("相册图片") },
+                                text = { Text("相册图片 / 截图") },
                                 onClick = {
                                     showAttachMenu = false
                                     imagePicker.launch("image/*")
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("选择文件") },
+                                text = { Text("选择本地文件") },
                                 onClick = {
                                     showAttachMenu = false
                                     filePicker.launch(arrayOf("*/*"))
                                 },
                             )
+                            DropdownMenuItem(
+                                text = { Text("引用工作区文件 (@)") },
+                                onClick = {
+                                    showAttachMenu = false
+                                    onTextChange("$text@")
+                                    scope.launch { atSuggestions = onSearchFiles("").take(8) }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("斜杠快捷指令 (/)") },
+                                onClick = {
+                                    showAttachMenu = false
+                                    if (!text.startsWith("/")) onTextChange("/$text")
+                                    showSlashMenu = true
+                                },
+                            )
                         }
                     }
 
-                    QuickChip(icon = Icons.Rounded.Terminal, label = "/") {
-                        if (!text.startsWith("/")) onTextChange("/$text")
-                        showSlashMenu = !showSlashMenu
-                    }
-
-                    QuickChip(icon = Icons.Rounded.AlternateEmail, label = "@") {
-                        onTextChange("$text@")
-                        scope.launch {
-                            atSuggestions = onSearchFiles("").take(8)
+                    // Thinking Level Pill (Direct Inline Popover)
+                    if (availableThinkingLevels.isNotEmpty()) {
+                        val thinkActive = thinkingLevel != "off"
+                        val thinkLabel = THINKING_LABELS[thinkingLevel] ?: thinkingLevel
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (thinkActive) palette.accentSoft else palette.cardAlt.copy(alpha = 0.72f))
+                                    .clickable { showThinkingMenu = true }
+                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                KcIcon(
+                                    resId = R.drawable.ic_kc_thinking,
+                                    size = 13.dp,
+                                    tint = if (thinkActive) palette.onAccentSoft else palette.mutedText,
+                                )
+                                Text(
+                                    text = "思考·$thinkLabel",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (thinkActive) palette.onAccentSoft else palette.secondaryText,
+                                    maxLines = 1,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showThinkingMenu,
+                                onDismissRequest = { showThinkingMenu = false },
+                            ) {
+                                for (lv in availableThinkingLevels) {
+                                    val selected = lv == thinkingLevel
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "思考 · ${THINKING_LABELS[lv] ?: lv}",
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selected) palette.accent else palette.foreground,
+                                            )
+                                        },
+                                        trailingIcon = if (selected) {
+                                            { Icon(Icons.Rounded.Check, null, tint = palette.accent, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            showThinkingMenu = false
+                                            onSelectThinking(lv)
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
-                // 中段可横向滑动区：承载渠道模式、权限策略与额度摘要，不挤压左右按钮也不挤占模型栏。
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                // Context & Cache Pill
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.cardAlt.copy(alpha = 0.72f))
-                        .clickable { onOpenContextSheet() }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    // 数字滚动：百分比变化时平滑过渡，而不是直接跳数。
-                    val animatedContextPct by animateFloatAsState(
-                        targetValue = contextStats.contextPercent.toFloat(),
-                        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
-                        label = "ctx-percent",
-                    )
-                    val animatedCachePct by animateFloatAsState(
-                        targetValue = contextStats.turnCacheHitRate.toFloat(),
-                        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
-                        label = "cache-percent",
-                    )
-                    val pctColor = if (contextStats.contextPercent >= 85.0) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-                    Text(
-                        text = String.format(Locale.US, "%.0f%%", animatedContextPct),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = pctColor,
-                    )
-                    Text(
-                        text = "·",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.0f%%缓存", animatedCachePct),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = palette.success,
-                    )
-                }
                     if (agyModes.isNotEmpty() && onSelectAgyMode != null) {
                         val effectiveModeId = pendingAgyMode ?: agyMode
                         val isModePending = pendingAgyMode != null && pendingAgyMode != agyMode
@@ -644,15 +656,15 @@ fun ThreeTierComposer(
                         val modeLabel = if (isModePending) "切换中·$baseModeLabel" else baseModeLabel
                         val modeColor =
                             when {
-                                isModePending -> palette.accent
+                                isModePending -> palette.warning
                                 effectiveModeId == "auto" && !agySandboxAvailable -> palette.warning
-                                else -> MaterialTheme.colorScheme.onSurface
+                                else -> palette.foreground
                             }
                         Box {
                             ComposerMetaChip(
                                 text = modeLabel,
                                 textColor = modeColor,
-                                containerColor = if (isModePending) palette.accentSoft else palette.groupedCard.copy(alpha = 0.72f),
+                                containerColor = if (isModePending) palette.warning.copy(alpha = 0.16f) else palette.cardAlt.copy(alpha = 0.72f),
                                 showDropdownArrow = !isModePending,
                                 onClick = { showModeMenu = true },
                             )
@@ -714,16 +726,16 @@ fun ThreeTierComposer(
                         val permissionLabel = if (isPermPending) "切换中·$basePermLabel" else basePermLabel
                         val permissionColor =
                             when {
-                                isPermPending -> palette.accent
+                                isPermPending -> palette.warning
                                 effectivePerm == "auto" -> palette.success
                                 effectivePerm == "ask" -> palette.warning
-                                else -> MaterialTheme.colorScheme.onSurface
+                                else -> palette.foreground
                             }
                         Box {
                             ComposerMetaChip(
                                 text = permissionLabel,
                                 textColor = permissionColor,
-                                containerColor = if (isPermPending) palette.accentSoft else palette.groupedCard.copy(alpha = 0.72f),
+                                containerColor = if (isPermPending) palette.warning.copy(alpha = 0.16f) else palette.cardAlt.copy(alpha = 0.72f),
                                 showDropdownArrow = !isPermPending,
                                 onClick = { showPermissionMenu = true },
                             )
@@ -781,57 +793,180 @@ fun ThreeTierComposer(
                     }
                 }
 
+                // Right Fixed Cluster: 16dp Context Ring + Adaptive Morph Action Button
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    IconButton(
+                    val animatedContextPct by animateFloatAsState(
+                        targetValue = contextStats.contextPercent.toFloat().coerceIn(0f, 100f),
+                        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                        label = "ctx-ring-pct",
+                    )
+                    val ringColor = when {
+                        animatedContextPct >= 80f -> palette.danger
+                        animatedContextPct >= 55f -> palette.warning
+                        else -> palette.accent
+                    }
+                    Row(
                         modifier = Modifier
-                            .size(34.dp)
-                            .springPress(targetScale = 0.91f)
                             .clip(CircleShape)
-                            .background(palette.cardAlt.copy(alpha = 0.48f)),
-                        onClick = {
-                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                                putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话，识别后将填入输入框")
-                            }
-                            runCatching { speechLauncher.launch(intent) }.onFailure {
-                                Toast.makeText(context, "当前系统未安装语音识别服务", Toast.LENGTH_SHORT).show()
-                            }
-                        },
+                            .clickable { onOpenContextSheet() }
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            Icons.Rounded.Mic,
-                            contentDescription = "语音输入",
-                            tint = palette.secondaryText,
-                            modifier = Modifier.size(18.dp),
+                        Canvas(modifier = Modifier.size(15.dp)) {
+                            val strokeW = 2.dp.toPx()
+                            drawArc(
+                                color = palette.mutedText.copy(alpha = 0.25f),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                            )
+                            drawArc(
+                                color = ringColor,
+                                startAngle = -90f,
+                                sweepAngle = (animatedContextPct / 100f) * 360f,
+                                useCenter = false,
+                                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                            )
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%.0f%%", animatedContextPct),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (animatedContextPct >= 80f) palette.danger else palette.secondaryText,
                         )
                     }
 
-                    if (isRunning && text.isBlank() && pendingAttachments.isEmpty()) {
-                        ComposerSendButton(
-                            icon = Icons.Rounded.Stop,
-                            contentDescription = "停止",
-                            onClick = onAbort,
-                            containerColor = palette.danger,
-                            contentColor = palette.canvas,
-                        )
-                    } else {
-                        val canSend = text.isNotBlank() || pendingAttachments.isNotEmpty()
-                        ComposerSendButton(
-                            icon = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = if (isRunning) "引导发送" else "发送",
-                            onClick = { if (canSend) onSend(if (isRunning) "steer" else "auto") },
-                            enabled = canSend,
-                            containerColor = if (canSend) palette.prominentAction else palette.cardAlt,
-                            contentColor = if (canSend) palette.onProminentAction else palette.mutedText,
-                        )
+                    val hasContent = text.isNotBlank() || pendingAttachments.isNotEmpty()
+                    val haptic = LocalHapticFeedback.current
+
+                    // Running + typing dual queue button ("+ 排队")
+                    AnimatedVisibility(
+                        visible = isRunning && hasContent,
+                        enter = fadeIn(MotionTokens.FadeTween) + scaleIn(initialScale = 0.85f),
+                        exit = fadeOut(MotionTokens.ExitFadeTween) + scaleOut(targetScale = 0.85f),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .springPress(0.92f)
+                                .clip(CircleShape)
+                                .background(palette.cardAlt)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSend("follow_up")
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "+ 排队",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.secondaryText,
+                            )
+                        }
+                    }
+
+                    // Primary Morphing Action Orb (Mic / Send / Stop / Steer)
+                    val actionState = when {
+                        isRunning && !hasContent -> "stop"
+                        isRunning && hasContent -> "steer"
+                        hasContent -> "send"
+                        else -> "mic"
+                    }
+                    AnimatedContent(
+                        targetState = actionState,
+                        transitionSpec = {
+                            (fadeIn(tween(150)) + scaleIn(initialScale = 0.82f)) togetherWith
+                                (fadeOut(tween(110)) + scaleOut(targetScale = 0.82f))
+                        },
+                        label = "composer-action-morph",
+                    ) { mode ->
+                        when (mode) {
+                            "stop" -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .springPress(0.90f)
+                                        .clip(CircleShape)
+                                        .background(palette.dangerSoft)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onAbort()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    KcIcon(resId = R.drawable.ic_kc_stop, size = 15.dp, tint = palette.danger)
+                                }
+                            }
+                            "steer" -> {
+                                Row(
+                                    modifier = Modifier
+                                        .springPress(0.92f)
+                                        .clip(CircleShape)
+                                        .background(palette.accent)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onSend("steer")
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    KcIcon(resId = R.drawable.ic_kc_bolt, size = 13.dp, tint = palette.onAccent)
+                                    Text(
+                                        text = "引导",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.onAccent,
+                                    )
+                                }
+                            }
+                            "send" -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .springPress(0.90f)
+                                        .clip(CircleShape)
+                                        .background(palette.accent)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onSend("auto")
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    KcIcon(resId = R.drawable.ic_kc_send_up, size = 17.dp, tint = palette.onAccent)
+                                }
+                            }
+                            else -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .springPress(0.90f)
+                                        .clip(CircleShape)
+                                        .background(palette.cardAlt.copy(alpha = 0.80f))
+                                        .clickable {
+                                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                                                putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话，识别后将填入输入框")
+                                            }
+                                            runCatching { speechLauncher.launch(intent) }.onFailure {
+                                                Toast.makeText(context, "当前系统未安装语音识别服务", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    KcIcon(resId = R.drawable.ic_kc_mic, size = 17.dp, tint = palette.foreground)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
 
     if (showModelPicker) {
         ModelPickerSheet(
@@ -850,7 +985,6 @@ fun ThreeTierComposer(
             onDismiss = { showModelPicker = false },
         )
     }
-}
 }
 
 @Composable
@@ -927,27 +1061,33 @@ private fun ComposerMetaChip(
 
 @Composable
 private fun AutocompleteCard(
+    title: String = "快捷补全",
+    iconRes: Int = R.drawable.ic_kc_terminal,
     items: List<Pair<String, String>>,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 200.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(palette.cardAlt.copy(alpha = 0.92f))
-            .border(0.75.dp, palette.separator.copy(alpha = 0.75f), RoundedCornerShape(14.dp)),
+            .heightIn(max = 210.dp)
+            .liquidGlassPopover(
+                shape = RoundedCornerShape(22.dp),
+                dark = dark,
+                baseColor = palette.card,
+            )
+            .padding(vertical = 4.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("快捷补全", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.accent)
+            Text(title, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = palette.accent)
             Text(
                 "收起",
                 style = MaterialTheme.typography.labelSmall,
@@ -957,17 +1097,18 @@ private fun AutocompleteCard(
         }
         HorizontalDivider(color = palette.separator.copy(alpha = 0.45f))
         LazyColumn {
-            items(items) { (title, sub) ->
+            items(items) { (itemTitle, sub) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onPick(title) }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .clickable { onPick(itemTitle) }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    KcIcon(resId = iconRes, size = 15.dp, tint = palette.accent)
                     Text(
-                        text = title,
+                        text = itemTitle,
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = palette.foreground,
                         maxLines = 1,
@@ -975,7 +1116,6 @@ private fun AutocompleteCard(
                         modifier = Modifier.weight(1f),
                     )
                     if (sub.isNotBlank()) {
-                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = sub,
                             style = MaterialTheme.typography.labelSmall,
@@ -997,7 +1137,7 @@ private fun modelGroupKey(model: ModelDescriptor): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModelPickerSheet(
+fun ModelPickerSheet(
     models: List<ModelDescriptor>,
     selectedProvider: String?,
     selectedModelId: String?,
@@ -1009,6 +1149,7 @@ private fun ModelPickerSheet(
     thinkingLevel: String = "off",
     thinkingLevels: List<String> = emptyList(),
     onSelectThinking: ((String) -> Unit)? = null,
+    onSwitchChannel: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var search by remember { mutableStateOf("") }
@@ -1063,6 +1204,15 @@ private fun ModelPickerSheet(
                     text = "选择模型（共 ${models.size} 个）",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (onSwitchChannel != null) {
+                        TextButton(onClick = onSwitchChannel) {
+                            Text("切换渠道", color = palette.accent)
+                        }
+                    }
                 if (onRefreshModels != null) {
                     TextButton(
                         enabled = !refreshing,
@@ -1103,6 +1253,7 @@ private fun ModelPickerSheet(
                             Text("刷新")
                         }
                     }
+                }
                 }
             }
             OutlinedTextField(
@@ -1179,11 +1330,12 @@ private fun ModelPickerSheet(
                     val isSelected = m.provider == selectedProvider && m.id == selectedModelId
                     ListItem(
                         leadingContent = {
-                            PiBrandBadge(
-                                size = 28.dp,
-                                containerColor = if (isSelected) palette.accentSoft else palette.groupedCard,
-                                contentColor = if (isSelected) palette.accent else palette.secondaryText,
-                                driver = driver,
+                            ProviderBrandBadge(
+                                provider = m.provider,
+                                modelId = m.id,
+                                engine = driver,
+                                containerSize = 30.dp,
+                                iconSize = 18.dp,
                             )
                         },
                         headlineContent = {

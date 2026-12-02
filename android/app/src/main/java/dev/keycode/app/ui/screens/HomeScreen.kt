@@ -1083,7 +1083,7 @@ private fun EditorialThreadRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NewThreadSheet(
+internal fun NewThreadSheet(
     store: KeyCodeStore,
     projects: List<ProjectRecord>,
     presetProjectId: String?,
@@ -1393,7 +1393,7 @@ private fun NewThreadSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddProjectSheet(
+internal fun AddProjectSheet(
     store: KeyCodeStore,
     initialPath: String,
     onDismiss: () -> Unit,

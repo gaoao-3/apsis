@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.ui.components.PiBrandBadge
+import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.formatCleanModelName
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -360,11 +361,11 @@ internal fun MessageItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    PiBrandBadge(
-                        size = 20.dp,
-                        containerColor = palette.accentSoft,
-                        contentColor = palette.accent,
-                        driver = driver,
+                    ProviderBrandIcon(
+                        provider = null,
+                        modelId = modelName,
+                        engine = driver,
+                        size = 19.dp,
                     )
                     Text(
                         text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "KeyCode",
@@ -583,11 +584,11 @@ internal fun LiveStreamItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            PiBrandBadge(
-                size = 20.dp,
-                containerColor = palette.accentSoft,
-                contentColor = palette.accent,
-                driver = driver,
+            ProviderBrandIcon(
+                provider = null,
+                modelId = modelName,
+                engine = driver,
+                size = 19.dp,
             )
             Text(
                 text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "KeyCode",

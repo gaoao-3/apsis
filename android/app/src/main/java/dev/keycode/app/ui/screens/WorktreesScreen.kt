@@ -250,13 +250,12 @@ fun WorktreesScreen(
 @Composable
 private fun WorktreeSectionCard(title: String, content: @Composable () -> Unit) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(palette.cardAlt.copy(alpha = 0.50f))
-            .border(1.dp, palette.separator.copy(alpha = 0.55f), shape),
+            .background(palette.card),
     ) {
         Text(
             text = title,

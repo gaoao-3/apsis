@@ -1,24 +1,110 @@
 package dev.keycode.app.ui.screens
 
-import androidx.compose.animation.Crossfade
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import dev.keycode.app.R
+import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
-import dev.keycode.app.ui.components.EditorialBottomBar
-import dev.keycode.app.ui.components.RootTab
+import dev.keycode.app.data.ProjectRecord
+import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.ui.components.EditorialHairline
+import dev.keycode.app.ui.components.GlassMotion
+import dev.keycode.app.ui.components.KcIcon
+import dev.keycode.app.ui.components.LocalLiquidBackdrop
+import dev.keycode.app.ui.components.ProviderBrandIcon
+import dev.keycode.app.ui.components.ReconnectionBanner
+import dev.keycode.app.ui.components.RunningPulse
+import dev.keycode.app.ui.components.StatusDot
+import dev.keycode.app.ui.components.UsageQuerySheet
+import dev.keycode.app.ui.components.formatCleanModelName
+import dev.keycode.app.ui.components.liquidGlassComposer
+import dev.keycode.app.ui.components.liquidGlassDrawer
+import dev.keycode.app.ui.components.liquidGlassPill
+import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
-import dev.keycode.app.ui.theme.MotionTokens
+import kotlinx.coroutines.launch
 
 @Composable
 fun MainShellScreen(
@@ -26,68 +112,1302 @@ fun MainShellScreen(
     onOpenThread: (String) -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenWorkspace: (String) -> Unit,
+    onOpenGit: (String) -> Unit,
+    onOpenHost: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenSettingsSubPage: (String) -> Unit,
     onNavigateToWorktrees: () -> Unit,
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
-    var selectedTab by rememberSaveable { mutableStateOf(RootTab.SESSIONS) }
+    val dark = palette.canvas.luminance() < 0.18f
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var activeThreadId by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showNewThreadSheet by remember { mutableStateOf(false) }
+    var newThreadPresetProjectId by remember { mutableStateOf<String?>(null) }
+    var showAddProjectSheet by remember { mutableStateOf(false) }
+    var showUsageSheet by remember { mutableStateOf(false) }
+    var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
+
+    // 抽屉滑动动画期间暂停 lens 折射，保持 120Hz 锁帧
+    LaunchedEffect(drawerState.isAnimationRunning) {
+        GlassMotion.gestureActive.value = drawerState.isAnimationRunning
+    }
 
     val attentionCount = remember(state.threads) {
         state.threads.count { it.status == "waiting" }
     }
+    val runningCount = remember(state.threads) {
+        state.threads.count { it.status == "running" }
+    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.canvas),
+    // 如果当前会话被删除，自动回到 Gemini 新对话欢迎画布
+    LaunchedEffect(state.threads, state.archivedThreads, activeThreadId) {
+        val current = activeThreadId ?: return@LaunchedEffect
+        val allLoaded = state.threads.isNotEmpty() || state.archivedThreads.isNotEmpty()
+        if (allLoaded && state.threads.none { it.id == current } && state.archivedThreads.none { it.id == current }) {
+            activeThreadId = null
+        }
+    }
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
+    val shellBackdrop = rememberLayerBackdrop {
+        drawRect(palette.canvas)
+        drawContent()
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        scrimColor = Color.Black.copy(alpha = if (dark) 0.56f else 0.30f),
+        drawerContent = {
+            CompositionLocalProvider(LocalLiquidBackdrop provides shellBackdrop) {
+                GeminiFloatingDrawerContent(
+                    store = store,
+                    projects = state.projects,
+                    threads = state.threads,
+                    collapsedProjects = state.preferences.collapsedProjects,
+                    activeThreadId = activeThreadId,
+                    searchQuery = searchQuery,
+                    onSearchChange = { searchQuery = it },
+                    connectionState = state.connectionState,
+                    hostname = state.hostname.ifBlank { state.preferences.credentials?.hostname ?: "开发主机" },
+                    latencyMs = state.latencyMs,
+                    attentionCount = attentionCount,
+                    onSelectThread = { tid ->
+                        activeThreadId = tid
+                        scope.launch { drawerState.close() }
+                    },
+                    onStartNewChat = {
+                        activeThreadId = null
+                        scope.launch { drawerState.close() }
+                    },
+                    onNewThreadInProject = { pid ->
+                        newThreadPresetProjectId = pid
+                        showNewThreadSheet = true
+                    },
+                    onAddProject = { showAddProjectSheet = true },
+                    onRenameThread = { renamingThread = it },
+                    onOpenHost = {
+                        scope.launch { drawerState.close() }
+                        onOpenHost()
+                    },
+                    onOpenUsage = {
+                        scope.launch { drawerState.close() }
+                        showUsageSheet = true
+                    },
+                    onOpenBrowser = {
+                        scope.launch { drawerState.close() }
+                        onOpenBrowser()
+                    },
+                    onOpenSettings = {
+                        scope.launch { drawerState.close() }
+                        onOpenSettings()
+                    },
+                )
+            }
+        },
     ) {
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxSize()
+                .background(palette.canvas)
+                .layerBackdrop(shellBackdrop),
         ) {
-            Crossfade(
-                targetState = selectedTab,
-                animationSpec = MotionTokens.FadeTween,
-                label = "root-tab-crossfade",
-            ) { tab ->
-                when (tab) {
-                    RootTab.SESSIONS -> {
-                        HomeScreen(
-                            store = store,
-                            onOpenThread = onOpenThread,
-                            onOpenBrowser = onOpenBrowser,
-                            onOpenSettings = { selectedTab = RootTab.SETTINGS },
-                            onOpenWorkspace = onOpenWorkspace,
-                            embeddedInShell = true,
+            val currentTid = activeThreadId
+            if (currentTid != null) {
+                ChatScreen(
+                    store = store,
+                    threadId = currentTid,
+                    onBack = { scope.launch { drawerState.open() } },
+                    onOpenFiles = onOpenWorkspace,
+                    onOpenGit = onOpenGit,
+                    isDrawerRoot = true,
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    attentionCount = attentionCount,
+                )
+            } else {
+                GeminiWelcomeCanvas(
+                    store = store,
+                    projects = state.projects,
+                    threads = state.threads,
+                    connectionState = state.connectionState,
+                    connectionError = state.connectionError,
+                    latencyMs = state.latencyMs,
+                    attentionCount = attentionCount + runningCount,
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onOpenHost = onOpenHost,
+                    onOpenNewThreadSheet = { pid ->
+                        newThreadPresetProjectId = pid
+                        showNewThreadSheet = true
+                    },
+                    onOpenExistingThread = { tid -> activeThreadId = tid },
+                    onCreatedAndSent = { tid -> activeThreadId = tid },
+                )
+            }
+        }
+    }
+
+    if (showNewThreadSheet) {
+        NewThreadSheet(
+            store = store,
+            projects = state.projects,
+            presetProjectId = newThreadPresetProjectId,
+            onDismiss = { showNewThreadSheet = false },
+            onCreated = { created ->
+                showNewThreadSheet = false
+                activeThreadId = created.id
+                scope.launch { drawerState.close() }
+            },
+        )
+    }
+
+    if (showAddProjectSheet) {
+        AddProjectSheet(
+            store = store,
+            initialPath = state.homeDir,
+            onDismiss = { showAddProjectSheet = false },
+            onAdded = {
+                showAddProjectSheet = false
+                Toast.makeText(context, "已添加项目：${it.name}", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
+    if (showUsageSheet) {
+        UsageQuerySheet(
+            threads = state.threads,
+            archivedThreads = state.archivedThreads,
+            activeContextStats = state.activeThreadDetail?.contextStats,
+            hostname = state.hostname.ifBlank { "开发主机" },
+            latencyMs = state.latencyMs,
+            onOpenThread = { tid ->
+                showUsageSheet = false
+                activeThreadId = tid
+            },
+            onRefresh = { scope.launch { store.refreshBootstrap() } },
+            onSelectDays = { days -> store.fetchUsageStats(days) },
+            usageStats = state.usageStats,
+            agyAccounts = state.agyAccounts,
+            agyQuotaRefreshingAll = state.agyQuotaRefreshingAll,
+            agyQuotaRefreshingIds = state.agyQuotaRefreshingIds,
+            onRefreshAgyQuotasAll = { scope.launch { store.loadAgyQuotas(force = true) } },
+            onRefreshAgyQuotaAccount = { id -> scope.launch { store.loadAgyQuotas(accountId = id, force = true) } },
+            onDismiss = { showUsageSheet = false },
+        )
+    }
+
+    renamingThread?.let { target ->
+        var nextTitle by remember(target.id) { mutableStateOf(target.title) }
+        AlertDialog(
+            onDismissRequest = { renamingThread = null },
+            title = { Text("重命名会话") },
+            text = {
+                OutlinedTextField(
+                    value = nextTitle,
+                    onValueChange = { nextTitle = it },
+                    singleLine = true,
+                    label = { Text("会话标题") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = nextTitle.isNotBlank(),
+                    onClick = {
+                        val trimmed = nextTitle.trim()
+                        renamingThread = null
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            runCatching { store.api.patchThread(creds, target.id, title = trimmed) }
+                                .onSuccess { store.refreshBootstrap() }
+                                .onFailure { Toast.makeText(context, it.message ?: "重命名失败", Toast.LENGTH_SHORT).show() }
+                        }
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingThread = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun GeminiFloatingDrawerContent(
+    store: KeyCodeStore,
+    projects: List<ProjectRecord>,
+    threads: List<ThreadSummary>,
+    collapsedProjects: Set<String>,
+    activeThreadId: String?,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    connectionState: ConnectionState,
+    hostname: String,
+    latencyMs: Long?,
+    attentionCount: Int,
+    onSelectThread: (String) -> Unit,
+    onStartNewChat: () -> Unit,
+    onNewThreadInProject: (String?) -> Unit,
+    onAddProject: () -> Unit,
+    onRenameThread: (ThreadSummary) -> Unit,
+    onOpenHost: () -> Unit,
+    onOpenUsage: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    val filteredThreads = remember(threads, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        val list = if (q.isEmpty()) threads else threads.filter {
+            it.title.lowercase().contains(q) ||
+                it.projectName.orEmpty().lowercase().contains(q) ||
+                it.modelId.orEmpty().lowercase().contains(q)
+        }
+        list.sortedWith(
+            compareByDescending<ThreadSummary> { it.pinnedAt != null }
+                .thenByDescending { it.status == "waiting" }
+                .thenByDescending { it.status == "running" }
+                .thenByDescending { it.updatedAt },
+        )
+    }
+
+    val threadsByProject = remember(filteredThreads) {
+        filteredThreads.groupBy { it.projectId ?: "__no_project__" }
+    }
+    val orderedProjects = remember(projects, threadsByProject) {
+        projects.sortedByDescending { proj ->
+            threadsByProject[proj.id]?.maxOfOrNull { it.updatedAt } ?: proj.createdAt
+        }
+    }
+    val orphanThreads = threadsByProject["__no_project__"].orEmpty()
+
+    Box(
+        modifier = Modifier
+            .fillMaxHeight()
+            .widthIn(min = 286.dp, max = 316.dp)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 6.dp)
+            .liquidGlassDrawer(
+                shape = RoundedCornerShape(28.dp),
+                dark = dark,
+                baseColor = palette.card,
+            ),
+    ) {
+        Surface(
+            color = Color.Transparent,
+            contentColor = palette.foreground,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Header: KeyCode Spark + 新对话 + 添加项目
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        KcIcon(
+                            resId = R.drawable.ic_kc_spark,
+                            size = 20.dp,
+                            tint = Color.Unspecified,
+                        )
+                        Text(
+                            text = "KeyCode",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
                         )
                     }
-                    RootTab.HOST -> {
-                        HostRootScreen(
-                            store = store,
-                            onOpenThread = onOpenThread,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .springPress(0.90f)
+                                .clip(CircleShape)
+                                .background(palette.cardAlt.copy(alpha = 0.72f))
+                                .clickable(onClick = onAddProject),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CreateNewFolder,
+                                contentDescription = "添加项目",
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .springPress(0.94f)
+                                .clip(CircleShape)
+                                .background(palette.accentSoft)
+                                .clickable(onClick = onStartNewChat)
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            KcIcon(
+                                resId = R.drawable.ic_kc_new_chat,
+                                size = 14.dp,
+                                tint = palette.onAccentSoft,
+                            )
+                            Text(
+                                text = "新对话",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.onAccentSoft,
+                            )
+                        }
+                    }
+                }
+
+                // Compact Gemini Search Pill
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(palette.cardAlt.copy(alpha = if (dark) 0.75f else 0.90f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    KcIcon(resId = R.drawable.ic_kc_search, size = 16.dp, tint = palette.mutedText)
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "搜索会话或项目…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+                            cursorBrush = SolidColor(palette.accent),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    RootTab.SETTINGS -> {
-                        SettingsRootScreen(
-                            store = store,
-                            onOpenAppearance = { onOpenSettingsSubPage("appearance") },
-                            onOpenChat = { onOpenSettingsSubPage("chat") },
-                            onOpenChannels = { onOpenSettingsSubPage("channels") },
-                            onOpenNotifications = { onOpenSettingsSubPage("notifications") },
-                            onNavigateToWorktrees = onNavigateToWorktrees,
+                }
+
+                // Waiting Attention Quick Pill
+                if (attentionCount > 0) {
+                    val waitingThread = threads.firstOrNull { it.status == "waiting" }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.warning.copy(alpha = 0.16f))
+                            .clickable { waitingThread?.let { onSelectThread(it.id) } }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusDot(palette.warning)
+                        Text(
+                            text = "$attentionCount 个会话等待确认权限",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.warning,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                    }
+                }
+
+                // Scrollable Project-Grouped Threads
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                ) {
+                    orderedProjects.forEach { proj ->
+                        val projThreads = threadsByProject[proj.id].orEmpty()
+                        val isCollapsed = proj.id in collapsedProjects && searchQuery.isBlank()
+                        item(key = "hdr_${proj.id}") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        scope.launch {
+                                            val next = if (proj.id in collapsedProjects) collapsedProjects - proj.id else collapsedProjects + proj.id
+                                            store.prefs.setCollapsedProjects(next)
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                                        contentDescription = null,
+                                        tint = palette.mutedText,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    KcIcon(resId = R.drawable.ic_kc_folder, size = 14.dp, tint = palette.mutedText)
+                                    Text(
+                                        text = proj.name,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.secondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (projThreads.isNotEmpty()) {
+                                        Text(
+                                            text = "${projThreads.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedText,
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onNewThreadInProject(proj.id) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "在 ${proj.name} 新建会话",
+                                        tint = palette.mutedText,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!isCollapsed) {
+                            items(projThreads, key = { it.id }) { thread ->
+                                DrawerThreadRow(
+                                    thread = thread,
+                                    selected = thread.id == activeThreadId,
+                                    onClick = { onSelectThread(thread.id) },
+                                    onPinToggle = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching { store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null) }
+                                                .onSuccess { store.refreshBootstrap() }
+                                        }
+                                    },
+                                    onRename = { onRenameThread(thread) },
+                                    onArchive = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching { store.api.patchThread(creds, thread.id, archived = true) }
+                                                .onSuccess { store.refreshBootstrap() }
+                                        }
+                                    },
+                                    onDelete = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching { store.api.deleteThread(creds, thread.id) }
+                                                .onSuccess { store.refreshBootstrap() }
+                                                .onFailure { Toast.makeText(context, it.message ?: "删除失败", Toast.LENGTH_SHORT).show() }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (orphanThreads.isNotEmpty()) {
+                        item(key = "hdr_orphan") {
+                            Text(
+                                text = "其他会话",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.mutedText,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                        items(orphanThreads, key = { it.id }) { thread ->
+                            DrawerThreadRow(
+                                thread = thread,
+                                selected = thread.id == activeThreadId,
+                                onClick = { onSelectThread(thread.id) },
+                                onPinToggle = {
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        runCatching { store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null) }
+                                            .onSuccess { store.refreshBootstrap() }
+                                    }
+                                },
+                                onRename = { onRenameThread(thread) },
+                                onArchive = {
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        runCatching { store.api.patchThread(creds, thread.id, archived = true) }
+                                            .onSuccess { store.refreshBootstrap() }
+                                    }
+                                },
+                                onDelete = {
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        runCatching { store.api.deleteThread(creds, thread.id) }
+                                            .onSuccess { store.refreshBootstrap() }
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    if (filteredThreads.isEmpty() && projects.isEmpty()) {
+                        item(key = "empty_drawer") {
+                            Text(
+                                text = "暂无会话，点击右上角「新对话」或下方输入框直接开始。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 18.dp),
+                            )
+                        }
+                    }
+                }
+
+                EditorialHairline()
+
+                // Bottom Utility Dock: Host / Usage / Browser / Settings
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val connColor = when (connectionState) {
+                        ConnectionState.CONNECTED -> palette.success
+                        ConnectionState.CONNECTING -> palette.warning
+                        else -> palette.danger
+                    }
+                    DrawerDockRow(
+                        iconRes = R.drawable.ic_kc_host,
+                        title = hostname,
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                StatusDot(connColor)
+                                Text(
+                                    text = if (connectionState == ConnectionState.CONNECTED && latencyMs != null) "${latencyMs}ms" else if (connectionState == ConnectionState.CONNECTED) "在线" else "离线",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.mutedText,
+                                )
+                            }
+                        },
+                        onClick = onOpenHost,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        DrawerDockChip(
+                            iconRes = R.drawable.ic_kc_usage,
+                            label = "用量",
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenUsage,
+                        )
+                        DrawerDockChip(
+                            iconRes = R.drawable.ic_kc_globe,
+                            label = "浏览器",
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenBrowser,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .springPress(0.94f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.cardAlt.copy(alpha = 0.65f))
+                                .clickable(onClick = onOpenSettings)
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "设置",
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "设置",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerThreadRow(
+    thread: ThreadSummary,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onPinToggle: () -> Unit,
+    onRename: () -> Unit,
+    onArchive: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) palette.accentSoft else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ProviderBrandIcon(
+            provider = thread.provider,
+            modelId = thread.modelId,
+            engine = thread.engine,
+            size = 15.dp,
+        )
+        Text(
+            text = thread.title.ifBlank { "未命名会话" },
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = if (selected) palette.onAccentSoft else palette.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (thread.status == "running") {
+            RunningPulse(color = palette.accent, size = 7.dp)
+        } else if (thread.status == "waiting") {
+            StatusDot(palette.warning)
+        } else if (thread.pinnedAt != null) {
+            Icon(
+                imageVector = Icons.Rounded.PushPin,
+                contentDescription = null,
+                tint = palette.mutedText,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .clickable { menuOpen = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "更多操作",
+                    tint = if (selected) palette.onAccentSoft.copy(alpha = 0.7f) else palette.mutedText,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(if (thread.pinnedAt != null) "取消置顶" else "置顶会话") },
+                    leadingIcon = { Icon(Icons.Rounded.PushPin, null, modifier = Modifier.size(17.dp)) },
+                    onClick = { menuOpen = false; onPinToggle() },
+                )
+                DropdownMenuItem(
+                    text = { Text("重命名") },
+                    leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(17.dp)) },
+                    onClick = { menuOpen = false; onRename() },
+                )
+                DropdownMenuItem(
+                    text = { Text("归档") },
+                    leadingIcon = { Icon(Icons.Rounded.Archive, null, modifier = Modifier.size(17.dp)) },
+                    onClick = { menuOpen = false; onArchive() },
+                )
+                DropdownMenuItem(
+                    text = { Text("删除", color = palette.danger) },
+                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.danger, modifier = Modifier.size(17.dp)) },
+                    onClick = { menuOpen = false; onDelete() },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerDockRow(
+    iconRes: Int,
+    title: String,
+    trailing: @Composable () -> Unit,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .springPress(0.97f)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        KcIcon(resId = iconRes, size = 16.dp, tint = palette.secondaryText)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = palette.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        trailing()
+    }
+}
+
+@Composable
+private fun DrawerDockChip(
+    iconRes: Int,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = modifier
+            .springPress(0.94f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.cardAlt.copy(alpha = 0.65f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        KcIcon(resId = iconRes, size = 15.dp, tint = palette.secondaryText)
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.secondaryText,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Gemini Web 对话优先根画布（无底栏，顶栏悬浮液态玻璃三联 + 中央极简问候/快捷起始 + 底部 28dp 液态玻璃药丸输入框）。
+ */
+@Composable
+private fun GeminiWelcomeCanvas(
+    store: KeyCodeStore,
+    projects: List<ProjectRecord>,
+    threads: List<ThreadSummary>,
+    connectionState: ConnectionState,
+    connectionError: String?,
+    latencyMs: Long?,
+    attentionCount: Int,
+    onOpenDrawer: () -> Unit,
+    onOpenHost: () -> Unit,
+    onOpenNewThreadSheet: (String?) -> Unit,
+    onOpenExistingThread: (String) -> Unit,
+    onCreatedAndSent: (String) -> Unit,
+) {
+    val state by store.state.collectAsState()
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    val defaultChannel = remember(state.channels) {
+        state.channels.firstOrNull { it.enabled && it.isDefault }
+            ?: state.channels.firstOrNull { it.enabled }
+            ?: state.channels.firstOrNull()
+    }
+    val defaultProvider = defaultChannel?.config?.defaultProvider ?: state.models.firstOrNull()?.provider
+    val defaultModelId = defaultChannel?.config?.defaultModelId ?: state.models.firstOrNull()?.id
+    val defaultModelLabel = remember(defaultChannel, defaultModelId) {
+        when {
+            !defaultModelId.isNullOrBlank() -> formatCleanModelName(defaultModelId, defaultModelId)
+            defaultChannel != null -> defaultChannel.name
+            else -> "KeyCode AI"
+        }
+    }
+
+    var selectedProjectId by rememberSaveable(projects.size) {
+        mutableStateOf(
+            threads.maxByOrNull { it.updatedAt }?.projectId
+                ?: projects.firstOrNull()?.id,
+        )
+    }
+    val selectedProject = projects.find { it.id == selectedProjectId } ?: projects.firstOrNull()
+    var projectMenuOpen by remember { mutableStateOf(false) }
+
+    var heroText by remember { mutableStateOf("") }
+    var heroFocused by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(false) }
+
+    val recentThreads = remember(threads) {
+        threads.sortedWith(
+            compareByDescending<ThreadSummary> { it.status == "waiting" }
+                .thenByDescending { it.status == "running" }
+                .thenByDescending { it.updatedAt },
+        ).take(3)
+    }
+
+    fun launchWithPrompt(prompt: String) {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty() || creating) return
+        val targetProject = selectedProject
+        if (targetProject == null) {
+            onOpenNewThreadSheet(null)
+            return
+        }
+        scope.launch {
+            creating = true
+            val creds = store.currentCreds()
+            if (creds == null) {
+                creating = false
+                Toast.makeText(context, "未连接到宿主机", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val effectiveEngine = defaultChannel?.driver ?: "pi"
+            val agyAccount =
+                if (effectiveEngine == "agy") {
+                    defaultChannel?.config?.defaultAccountId ?: state.defaultAgyAccountId
+                } else {
+                    null
+                }
+            runCatching {
+                store.api.createThread(
+                    creds = creds,
+                    projectId = targetProject.id,
+                    title = trimmed.take(32),
+                    engine = effectiveEngine,
+                    channelId = defaultChannel?.id,
+                    agyAccount = agyAccount,
+                )
+            }.onSuccess { created ->
+                heroText = ""
+                store.refreshBootstrap()
+                onCreatedAndSent(created.id)
+                store.sendOptimistic(created.id, trimmed, "auto", emptyList()) { err ->
+                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "新建会话失败", Toast.LENGTH_SHORT).show()
+            }
+            creating = false
+        }
+    }
+
+    val welcomeBackdrop = rememberLayerBackdrop {
+        drawRect(palette.canvas)
+        drawContent()
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
+        // Scrollable Hero Content underneath Floating Glass Bars
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(welcomeBackdrop)
+                .verticalScroll(rememberScrollState())
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                .padding(top = 74.dp, bottom = 148.dp, start = 20.dp, end = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Spacer(Modifier.height(14.dp))
+
+            // Gemini Spark + Greeting
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                KcIcon(
+                    resId = R.drawable.ic_kc_spark,
+                    size = 38.dp,
+                    tint = Color.Unspecified,
+                )
+                Text(
+                    text = "今天想构建什么？",
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.5).sp,
+                    ),
+                    color = palette.foreground,
+                )
+                Text(
+                    text = if (selectedProject != null) {
+                        "当前工作区：${selectedProject.name} · 直接键入即可发起会话"
+                    } else {
+                        "左上角打开浮空抽屉选择或添加宿主机项目"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.mutedText,
+                )
+            }
+
+            // Quick Prompt Starter Pills (Gemini Style)
+            val starters = listOf(
+                "检查当前 Git 变更并总结要点",
+                "运行测试并排查所有报错",
+                "梳理当前项目核心架构",
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                starters.forEach { prompt ->
+                    Row(
+                        modifier = Modifier
+                            .springPress(0.95f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(palette.card)
+                            .clickable { launchWithPrompt(prompt) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        KcIcon(resId = R.drawable.ic_kc_thinking, size = 14.dp, tint = palette.accent)
+                        Text(
+                            text = prompt,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.foreground,
+                        )
+                    }
+                }
+            }
+
+            // Recent Active Threads Quick-Resume Card (Borderless Tonal Card)
+            if (recentThreads.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "继续最近会话",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.mutedText,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(palette.card),
+                    ) {
+                        recentThreads.forEachIndexed { idx, thread ->
+                            if (idx > 0) EditorialHairline(startIndent = 46.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenExistingThread(thread.id) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ProviderBrandIcon(
+                                    provider = thread.provider,
+                                    modelId = thread.modelId,
+                                    engine = thread.engine,
+                                    size = 20.dp,
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = thread.title.ifBlank { "未命名会话" },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = listOfNotNull(
+                                        thread.projectName?.takeIf { it.isNotBlank() },
+                                        thread.modelId?.takeIf { it.isNotBlank() }?.let { formatCleanModelName(it, it) },
+                                    ).joinToString(" · ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (thread.status == "running") {
+                                    RunningPulse(color = palette.accent, size = 8.dp)
+                                } else if (thread.status == "waiting") {
+                                    StatusDot(palette.warning)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        EditorialBottomBar(
-            selectedTab = selectedTab,
-            onSelectTab = { selectedTab = it },
-            attentionCount = attentionCount,
-            connectionState = state.connectionState,
-        )
+        // Top Floating Liquid Glass Chrome
+        CompositionLocalProvider(LocalLiquidBackdrop provides welcomeBackdrop) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Left Menu Glass Orb
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .springPress(0.90f)
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .clickable(onClick = onOpenDrawer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KcIcon(resId = R.drawable.ic_kc_menu, size = 19.dp, tint = palette.foreground)
+                        if (attentionCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.warning),
+                            )
+                        }
+                    }
+
+                    // Center Model & Provider Glass Capsule
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .springPress(0.97f)
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .clickable { onOpenNewThreadSheet(selectedProject?.id) }
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        ProviderBrandIcon(
+                            provider = defaultProvider,
+                            modelId = defaultModelId,
+                            engine = defaultChannel?.driver,
+                            size = 16.dp,
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = defaultModelLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "配置新会话模型与渠道",
+                            tint = palette.mutedText,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+
+                    // Right Host Status Glass Orb
+                    val hostDotColor = when (connectionState) {
+                        ConnectionState.CONNECTED -> palette.success
+                        ConnectionState.CONNECTING -> palette.warning
+                        else -> palette.danger
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .springPress(0.90f)
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .clickable(onClick = onOpenHost),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        KcIcon(resId = R.drawable.ic_kc_host, size = 18.dp, tint = palette.foreground)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(hostDotColor),
+                        )
+                    }
+                }
+
+                ReconnectionBanner(
+                    connectionState = connectionState,
+                    connectionError = connectionError,
+                    onRetry = { scope.launch { store.refreshBootstrap() } },
+                )
+            }
+
+            // Bottom Floating 28dp Liquid Glass Hero Composer
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlassComposer(
+                            shape = RoundedCornerShape(28.dp),
+                            focused = heroFocused,
+                            dark = dark,
+                            baseColor = palette.composer,
+                        )
+                        .padding(start = 15.dp, end = 12.dp, top = 12.dp, bottom = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (heroText.isEmpty()) {
+                            Text(
+                                text = "向 KeyCode 提问，直接发起新会话…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = palette.mutedText,
+                            )
+                        }
+                        BasicTextField(
+                            value = heroText,
+                            onValueChange = { heroText = it },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.foreground),
+                            cursorBrush = SolidColor(palette.accent),
+                            maxLines = 5,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { heroFocused = it.isFocused },
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            // "+" Advanced New Thread Sheet (Worktree / Channel / Account)
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .springPress(0.90f)
+                                    .clip(CircleShape)
+                                    .background(palette.cardAlt.copy(alpha = 0.72f))
+                                    .clickable { onOpenNewThreadSheet(selectedProject?.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KcIcon(resId = R.drawable.ic_kc_plus, size = 16.dp, tint = palette.secondaryText)
+                            }
+
+                            // Project Switcher Pill
+                            Box {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(palette.accentSoft)
+                                        .clickable { projectMenuOpen = true }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    KcIcon(resId = R.drawable.ic_kc_folder, size = 13.dp, tint = palette.onAccentSoft)
+                                    Text(
+                                        text = selectedProject?.name ?: "选择项目",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.onAccentSoft,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = projectMenuOpen,
+                                    onDismissRequest = { projectMenuOpen = false },
+                                ) {
+                                    projects.forEach { proj ->
+                                        DropdownMenuItem(
+                                            text = { Text(proj.name) },
+                                            onClick = {
+                                                selectedProjectId = proj.id
+                                                projectMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("高级新建（Worktree / 渠道）", color = palette.accent) },
+                                        onClick = {
+                                            projectMenuOpen = false
+                                            onOpenNewThreadSheet(selectedProject?.id)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Adaptive Send Orb
+                        val canSend = heroText.isNotBlank() && !creating
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .springPress(0.90f)
+                                .clip(CircleShape)
+                                .background(if (canSend) palette.accent else palette.cardAlt)
+                                .clickable(enabled = canSend) { launchWithPrompt(heroText) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (creating) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = palette.onAccent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            } else {
+                                KcIcon(
+                                    resId = R.drawable.ic_kc_send_up,
+                                    size = 17.dp,
+                                    tint = if (canSend) palette.onAccent else palette.mutedText,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

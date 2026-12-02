@@ -35,8 +35,8 @@ android {
         applicationId = "dev.keycode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 67
-        versionName = "0.9.27"
+        versionCode = 68
+        versionName = "0.9.28"
         vectorDrawables { useSupportLibrary = true }
     }
 

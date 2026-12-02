@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -303,15 +304,19 @@ private fun FloatingCapsulePill(
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
     val shape = RoundedCornerShape(999.dp)
-    val bg = if (selected) accent.copy(alpha = 0.16f) else palette.card.copy(alpha = 0.92f)
-    val borderColor = if (selected) accent.copy(alpha = 0.6f) else palette.border.copy(alpha = 0.7f)
+    val base = if (selected) accent else palette.card
 
     Row(
         modifier = Modifier
-            .clip(shape)
-            .background(bg)
-            .border(1.dp, borderColor, shape)
+            .springPress(0.95f)
+            .liquidGlassPill(
+                shape = shape,
+                dark = dark,
+                baseColor = base,
+                enableLens = false,
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -340,14 +345,17 @@ private fun SubagentCapsuleDrawer(
     onSelect: (SubagentCapsuleEntry) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(16.dp)
+    val dark = palette.canvas.luminance() < 0.18f
+    val shape = RoundedCornerShape(22.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(palette.card)
-            .border(1.dp, palette.border, shape)
-            .padding(vertical = 6.dp),
+            .liquidGlassPopover(
+                shape = shape,
+                dark = dark,
+                baseColor = palette.card,
+            )
+            .padding(vertical = 8.dp),
     ) {
         Text(
             text = "子代理会话 (${subagents.size})",

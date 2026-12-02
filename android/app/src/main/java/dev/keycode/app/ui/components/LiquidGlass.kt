@@ -208,6 +208,116 @@ fun Modifier.liquidGlassBar(
     return this.background(baseColor.copy(alpha = alpha))
 }
 
+/**
+ * Gemini × Liquid Glass 顶栏胶囊 / 悬浮圆钮 / Todo 胶囊材质。
+ * 保持克制通透与 0.75dp 顶棱高光；滚动或转场期间自动跳过 lens 折射保 120Hz。
+ */
+@Composable
+fun Modifier.liquidGlassPill(
+    shape: Shape = CircleShape,
+    dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
+    baseColor: Color = LocalKeyCodePalette.current.card,
+    enableLens: Boolean = true,
+): Modifier =
+    this.liquidGlass(
+        shape = shape,
+        baseColor = baseColor,
+        dark = dark,
+        shadowElevation = 4.dp,
+        surfaceAlpha = if (dark) 0.56f else 0.72f,
+        blurRadius = 14.dp,
+        enableLens = enableLens,
+    )
+
+/**
+ * Gemini 28dp 液态玻璃药丸输入框材质：
+ * 更高不透明度保证键入文字高对比度，聚焦时顶棱叠加 1.5dp Gemini 蓝紫柔光带。
+ */
+@Composable
+fun Modifier.liquidGlassComposer(
+    shape: Shape = RoundedCornerShape(28.dp),
+    focused: Boolean = false,
+    dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
+    baseColor: Color = LocalKeyCodePalette.current.composer,
+): Modifier {
+    val haloAlpha by animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = MotionTokens.FadeTween,
+        label = "composer-gemini-halo",
+    )
+    return this
+        .liquidGlass(
+            shape = shape,
+            baseColor = baseColor,
+            dark = dark,
+            shadowElevation = if (focused) 9.dp else 6.dp,
+            surfaceAlpha = if (dark) 0.68f else 0.84f,
+            blurRadius = 20.dp,
+            enableLens = true,
+        )
+        .drawWithCache {
+            val geminiTopGlow = Brush.horizontalGradient(
+                listOf(
+                    Color.Transparent,
+                    Color(0xFF4285F4).copy(alpha = if (dark) 0.78f else 0.65f),
+                    Color(0xFF9B72CB).copy(alpha = if (dark) 0.72f else 0.58f),
+                    Color(0xFFD96570).copy(alpha = if (dark) 0.45f else 0.35f),
+                    Color.Transparent,
+                ),
+            )
+            onDrawWithContent {
+                drawContent()
+                if (haloAlpha > 0.01f) {
+                    drawLine(
+                        brush = geminiTopGlow,
+                        start = Offset(size.width * 0.14f, 0.9.dp.toPx()),
+                        end = Offset(size.width * 0.86f, 0.9.dp.toPx()),
+                        strokeWidth = 1.6.dp.toPx(),
+                        alpha = haloAlpha,
+                    )
+                }
+            }
+        }
+}
+
+/**
+ * 22dp 悬浮液态玻璃微浮层（`+` 菜单、思考档位、上下文环表、斜杠/@ 补全、模型切换器、高危审批卡）。
+ */
+@Composable
+fun Modifier.liquidGlassPopover(
+    shape: Shape = RoundedCornerShape(22.dp),
+    dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
+    baseColor: Color = LocalKeyCodePalette.current.card,
+): Modifier =
+    this.liquidGlass(
+        shape = shape,
+        baseColor = baseColor,
+        dark = dark,
+        shadowElevation = 10.dp,
+        surfaceAlpha = if (dark) 0.78f else 0.90f,
+        blurRadius = 22.dp,
+        enableLens = false,
+    )
+
+/**
+ * 离边 8dp、圆角 28dp 的左侧浮空玻璃抽屉材质（拖拽全程禁用 lens，锁稳 120Hz）。
+ */
+@Composable
+fun Modifier.liquidGlassDrawer(
+    shape: Shape = RoundedCornerShape(28.dp),
+    dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
+    baseColor: Color = LocalKeyCodePalette.current.card,
+): Modifier =
+    this.liquidGlass(
+        shape = shape,
+        baseColor = baseColor,
+        dark = dark,
+        shadowElevation = 12.dp,
+        surfaceAlpha = if (dark) 0.78f else 0.90f,
+        blurRadius = 22.dp,
+        enableLens = false,
+    )
+
 @Composable
 fun GlassPanel(
     modifier: Modifier = Modifier,

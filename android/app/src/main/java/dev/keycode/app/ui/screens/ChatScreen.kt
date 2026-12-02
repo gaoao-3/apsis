@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -106,7 +107,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -143,10 +146,13 @@ import dev.keycode.app.ui.components.ContextDetailsSheet
 import dev.keycode.app.ui.components.EngineSwitchSheet
 import dev.keycode.app.ui.components.ConversationScrollbar
 import dev.keycode.app.ui.components.GlassActionButton
+import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.LocalLiquidBackdrop
 import dev.keycode.app.ui.components.MarkdownView
+import dev.keycode.app.ui.components.ModelPickerSheet
 import dev.keycode.app.ui.components.PiBrandBadge
+import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.ReconnectionBanner
 import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.TodoListCard
@@ -154,6 +160,7 @@ import dev.keycode.app.ui.components.ambientCanvas
 import dev.keycode.app.ui.components.extractSubagentEntries
 import dev.keycode.app.ui.components.formatCleanModelName
 import dev.keycode.app.ui.components.isConversationAtBottom
+import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.scrollToConversationBottom
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -175,6 +182,9 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenFiles: (String) -> Unit,
     onOpenGit: (String) -> Unit,
+    isDrawerRoot: Boolean = false,
+    onOpenDrawer: (() -> Unit)? = null,
+    attentionCount: Int = 0,
 ) {
     val state by store.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -186,6 +196,7 @@ fun ChatScreen(
     val pendingAttachments = remember { mutableStateListOf<AttachmentRef>() }
     var showContextSheet by remember { mutableStateOf(false) }
     var showEngineSheet by remember { mutableStateOf(false) }
+    var showModelPicker by remember { mutableStateOf(false) }
     var showAgyQuotaSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
     var loadingError by remember { mutableStateOf<String?>(null) }
@@ -719,71 +730,152 @@ fun ChatScreen(
                         .fillMaxWidth()
                         .onSizeChanged { topBarHeightPx = it.height },
             ) {
-                val headerSubtitle = buildString {
-                    val channelLabel =
-                        when {
-                            currentChannel != null && (!currentChannel.isDefault || currentChannel.driver != "pi") -> currentChannel.name
-                            isAgyThread -> "Antigravity"
-                            else -> null
-                        }
-                    val accountShort =
-                        agyAccountInfo?.let { info ->
-                            info.label?.trim()?.takeIf { it.isNotEmpty() }
-                                ?: info.email.substringBefore('@').takeIf { it.isNotBlank() }
-                        }
-                    if (!channelLabel.isNullOrBlank()) {
-                        append(channelLabel)
-                        if (!accountShort.isNullOrBlank()) append(" · $accountShort")
-                    } else if (!accountShort.isNullOrBlank()) {
-                        append(accountShort)
-                    }
-                    if (!thread?.projectName.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(thread?.projectName)
-                    }
+                val dark = palette.canvas.luminance() < 0.18f
+                val activeModelsList = if (isAgyThread) agyModels else state.models
+                val activeModelObj = remember(thread?.provider, thread?.modelId, activeModelsList) {
+                    activeModelsList.find { it.provider == thread?.provider && it.id == thread?.modelId }
+                }
+                val topModelTitle = remember(activeModelObj, thread?.modelId, thread?.title, isAgyThread) {
+                    val raw = activeModelObj?.name?.takeIf { it.isNotBlank() }
+                        ?: thread?.modelId?.takeIf { it.isNotBlank() }
+                        ?: if (isAgyThread) "Antigravity" else null
+                    if (raw != null) formatCleanModelName(raw, thread?.modelId) else (thread?.title ?: "KeyCode")
+                }
+                val topSubline = buildString {
+                    if (!thread?.projectName.isNullOrBlank()) append(thread?.projectName)
                     if (!thread?.branch.isNullOrBlank()) {
                         if (isNotEmpty()) append(" · ")
                         append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
                     }
+                    if (isAgyThread) {
+                        val acct = agyAccountInfo?.label?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: agyAccountInfo?.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
+                        if (isNotEmpty()) append(" · ")
+                        append(if (acct != null) "agy · $acct" else "agy")
+                    }
                 }.ifBlank { null }
-                KeyCodeHeader(
-                    title = thread?.title ?: "会话详情",
-                    subtitleContent =
-                        headerSubtitle?.let { sub ->
-                            {
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Left 40dp Liquid Glass Menu / Back Orb
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .springPress(0.90f)
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .clickable {
+                                if (isDrawerRoot && onOpenDrawer != null) onOpenDrawer() else onBack()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isDrawerRoot && onOpenDrawer != null) {
+                            KcIcon(resId = R.drawable.ic_kc_menu, size = 19.dp, tint = palette.foreground)
+                            if (attentionCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(8.dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.warning),
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "返回",
+                                tint = palette.foreground,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+
+                    // Center Floating Liquid Glass Model & Provider Brand Capsule
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .springPress(0.97f)
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .clickable { showModelPicker = true }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        ProviderBrandIcon(
+                            provider = thread?.provider,
+                            modelId = thread?.modelId,
+                            engine = currentDriver,
+                            size = 16.dp,
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Column(
+                            modifier = Modifier.weight(1f, fill = false),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = topModelTitle,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (topSubline != null) {
                                 Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = topSubline,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 11.sp),
                                     color = palette.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { showEngineSheet = true },
                                 )
                             }
-                        },
-                    scrolled = listState.canScrollBackward,
-                    onBack = onBack,
-                    actions = {
-                        GlassActionButton(
-                            icon = Icons.Rounded.Sync,
-                            contentDescription = "切换渠道",
-                            onClick = { showEngineSheet = true },
-                            size = 36.dp,
+                        }
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "切换模型或提供商",
+                            tint = palette.mutedText,
+                            modifier = Modifier.size(15.dp),
                         )
-                        GlassActionButton(
-                            icon = Icons.Rounded.FolderOpen,
-                            contentDescription = "工作区文件",
-                            onClick = { onOpenFiles(threadId) },
-                            size = 36.dp,
-                        )
-                        GlassActionButton(
-                            icon = Icons.Rounded.Difference,
-                            contentDescription = "Git 与 Diff",
-                            onClick = { onOpenGit(threadId) },
-                            size = 36.dp,
-                        )
-                    },
-                )
+                    }
+
+                    // Right Unified Liquid Glass Action Cluster (Files + Git)
+                    Row(
+                        modifier = Modifier
+                            .height(40.dp)
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .springPress(0.90f)
+                                .clip(CircleShape)
+                                .clickable { onOpenFiles(threadId) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KcIcon(resId = R.drawable.ic_kc_folder, size = 17.dp, tint = palette.foreground)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .springPress(0.90f)
+                                .clip(CircleShape)
+                                .clickable { onOpenGit(threadId) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KcIcon(resId = R.drawable.ic_kc_git_branch, size = 17.dp, tint = palette.foreground)
+                        }
+                    }
+                }
                 ReconnectionBanner(
                     connectionState = state.connectionState,
                     connectionError = state.connectionError,
@@ -1048,6 +1140,80 @@ fun ChatScreen(
         }
     }
 
+
+    if (showModelPicker) {
+        ModelPickerSheet(
+            models = if (isAgyThread) agyModels else state.models,
+            selectedProvider = thread?.provider,
+            selectedModelId = thread?.modelId,
+            onPick = { m ->
+                showModelPicker = false
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    runCatching {
+                        store.api.updateModelAndThinking(
+                            creds = creds,
+                            threadId = threadId,
+                            provider = m.provider,
+                            modelId = m.id,
+                        )
+                    }.onSuccess {
+                        store.openThread(threadId)
+                    }.onFailure {
+                        Toast.makeText(context, it.message ?: "切换模型失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { showModelPicker = false },
+            onRefreshModels = {
+                if (isAgyThread) {
+                    val creds = store.currentCreds()
+                    if (creds == null) {
+                        Result.failure(IllegalStateException("未连接"))
+                    } else {
+                        runCatching {
+                            val models = store.api.fetchAgyModels(creds, force = true)
+                            agyModels = models.map { model ->
+                                ModelDescriptor(
+                                    provider = "agy",
+                                    id = model.modelId,
+                                    name = model.name,
+                                    reasoning = true,
+                                    supportsImage = true,
+                                    contextWindow = 1_048_576,
+                                    maxTokens = 65_536,
+                                )
+                            }
+                            models.size
+                        }
+                    }
+                } else {
+                    store.refreshCatalog().map { it.models.size }
+                }
+            },
+            driver = currentDriver,
+            thinkingLevel = thread?.thinkingLevel ?: "medium",
+            thinkingLevels = detail?.availableThinkingLevels.orEmpty(),
+            onSelectThinking = { lv ->
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    runCatching {
+                        store.api.updateModelAndThinking(
+                            creds = creds,
+                            threadId = threadId,
+                            thinkingLevel = lv,
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, it.message ?: "设置思考档位失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onSwitchChannel = {
+                showModelPicker = false
+                showEngineSheet = true
+            },
+        )
+    }
 
     openSubagent?.let { (childId, label) ->
         SubagentTranscriptSheet(

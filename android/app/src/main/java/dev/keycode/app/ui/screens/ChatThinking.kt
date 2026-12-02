@@ -109,6 +109,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import dev.keycode.app.ui.components.KcIcon
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -263,10 +268,9 @@ internal fun ThinkingCollapseBox(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Psychology,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
+                KcIcon(
+                    resId = R.drawable.ic_kc_thinking,
+                    size = 15.dp,
                     tint = if (isStreaming) palette.accent else palette.mutedText,
                 )
                 Text(
@@ -301,26 +305,24 @@ internal fun ThinkingCollapseBox(
             enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(tween(MotionTokens.FadeDurationMs)),
             exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs, easing = FastOutSlowInEasing)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
         ) {
-            Row(
+            val railColor = palette.accent.copy(alpha = 0.36f)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, top = 2.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(start = 10.dp, top = 4.dp, bottom = 6.dp)
+                    .drawBehind {
+                        drawRoundRect(
+                            color = railColor,
+                            topLeft = Offset(0f, 2.dp.toPx()),
+                            size = Size(2.dp.toPx(), (size.height - 4.dp.toPx()).coerceAtLeast(8.dp.toPx())),
+                            cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                        )
+                    }
+                    .padding(start = 12.dp)
+                    .heightIn(max = if (fullExpand) 800.dp else 260.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .heightIn(min = 24.dp)
-                        .clip(RoundedCornerShape(1.dp))
-                        .background(palette.accent.copy(alpha = 0.32f)),
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(max = if (fullExpand) 800.dp else 260.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
@@ -382,7 +384,6 @@ internal fun ThinkingCollapseBox(
                         }
                     }
                 }
-            }
         }
     }
 }

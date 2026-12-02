@@ -86,6 +86,8 @@ import dev.keycode.app.data.PiModelEntry
 import dev.keycode.app.data.PiModelProviderSummary
 import dev.keycode.app.data.PiModelProviderTestResult
 import dev.keycode.app.ui.components.AgyAccountQuotaCard
+import dev.keycode.app.ui.components.ProviderBrandBadge
+import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.agyModeLabel
 import dev.keycode.app.ui.components.agyPermissionLabel
@@ -855,11 +857,11 @@ private fun ChannelCardItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = driverIcon,
-                    contentDescription = null,
-                    tint = if (channel.enabled) palette.accent else palette.mutedText,
-                    modifier = Modifier.size(18.dp),
+                ProviderBrandIcon(
+                    provider = channel.config.defaultProvider,
+                    modelId = channel.config.defaultModelId,
+                    engine = channel.driver,
+                    size = 18.dp,
                 )
                 Text(
                     text = channel.name,
@@ -1457,7 +1459,12 @@ private fun PiProviderCardItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Rounded.Api, contentDescription = null, tint = palette.accent, modifier = Modifier.size(17.dp))
+                ProviderBrandBadge(
+                    provider = provider.id,
+                    modelId = provider.models.firstOrNull()?.id,
+                    containerSize = 26.dp,
+                    iconSize = 16.dp,
+                )
                 Text(
                     text = provider.id,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),

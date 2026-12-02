@@ -15,10 +15,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import dev.keycode.app.R
+import dev.keycode.app.ui.components.EditorialHairline
+import dev.keycode.app.ui.components.KcIcon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -229,38 +239,138 @@ fun WorkspaceFilesScreen(
                     )
                 }
                 else -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(entries, key = { it.relativePath }) { entry ->
-                            val isDir = entry.kind == "directory"
-                            ListItem(
-                                headlineContent = {
+                    val palette = LocalKeyCodePalette.current
+                    var filterQuery by remember(currentPath) { mutableStateOf("") }
+                    val filteredEntries = remember(entries, filterQuery) {
+                        val q = filterQuery.trim().lowercase()
+                        if (q.isEmpty()) entries else entries.filter { it.name.lowercase().contains(q) }
+                    }
+                    val crumbs = remember(currentPath) {
+                        if (currentPath.isBlank()) emptyList() else currentPath.split('/').filter { it.isNotBlank() }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(palette.canvas)
+                            .padding(horizontal = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        // Search Filter Pill
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .clip(CircleShape)
+                                .background(palette.card)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            KcIcon(resId = R.drawable.ic_kc_search, size = 16.dp, tint = palette.mutedText)
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (filterQuery.isEmpty()) {
+                                    Text("筛选当前目录文件…", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                                }
+                                BasicTextField(
+                                    value = filterQuery,
+                                    onValueChange = { filterQuery = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+                                    cursorBrush = SolidColor(palette.accent),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+
+                        // Clickable Breadcrumb Pills
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (crumbs.isEmpty()) palette.accentSoft else palette.card)
+                                    .clickable { loadTree("") }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = "根目录",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (crumbs.isEmpty()) palette.onAccentSoft else palette.secondaryText,
+                                )
+                            }
+                            crumbs.forEachIndexed { idx, seg ->
+                                val targetPath = crumbs.take(idx + 1).joinToString("/")
+                                val isLast = idx == crumbs.lastIndex
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (isLast) palette.accentSoft else palette.card)
+                                        .clickable { loadTree(targetPath) }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = seg,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = if (isLast) palette.onAccentSoft else palette.secondaryText,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Borderless Grouped Tonal Card List
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(palette.card),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                        ) {
+                            itemsIndexed(filteredEntries, key = { _, it -> it.relativePath }) { idx, entry ->
+                                if (idx > 0) EditorialHairline(startIndent = 48.dp)
+                                val isDir = entry.kind == "directory"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (isDir) loadTree(entry.relativePath) else openFile(entry.relativePath)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    KcIcon(
+                                        resId = if (isDir) R.drawable.ic_kc_folder else R.drawable.ic_kc_file_code,
+                                        size = 19.dp,
+                                        tint = if (isDir) palette.accent else palette.secondaryText,
+                                    )
                                     Text(
                                         text = entry.name,
-                                        fontWeight = if (isDir) FontWeight.Medium else FontWeight.Normal,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (isDir) FontWeight.Medium else FontWeight.Normal,
+                                        ),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                },
-                                trailingContent = if (!isDir) {
-                                    {
+                                    if (!isDir) {
                                         Text(
                                             text = formatBytes(entry.sizeBytes),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = palette.mutedText,
                                         )
                                     }
-                                } else null,
-                                leadingContent = {
-                                    Icon(
-                                        imageVector = if (isDir) Icons.Rounded.Folder else Icons.Rounded.Description,
-                                        contentDescription = null,
-                                        tint = if (isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                },
-                                modifier = Modifier.clickable {
-                                    if (isDir) loadTree(entry.relativePath) else openFile(entry.relativePath)
-                                },
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                }
+                            }
                         }
+                        Spacer(Modifier.size(8.dp))
                     }
                 }
             }

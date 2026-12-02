@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,11 +84,15 @@ fun SettingsRootScreen(
         else -> "v${BuildConfig.VERSION_NAME}"
     }
 
-    Column(
+    Surface(
+        color = palette.canvas,
+        contentColor = palette.foreground,
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.canvas)
             .then(if (onBack != null) Modifier.navigationBarsPadding() else Modifier),
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
     ) {
         KeyCodeHeader(
             title = "设置",
@@ -179,6 +184,7 @@ fun SettingsRootScreen(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -229,11 +235,15 @@ fun SettingsSubPageScreen(
         else -> "设置"
     }
 
-    Column(
+    Surface(
+        color = palette.canvas,
+        contentColor = palette.foreground,
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.canvas)
             .navigationBarsPadding(),
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
     ) {
         KeyCodeHeader(title = pageTitle, onBack = onBack)
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -267,6 +277,7 @@ fun SettingsSubPageScreen(
                 else -> AppearanceTab(prefs, scope, store)
             }
         }
+    }
     }
 
     if (showGoSettingsDialog) {

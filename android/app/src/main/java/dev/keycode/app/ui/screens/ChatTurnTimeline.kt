@@ -1,0 +1,288 @@
+package dev.keycode.app.ui.screens
+
+import androidx.compose.runtime.Immutable
+import dev.keycode.app.data.LiveStreamState
+import dev.keycode.app.data.MessageUsage
+import dev.keycode.app.data.ThreadMessage
+import dev.keycode.app.data.ToolCallRecord
+
+/**
+ * 聊天时间线项目：将同一回合内连续的多条 assistant 思考/工具步骤聚合为单个 [AssistantTurn]，
+ * 彻底消除“每调一次工具就重复模型头 + token 统计 + 复制按钮”的视觉噪音。
+ */
+@Immutable
+internal sealed interface ChatTimelineItem {
+    val stableKey: String
+
+    @Immutable
+    data class UserMessage(
+        val message: ThreadMessage,
+    ) : ChatTimelineItem {
+        override val stableKey: String = "user:${message.id}"
+    }
+
+    @Immutable
+    data class SystemMessage(
+        val message: ThreadMessage,
+    ) : ChatTimelineItem {
+        override val stableKey: String = "system:${message.id}"
+    }
+
+    @Immutable
+    data class AssistantTurn(
+        val id: String,
+        val steps: List<ExecutionStepNode>,
+        val finalAnswerText: String,
+        val finalAnswerMessageId: String?,
+        val aggregatedUsage: TurnUsageSummary?,
+        val totalThinkingSteps: Int,
+        val totalToolCalls: Int,
+        val totalToolDurationMs: Long,
+        val failedToolCount: Int,
+        val runningToolCount: Int,
+        val isStreaming: Boolean = false,
+        val isStreamingText: Boolean = false,
+        val isStreamingThinking: Boolean = false,
+    ) : ChatTimelineItem {
+        override val stableKey: String = "turn:$id"
+
+        val hasExecutionTrace: Boolean
+            get() = steps.isNotEmpty()
+    }
+}
+
+/**
+ * 执行树的一级步骤节点：对应 agent 循环中的单次“思考 -> 工具调用”迭代。
+ */
+@Immutable
+internal data class ExecutionStepNode(
+    val id: String,
+    val stepIndex: Int,
+    val thinking: String?,
+    val commentaryText: String?,
+    val toolCalls: List<ToolCallRecord>,
+    val isLive: Boolean = false,
+) {
+    val hasThinking: Boolean get() = !thinking.isNullOrBlank()
+    val hasCommentary: Boolean get() = !commentaryText.isNullOrBlank()
+    val hasTools: Boolean get() = toolCalls.isNotEmpty()
+    val hasError: Boolean get() = toolCalls.any { it.status == "error" }
+    val hasRunning: Boolean get() = isLive || toolCalls.any { it.status == "running" }
+    val totalDurationMs: Long get() = toolCalls.mapNotNull { it.durationMs }.sum()
+}
+
+/**
+ * 单回合聚合用量：
+ * - 上下文输入与缓存取回合最后一步快照（避免多步累加把 260K 上下文重复乘 N 次）；
+ * - 输出 token 与费用跨步骤累加，真实反映本回合总产出。
+ */
+@Immutable
+internal data class TurnUsageSummary(
+    val latestInputTokens: Int,
+    val latestCachedTokens: Int,
+    val totalOutputTokens: Int,
+    val totalCostUsd: Double,
+    val stepCountWithUsage: Int,
+)
+
+/**
+ * 将原始 [ThreadMessage] 列表及可选的实时 [LiveStreamState] 归并成树状时间线：
+ * 1. 过滤完全空洞的 assistant 占位消息（无文本、无思考、无工具）；
+ * 2. 两条非 assistant 消息（user / system）之间连续的所有 assistant 消息合并为一个 [ChatTimelineItem.AssistantTurn]；
+ * 3. 若当前正在流式输出，将 [liveStream] 无缝挂载到最后一个进行中的 [AssistantTurn]（或新开回合），
+ *    保证多步代理循环期间只呈现一棵持续生长的执行树，结束时无闪烁跳动。
+ */
+internal fun buildChatTimeline(
+    messages: List<ThreadMessage>,
+    liveStream: LiveStreamState? = null,
+): List<ChatTimelineItem> {
+    val result = ArrayList<ChatTimelineItem>(messages.size + 1)
+    val assistantBuffer = ArrayList<ThreadMessage>(8)
+
+    fun flushAssistantBuffer(attachLive: LiveStreamState?) {
+        if (assistantBuffer.isEmpty() && attachLive == null) return
+        val turn = buildAssistantTurn(
+            messages = assistantBuffer.toList(),
+            liveStream = attachLive,
+            fallbackId = "live-turn-${result.size}",
+        )
+        if (turn != null) {
+            result.add(turn)
+        }
+        assistantBuffer.clear()
+    }
+
+    for (msg in messages) {
+        when (msg.role) {
+            "user" -> {
+                flushAssistantBuffer(attachLive = null)
+                result.add(ChatTimelineItem.UserMessage(msg))
+            }
+
+            "system" -> {
+                flushAssistantBuffer(attachLive = null)
+                result.add(ChatTimelineItem.SystemMessage(msg))
+            }
+
+            else -> {
+                val emptyPlaceholder =
+                    msg.text.isBlank() &&
+                        msg.thinking.isNullOrBlank() &&
+                        msg.toolCalls.isEmpty()
+                if (!emptyPlaceholder) {
+                    assistantBuffer.add(msg)
+                }
+            }
+        }
+    }
+
+    if (liveStream != null) {
+        // 如果最新一条已落盘消息正是 liveStream 正在写的消息，避免把同一步重复挂两次。
+        val activeId = liveStream.activeMessageId
+        val dedupedBuffer =
+            if (!activeId.isNullOrBlank() && assistantBuffer.lastOrNull()?.id == activeId) {
+                assistantBuffer.dropLast(1)
+            } else {
+                assistantBuffer.toList()
+            }
+        assistantBuffer.clear()
+        assistantBuffer.addAll(dedupedBuffer)
+        flushAssistantBuffer(attachLive = liveStream)
+    } else {
+        flushAssistantBuffer(attachLive = null)
+    }
+
+    return result
+}
+
+private fun buildAssistantTurn(
+    messages: List<ThreadMessage>,
+    liveStream: LiveStreamState?,
+    fallbackId: String,
+): ChatTimelineItem.AssistantTurn? {
+    val isStreaming = liveStream != null
+    val steps = ArrayList<ExecutionStepNode>(messages.size + if (isStreaming) 1 else 0)
+
+    // 决定哪一条已落盘消息承担本回合的“最终正文回答”：
+    // - 正在流式输出时，正文来自 liveStream.text，已落盘的所有 assistant 消息都是前置步骤；
+    // - 回合已结束时，最后一条带正文的 assistant 消息（且之后没有新的工具步骤）升级为最终正文。
+    val finalAnswerIndex: Int =
+        if (isStreaming) {
+            -1
+        } else {
+            val lastIdx = messages.lastIndex
+            if (lastIdx >= 0 && messages[lastIdx].text.isNotBlank()) {
+                lastIdx
+            } else {
+                -1
+            }
+        }
+
+    var stepCounter = 0
+    messages.forEachIndexed { idx, msg ->
+        val trimmedThinking = msg.thinking?.trim()?.takeIf { it.isNotEmpty() }
+        val isFinalAnswerHolder = idx == finalAnswerIndex
+        val commentary =
+            if (isFinalAnswerHolder) {
+                null
+            } else {
+                msg.text.trim().takeIf { it.isNotEmpty() }
+            }
+        val hasStepContent = trimmedThinking != null || commentary != null || msg.toolCalls.isNotEmpty()
+        if (hasStepContent) {
+            stepCounter += 1
+            steps.add(
+                ExecutionStepNode(
+                    id = msg.id,
+                    stepIndex = stepCounter,
+                    thinking = trimmedThinking,
+                    commentaryText = commentary,
+                    toolCalls = msg.toolCalls,
+                    isLive = false,
+                ),
+            )
+        }
+    }
+
+    val liveThinking = liveStream?.thinking?.trim()?.takeIf { it.isNotEmpty() }
+    val liveTools = liveStream?.toolCalls.orEmpty()
+    val liveText = liveStream?.text.orEmpty()
+    if (liveStream != null && (liveThinking != null || liveTools.isNotEmpty())) {
+        stepCounter += 1
+        steps.add(
+            ExecutionStepNode(
+                id = liveStream.activeMessageId?.takeIf { it.isNotBlank() } ?: "live-step-$stepCounter",
+                stepIndex = stepCounter,
+                thinking = liveThinking,
+                commentaryText = null,
+                toolCalls = liveTools,
+                isLive = true,
+            ),
+        )
+    }
+
+    val finalAnswerText =
+        if (isStreaming) {
+            liveText
+        } else if (finalAnswerIndex >= 0) {
+            messages[finalAnswerIndex].text
+        } else {
+            ""
+        }
+
+    val finalAnswerMessageId =
+        if (isStreaming) {
+            liveStream?.activeMessageId
+        } else if (finalAnswerIndex >= 0) {
+            messages[finalAnswerIndex].id
+        } else {
+            messages.lastOrNull()?.id
+        }
+
+    if (!isStreaming && steps.isEmpty() && finalAnswerText.isBlank()) {
+        return null
+    }
+
+    val turnId =
+        messages.firstOrNull()?.id
+            ?: liveStream?.activeMessageId?.takeIf { it.isNotBlank() }
+            ?: fallbackId
+
+    val usageSummary = aggregateTurnUsage(messages.mapNotNull { it.usage })
+    val totalThinkingSteps = steps.count { it.hasThinking }
+    val allTools = steps.flatMap { it.toolCalls }
+    val totalToolCalls = allTools.size
+    val totalToolDurationMs = allTools.mapNotNull { it.durationMs }.sum()
+    val failedToolCount = allTools.count { it.status == "error" }
+    val runningToolCount = allTools.count { it.status == "running" }
+
+    return ChatTimelineItem.AssistantTurn(
+        id = turnId,
+        steps = steps,
+        finalAnswerText = finalAnswerText,
+        finalAnswerMessageId = finalAnswerMessageId,
+        aggregatedUsage = usageSummary,
+        totalThinkingSteps = totalThinkingSteps,
+        totalToolCalls = totalToolCalls,
+        totalToolDurationMs = totalToolDurationMs,
+        failedToolCount = failedToolCount,
+        runningToolCount = runningToolCount,
+        isStreaming = isStreaming,
+        isStreamingText = isStreaming && liveText.isNotBlank(),
+        isStreamingThinking = isStreaming && liveThinking != null && liveText.isBlank() && liveTools.isEmpty(),
+    )
+}
+
+internal fun aggregateTurnUsage(usages: List<MessageUsage>): TurnUsageSummary? {
+    if (usages.isEmpty()) return null
+    val latest = usages.last()
+    val totalOutput = usages.sumOf { it.outputTokens }
+    val totalCost = usages.sumOf { it.costUsd }
+    return TurnUsageSummary(
+        latestInputTokens = latest.inputTokens,
+        latestCachedTokens = latest.cachedTokens,
+        totalOutputTokens = totalOutput,
+        totalCostUsd = totalCost,
+        stepCountWithUsage = usages.size,
+    )
+}

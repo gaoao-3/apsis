@@ -50,7 +50,7 @@ private data class ThemeCardMeta(
 )
 
 private val THEME_CARDS = listOf(
-    ThemeCardMeta(ThemePreset.T3_CODE, "KeyCode", Color(0xFFF4F4F6), Color(0xFF14171B)),
+    ThemeCardMeta(ThemePreset.T3_CODE, "Apsis", Color(0xFFF8FAFF), Color(0xFF131314)),
     ThemeCardMeta(ThemePreset.MATERIAL_YOU, "Material You", Color(0xFFE5B59D), Color(0xFF6B422B)),
     ThemeCardMeta(ThemePreset.T3_CHAT, "Sakura 樱粉", Color(0xFFFF7DA7), Color(0xFF64103B)),
     ThemeCardMeta(ThemePreset.GROVE, "Grove", Color(0xFF4BA885), Color(0xFF143B2A)),
@@ -169,7 +169,7 @@ fun ThemePresetSettings(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("动态壁纸取色", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
                     Text(
-                        "关闭后使用 KeyCode 经典中性色板",
+                        "关闭后使用 Apsis 默认 Gemini 色板",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondaryText,
                     )

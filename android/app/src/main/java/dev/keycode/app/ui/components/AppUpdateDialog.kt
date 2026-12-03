@@ -163,7 +163,7 @@ fun AppUpdateDialog(
             AlertDialog(
                 onDismissRequest = { controller.dismissDialog() },
                 title = { Text("需要安装应用权限") },
-                text = { Text("安装包已下载完成，请在系统设置中允许 KeyCode 安装未知来源应用，返回后将自动继续安装。") },
+                text = { Text("安装包已下载完成，请在系统设置中允许 Apsis 安装未知来源应用，返回后将自动继续安装。") },
                 confirmButton = {
                     Button(onClick = { controller.openInstallPermissionSettings() }) {
                         Text("前往开启")

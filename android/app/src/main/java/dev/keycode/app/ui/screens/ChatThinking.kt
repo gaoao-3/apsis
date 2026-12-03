@@ -268,10 +268,11 @@ internal fun ThinkingCollapseBox(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                KcIcon(
-                    resId = R.drawable.ic_kc_thinking,
-                    size = 15.dp,
-                    tint = if (isStreaming) palette.accent else palette.mutedText,
+                TreeSemanticIconBadge(
+                    spec = TreeIcons.Thinking,
+                    size = 21.dp,
+                    iconSize = 13.dp,
+                    isRunning = isStreaming,
                 )
                 Text(
                     text = headerTitle,

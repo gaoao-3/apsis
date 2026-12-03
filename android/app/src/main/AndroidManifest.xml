@@ -47,7 +47,7 @@
         <activity
             android:name=".share.ShareActivity"
             android:exported="true"
-            android:label="分享到 KeyCode"
+            android:label="分享到 Apsis"
             android:theme="@style/Theme.KeyCode"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

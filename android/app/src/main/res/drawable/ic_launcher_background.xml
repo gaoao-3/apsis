@@ -1,25 +1,49 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#FF0A0F1C" android:pathData="M0,0h108v108h-108z">
-        <gradient
-            android:type="linear"
-            android:startX="8"
-            android:startY="0"
-            android:endX="102"
-            android:endY="108"
-            android:startColor="#111827"
-            android:centerColor="#0A0F1C"
-            android:endColor="#05070D" />
+    <!-- Base Obsidian-Indigo Linear Gradient -->
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="10"
+                android:startY="4"
+                android:endX="98"
+                android:endY="104">
+                <item android:color="#FF1B233A" android:offset="0.0" />
+                <item android:color="#FF101422" android:offset="0.52" />
+                <item android:color="#FF080A11" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
     </path>
-    <path
-        android:fillColor="#14243B"
-        android:pathData="M-8,82 L64,-8 L116,-8 L116,20 L18,116 L-8,116 Z"
-        android:fillAlpha="0.34" />
-    <path
-        android:fillColor="#1D4ED8"
-        android:pathData="M54,108 L108,48 L108,108 Z"
-        android:fillAlpha="0.22" />
+    <!-- Upper-Right Celestial Blue-Violet Radial Aura behind Halo & Apsis Star -->
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="76"
+                android:centerY="30"
+                android:gradientRadius="56">
+                <item android:color="#593B82F6" android:offset="0.0" />
+                <item android:color="#298B5CF6" android:offset="0.48" />
+                <item android:color="#00080A11" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Lower-Left Subtle Cyan Counter-Glow -->
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="26"
+                android:centerY="86"
+                android:gradientRadius="46">
+                <item android:color="#2438BDF8" android:offset="0.0" />
+                <item android:color="#00080A11" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Refined thought-bulb / cognitive core duotone fill -->
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.18" android:pathData="M12,3.2C7.8,3.2 4.8,6.2 4.8,10C4.8,12.5 6.1,14.5 7.9,15.8C8.5,16.2 8.8,16.9 8.8,17.6V18.2C8.8,19 9.5,19.7 10.3,19.7H13.7C14.5,19.7 15.2,19 15.2,18.2V17.6C15.2,16.9 15.5,16.2 16.1,15.8C17.9,14.5 19.2,12.5 19.2,10C19.2,6.2 16.2,3.2 12,3.2Z" />
+    <!-- Outer silhouette -->
+    <path android:pathData="M12,3.2C7.8,3.2 4.8,6.2 4.8,10C4.8,12.5 6.1,14.5 7.9,15.8C8.5,16.2 8.8,16.9 8.8,17.6V18.0C8.8,18.8 9.5,19.5 10.3,19.5H13.7C14.5,19.5 15.2,18.8 15.2,18.0V17.6C15.2,16.9 15.5,16.2 16.1,15.8C17.9,14.5 19.2,12.5 19.2,10C19.2,6.2 16.2,3.2 12,3.2Z" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <!-- Neural insight spark inside -->
+    <path android:pathData="M12,7.2C12.2,9 13,9.8 14.8,10C13,10.2 12.2,11 12,12.8C11.8,11 11,10.2 9.2,10C11,9.8 11.8,9 12,7.2Z" android:fillColor="#FFFFFFFF" />
+    <!-- Base bar -->
+    <path android:pathData="M9.8,21.5H14.2" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.75" android:strokeLineCap="round" />
+</vector>

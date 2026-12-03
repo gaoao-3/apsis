@@ -256,7 +256,7 @@ fun HomeScreen(
             .background(palette.canvas),
     ) {
         KeyCodeHeader(
-            title = "KeyCode",
+            title = "Apsis",
             showLogo = true,
             scrolled = homeListState.canScrollBackward,
             subtitleContent = {

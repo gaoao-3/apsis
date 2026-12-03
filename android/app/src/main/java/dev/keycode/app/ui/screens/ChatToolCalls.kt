@@ -81,6 +81,8 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.WarningAmber
+import dev.keycode.app.ui.components.KcIcon
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -268,33 +270,9 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    val toolIcon = when (tc.taskKind) {
-        "subagent" -> "🤖"
-        "background" -> "⏱️"
-        else -> when (tc.toolName.lowercase()) {
-            "bash", "sh", "terminal", "zsh" -> "💻"
-            "read", "read_file", "view" -> "📄"
-            "write", "edit", "replace", "insert" -> "✏️"
-            "grep", "search", "find" -> "🔍"
-            "todo" -> "📋"
-            "git" -> "🌿"
-            else -> "🛠️"
-        }
-    }
-    val toolTitle = when (tc.taskKind) {
-        "subagent" -> "子代理 · ${tc.taskLabel ?: toolDisplayName(tc.toolName)}"
-        "background" -> "后台任务 · ${tc.taskLabel ?: tc.taskId ?: toolDisplayName(tc.toolName)}"
-        else -> toolDisplayName(tc.toolName)
-    }
-    val actionLabel = when (tc.taskAction) {
-        "invoke" -> "调用"
-        "run" -> "运行"
-        "status" -> "查询状态"
-        "kill" -> "停止"
-        "send_input" -> "发送输入"
-        "list" -> "列出任务"
-        else -> tc.taskAction
-    }
+    val toolIconRes = resolveToolIconRes(tc)
+    val toolTitle = resolveToolTitle(tc)
+    val actionLabel = resolveTaskActionLabel(tc.taskAction)
 
     Column(
         modifier = Modifier
@@ -323,8 +301,13 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
                     "error" -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(15.dp))
                     else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
                 }
+                KcIcon(
+                    resId = toolIconRes,
+                    size = 14.dp,
+                    tint = palette.secondaryText,
+                )
                 Text(
-                    text = "$toolIcon $toolTitle",
+                    text = toolTitle,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
@@ -428,11 +411,22 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (tc.bypassedSandbox) {
-                    Text(
-                        text = "⚠️ 这条命令绕过了 agy 终端沙盒，直接在宿主机执行。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.warning,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = palette.warning,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "这条命令绕过了 agy 终端沙盒，直接在宿主机执行。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.warning,
+                        )
+                    }
                 }
                 if (tc.argsJson.isNotBlank()) {
                     Box(

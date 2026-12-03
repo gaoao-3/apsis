@@ -1,0 +1,177 @@
+package dev.keycode.app.ui.screens
+
+import dev.keycode.app.data.LiveStreamState
+import dev.keycode.app.data.MessageUsage
+import dev.keycode.app.data.ThreadMessage
+import dev.keycode.app.data.ToolCallRecord
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatTurnTimelineTest {
+
+    private fun assistantMsg(
+        id: String,
+        text: String = "",
+        thinking: String? = null,
+        tools: List<ToolCallRecord> = emptyList(),
+        usage: MessageUsage? = null,
+    ) = ThreadMessage(
+        id = id,
+        threadId = "t1",
+        role = "assistant",
+        text = text,
+        thinking = thinking,
+        toolCalls = tools,
+        usage = usage,
+    )
+
+    private fun tool(
+        id: String,
+        name: String = "run_command",
+        status: String = "completed",
+        durationMs: Long? = 42L,
+    ) = ToolCallRecord(
+        toolCallId = id,
+        toolName = name,
+        argsSummary = "git status",
+        status = status,
+        durationMs = durationMs,
+    )
+
+    @Test
+    fun `merges consecutive assistant steps into one execution tree turn`() {
+        val messages = listOf(
+            ThreadMessage(id = "u1", threadId = "t1", role = "user", text = "提交并重启"),
+            assistantMsg(
+                id = "a1",
+                thinking = "Now I see the diff.",
+                tools = listOf(tool("tc1", "run_command", durationMs = 41L)),
+                usage = MessageUsage(inputTokens = 859, cachedTokens = 262_900, outputTokens = 264),
+            ),
+            assistantMsg(
+                id = "a2",
+                text = "先暂存第一部分改动",
+                thinking = "Grouping is clear.",
+                tools = listOf(tool("tc2", "run_command", durationMs = 45L)),
+                usage = MessageUsage(inputTokens = 1_300, cachedTokens = 263_900, outputTokens = 1_200),
+            ),
+            assistantMsg(
+                id = "a3",
+                thinking = "All committed and restarted.",
+                text = "已完成提交并重启服务。",
+                usage = MessageUsage(inputTokens = 682, cachedTokens = 268_500, outputTokens = 643),
+            ),
+        )
+
+        val timeline = buildChatTimeline(messages)
+        assertEquals(2, timeline.size)
+        assertTrue(timeline[0] is ChatTimelineItem.UserMessage)
+
+        val turn = timeline[1] as ChatTimelineItem.AssistantTurn
+        assertEquals("a1", turn.id)
+        assertEquals(3, turn.steps.size)
+        assertEquals(3, turn.totalThinkingSteps)
+        assertEquals(2, turn.totalToolCalls)
+        assertEquals(86L, turn.totalToolDurationMs)
+        assertEquals("已完成提交并重启服务。", turn.finalAnswerText)
+        assertEquals("先暂存第一部分改动", turn.steps[1].commentaryText)
+        assertNull(turn.steps[2].commentaryText)
+
+        // 上下文取最新一步快照，输出跨步骤累加
+        val usage = turn.aggregatedUsage
+        assertNotNull(usage)
+        assertEquals(682, usage!!.latestInputTokens)
+        assertEquals(268_500, usage.latestCachedTokens)
+        assertEquals(264 + 1_200 + 643, usage.totalOutputTokens)
+        assertEquals(3, usage.stepCountWithUsage)
+    }
+
+    @Test
+    fun `merges active liveStream seamlessly into ongoing assistant turn`() {
+        val messages = listOf(
+            ThreadMessage(id = "u1", threadId = "t1", role = "user", text = "检查构建"),
+            assistantMsg(
+                id = "a1",
+                thinking = "Checking gradle status",
+                tools = listOf(tool("tc1", "read_file", durationMs = 20L)),
+            ),
+        )
+        val live = LiveStreamState(
+            activeMessageId = "a2",
+            thinking = "Running tests next...",
+            toolCalls = listOf(tool("tc2", "run_command", status = "running", durationMs = null)),
+            text = "",
+        )
+
+        val timeline = buildChatTimeline(messages, liveStream = live)
+        assertEquals(2, timeline.size)
+        val turn = timeline[1] as ChatTimelineItem.AssistantTurn
+        assertTrue(turn.isStreaming)
+        assertEquals(2, turn.steps.size)
+        assertFalse(turn.steps[0].isLive)
+        assertTrue(turn.steps[1].isLive)
+        assertEquals(1, turn.runningToolCount)
+    }
+
+    @Test
+    fun `deduplicates activeMessageId if already persisted in messages`() {
+        val messages = listOf(
+            ThreadMessage(id = "u1", threadId = "t1", role = "user", text = "hi"),
+            assistantMsg(id = "a1", text = "partial", thinking = "thought"),
+        )
+        val live = LiveStreamState(
+            activeMessageId = "a1",
+            thinking = "thought updated",
+            text = "partial updated",
+        )
+
+        val timeline = buildChatTimeline(messages, liveStream = live)
+        val turn = timeline[1] as ChatTimelineItem.AssistantTurn
+        assertEquals(1, turn.steps.size)
+        assertEquals("thought updated", turn.steps[0].thinking)
+        assertEquals("partial updated", turn.finalAnswerText)
+    }
+
+    @Test
+    fun `keeps system messages as turn boundaries and skips empty placeholders`() {
+        val messages = listOf(
+            assistantMsg(id = "empty1"),
+            assistantMsg(id = "a1", text = "第一段"),
+            ThreadMessage(id = "s1", threadId = "t1", role = "system", text = "上下文已压缩"),
+            assistantMsg(id = "a2", text = "第二段"),
+        )
+
+        val timeline = buildChatTimeline(messages)
+        assertEquals(3, timeline.size)
+        assertEquals("第一段", (timeline[0] as ChatTimelineItem.AssistantTurn).finalAnswerText)
+        assertTrue(timeline[1] is ChatTimelineItem.SystemMessage)
+        assertEquals("第二段", (timeline[2] as ChatTimelineItem.AssistantTurn).finalAnswerText)
+    }
+
+    @Test
+    fun `strips redundant cd prefix and matches semantic git and terminal icons`() {
+        val gitCmd = ToolCallRecord(
+            toolCallId = "tc-git",
+            toolName = "bash",
+            argsSummary = "cd /home/hina/数据盘/persona && git diff src/index.ts",
+            status = "completed",
+        )
+        assertEquals("git diff src/index.ts", formatCompactArgsSummary(gitCmd))
+        assertEquals(TreeIcons.Git, resolveToolIconSpec(gitCmd))
+        assertEquals("Git", resolveToolTitle(gitCmd))
+
+        val buildCmd = ToolCallRecord(
+            toolCallId = "tc-npm",
+            toolName = "run_command",
+            argsSummary = "cd \"/home/hina/my app\" && npm run build",
+            status = "completed",
+        )
+        assertEquals("npm run build", formatCompactArgsSummary(buildCmd))
+        assertEquals(TreeIcons.Terminal, resolveToolIconSpec(buildCmd))
+        assertEquals("运行命令", resolveToolTitle(buildCmd))
+    }
+}

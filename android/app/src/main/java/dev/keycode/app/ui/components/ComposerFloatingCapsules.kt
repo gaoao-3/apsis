@@ -1,11 +1,20 @@
 package dev.keycode.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import dev.keycode.app.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -111,14 +120,253 @@ internal fun extractSubagentEntries(
     )
 }
 
-private enum class ExpandedCapsuleDrawer { NONE, TODO, SUBAGENTS, QUEUE }
+enum class ExpandedCapsuleDrawer { NONE, TODO, SUBAGENTS, QUEUE }
 
 /**
- * 输入框上方悬浮胶囊栏（参考 Kettu v0.0.17-fluid2）：
- * - Todo 胶囊：默认折叠成一行紧凑胶囊，点击展开完整 TodoListCard，不再长期挤占聊天视口；
- * - 子代理胶囊：汇总当前会话里活跃/历史 agy 子代理，点击直接打开对话或列表；
- * - 排队消息胶囊 + 面板：运行中排队待发的消息，支持立即插话发送、编辑回填或删除。
+ * 悬浮抽屉宿主页（Todo / 子代理 / 排队发送）：
+ * 放置在 `bottomBarHeightPx` 测量容器之外，以液态玻璃卡片从胶囊处向上绽放浮在对话上方，
+ * 展开与收起绝不抬高对话内容，也绝不触发 LazyColumn 底部重排抖动。
  */
+@Composable
+fun ComposerExpandedDrawerHost(
+    expandedDrawer: ExpandedCapsuleDrawer,
+    onCollapse: () -> Unit,
+    todos: List<TodoItem>,
+    subagents: List<SubagentCapsuleEntry>,
+    queuedMessages: List<QueuedMessageItem>,
+    onOpenSubagent: (String) -> Unit,
+    onSendQueuedNow: (QueuedMessageItem) -> Unit,
+    onEditQueued: (QueuedMessageItem) -> Unit,
+    onRemoveQueued: (QueuedMessageItem) -> Unit,
+    onClearQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bloomOrigin = TransformOrigin(0.24f, 1f)
+    val enterAnim =
+        expandVertically(
+            expandFrom = Alignment.Bottom,
+            animationSpec = MotionTokens.SheetExpandSpring,
+        ) +
+            scaleIn(
+                initialScale = 0.94f,
+                transformOrigin = bloomOrigin,
+                animationSpec = MotionTokens.ScaleRevealSpring,
+            ) +
+            fadeIn(tween(180, easing = FastOutSlowInEasing))
+    val exitAnim =
+        shrinkVertically(
+            shrinkTowards = Alignment.Bottom,
+            animationSpec = MotionTokens.SheetCollapseSpring,
+        ) +
+            scaleOut(
+                targetScale = 0.96f,
+                transformOrigin = bloomOrigin,
+                animationSpec = tween(150, easing = FastOutSlowInEasing),
+            ) +
+            fadeOut(tween(130, easing = FastOutSlowInEasing))
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+    ) {
+        AnimatedVisibility(
+            visible = expandedDrawer == ExpandedCapsuleDrawer.TODO && todos.isNotEmpty(),
+            enter = enterAnim,
+            exit = exitAnim,
+        ) {
+            TodoListCard(
+                todos = todos,
+                floatingGlass = true,
+                onRequestCollapse = onCollapse,
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS && subagents.isNotEmpty(),
+            enter = enterAnim,
+            exit = exitAnim,
+        ) {
+            SubagentCapsuleDrawer(
+                subagents = subagents,
+                onSelect = { entry ->
+                    onCollapse()
+                    onOpenSubagent(entry.childId)
+                },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expandedDrawer == ExpandedCapsuleDrawer.QUEUE && queuedMessages.isNotEmpty(),
+            enter = enterAnim,
+            exit = exitAnim,
+        ) {
+            ComposerQueuePanel(
+                items = queuedMessages,
+                onSendNow = onSendQueuedNow,
+                onEdit = onEditQueued,
+                onRemove = onRemoveQueued,
+                onClearAll = onClearQueue,
+            )
+        }
+    }
+}
+
+/**
+ * 输入框上方紧凑悬浮胶囊行（固定单行高度，归属底部常驻 Dock 测量）：
+ * 点击任意胶囊只切换上方的 [ComposerExpandedDrawerHost]，不改变 Dock 高度。
+ */
+@Composable
+fun ComposerFloatingCapsulesRow(
+    expandedDrawer: ExpandedCapsuleDrawer,
+    onChangeDrawer: (ExpandedCapsuleDrawer) -> Unit,
+    todos: List<TodoItem>,
+    subagents: List<SubagentCapsuleEntry>,
+    queuedMessages: List<QueuedMessageItem>,
+    onOpenSubagent: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (todos.isEmpty() && subagents.isEmpty() && queuedMessages.isEmpty()) return
+
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+
+    if (expandedDrawer == ExpandedCapsuleDrawer.TODO && todos.isEmpty()) {
+        onChangeDrawer(ExpandedCapsuleDrawer.NONE)
+    }
+    if (expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS && subagents.isEmpty()) {
+        onChangeDrawer(ExpandedCapsuleDrawer.NONE)
+    }
+    if (expandedDrawer == ExpandedCapsuleDrawer.QUEUE && queuedMessages.isEmpty()) {
+        onChangeDrawer(ExpandedCapsuleDrawer.NONE)
+    }
+
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 3.dp)
+                .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (todos.isNotEmpty()) {
+            val done = todos.count { it.status == "completed" }
+            val allDone = done >= todos.size
+            val active = todos.firstOrNull { it.status == "in_progress" }
+            val label =
+                when {
+                    allDone -> "Todo $done/${todos.size} 已完成"
+                    active != null -> "Todo $done/${todos.size} · ${active.activeForm.ifBlank { active.subject }}"
+                    else -> "Todo $done/${todos.size}"
+                }
+            FloatingCapsulePill(
+                text = label,
+                accent = if (allDone) palette.success else palette.accent,
+                selected = expandedDrawer == ExpandedCapsuleDrawer.TODO,
+                leading = {
+                    if (allDone) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = palette.success,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else {
+                        KcIcon(
+                            resId = R.drawable.ic_tree_todo,
+                            size = 14.5.dp,
+                            tint = palette.accent,
+                        )
+                    }
+                },
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onChangeDrawer(
+                        if (expandedDrawer == ExpandedCapsuleDrawer.TODO) {
+                            ExpandedCapsuleDrawer.NONE
+                        } else {
+                            ExpandedCapsuleDrawer.TODO
+                        },
+                    )
+                },
+            )
+        }
+
+        if (subagents.isNotEmpty()) {
+            val runningCount = subagents.count { it.isRunning }
+            val label =
+                when {
+                    runningCount > 0 -> "子代理 $runningCount 运行中"
+                    subagents.size == 1 -> "子代理 · ${subagents.first().label}"
+                    else -> "子代理 (${subagents.size})"
+                }
+            FloatingCapsulePill(
+                text = label,
+                accent = if (runningCount > 0) palette.accent else palette.secondaryText,
+                selected = expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS,
+                leading = {
+                    if (runningCount > 0) {
+                        CircularProgressIndicator(
+                            strokeWidth = 1.8.dp,
+                            color = palette.accent,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    } else {
+                        KcIcon(
+                            resId = R.drawable.ic_tree_subagent,
+                            size = 14.5.dp,
+                            tint = palette.accent,
+                        )
+                    }
+                },
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (subagents.size == 1) {
+                        onOpenSubagent(subagents.first().childId)
+                    } else {
+                        onChangeDrawer(
+                            if (expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS) {
+                                ExpandedCapsuleDrawer.NONE
+                            } else {
+                                ExpandedCapsuleDrawer.SUBAGENTS
+                            },
+                        )
+                    }
+                },
+            )
+        }
+
+        if (queuedMessages.isNotEmpty()) {
+            FloatingCapsulePill(
+                text = "排队发送 (${queuedMessages.size})",
+                accent = palette.warning,
+                selected = expandedDrawer == ExpandedCapsuleDrawer.QUEUE,
+                leading = {
+                    Icon(
+                        imageVector = Icons.Rounded.Queue,
+                        contentDescription = null,
+                        tint = palette.warning,
+                        modifier = Modifier.size(14.dp),
+                    )
+                },
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onChangeDrawer(
+                        if (expandedDrawer == ExpandedCapsuleDrawer.QUEUE) {
+                            ExpandedCapsuleDrawer.NONE
+                        } else {
+                            ExpandedCapsuleDrawer.QUEUE
+                        },
+                    )
+                },
+            )
+        }
+    }
+}
+
+/** 兼容入口：统一组合抽屉宿主页与胶囊行。 */
 @Composable
 fun ComposerFloatingCapsulesBar(
     todos: List<TodoItem>,
@@ -132,166 +380,28 @@ fun ComposerFloatingCapsulesBar(
     modifier: Modifier = Modifier,
 ) {
     if (todos.isEmpty() && subagents.isEmpty() && queuedMessages.isEmpty()) return
-
-    val palette = LocalKeyCodePalette.current
     var expandedDrawer by rememberSaveable { mutableStateOf(ExpandedCapsuleDrawer.NONE) }
-
-    if (expandedDrawer == ExpandedCapsuleDrawer.TODO && todos.isEmpty()) {
-        expandedDrawer = ExpandedCapsuleDrawer.NONE
-    }
-    if (expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS && subagents.isEmpty()) {
-        expandedDrawer = ExpandedCapsuleDrawer.NONE
-    }
-    if (expandedDrawer == ExpandedCapsuleDrawer.QUEUE && queuedMessages.isEmpty()) {
-        expandedDrawer = ExpandedCapsuleDrawer.NONE
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 3.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        // 1) 展开抽屉区（最多同时展开一个，防止撑爆屏幕）
-        AnimatedVisibility(
-            visible = expandedDrawer == ExpandedCapsuleDrawer.TODO && todos.isNotEmpty(),
-            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(tween(MotionTokens.FadeDurationMs)),
-            exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
-        ) {
-            TodoListCard(todos = todos)
-        }
-
-        AnimatedVisibility(
-            visible = expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS && subagents.isNotEmpty(),
-            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(tween(MotionTokens.FadeDurationMs)),
-            exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
-        ) {
-            SubagentCapsuleDrawer(
-                subagents = subagents,
-                onSelect = { entry ->
-                    expandedDrawer = ExpandedCapsuleDrawer.NONE
-                    onOpenSubagent(entry.childId)
-                },
-            )
-        }
-
-        AnimatedVisibility(
-            visible = expandedDrawer == ExpandedCapsuleDrawer.QUEUE && queuedMessages.isNotEmpty(),
-            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(tween(MotionTokens.FadeDurationMs)),
-            exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
-        ) {
-            ComposerQueuePanel(
-                items = queuedMessages,
-                onSendNow = onSendQueuedNow,
-                onEdit = onEditQueued,
-                onRemove = onRemoveQueued,
-                onClearAll = onClearQueue,
-            )
-        }
-
-        // 2) 紧凑悬浮胶囊行
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (todos.isNotEmpty()) {
-                val done = todos.count { it.status == "completed" }
-                val allDone = done >= todos.size
-                val active = todos.firstOrNull { it.status == "in_progress" }
-                val label = when {
-                    allDone -> "Todo $done/${todos.size} 已完成"
-                    active != null -> "Todo $done/${todos.size} · ${active.activeForm.ifBlank { active.subject }}"
-                    else -> "Todo $done/${todos.size}"
-                }
-                FloatingCapsulePill(
-                    text = label,
-                    accent = if (allDone) palette.success else palette.accent,
-                    selected = expandedDrawer == ExpandedCapsuleDrawer.TODO,
-                    leading = {
-                        Icon(
-                            imageVector = if (allDone) Icons.Rounded.CheckCircle else Icons.Rounded.Checklist,
-                            contentDescription = null,
-                            tint = if (allDone) palette.success else palette.accent,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    },
-                    onClick = {
-                        expandedDrawer = if (expandedDrawer == ExpandedCapsuleDrawer.TODO) {
-                            ExpandedCapsuleDrawer.NONE
-                        } else {
-                            ExpandedCapsuleDrawer.TODO
-                        }
-                    },
-                )
-            }
-
-            if (subagents.isNotEmpty()) {
-                val runningCount = subagents.count { it.isRunning }
-                val label = when {
-                    runningCount > 0 -> "子代理 $runningCount 运行中"
-                    subagents.size == 1 -> "子代理 · ${subagents.first().label}"
-                    else -> "子代理 (${subagents.size})"
-                }
-                FloatingCapsulePill(
-                    text = label,
-                    accent = if (runningCount > 0) palette.accent else palette.secondaryText,
-                    selected = expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS,
-                    leading = {
-                        if (runningCount > 0) {
-                            CircularProgressIndicator(
-                                strokeWidth = 1.8.dp,
-                                color = palette.accent,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.AccountTree,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    },
-                    onClick = {
-                        if (subagents.size == 1) {
-                            onOpenSubagent(subagents.first().childId)
-                        } else {
-                            expandedDrawer = if (expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS) {
-                                ExpandedCapsuleDrawer.NONE
-                            } else {
-                                ExpandedCapsuleDrawer.SUBAGENTS
-                            }
-                        }
-                    },
-                )
-            }
-
-            if (queuedMessages.isNotEmpty()) {
-                FloatingCapsulePill(
-                    text = "排队发送 (${queuedMessages.size})",
-                    accent = palette.warning,
-                    selected = expandedDrawer == ExpandedCapsuleDrawer.QUEUE,
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Rounded.Queue,
-                            contentDescription = null,
-                            tint = palette.warning,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    },
-                    onClick = {
-                        expandedDrawer = if (expandedDrawer == ExpandedCapsuleDrawer.QUEUE) {
-                            ExpandedCapsuleDrawer.NONE
-                        } else {
-                            ExpandedCapsuleDrawer.QUEUE
-                        }
-                    },
-                )
-            }
-        }
+    Column(modifier = modifier.fillMaxWidth()) {
+        ComposerExpandedDrawerHost(
+            expandedDrawer = expandedDrawer,
+            onCollapse = { expandedDrawer = ExpandedCapsuleDrawer.NONE },
+            todos = todos,
+            subagents = subagents,
+            queuedMessages = queuedMessages,
+            onOpenSubagent = onOpenSubagent,
+            onSendQueuedNow = onSendQueuedNow,
+            onEditQueued = onEditQueued,
+            onRemoveQueued = onRemoveQueued,
+            onClearQueue = onClearQueue,
+        )
+        ComposerFloatingCapsulesRow(
+            expandedDrawer = expandedDrawer,
+            onChangeDrawer = { expandedDrawer = it },
+            todos = todos,
+            subagents = subagents,
+            queuedMessages = queuedMessages,
+            onOpenSubagent = onOpenSubagent,
+        )
     }
 }
 
@@ -330,11 +440,19 @@ private fun FloatingCapsulePill(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        val chevronRotation by animateFloatAsState(
+            targetValue = if (selected) 180f else 0f,
+            animationSpec = MotionTokens.MicroSpring,
+            label = "capsule-pill-chevron",
+        )
         Icon(
-            imageVector = if (selected) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            imageVector = Icons.Rounded.ExpandMore,
             contentDescription = null,
             tint = palette.mutedText,
-            modifier = Modifier.size(14.dp),
+            modifier =
+                Modifier
+                    .size(14.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
         )
     }
 }
@@ -424,14 +542,17 @@ fun ComposerQueuePanel(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(16.dp)
+    val dark = palette.canvas.luminance() < 0.18f
+    val shape = RoundedCornerShape(22.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(palette.card)
-            .border(1.dp, palette.warning.copy(alpha = 0.45f), shape)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .liquidGlassPopover(
+                shape = shape,
+                dark = dark,
+                baseColor = palette.card,
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(

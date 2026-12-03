@@ -1,36 +1,243 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#FFFFFFFF" android:pathData="M25,30 L45,51 L25,72 L32,79 L59,51 L32,23 Z">
-        <gradient
-            android:type="linear"
-            android:startX="25"
-            android:startY="23"
-            android:endX="59"
-            android:endY="79"
-            android:startColor="#7DD3FC"
-            android:centerColor="#38BDF8"
-            android:endColor="#818CF8" />
+
+    <!-- ==================== LAYER 1: BACK PRISMATIC GRADIENT DEPTH LAYER ==================== -->
+    <!-- Back Soft Halo Ring -->
+    <path
+        android:pathData="M70.13,21.42L70.84,21.74L71.4,22.1L71.83,22.49L72.1,22.92L72.23,23.37L72.21,23.86L72.04,24.36L71.72,24.88L71.26,25.41L70.65,25.96L69.91,26.5L69.03,27.05L68.04,27.59L66.92,28.13L65.71,28.65L64.39,29.15L62.99,29.63L61.52,30.09L59.98,30.51L58.4,30.91L56.78,31.26L55.13,31.58L53.48,31.86L51.83,32.09L50.2,32.27L48.6,32.41L47.05,32.5L45.55,32.54L44.12,32.53L42.77,32.48L41.52,32.37L40.36,32.21L39.32,32.01L38.4,31.76L37.61,31.47L36.95,31.14"
+        android:strokeWidth="4.4"
+        android:strokeAlpha="0.32"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="22"
+                android:endX="74"
+                android:endY="32">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF818CF8" android:offset="0.55" />
+                <item android:color="#FFF472B6" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
     </path>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M53,74 L79,74 Q83,74 83,78 Q83,82 79,82 L53,82 Q49,82 49,78 Q49,74 53,74 Z">
-        <gradient
-            android:type="linear"
-            android:startX="49"
-            android:startY="74"
-            android:endX="83"
-            android:endY="82"
-            android:startColor="#E0F2FE"
-            android:endColor="#C7D2FE" />
+    <path
+        android:pathData="M35.99,28.58L36.32,28.06L36.8,27.53L37.41,27.0L38.15,26.46L39.02,25.92L40.01,25.38L41.11,24.86L42.31,24.34L43.61,23.85L44.99,23.37L46.45,22.92L47.96,22.5L49.52,22.11L51.12,21.76L52.74,21.44L54.37,21.17L56.0,20.93L57.61,20.75L59.19,20.6L60.73,20.51L62.22,20.46L63.64,20.46L64.99,20.51L66.24,20.61"
+        android:strokeWidth="4.4"
+        android:strokeAlpha="0.28"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="22"
+                android:endX="74"
+                android:endY="32">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF818CF8" android:offset="0.55" />
+                <item android:color="#FFF472B6" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
     </path>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M73,27 m-6,0 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0">
-        <gradient
-            android:type="radial"
-            android:centerX="73"
-            android:centerY="27"
-            android:gradientRadius="7"
-            android:startColor="#BAE6FD"
-            android:endColor="#38BDF8" />
+
+    <!-- Back Offset Prismatic A (Cyan -> Indigo -> Sakura Gradient) -->
+    <path android:fillAlpha="0.46" android:pathData="M56.6,33.5L62.97,46.38L62.96,46.38L60.8,47.2L58.65,48.04L56.5,48.91L54.36,49.81L52.22,50.73L50.08,51.67L47.95,52.64L46.89,53.13Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="31"
+                android:endX="78"
+                android:endY="78">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF6366F1" android:offset="0.52" />
+                <item android:color="#FFEC4899" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
     </path>
+    <path android:fillAlpha="0.46" android:pathData="M40.8,65.44L33.6,80.0L45.4,80.0L55.51,58.35L55.36,58.41L53.99,59.01L52.62,59.63L51.26,60.26L49.89,60.89L48.52,61.54L47.16,62.2L45.8,62.87L44.44,63.56L43.08,64.25L41.72,64.95Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="31"
+                android:endX="78"
+                android:endY="78">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF6366F1" android:offset="0.52" />
+                <item android:color="#FFEC4899" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillAlpha="0.46" android:pathData="M57.33,57.56L67.8,80.0L79.6,80.0L66.67,53.86L66.55,53.9L65.17,54.42L63.79,54.94L62.41,55.48L61.03,56.03L59.65,56.59L58.28,57.16Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="31"
+                android:endX="78"
+                android:endY="78">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF6366F1" android:offset="0.52" />
+                <item android:color="#FFEC4899" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Back Ribbon Shadow-Glow -->
+    <path
+        android:pathData="M36.52,61.67L37.99,60.9L39.46,60.13L40.93,59.37L42.4,58.63L43.88,57.9L45.36,57.19L46.83,56.48L48.31,55.79L49.79,55.11L51.28,54.44L52.76,53.79L54.25,53.15L55.74,52.52L57.23,51.91L58.72,51.3L60.22,50.71L61.71,50.14L63.21,49.57L64.71,49.02L66.21,48.48L67.71,47.95L69.22,47.44L70.73,46.94L72.24,46.45"
+        android:strokeWidth="4.6"
+        android:strokeAlpha="0.32"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="68"
+                android:endX="74"
+                android:endY="46">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FFC084FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Back Kira Star Depth Layer -->
+    <path android:fillAlpha="0.38" android:pathData="M79.0,34.4C80.35,41.85 80.35,41.85 87.8,43.2C80.35,44.55 80.35,44.55 79.0,52.0C77.65,44.55 77.65,44.55 70.2,43.2C77.65,41.85 77.65,41.85 79.0,34.4Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="70"
+                android:startY="34"
+                android:endX="88"
+                android:endY="52">
+                <item android:color="#FFFF7EB6" android:offset="0.0" />
+                <item android:color="#FF60A5FA" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- ==================== LAYER 2: FRONT RAZOR-SHARP LUMINOUS LAYER ==================== -->
+    <!-- Front Crisp Tilted Anime Halo -->
+    <path
+        android:pathData="M70.13,21.42L70.84,21.74L71.4,22.1L71.83,22.49L72.1,22.92L72.23,23.37L72.21,23.86L72.04,24.36L71.72,24.88L71.26,25.41L70.65,25.96L69.91,26.5L69.03,27.05L68.04,27.59L66.92,28.13L65.71,28.65L64.39,29.15L62.99,29.63L61.52,30.09L59.98,30.51L58.4,30.91L56.78,31.26L55.13,31.58L53.48,31.86L51.83,32.09L50.2,32.27L48.6,32.41L47.05,32.5L45.55,32.54L44.12,32.53L42.77,32.48L41.52,32.37L40.36,32.21L39.32,32.01L38.4,31.76L37.61,31.47L36.95,31.14"
+        android:strokeWidth="2.35"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="22"
+                android:endX="74"
+                android:endY="32">
+                <item android:color="#FF7DD3FC" android:offset="0.0" />
+                <item android:color="#FF60A5FA" android:offset="0.52" />
+                <item android:color="#FFC084FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M35.99,28.58L36.32,28.06L36.8,27.53L37.41,27.0L38.15,26.46L39.02,25.92L40.01,25.38L41.11,24.86L42.31,24.34L43.61,23.85L44.99,23.37L46.45,22.92L47.96,22.5L49.52,22.11L51.12,21.76L52.74,21.44L54.37,21.17L56.0,20.93L57.61,20.75L59.19,20.6L60.73,20.51L62.22,20.46L63.64,20.46L64.99,20.51L66.24,20.61"
+        android:strokeWidth="2.35"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="22"
+                android:endX="74"
+                android:endY="32">
+                <item android:color="#FF7DD3FC" android:offset="0.0" />
+                <item android:color="#FF60A5FA" android:offset="0.52" />
+                <item android:color="#FFC084FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFF7EB6" android:pathData="M33.83,29.71a1.95,1.95 0 1,0 3.9,0a1.95,1.95 0 1,0 -3.9,0" />
+
+    <!-- Front Sculpted Orbital-Sliced A (Pure White -> Ice Blue -> Periwinkle Gradient) -->
+    <path android:pathData="M54.0,31.0L60.37,43.88L60.36,43.88L58.2,44.7L56.05,45.54L53.9,46.41L51.76,47.31L49.62,48.23L47.48,49.17L45.35,50.14L44.29,50.63Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="30"
+                android:endX="54"
+                android:endY="78">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE8F1FF" android:offset="0.55" />
+                <item android:color="#FFB6D0FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M38.2,62.94L31.0,77.5L42.8,77.5L52.91,55.85L52.76,55.91L51.39,56.51L50.02,57.13L48.66,57.76L47.29,58.39L45.92,59.04L44.56,59.7L43.2,60.37L41.84,61.06L40.48,61.75L39.12,62.45Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="30"
+                android:endX="54"
+                android:endY="78">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE8F1FF" android:offset="0.55" />
+                <item android:color="#FFB6D0FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M54.73,55.06L65.2,77.5L77.0,77.5L64.07,51.36L63.95,51.4L62.57,51.92L61.19,52.44L59.81,52.98L58.43,53.53L57.05,54.09L55.68,54.66Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="30"
+                android:endX="54"
+                android:endY="78">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE8F1FF" android:offset="0.55" />
+                <item android:color="#FFB6D0FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Front Sweeping Orbital Ribbon (Cyan -> Sky -> Violet) -->
+    <path
+        android:pathData="M35.12,59.88L36.59,59.1L38.06,58.33L39.53,57.57L41.0,56.83L42.48,56.1L43.96,55.39L45.43,54.68L46.91,53.99L48.39,53.31L49.88,52.64L51.36,51.99L52.85,51.35L54.34,50.72L55.83,50.11L57.32,49.5L58.82,48.91L60.31,48.34L61.81,47.77L63.31,47.22L64.81,46.68L66.31,46.15L67.82,45.64L69.33,45.14L70.84,44.65"
+        android:strokeWidth="4.0"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="67"
+                android:endX="73"
+                android:endY="47">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF60A5FA" android:offset="0.55" />
+                <item android:color="#FFC084FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Front Anime 4-Point Kira-Kira Star (Sakura -> Lavender -> Sky) -->
+    <path android:pathData="M77.5,32.7C78.85,40.15 78.85,40.15 86.3,41.5C78.85,42.85 78.85,42.85 77.5,50.3C76.15,42.85 76.15,42.85 68.7,41.5C76.15,40.15 76.15,40.15 77.5,32.7Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="69"
+                android:startY="33"
+                android:endX="86"
+                android:endY="50">
+                <item android:color="#FFFF7EB6" android:offset="0.0" />
+                <item android:color="#FFC084FC" android:offset="0.52" />
+                <item android:color="#FF60B5FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Companion Micro Twinkle -->
+    <path android:fillColor="#FF7DD3FC" android:pathData="M82.6,33.2a1.8,1.8 0 1,0 3.6,0a1.8,1.8 0 1,0 -3.6,0" />
 </vector>

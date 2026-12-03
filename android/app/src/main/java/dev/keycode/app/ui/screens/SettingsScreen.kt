@@ -174,7 +174,7 @@ fun SettingsRootScreen(
             }
 
             Text(
-                text = "KeyCode v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${Build.MODEL}",
+                text = "Apsis v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${Build.MODEL}",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.mutedText,
                 textAlign = TextAlign.Center,
@@ -284,7 +284,7 @@ fun SettingsSubPageScreen(
         AlertDialog(
             onDismissRequest = { showGoSettingsDialog = false },
             title = { Text("需要系统通知权限") },
-            text = { Text("Android 13+ 需要在系统设置中允许 KeyCode 发送通知，才能在后台接收任务完成提醒。") },
+            text = { Text("Android 13+ 需要在系统设置中允许 Apsis 发送通知，才能在后台接收任务完成提醒。") },
             confirmButton = {
                 Button(
                     onClick = {

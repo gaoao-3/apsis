@@ -2,6 +2,17 @@ package dev.keycode.app.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +48,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -46,6 +59,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,15 +87,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.keycode.app.ui.theme.MotionTokens
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.keycode.app.R
@@ -165,13 +191,14 @@ fun MainShellScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        scrimColor = Color.Black.copy(alpha = if (dark) 0.56f else 0.30f),
+        scrimColor = Color.Black.copy(alpha = if (dark) 0.62f else 0.28f),
         drawerContent = {
             CompositionLocalProvider(LocalLiquidBackdrop provides shellBackdrop) {
                 GeminiFloatingDrawerContent(
                     store = store,
                     projects = state.projects,
                     threads = state.threads,
+                    archivedThreads = state.archivedThreads,
                     collapsedProjects = state.preferences.collapsedProjects,
                     activeThreadId = activeThreadId,
                     searchQuery = searchQuery,
@@ -339,11 +366,32 @@ fun MainShellScreen(
     }
 }
 
+private fun formatDrawerRelativeTime(iso: String): String {
+    if (iso.isBlank()) return ""
+    return runCatching {
+        val instant = Instant.parse(iso)
+        val now = Instant.now()
+        val diff = Duration.between(instant, now)
+        val mins = diff.toMinutes()
+        when {
+            mins < 1L -> "刚刚"
+            mins < 60L -> "${mins}分钟前"
+            mins < 24L * 60L -> "${diff.toHours()}小时前"
+            mins < 48L * 60L -> "昨天"
+            else -> {
+                val local = instant.atZone(ZoneId.systemDefault())
+                DateTimeFormatter.ofPattern("MM/dd").format(local)
+            }
+        }
+    }.getOrDefault("")
+}
+
 @Composable
 private fun GeminiFloatingDrawerContent(
     store: KeyCodeStore,
     projects: List<ProjectRecord>,
     threads: List<ThreadSummary>,
+    archivedThreads: List<ThreadSummary>,
     collapsedProjects: Set<String>,
     activeThreadId: String?,
     searchQuery: String,
@@ -366,13 +414,17 @@ private fun GeminiFloatingDrawerContent(
     val dark = palette.canvas.luminance() < 0.18f
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var searchFocused by remember { mutableStateOf(false) }
+    var archivedExpanded by rememberSaveable { mutableStateOf(false) }
 
     val filteredThreads = remember(threads, searchQuery) {
         val q = searchQuery.trim().lowercase()
         val list = if (q.isEmpty()) threads else threads.filter {
             it.title.lowercase().contains(q) ||
                 it.projectName.orEmpty().lowercase().contains(q) ||
-                it.modelId.orEmpty().lowercase().contains(q)
+                it.modelId.orEmpty().lowercase().contains(q) ||
+                it.branch.orEmpty().lowercase().contains(q)
         }
         list.sortedWith(
             compareByDescending<ThreadSummary> { it.pinnedAt != null }
@@ -382,23 +434,41 @@ private fun GeminiFloatingDrawerContent(
         )
     }
 
+    val filteredArchived = remember(archivedThreads, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) archivedThreads else archivedThreads.filter {
+            it.title.lowercase().contains(q) ||
+                it.projectName.orEmpty().lowercase().contains(q) ||
+                it.modelId.orEmpty().lowercase().contains(q)
+        }
+    }
+
     val threadsByProject = remember(filteredThreads) {
         filteredThreads.groupBy { it.projectId ?: "__no_project__" }
     }
     val orderedProjects = remember(projects, threadsByProject) {
-        projects.sortedByDescending { proj ->
-            threadsByProject[proj.id]?.maxOfOrNull { it.updatedAt } ?: proj.createdAt
-        }
+        projects.sortedWith(
+            compareByDescending<ProjectRecord> { !threadsByProject[it.id].isNullOrEmpty() }
+                .thenByDescending { proj ->
+                    threadsByProject[proj.id]?.maxOfOrNull { it.updatedAt } ?: proj.createdAt
+                },
+        )
     }
     val orphanThreads = threadsByProject["__no_project__"].orEmpty()
+
+    val searchBorderColor by animateColorAsState(
+        targetValue = if (searchFocused) palette.accent.copy(alpha = 0.55f) else palette.border,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "drawer-search-border",
+    )
 
     Box(
         modifier = Modifier
             .fillMaxHeight()
-            .widthIn(min = 286.dp, max = 316.dp)
+            .widthIn(min = 296.dp, max = 328.dp)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 6.dp)
+            .padding(start = 8.dp, top = 4.dp, bottom = 8.dp, end = 6.dp)
             .liquidGlassDrawer(
                 shape = RoundedCornerShape(28.dp),
                 dark = dark,
@@ -416,9 +486,9 @@ private fun GeminiFloatingDrawerContent(
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Header: KeyCode Spark + 新对话 + 添加项目
+                // Header: Apsis 品牌标 + 添加项目 + 轻盈液态玻璃态「新对话」按钮
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -427,13 +497,16 @@ private fun GeminiFloatingDrawerContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         KcIcon(
-                            resId = R.drawable.ic_kc_spark,
-                            size = 20.dp,
+                            resId = R.drawable.ic_apsis_mark,
+                            size = 24.dp,
                             tint = Color.Unspecified,
                         )
                         Text(
-                            text = "KeyCode",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            text = "Apsis",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.2).sp,
+                            ),
                             color = palette.foreground,
                         )
                     }
@@ -446,56 +519,69 @@ private fun GeminiFloatingDrawerContent(
                                 .size(34.dp)
                                 .springPress(0.90f)
                                 .clip(CircleShape)
-                                .background(palette.cardAlt.copy(alpha = 0.72f))
-                                .clickable(onClick = onAddProject),
+                                .background(palette.cardAlt.copy(alpha = if (dark) 0.60f else 0.85f))
+                                .border(0.75.dp, palette.border, CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onAddProject()
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.CreateNewFolder,
                                 contentDescription = "添加项目",
                                 tint = palette.secondaryText,
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                         Row(
                             modifier = Modifier
                                 .springPress(0.94f)
                                 .clip(CircleShape)
-                                .background(palette.accentSoft)
-                                .clickable(onClick = onStartNewChat)
-                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                                .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.12f))
+                                .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onStartNewChat()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             KcIcon(
                                 resId = R.drawable.ic_kc_new_chat,
                                 size = 14.dp,
-                                tint = palette.onAccentSoft,
+                                tint = palette.accent,
                             )
                             Text(
                                 text = "新对话",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.onAccentSoft,
+                                color = palette.accent,
                             )
                         }
                     }
                 }
 
-                // Compact Gemini Search Pill
+                // 搜索框：带聚焦高亮描边与一键清除按钮
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(CircleShape)
-                        .background(palette.cardAlt.copy(alpha = if (dark) 0.75f else 0.90f))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.cardAlt.copy(alpha = if (dark) 0.58f else 0.85f))
+                        .border(0.75.dp, searchBorderColor, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    KcIcon(resId = R.drawable.ic_kc_search, size = 16.dp, tint = palette.mutedText)
+                    KcIcon(
+                        resId = R.drawable.ic_kc_search,
+                        size = 15.dp,
+                        tint = if (searchFocused) palette.accent else palette.mutedText,
+                    )
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = "搜索会话或项目…",
+                                text = "搜索会话、项目或模型…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.mutedText,
                             )
@@ -506,20 +592,48 @@ private fun GeminiFloatingDrawerContent(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
                             cursorBrush = SolidColor(palette.accent),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { searchFocused = it.isFocused },
                         )
+                    }
+                    AnimatedVisibility(
+                        visible = searchQuery.isNotEmpty(),
+                        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.8f),
+                        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.8f),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(palette.mutedText.copy(alpha = 0.18f))
+                                .clickable { onSearchChange("") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清除搜索",
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                     }
                 }
 
-                // Waiting Attention Quick Pill
+                // 待审批提醒胶囊
                 if (attentionCount > 0) {
                     val waitingThread = threads.firstOrNull { it.status == "waiting" }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .springPress(0.97f)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(palette.warning.copy(alpha = 0.16f))
-                            .clickable { waitingThread?.let { onSelectThread(it.id) } }
+                            .background(palette.warning.copy(alpha = if (dark) 0.15f else 0.12f))
+                            .border(0.75.dp, palette.warning.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                waitingThread?.let { onSelectThread(it.id) }
+                            }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -533,10 +647,17 @@ private fun GeminiFloatingDrawerContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.warning,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
 
-                // Scrollable Project-Grouped Threads
+                // 按项目树状分组的会话列表（呼应 Apsis 树状视觉语言）
+                val railColor = palette.secondaryText.copy(alpha = if (dark) 0.18f else 0.22f)
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -544,96 +665,177 @@ private fun GeminiFloatingDrawerContent(
                 ) {
                     orderedProjects.forEach { proj ->
                         val projThreads = threadsByProject[proj.id].orEmpty()
-                        val isCollapsed = proj.id in collapsedProjects && searchQuery.isBlank()
-                        item(key = "hdr_${proj.id}") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        scope.launch {
-                                            val next = if (proj.id in collapsedProjects) collapsedProjects - proj.id else collapsedProjects + proj.id
-                                            store.prefs.setCollapsedProjects(next)
+                        val hasThreads = projThreads.isNotEmpty()
+                        val hasRunningOrWaiting = projThreads.any { it.status == "running" || it.status == "waiting" }
+                        val isCollapsed = (proj.id in collapsedProjects && searchQuery.isBlank()) || !hasThreads
+
+                        item(key = "proj_${proj.id}") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                val chevronRot by animateFloatAsState(
+                                    targetValue = if (!isCollapsed && hasThreads) 90f else 0f,
+                                    animationSpec = MotionTokens.MicroSpring,
+                                    label = "proj-chevron-${proj.id}",
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (hasThreads) {
+                                                scope.launch {
+                                                    val next = if (proj.id in collapsedProjects) collapsedProjects - proj.id else collapsedProjects + proj.id
+                                                    store.prefs.setCollapsedProjects(next)
+                                                }
+                                            } else {
+                                                onNewThreadInProject(proj.id)
+                                            }
+                                        }
+                                        .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = if (hasThreads) palette.mutedText else palette.mutedText.copy(alpha = 0.28f),
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .graphicsLayer { rotationZ = chevronRot },
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(
+                                                    if (hasRunningOrWaiting) {
+                                                        palette.accent.copy(alpha = if (dark) 0.18f else 0.12f)
+                                                    } else if (hasThreads) {
+                                                        palette.cardAlt.copy(alpha = if (dark) 0.78f else 0.92f)
+                                                    } else {
+                                                        palette.cardAlt.copy(alpha = if (dark) 0.42f else 0.58f)
+                                                    },
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            KcIcon(
+                                                resId = R.drawable.ic_kc_folder,
+                                                size = 13.dp,
+                                                tint = if (hasRunningOrWaiting) palette.accent else if (hasThreads) palette.secondaryText else palette.mutedText,
+                                            )
+                                        }
+                                        Text(
+                                            text = proj.name,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (hasThreads) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = if (hasThreads) palette.foreground.copy(alpha = 0.88f) else palette.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (hasThreads) {
+                                            Text(
+                                                text = "${projThreads.size}",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                ),
+                                                color = palette.mutedText,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.85f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
                                         }
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (isCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                                        contentDescription = null,
-                                        tint = palette.mutedText,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    KcIcon(resId = R.drawable.ic_kc_folder, size = 14.dp, tint = palette.mutedText)
-                                    Text(
-                                        text = proj.name,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = palette.secondaryText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (projThreads.isNotEmpty()) {
-                                        Text(
-                                            text = "${projThreads.size}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.mutedText,
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .springPress(0.88f)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onNewThreadInProject(proj.id)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "在 ${proj.name} 新建会话",
+                                            tint = palette.mutedText,
+                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .clickable { onNewThreadInProject(proj.id) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = "在 ${proj.name} 新建会话",
-                                        tint = palette.mutedText,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
 
-                        if (!isCollapsed) {
-                            items(projThreads, key = { it.id }) { thread ->
-                                DrawerThreadRow(
-                                    thread = thread,
-                                    selected = thread.id == activeThreadId,
-                                    onClick = { onSelectThread(thread.id) },
-                                    onPinToggle = {
-                                        scope.launch {
-                                            val creds = store.currentCreds() ?: return@launch
-                                            runCatching { store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null) }
-                                                .onSuccess { store.refreshBootstrap() }
+                                AnimatedVisibility(
+                                    visible = !isCollapsed && hasThreads,
+                                    enter = expandVertically(
+                                        expandFrom = Alignment.Top,
+                                        animationSpec = MotionTokens.TreeNodeSpring,
+                                    ) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                                    exit = shrinkVertically(
+                                        shrinkTowards = Alignment.Top,
+                                        animationSpec = MotionTokens.SheetCollapseSpring,
+                                    ) + fadeOut(tween(140, easing = FastOutSlowInEasing)),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .drawBehind {
+                                                val x = 14.dp.toPx()
+                                                drawLine(
+                                                    color = railColor,
+                                                    start = Offset(x, 2.dp.toPx()),
+                                                    end = Offset(x, (size.height - 8.dp.toPx()).coerceAtLeast(2.dp.toPx())),
+                                                    strokeWidth = 1.2.dp.toPx(),
+                                                    cap = StrokeCap.Round,
+                                                )
+                                            }
+                                            .padding(start = 22.dp, top = 2.dp, bottom = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        projThreads.forEach { thread ->
+                                            DrawerThreadRow(
+                                                thread = thread,
+                                                selected = thread.id == activeThreadId,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onSelectThread(thread.id)
+                                                },
+                                                onPinToggle = {
+                                                    scope.launch {
+                                                        val creds = store.currentCreds() ?: return@launch
+                                                        runCatching { store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null) }
+                                                            .onSuccess { store.refreshBootstrap() }
+                                                    }
+                                                },
+                                                onRename = { onRenameThread(thread) },
+                                                onArchive = {
+                                                    scope.launch {
+                                                        val creds = store.currentCreds() ?: return@launch
+                                                        runCatching { store.api.patchThread(creds, thread.id, archived = true) }
+                                                            .onSuccess { store.refreshBootstrap() }
+                                                    }
+                                                },
+                                                onDelete = {
+                                                    scope.launch {
+                                                        val creds = store.currentCreds() ?: return@launch
+                                                        runCatching { store.api.deleteThread(creds, thread.id) }
+                                                            .onSuccess { store.refreshBootstrap() }
+                                                            .onFailure { Toast.makeText(context, it.message ?: "删除失败", Toast.LENGTH_SHORT).show() }
+                                                    }
+                                                },
+                                            )
                                         }
-                                    },
-                                    onRename = { onRenameThread(thread) },
-                                    onArchive = {
-                                        scope.launch {
-                                            val creds = store.currentCreds() ?: return@launch
-                                            runCatching { store.api.patchThread(creds, thread.id, archived = true) }
-                                                .onSuccess { store.refreshBootstrap() }
-                                        }
-                                    },
-                                    onDelete = {
-                                        scope.launch {
-                                            val creds = store.currentCreds() ?: return@launch
-                                            runCatching { store.api.deleteThread(creds, thread.id) }
-                                                .onSuccess { store.refreshBootstrap() }
-                                                .onFailure { Toast.makeText(context, it.message ?: "删除失败", Toast.LENGTH_SHORT).show() }
-                                        }
-                                    },
-                                )
+                                    }
+                                }
                             }
                         }
                     }
@@ -651,7 +853,10 @@ private fun GeminiFloatingDrawerContent(
                             DrawerThreadRow(
                                 thread = thread,
                                 selected = thread.id == activeThreadId,
-                                onClick = { onSelectThread(thread.id) },
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectThread(thread.id)
+                                },
                                 onPinToggle = {
                                     scope.launch {
                                         val creds = store.currentCreds() ?: return@launch
@@ -678,10 +883,90 @@ private fun GeminiFloatingDrawerContent(
                         }
                     }
 
+                    // 可折叠「已归档」入口（仅存在归档会话时出现，不污染空列表）
+                    if (filteredArchived.isNotEmpty()) {
+                        item(key = "archived_section") {
+                            val archRot by animateFloatAsState(
+                                targetValue = if (archivedExpanded) 90f else 0f,
+                                animationSpec = MotionTokens.MicroSpring,
+                                label = "archived-chevron",
+                            )
+                            Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            archivedExpanded = !archivedExpanded
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = palette.mutedText,
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .graphicsLayer { rotationZ = archRot },
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Archive,
+                                        contentDescription = null,
+                                        tint = palette.mutedText,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "已归档 (${filteredArchived.size})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.mutedText,
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = archivedExpanded,
+                                    enter = expandVertically(animationSpec = MotionTokens.TreeNodeSpring) + fadeIn(tween(180)),
+                                    exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(tween(140)),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, top = 2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        filteredArchived.forEach { thread ->
+                                            DrawerThreadRow(
+                                                thread = thread,
+                                                selected = thread.id == activeThreadId,
+                                                isArchived = true,
+                                                onClick = { onSelectThread(thread.id) },
+                                                onPinToggle = {},
+                                                onRename = { onRenameThread(thread) },
+                                                onArchive = {
+                                                    scope.launch {
+                                                        val creds = store.currentCreds() ?: return@launch
+                                                        runCatching { store.api.patchThread(creds, thread.id, archived = false) }
+                                                            .onSuccess { store.refreshBootstrap() }
+                                                    }
+                                                },
+                                                onDelete = {
+                                                    scope.launch {
+                                                        val creds = store.currentCreds() ?: return@launch
+                                                        runCatching { store.api.deleteThread(creds, thread.id) }
+                                                            .onSuccess { store.refreshBootstrap() }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (filteredThreads.isEmpty() && projects.isEmpty()) {
                         item(key = "empty_drawer") {
                             Text(
-                                text = "暂无会话，点击右上角「新对话」或下方输入框直接开始。",
+                                text = if (searchQuery.isNotBlank()) "未找到匹配的会话或项目" else "暂无会话，点击右上角「新对话」直接开始。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.mutedText,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 18.dp),
@@ -690,74 +975,134 @@ private fun GeminiFloatingDrawerContent(
                     }
                 }
 
-                EditorialHairline()
-
-                // Bottom Utility Dock: Host / Usage / Browser / Settings
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val connColor = when (connectionState) {
-                        ConnectionState.CONNECTED -> palette.success
-                        ConnectionState.CONNECTING -> palette.warning
-                        else -> palette.danger
-                    }
-                    DrawerDockRow(
-                        iconRes = R.drawable.ic_kc_host,
-                        title = hostname,
-                        trailing = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                StatusDot(connColor)
-                                Text(
-                                    text = if (connectionState == ConnectionState.CONNECTED && latencyMs != null) "${latencyMs}ms" else if (connectionState == ConnectionState.CONNECTED) "在线" else "离线",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.mutedText,
-                                )
-                            }
-                        },
-                        onClick = onOpenHost,
-                    )
+                // 统一内凹托盘式底部工具坞：主机状态行 + 3 等分功能栏
+                val connColor = when (connectionState) {
+                    ConnectionState.CONNECTED -> palette.success
+                    ConnectionState.CONNECTING -> palette.warning
+                    else -> palette.danger
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f))
+                        .border(0.75.dp, palette.border, RoundedCornerShape(18.dp)),
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .springPress(0.98f)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenHost()
+                            }
+                            .padding(horizontal = 11.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        DrawerDockChip(
-                            iconRes = R.drawable.ic_kc_usage,
-                            label = "用量",
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(connColor.copy(alpha = if (dark) 0.16f else 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KcIcon(resId = R.drawable.ic_kc_host, size = 14.5.dp, tint = connColor)
+                        }
+                        Text(
+                            text = hostname,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
-                            onClick = onOpenUsage,
-                        )
-                        DrawerDockChip(
-                            iconRes = R.drawable.ic_kc_globe,
-                            label = "浏览器",
-                            modifier = Modifier.weight(1f),
-                            onClick = onOpenBrowser,
                         )
                         Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .springPress(0.94f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.cardAlt.copy(alpha = 0.65f))
-                                .clickable(onClick = onOpenSettings)
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                                .clip(CircleShape)
+                                .background(connColor.copy(alpha = if (dark) 0.15f else 0.11f))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = "设置",
-                                tint = palette.secondaryText,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
+                            StatusDot(connColor)
                             Text(
-                                text = "设置",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.secondaryText,
-                                maxLines = 1,
+                                text = when {
+                                    connectionState == ConnectionState.CONNECTED && latencyMs != null -> "${latencyMs}ms"
+                                    connectionState == ConnectionState.CONNECTED -> "在线"
+                                    connectionState == ConnectionState.CONNECTING -> "连接中"
+                                    else -> "离线"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = connColor,
                             )
                         }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.mutedText,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+
+                    EditorialHairline(startIndent = 10.dp, endIndent = 10.dp)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DrawerDockActionTile(
+                            icon = { KcIcon(resId = R.drawable.ic_kc_usage, size = 15.dp, tint = palette.secondaryText) },
+                            label = "用量",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenUsage()
+                            },
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(0.5.dp)
+                                .height(18.dp)
+                                .background(palette.border),
+                        )
+                        DrawerDockActionTile(
+                            icon = { KcIcon(resId = R.drawable.ic_kc_globe, size = 15.dp, tint = palette.secondaryText) },
+                            label = "浏览器",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenBrowser()
+                            },
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(0.5.dp)
+                                .height(18.dp)
+                                .background(palette.border),
+                        )
+                        DrawerDockActionTile(
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "设置",
+                                    tint = palette.secondaryText,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                            label = "设置",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenSettings()
+                            },
+                        )
                     }
                 }
             }
@@ -769,6 +1114,7 @@ private fun GeminiFloatingDrawerContent(
 private fun DrawerThreadRow(
     thread: ThreadSummary,
     selected: Boolean,
+    isArchived: Boolean = false,
     onClick: () -> Unit,
     onPinToggle: () -> Unit,
     onRename: () -> Unit,
@@ -776,45 +1122,114 @@ private fun DrawerThreadRow(
     onDelete: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
     var menuOpen by remember { mutableStateOf(false) }
+
+    val rowBg by animateColorAsState(
+        targetValue = if (selected) palette.accent.copy(alpha = if (dark) 0.16f else 0.11f) else Color.Transparent,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "drawer-row-bg",
+    )
+    val rowBorder by animateColorAsState(
+        targetValue = if (selected) palette.accent.copy(alpha = if (dark) 0.30f else 0.24f) else Color.Transparent,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "drawer-row-border",
+    )
+
+    val modelShort = remember(thread.modelId, thread.engine) {
+        thread.modelId?.takeIf { it.isNotBlank() }?.let { formatCleanModelName(it, it) }
+            ?: if (thread.engine == "agy") "Antigravity" else null
+    }
+    val timeText = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
+    val subtitle = remember(modelShort, thread.branch, timeText) {
+        buildList {
+            if (!modelShort.isNullOrBlank()) add(modelShort)
+            if (!thread.branch.isNullOrBlank()) add(thread.branch)
+            if (timeText.isNotBlank()) add(timeText)
+        }.joinToString(" · ")
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) palette.accentSoft else Color.Transparent)
+            .springPress(0.985f)
+            .clip(RoundedCornerShape(13.dp))
+            .background(rowBg)
+            .border(0.75.dp, rowBorder, RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
-            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 8.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ProviderBrandIcon(
-            provider = thread.provider,
-            modelId = thread.modelId,
-            engine = thread.engine,
-            size = 15.dp,
-        )
-        Text(
-            text = thread.title.ifBlank { "未命名会话" },
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            ),
-            color = if (selected) palette.onAccentSoft else palette.foreground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (thread.status == "running") {
-            RunningPulse(color = palette.accent, size = 7.dp)
-        } else if (thread.status == "waiting") {
-            StatusDot(palette.warning)
-        } else if (thread.pinnedAt != null) {
-            Icon(
-                imageVector = Icons.Rounded.PushPin,
-                contentDescription = null,
-                tint = palette.mutedText,
-                modifier = Modifier.size(12.dp),
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(22.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent),
             )
+        }
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(
+                    if (selected) {
+                        palette.accent.copy(alpha = if (dark) 0.18f else 0.14f)
+                    } else {
+                        palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.85f)
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            ProviderBrandIcon(
+                provider = thread.provider,
+                modelId = thread.modelId,
+                engine = thread.engine,
+                size = 14.5.dp,
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.5.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = thread.title.ifBlank { "未命名会话" },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (selected) palette.foreground else palette.foreground.copy(alpha = 0.90f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (thread.status == "running") {
+                    RunningPulse(color = palette.accent, size = 7.dp)
+                } else if (thread.status == "waiting") {
+                    StatusDot(palette.warning)
+                } else if (thread.pinnedAt != null) {
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = null,
+                        tint = palette.accent.copy(alpha = 0.85f),
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+            }
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = if (selected) palette.secondaryText else palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Box {
             Box(
@@ -827,7 +1242,7 @@ private fun DrawerThreadRow(
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "更多操作",
-                    tint = if (selected) palette.onAccentSoft.copy(alpha = 0.7f) else palette.mutedText,
+                    tint = if (selected) palette.secondaryText else palette.mutedText.copy(alpha = 0.78f),
                     modifier = Modifier.size(15.dp),
                 )
             }
@@ -835,19 +1250,27 @@ private fun DrawerThreadRow(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
             ) {
-                DropdownMenuItem(
-                    text = { Text(if (thread.pinnedAt != null) "取消置顶" else "置顶会话") },
-                    leadingIcon = { Icon(Icons.Rounded.PushPin, null, modifier = Modifier.size(17.dp)) },
-                    onClick = { menuOpen = false; onPinToggle() },
-                )
+                if (!isArchived) {
+                    DropdownMenuItem(
+                        text = { Text(if (thread.pinnedAt != null) "取消置顶" else "置顶会话") },
+                        leadingIcon = { Icon(Icons.Rounded.PushPin, null, modifier = Modifier.size(17.dp)) },
+                        onClick = { menuOpen = false; onPinToggle() },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("重命名") },
                     leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(17.dp)) },
                     onClick = { menuOpen = false; onRename() },
                 )
                 DropdownMenuItem(
-                    text = { Text("归档") },
-                    leadingIcon = { Icon(Icons.Rounded.Archive, null, modifier = Modifier.size(17.dp)) },
+                    text = { Text(if (isArchived) "取消归档" else "归档") },
+                    leadingIcon = {
+                        Icon(
+                            if (isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                            null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    },
                     onClick = { menuOpen = false; onArchive() },
                 )
                 DropdownMenuItem(
@@ -861,39 +1284,8 @@ private fun DrawerThreadRow(
 }
 
 @Composable
-private fun DrawerDockRow(
-    iconRes: Int,
-    title: String,
-    trailing: @Composable () -> Unit,
-    onClick: () -> Unit,
-) {
-    val palette = LocalKeyCodePalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .springPress(0.97f)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        KcIcon(resId = iconRes, size = 16.dp, tint = palette.secondaryText)
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-            color = palette.foreground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        trailing()
-    }
-}
-
-@Composable
-private fun DrawerDockChip(
-    iconRes: Int,
+private fun DrawerDockActionTile(
+    icon: @Composable () -> Unit,
     label: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -902,18 +1294,17 @@ private fun DrawerDockChip(
     Row(
         modifier = modifier
             .springPress(0.94f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(palette.cardAlt.copy(alpha = 0.65f))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
+            .padding(horizontal = 6.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
-        KcIcon(resId = iconRes, size = 15.dp, tint = palette.secondaryText)
+        icon()
         Spacer(Modifier.width(5.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = palette.secondaryText,
             maxLines = 1,
         )
@@ -955,7 +1346,7 @@ private fun GeminiWelcomeCanvas(
         when {
             !defaultModelId.isNullOrBlank() -> formatCleanModelName(defaultModelId, defaultModelId)
             defaultChannel != null -> defaultChannel.name
-            else -> "KeyCode AI"
+            else -> "Apsis AI"
         }
     }
 
@@ -1048,8 +1439,8 @@ private fun GeminiWelcomeCanvas(
             // Gemini Spark + Greeting
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 KcIcon(
-                    resId = R.drawable.ic_kc_spark,
-                    size = 38.dp,
+                    resId = R.drawable.ic_apsis_mark,
+                    size = 44.dp,
                     tint = Color.Unspecified,
                 )
                 Text(
@@ -1297,7 +1688,7 @@ private fun GeminiWelcomeCanvas(
                     Box(modifier = Modifier.fillMaxWidth()) {
                         if (heroText.isEmpty()) {
                             Text(
-                                text = "向 KeyCode 提问，直接发起新会话…",
+                                text = "向 Apsis 提问，直接发起新会话…",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = palette.mutedText,
                             )

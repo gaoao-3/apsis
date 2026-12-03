@@ -28,6 +28,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.sp
+import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.PiBrandBadge
 import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.formatCleanModelName
@@ -368,7 +369,7 @@ internal fun MessageItem(
                         size = 19.dp,
                     )
                     Text(
-                        text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "KeyCode",
+                        text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "Apsis",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.secondaryText,
                     )
@@ -554,6 +555,219 @@ private fun DeliveryStatusRow(
 }
 
 @Composable
+internal fun AssistantTurnItem(
+    turn: ChatTimelineItem.AssistantTurn,
+    toolDisplayMode: ToolDisplayMode,
+    showThinking: Boolean,
+    chatFontSize: String = "medium",
+    codeBlockWrap: Boolean = false,
+    modelName: String? = null,
+    driver: String = "pi",
+    onRunCode: ((String, String) -> Unit)? = null,
+    onOpenSubagent: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val fontSize = when (chatFontSize) {
+        "small" -> 13.5.sp
+        "large" -> 17.sp
+        else -> 15.sp
+    }
+
+    var showActions by remember(turn.id) { mutableStateOf(false) }
+    var selectableText by remember(turn.id) { mutableStateOf(false) }
+
+    val displayAnswerText =
+        if (turn.isStreamingText) {
+            rememberThrottled(turn.finalAnswerText)
+        } else {
+            turn.finalAnswerText
+        }
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = { if (selectableText) selectableText = false },
+                    onLongClick = { if (turn.finalAnswerText.isNotBlank()) showActions = true },
+                ),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // 回合唯一模型品牌头（不再每个工具步骤重复）
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            ProviderBrandIcon(
+                provider = null,
+                modelId = modelName,
+                engine = driver,
+                size = 19.dp,
+            )
+            Text(
+                text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "Apsis",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.secondaryText,
+            )
+            if (turn.isStreaming) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent),
+                )
+            }
+        }
+
+        // 树状执行轨迹（思考 -> 工具调用 -> 参数与输出叶子）
+        if (turn.hasExecutionTrace) {
+            AssistantExecutionTree(
+                turn = turn,
+                toolDisplayMode = toolDisplayMode,
+                showThinking = showThinking,
+                onOpenSubagent = onOpenSubagent,
+            )
+        }
+
+        // 最终回复正文
+        if (displayAnswerText.isNotBlank()) {
+            if (turn.isStreamingText) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    MarkdownView(
+                        text = displayAnswerText,
+                        wrapCode = codeBlockWrap,
+                        fontSize = fontSize,
+                        onRunCode = onRunCode,
+                        isStreaming = true,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    StreamingCursor()
+                }
+            } else {
+                MarkdownView(
+                    text = displayAnswerText,
+                    wrapCode = codeBlockWrap,
+                    fontSize = fontSize,
+                    onRunCode = onRunCode,
+                    selectable = selectableText,
+                )
+            }
+        } else if (turn.isStreaming && !turn.hasExecutionTrace) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp), color = palette.accent)
+                Text(
+                    text = "正在思考并组织回复…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+        }
+
+        // 回合唯一聚合底栏：只在整轮完成后展示一次，避免每步重复统计与复制按钮
+        if (!turn.isStreaming && (turn.aggregatedUsage != null || turn.finalAnswerText.isNotBlank())) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                turn.aggregatedUsage?.let { u ->
+                    val animInput by animateIntAsState(
+                        u.latestInputTokens,
+                        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                        label = "turn-usage-input",
+                    )
+                    val animCached by animateIntAsState(
+                        u.latestCachedTokens,
+                        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                        label = "turn-usage-cached",
+                    )
+                    val animOutput by animateIntAsState(
+                        u.totalOutputTokens,
+                        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                        label = "turn-usage-output",
+                    )
+                    val denom = u.latestInputTokens + u.latestCachedTokens
+                    val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
+                    val outputLabel = if (u.stepCountWithUsage > 1) "累计输出" else "输出"
+                    Text(
+                        text =
+                            String.format(
+                                Locale.US,
+                                "输入 %s · 缓存 %s (%.0f%%) · %s %s",
+                                fmtTokenNum(animInput),
+                                fmtTokenNum(animCached),
+                                hitRate,
+                                outputLabel,
+                                fmtTokenNum(animOutput),
+                            ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                    )
+                } ?: Spacer(Modifier.width(1.dp))
+
+                if (turn.finalAnswerText.isNotBlank()) {
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(turn.finalAnswerText))
+                            Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        KcIcon(
+                            resId = R.drawable.ic_kc_copy,
+                            contentDescription = "复制回复",
+                            tint = palette.mutedText,
+                            size = 15.dp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showActions && turn.finalAnswerText.isNotBlank()) {
+        MessageActionSheet(
+            subtitle = "助手回复",
+            selecting = selectableText,
+            onCopyText = {
+                clipboard.setText(AnnotatedString(turn.finalAnswerText))
+                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+            },
+            onSelectText = {
+                selectableText = !selectableText
+                Toast.makeText(
+                    context,
+                    if (selectableText) {
+                        "已开启文本选择：长按文字选段，点一下消息退出"
+                    } else {
+                        "已关闭文本选择"
+                    },
+                    Toast.LENGTH_LONG,
+                ).show()
+            },
+            onCopyCode = firstCodeBlock(turn.finalAnswerText)?.let { code ->
+                {
+                    clipboard.setText(AnnotatedString(code))
+                    Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { showActions = false },
+        )
+    }
+}
+
+@Composable
 internal fun LiveStreamItem(
     text: String,
     thinking: String,
@@ -591,7 +805,7 @@ internal fun LiveStreamItem(
                 size = 19.dp,
             )
             Text(
-                text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "KeyCode",
+                text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "Apsis",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.secondaryText,
             )

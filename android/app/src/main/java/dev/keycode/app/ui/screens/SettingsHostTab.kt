@@ -552,7 +552,7 @@ internal fun HostTab(
             )
         }
 
-        SectionCard("关于 KeyCode") {
+        SectionCard("关于 Apsis") {
             ListItem(
                 colors = listItemColors,
                 headlineContent = { Text("版本") },

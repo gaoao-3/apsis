@@ -508,7 +508,7 @@ fun ThreeTierComposer(
                         decorationBox = { innerTextField ->
                             if (text.isEmpty()) {
                                 Text(
-                                    text = if (isRunning) "输入指令引导当前任务…" else "向 KeyCode 提问，输入 / 指令或 @ 文件…",
+                                    text = if (isRunning) "输入指令引导当前任务…" else "向 Apsis 提问，输入 / 指令或 @ 文件…",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = palette.mutedText,
                                     maxLines = 1,

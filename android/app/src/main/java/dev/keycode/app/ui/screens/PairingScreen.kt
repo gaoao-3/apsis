@@ -103,13 +103,13 @@ fun PairingScreen(
             code = parsed.second
             submitPair(parsed.first, parsed.second)
         } else {
-            errorMsg = "二维码格式不是有效的 KeyCode 配对链接"
+            errorMsg = "二维码格式不是有效的 Apsis 配对链接"
         }
     }
 
     val launchScanner = {
         val opts = ScanOptions().apply {
-            setPrompt("对准电脑终端里的 KeyCode 配对二维码")
+            setPrompt("对准电脑终端里的 Apsis 配对二维码")
             setBeepEnabled(false)
             setOrientationLocked(true)
         }
@@ -155,7 +155,7 @@ fun PairingScreen(
                 Spacer(Modifier.width(14.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "KeyCode",
+                        text = "Apsis",
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.foreground,
                     )

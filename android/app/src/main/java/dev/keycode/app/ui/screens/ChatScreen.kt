@@ -100,6 +100,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -154,6 +155,9 @@ import dev.keycode.app.ui.components.ModelPickerSheet
 import dev.keycode.app.ui.components.PiBrandBadge
 import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.ReconnectionBanner
+import dev.keycode.app.ui.components.ComposerExpandedDrawerHost
+import dev.keycode.app.ui.components.ComposerFloatingCapsulesRow
+import dev.keycode.app.ui.components.ExpandedCapsuleDrawer
 import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.TodoListCard
 import dev.keycode.app.ui.components.ambientCanvas
@@ -348,17 +352,16 @@ fun ChatScreen(
     var programmaticScroll by remember(threadId) { mutableStateOf(false) }
     var userScrolling by remember(threadId) { mutableStateOf(false) }
 
-    val cleanMessages =
-        remember(messages) {
-            messages.filterNot { msg ->
-                msg.role == "assistant" && msg.text.isBlank() && msg.toolCalls.isEmpty()
-            }
+    val timelineItems =
+        remember(messages, liveStream) {
+            buildChatTimeline(messages = messages, liveStream = liveStream)
         }
+    val latestTimelineItems = rememberUpdatedState(timelineItems)
 
     // Parse markdown off the main thread as soon as a thread's messages land, so the first
     // frame of a newly opened conversation never pays for block splitting.
-    LaunchedEffect(threadId, cleanMessages.size) {
-        val texts = cleanMessages.mapNotNull { it.text.takeIf(String::isNotBlank) }
+    LaunchedEffect(threadId, messages.size) {
+        val texts = messages.mapNotNull { it.text.takeIf(String::isNotBlank) }
         if (texts.isNotEmpty()) {
             withContext(kotlinx.coroutines.Dispatchers.Default) {
                 texts.forEach {
@@ -370,17 +373,17 @@ fun ChatScreen(
     }
 
     // 历史分页由服务端驱动：打开会话只拿最近一页，上滚时再按游标补更早的。
-    val visibleMessages = cleanMessages
     val hasMoreHistory = detail?.hasMoreHistory == true
     val remainingHistory = ((detail?.totalMessages ?: messages.size) - messages.size).coerceAtLeast(0)
     val hasMoreHistoryRef = rememberUpdatedState(hasMoreHistory)
 
-    // 翻更早的历史：拉一页服务端消息，再把视口钉回老师正在读的那一条。
+    // 翻更早的历史：拉一页服务端消息，再按稳定条目 key 把视口钉回当前正在读的位置。
     val loadOlder: () -> Unit = {
         if (!isLoadingOlder && hasMoreHistoryRef.value) {
             scope.launch {
                 if (isLoadingOlder) return@launch
                 isLoadingOlder = true
+                val anchorKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
                 val oldIndex = listState.firstVisibleItemIndex
                 val oldOffset = listState.firstVisibleItemScrollOffset
                 stickToBottom = false
@@ -388,7 +391,16 @@ fun ChatScreen(
                     val added = store.loadOlderMessages(threadId)
                     if (added > 0) {
                         withFrameNanos { }
-                        listState.scrollToItem(oldIndex + added, oldOffset)
+                        val items = latestTimelineItems.value
+                        val headerOffset = if (hasMoreHistoryRef.value) 1 else 0
+                        val targetIndex =
+                            if (anchorKey != null) {
+                                val found = items.indexOfFirst { it.stableKey == anchorKey }
+                                if (found >= 0) found + headerOffset else (oldIndex + added)
+                            } else {
+                                oldIndex + added
+                            }
+                        listState.scrollToItem(targetIndex, oldOffset)
                     }
                 } finally {
                     isLoadingOlder = false
@@ -413,8 +425,8 @@ fun ChatScreen(
     }
 
     var hasInitialScrolled by remember(threadId) { mutableStateOf(false) }
-    LaunchedEffect(threadId, cleanMessages.isNotEmpty()) {
-        if (!hasInitialScrolled && cleanMessages.isNotEmpty()) {
+    LaunchedEffect(threadId, timelineItems.isNotEmpty()) {
+        if (!hasInitialScrolled && timelineItems.isNotEmpty()) {
             hasInitialScrolled = true
             alignConversationToBottom()
         }
@@ -517,6 +529,7 @@ fun ChatScreen(
     val chatBackdrop = rememberLayerBackdrop()
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    var expandedCapsuleDrawer by rememberSaveable(threadId) { mutableStateOf(ExpandedCapsuleDrawer.NONE) }
     val topBarHeightDp = with(density) { if (topBarHeightPx > 0) topBarHeightPx.toDp() else 84.dp }
     val bottomBarHeightDp = with(density) { if (bottomBarHeightPx > 0) bottomBarHeightPx.toDp() else 148.dp }
 
@@ -594,6 +607,9 @@ fun ChatScreen(
                                     onTap = {
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
+                                        if (expandedCapsuleDrawer != ExpandedCapsuleDrawer.NONE) {
+                                            expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
+                                        }
                                     },
                                 )
                             },
@@ -655,39 +671,64 @@ fun ChatScreen(
                     }
                     // 不对消息项加 Modifier.animateItem：Compose 1.9 的 LazyLayoutItemAnimator 与
                     // scrollToItem/scrollBy 自动跟底及历史前插冲突（b/455884472），会残留 placementDelta 导致气泡重叠。
-                    items(visibleMessages, key = { it.id }) { msg ->
-                        MessageItem(
-                            message = msg,
-                            toolDisplayMode = state.preferences.toolDisplayMode,
-                            showThinking = state.preferences.showThinking,
-                            chatFontSize = state.preferences.chatFontSize,
-                            codeBlockWrap = state.preferences.codeBlockWrap,
-                            modelName = thread?.modelId,
-                            driver = currentDriver,
-                            onRunCode = runCodeOnHost,
-                            onRetryMessage = { messageId ->
-                                store.retryLocalMessage(threadId, messageId) { err ->
-                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
-                        )
-                    }
-                    if (liveStream != null) {
-                        item(key = "live-stream") {
-                            LiveStreamItem(
-                                text = liveStream.text,
-                                thinking = liveStream.thinking,
-                                toolCalls = liveStream.toolCalls,
-                                toolDisplayMode = state.preferences.toolDisplayMode,
-                                showThinking = state.preferences.showThinking,
-                                chatFontSize = state.preferences.chatFontSize,
-                                codeBlockWrap = state.preferences.codeBlockWrap,
-                                modelName = thread?.modelId,
-                                driver = currentDriver,
-                                onRunCode = runCodeOnHost,
-                                onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
-                            )
+                    items(
+                        items = timelineItems,
+                        key = { it.stableKey },
+                        contentType = { item ->
+                            when (item) {
+                                is ChatTimelineItem.UserMessage -> "user"
+                                is ChatTimelineItem.SystemMessage -> "system"
+                                is ChatTimelineItem.AssistantTurn -> "assistant_turn"
+                            }
+                        },
+                    ) { item ->
+                        when (item) {
+                            is ChatTimelineItem.UserMessage -> {
+                                MessageItem(
+                                    message = item.message,
+                                    toolDisplayMode = state.preferences.toolDisplayMode,
+                                    showThinking = state.preferences.showThinking,
+                                    chatFontSize = state.preferences.chatFontSize,
+                                    codeBlockWrap = state.preferences.codeBlockWrap,
+                                    modelName = thread?.modelId,
+                                    driver = currentDriver,
+                                    onRunCode = runCodeOnHost,
+                                    onRetryMessage = { messageId ->
+                                        store.retryLocalMessage(threadId, messageId) { err ->
+                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                                )
+                            }
+
+                            is ChatTimelineItem.SystemMessage -> {
+                                MessageItem(
+                                    message = item.message,
+                                    toolDisplayMode = state.preferences.toolDisplayMode,
+                                    showThinking = state.preferences.showThinking,
+                                    chatFontSize = state.preferences.chatFontSize,
+                                    codeBlockWrap = state.preferences.codeBlockWrap,
+                                    modelName = thread?.modelId,
+                                    driver = currentDriver,
+                                    onRunCode = runCodeOnHost,
+                                    onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                                )
+                            }
+
+                            is ChatTimelineItem.AssistantTurn -> {
+                                AssistantTurnItem(
+                                    turn = item,
+                                    toolDisplayMode = state.preferences.toolDisplayMode,
+                                    showThinking = state.preferences.showThinking,
+                                    chatFontSize = state.preferences.chatFontSize,
+                                    codeBlockWrap = state.preferences.codeBlockWrap,
+                                    modelName = thread?.modelId,
+                                    driver = currentDriver,
+                                    onRunCode = runCodeOnHost,
+                                    onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                                )
+                            }
                         }
                     }
                 }
@@ -739,7 +780,7 @@ fun ChatScreen(
                     val raw = activeModelObj?.name?.takeIf { it.isNotBlank() }
                         ?: thread?.modelId?.takeIf { it.isNotBlank() }
                         ?: if (isAgyThread) "Antigravity" else null
-                    if (raw != null) formatCleanModelName(raw, thread?.modelId) else (thread?.title ?: "KeyCode")
+                    if (raw != null) formatCleanModelName(raw, thread?.modelId) else (thread?.title ?: "Apsis")
                 }
                 val topSubline = buildString {
                     if (!thread?.projectName.isNullOrBlank()) append(thread?.projectName)
@@ -883,25 +924,41 @@ fun ChatScreen(
                 )
             }
 
+            val subagentEntries = remember(messages, liveStream?.toolCalls) {
+                if (isAgyThread) {
+                    extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty())
+                } else {
+                    emptyList()
+                }
+            }
+            val queuedForThread = state.queuedMessagesByThread[threadId].orEmpty()
+            val isThreadBusy = thread?.status == "running" || thread?.status == "waiting"
+
+            if (expandedCapsuleDrawer != ExpandedCapsuleDrawer.NONE) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onTap = { expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE },
+                                )
+                            },
+                )
+            }
+
             Column(
                 modifier =
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                        .onSizeChanged { bottomBarHeightPx = it.height },
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
             ) {
-                val subagentEntries = remember(messages, liveStream?.toolCalls) {
-                    if (isAgyThread) {
-                        extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty())
-                    } else {
-                        emptyList()
-                    }
-                }
-                val queuedForThread = state.queuedMessagesByThread[threadId].orEmpty()
-                val isThreadBusy = thread?.status == "running" || thread?.status == "waiting"
-
-                ComposerFloatingCapsulesBar(
+                // 悬浮液态玻璃抽屉（Todo / 子代理 / 待发队列）：不参与 bottomBarHeightPx 测量，
+                // 展开时直接浮于对话上方，彻底解决 Todo 展开把聊天内容抬高的问题。
+                ComposerExpandedDrawerHost(
+                    expandedDrawer = expandedCapsuleDrawer,
+                    onCollapse = { expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE },
                     todos = todos,
                     subagents = subagentEntries,
                     queuedMessages = queuedForThread,
@@ -928,39 +985,55 @@ fun ChatScreen(
                     },
                 )
 
-                thread?.pendingRequest?.let { pending ->
-                    PendingRequestBanner(
-                        request = pending,
-                        onRespond = { value, confirmed, cancelled ->
-                            scope.launch {
-                                val creds = store.currentCreds() ?: return@launch
-                                runCatching {
-                                    store.api.respondUiRequest(
-                                        creds = creds,
-                                        threadId = threadId,
-                                        requestId = pending.id,
-                                        value = value,
-                                        confirmed = confirmed,
-                                        cancelled = cancelled,
-                                    )
-                                }.onFailure {
-                                    Toast.makeText(context, it.message ?: "回复请求失败", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
+                // 常驻底部 Dock（胶囊行 + 待审批条 + 输入框）：仅此区域决定对话列表底部留白
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { bottomBarHeightPx = it.height },
+                ) {
+                    ComposerFloatingCapsulesRow(
+                        expandedDrawer = expandedCapsuleDrawer,
+                        onChangeDrawer = { expandedCapsuleDrawer = it },
+                        todos = todos,
+                        subagents = subagentEntries,
+                        queuedMessages = queuedForThread,
+                        onOpenSubagent = openSubagentSheet,
                     )
-                }
 
-                var pendingAgyMode by remember(threadId) { mutableStateOf<String?>(null) }
-                var pendingAgyPermission by remember(threadId) { mutableStateOf<String?>(null) }
-                LaunchedEffect(thread?.agyMode) {
-                    if (pendingAgyMode != null && thread?.agyMode == pendingAgyMode) pendingAgyMode = null
-                }
-                LaunchedEffect(thread?.agyPermission) {
-                    if (pendingAgyPermission != null && thread?.agyPermission == pendingAgyPermission) pendingAgyPermission = null
-                }
+                    thread?.pendingRequest?.let { pending ->
+                        PendingRequestBanner(
+                            request = pending,
+                            onRespond = { value, confirmed, cancelled ->
+                                scope.launch {
+                                    val creds = store.currentCreds() ?: return@launch
+                                    runCatching {
+                                        store.api.respondUiRequest(
+                                            creds = creds,
+                                            threadId = threadId,
+                                            requestId = pending.id,
+                                            value = value,
+                                            confirmed = confirmed,
+                                            cancelled = cancelled,
+                                        )
+                                    }.onFailure {
+                                        Toast.makeText(context, it.message ?: "回复请求失败", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                        )
+                    }
 
-                ThreeTierComposer(
+                    var pendingAgyMode by remember(threadId) { mutableStateOf<String?>(null) }
+                    var pendingAgyPermission by remember(threadId) { mutableStateOf<String?>(null) }
+                    LaunchedEffect(thread?.agyMode) {
+                        if (pendingAgyMode != null && thread?.agyMode == pendingAgyMode) pendingAgyMode = null
+                    }
+                    LaunchedEffect(thread?.agyPermission) {
+                        if (pendingAgyPermission != null && thread?.agyPermission == pendingAgyPermission) pendingAgyPermission = null
+                    }
+
+                    ThreeTierComposer(
                     textState = inputText,
                     onTextChange = { inputText.value = it },
                     isRunning = thread?.status == "running" || thread?.status == "waiting",
@@ -1136,6 +1209,7 @@ fun ChatScreen(
                     },
                     enterBehavior = state.preferences.composerEnterBehavior,
                 )
+                }
             }
         }
     }

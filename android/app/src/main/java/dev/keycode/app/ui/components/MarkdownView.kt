@@ -32,8 +32,17 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.runtime.rememberCoroutineScope
+import dev.keycode.app.R
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.OpenInFull
@@ -1302,7 +1311,7 @@ private fun MarkdownImageBlock(
     ) {
         if (failed) {
             Text(
-                text = "🖼 图片加载失败 · $url",
+                text = "图片加载失败 · $url",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.mutedText,
             )
@@ -1439,13 +1448,15 @@ private fun CodeFenceBox(
     onRunCode: ((String, String) -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var showPreview by remember { mutableStateOf(false) }
+    var copiedRecently by remember(code) { mutableStateOf(false) }
     val lines = remember(code) { code.lines() }
     val lineCount = lines.size
     val isShellCmd = lang.lowercase().let { it == "bash" || it == "sh" || it == "zsh" || it == "shell" }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     val palette = LocalKeyCodePalette.current
 
     val highlightColors = rememberHighlightColors(palette)
@@ -1462,26 +1473,41 @@ private fun CodeFenceBox(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(palette.codeBackground)
-                .border(1.dp, palette.separator, shape),
+                .border(0.75.dp, palette.border, shape),
     ) {
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .background(palette.cardAlt)
-                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    .background(palette.cardAlt.copy(alpha = 0.78f))
+                    .padding(start = 11.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "${lang.ifEmpty { "代码" }.uppercase()} · $lineCount 行",
-                style =
-                    MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                color = palette.mutedText,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                KcIcon(
+                    resId = if (isShellCmd) R.drawable.ic_tree_terminal else R.drawable.ic_tree_file_read,
+                    size = 13.5.dp,
+                    tint = palette.mutedText,
+                )
+                Text(
+                    text = lang.ifEmpty { "代码" }.uppercase(),
+                    style =
+                        MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    color = palette.secondaryText,
+                )
+                Text(
+                    text = "· $lineCount 行",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1492,7 +1518,7 @@ private fun CodeFenceBox(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onRunCode(lang, code)
                         },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
@@ -1508,7 +1534,7 @@ private fun CodeFenceBox(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showPreview = true
                         },
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.OpenInFull,
@@ -1518,20 +1544,54 @@ private fun CodeFenceBox(
                         )
                     }
                 }
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        clipboard.setText(AnnotatedString(code))
-                        Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.size(32.dp),
+                Row(
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clipboard.setText(AnnotatedString(code))
+                                copiedRecently = true
+                                scope.launch {
+                                    delay(1600L)
+                                    copiedRecently = false
+                                }
+                            }
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "复制代码",
-                        tint = palette.mutedText,
-                        modifier = Modifier.size(15.dp),
-                    )
+                    AnimatedContent(
+                        targetState = copiedRecently,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "code-copy-state",
+                    ) { copied ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (copied) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "已复制",
+                                    tint = palette.success,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "已复制",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.success,
+                                )
+                            } else {
+                                KcIcon(
+                                    resId = R.drawable.ic_kc_copy,
+                                    contentDescription = "复制代码",
+                                    tint = palette.mutedText,
+                                    size = 14.dp,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

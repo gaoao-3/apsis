@@ -10,3 +10,7 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn coil3.**
+
+# sherpa-onnx JNI classes (keep fields/methods accessed from native C++)
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**

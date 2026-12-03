@@ -89,6 +89,26 @@ data class AppPreferences(
     val tsnetAuthKey: String = "",
     val renderMath: Boolean = true,
     val collapsedProjects: Set<String> = emptySet(),
+    /** 语音识别引擎：local（本地下载离线模型）/ system（系统端侧优先）/ whisper（OpenAI 兼容 API）。 */
+    val voiceEngine: String = "system",
+    /** 本地离线语音模型 ID（见 OfflineVoiceModelManager.CATALOG）。 */
+    val voiceLocalModelId: String = "sensevoice-small-int8",
+    /** 离线模型下载线路：hf-mirror / huggingface。 */
+    val voiceDownloadMirror: String = "hf-mirror",
+    /** 语音识别语言：zh-CN / en-US / ja-JP / auto。 */
+    val voiceLanguage: String = "zh-CN",
+    /** 持续听写（停顿不中断，自动续接下一段）。 */
+    val voiceContinuous: Boolean = true,
+    /** 语音识别完成后是否直接发送消息（默认关闭，填入输入框供核对）。 */
+    val voiceAutoSend: Boolean = false,
+    /** Whisper 兼容接口地址（默认 Groq 极速免费档）。 */
+    val voiceWhisperEndpoint: String = "https://api.groq.com/openai/v1/audio/transcriptions",
+    /** Whisper 兼容接口 API Key。 */
+    val voiceWhisperApiKey: String = "",
+    /** Whisper 模型名称。 */
+    val voiceWhisperModel: String = "whisper-large-v3-turbo",
+    /** Whisper 编程热词提示词，提升中英代码混排识别率。 */
+    val voiceWhisperPrompt: String = "中英文编程对话：Git, Worktree, Kotlin, Compose, TypeScript, API, Daemon, Bug, PR",
 )
 
 class PreferencesStore(
@@ -142,6 +162,16 @@ class PreferencesStore(
         val TSNET_AUTH_KEY = stringPreferencesKey("tsnet_auth_key")
         val RENDER_MATH = booleanPreferencesKey("render_math")
         val COLLAPSED_PROJECTS = stringSetPreferencesKey("collapsed_projects")
+        val VOICE_ENGINE = stringPreferencesKey("voice_engine")
+        val VOICE_LOCAL_MODEL_ID = stringPreferencesKey("voice_local_model_id")
+        val VOICE_DOWNLOAD_MIRROR = stringPreferencesKey("voice_download_mirror")
+        val VOICE_LANGUAGE = stringPreferencesKey("voice_language")
+        val VOICE_CONTINUOUS = booleanPreferencesKey("voice_continuous")
+        val VOICE_AUTO_SEND = booleanPreferencesKey("voice_auto_send")
+        val VOICE_WHISPER_ENDPOINT = stringPreferencesKey("voice_whisper_endpoint")
+        val VOICE_WHISPER_API_KEY = stringPreferencesKey("voice_whisper_api_key")
+        val VOICE_WHISPER_MODEL = stringPreferencesKey("voice_whisper_model")
+        val VOICE_WHISPER_PROMPT = stringPreferencesKey("voice_whisper_prompt")
     }
 
     val flow: Flow<AppPreferences> =
@@ -229,6 +259,18 @@ class PreferencesStore(
             tsnetAuthKey = prefs[Keys.TSNET_AUTH_KEY].orEmpty(),
                 collapsedProjects = prefs[Keys.COLLAPSED_PROJECTS] ?: emptySet(),
                 renderMath = prefs[Keys.RENDER_MATH] ?: true,
+                voiceEngine = prefs[Keys.VOICE_ENGINE] ?: "system",
+                voiceLocalModelId = prefs[Keys.VOICE_LOCAL_MODEL_ID] ?: "sensevoice-small-int8",
+                voiceDownloadMirror = prefs[Keys.VOICE_DOWNLOAD_MIRROR] ?: "hf-mirror",
+                voiceLanguage = prefs[Keys.VOICE_LANGUAGE] ?: "zh-CN",
+                voiceContinuous = prefs[Keys.VOICE_CONTINUOUS] ?: true,
+                voiceAutoSend = prefs[Keys.VOICE_AUTO_SEND] ?: false,
+                voiceWhisperEndpoint = prefs[Keys.VOICE_WHISPER_ENDPOINT]
+                    ?: "https://api.groq.com/openai/v1/audio/transcriptions",
+                voiceWhisperApiKey = prefs[Keys.VOICE_WHISPER_API_KEY].orEmpty(),
+                voiceWhisperModel = prefs[Keys.VOICE_WHISPER_MODEL] ?: "whisper-large-v3-turbo",
+                voiceWhisperPrompt = prefs[Keys.VOICE_WHISPER_PROMPT]
+                    ?: "中英文编程对话：Git, Worktree, Kotlin, Compose, TypeScript, API, Daemon, Bug, PR",
             )
         }
 
@@ -486,5 +528,45 @@ class PreferencesStore(
 
     suspend fun setCustomCodeFontPath(path: String) {
         context.keyCodeDataStore.edit { it[Keys.CUSTOM_CODE_FONT_PATH] = path }
+    }
+
+    suspend fun setVoiceEngine(engine: String) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_ENGINE] = engine }
+    }
+
+    suspend fun setVoiceLocalModelId(modelId: String) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_LOCAL_MODEL_ID] = modelId }
+    }
+
+    suspend fun setVoiceDownloadMirror(mirror: String) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_DOWNLOAD_MIRROR] = mirror }
+    }
+
+    suspend fun setVoiceLanguage(language: String) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_LANGUAGE] = language }
+    }
+
+    suspend fun setVoiceContinuous(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_CONTINUOUS] = enabled }
+    }
+
+    suspend fun setVoiceAutoSend(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_AUTO_SEND] = enabled }
+    }
+
+    suspend fun setVoiceWhisperEndpoint(endpoint: String) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_WHISPER_ENDPOINT] = endpoint.trim() }
+    }
+
+    suspend fun setVoiceWhisperApiKey(apiKey: String) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_WHISPER_API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun setVoiceWhisperModel(model: String) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_WHISPER_MODEL] = model.trim() }
+    }
+
+    suspend fun setVoiceWhisperPrompt(prompt: String) {
+        context.keyCodeDataStore.edit { it[Keys.VOICE_WHISPER_PROMPT] = prompt }
     }
 }

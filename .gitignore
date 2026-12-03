@@ -34,6 +34,7 @@ android/*.iml
 android/app/*.iml
 *.apk
 *.aab
+android/app/libs/sherpa-onnx.aar
 *.keystore
 *.jks
 keystore.properties

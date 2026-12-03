@@ -140,6 +140,7 @@ import dev.keycode.app.data.PendingUiRequest
 import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.voice.toVoiceConfig
 import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.AgyQuotaSheet
 import dev.keycode.app.ui.components.ComposerFloatingCapsulesBar
@@ -164,6 +165,8 @@ import dev.keycode.app.ui.components.ambientCanvas
 import dev.keycode.app.ui.components.extractSubagentEntries
 import dev.keycode.app.ui.components.formatCleanModelName
 import dev.keycode.app.ui.components.isConversationAtBottom
+import dev.keycode.app.ui.components.BottomDockRoundedMask
+import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.scrollToConversationBottom
 import dev.keycode.app.ui.components.springPress
@@ -751,6 +754,29 @@ fun ChatScreen(
 
         // 上层玻璃悬浮层：消费 chatBackdrop，实现顶栏、回到底部按钮与输入框的实时模糊折射。
         CompositionLocalProvider(LocalLiquidBackdrop provides chatBackdrop) {
+            val chromeDark = palette.canvas.luminance() < 0.18f
+            val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+            val dockMaskBottomInset = if (imeBottom > 0) 0.dp else navBarBottomDp
+
+            // 顶部状态栏 + 悬浮顶栏渐进柔和遮罩（彻底杜绝滚动文字与时钟/电量打架）
+            TopChromeEdgeMask(
+                height = topBarHeightDp + 22.dp,
+                color = palette.canvas,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+
+            // 底部圆角 Dock 渐进遮罩（封住输入框圆角缝隙与底部手势栏，同时保留玻璃本体折射）
+            BottomDockRoundedMask(
+                height = bottomBarHeightDp + dockMaskBottomInset + 16.dp,
+                color = palette.canvas,
+                dark = chromeDark,
+                cornerRadius = 32.dp,
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.ime),
+            )
+
             ChatScrollOverlay(
                 state = listState,
                 onJumpToBottom = {
@@ -804,13 +830,14 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Left 40dp Liquid Glass Menu / Back Orb
+                    // Left 44dp Liquid Glass Menu / Back Orb
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .springPress(0.90f)
                             .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                             .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (isDrawerRoot && onOpenDrawer != null) onOpenDrawer() else onBack()
                             },
                         contentAlignment = Alignment.Center,
@@ -821,7 +848,7 @@ fun ChatScreen(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(8.dp)
+                                        .padding(9.dp)
                                         .size(7.dp)
                                         .clip(CircleShape)
                                         .background(palette.warning),
@@ -837,15 +864,18 @@ fun ChatScreen(
                         }
                     }
 
-                    // Center Floating Liquid Glass Model & Provider Brand Capsule
+                    // Center Floating 44dp Liquid Glass Model & Provider Brand Capsule
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(44.dp)
                             .springPress(0.97f)
                             .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                            .clickable { showModelPicker = true }
-                            .padding(horizontal = 12.dp),
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showModelPicker = true
+                            }
+                            .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -853,16 +883,20 @@ fun ChatScreen(
                             provider = thread?.provider,
                             modelId = thread?.modelId,
                             engine = currentDriver,
-                            size = 16.dp,
+                            size = 17.dp,
                         )
-                        Spacer(Modifier.width(7.dp))
+                        Spacer(Modifier.width(8.dp))
                         Column(
                             modifier = Modifier.weight(1f, fill = false),
                             horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
                             Text(
                                 text = topModelTitle,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    lineHeight = 16.sp,
+                                ),
                                 color = palette.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -870,26 +904,29 @@ fun ChatScreen(
                             if (topSubline != null) {
                                 Text(
                                     text = topSubline,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 11.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 12.sp,
+                                    ),
                                     color = palette.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        Spacer(Modifier.width(2.dp))
+                        Spacer(Modifier.width(3.dp))
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "切换模型或提供商",
                             tint = palette.mutedText,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
 
-                    // Right Unified Liquid Glass Action Cluster (Files + Git)
+                    // Right Unified 44dp Liquid Glass Action Cluster (Files + Git)
                     Row(
                         modifier = Modifier
-                            .height(40.dp)
+                            .height(44.dp)
                             .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -897,20 +934,32 @@ fun ChatScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(36.dp)
                                 .springPress(0.90f)
                                 .clip(CircleShape)
-                                .clickable { onOpenFiles(threadId) },
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenFiles(threadId)
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             KcIcon(resId = R.drawable.ic_kc_folder, size = 17.dp, tint = palette.foreground)
                         }
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .width(0.5.dp)
+                                .height(16.dp)
+                                .background(palette.border),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
                                 .springPress(0.90f)
                                 .clip(CircleShape)
-                                .clickable { onOpenGit(threadId) },
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenGit(threadId)
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             KcIcon(resId = R.drawable.ic_kc_git_branch, size = 17.dp, tint = palette.foreground)
@@ -1208,6 +1257,7 @@ fun ChatScreen(
                         }
                     },
                     enterBehavior = state.preferences.composerEnterBehavior,
+                    voiceConfig = state.preferences.toVoiceConfig(),
                 )
                 }
             }

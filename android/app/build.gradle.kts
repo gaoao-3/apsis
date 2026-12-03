@@ -35,9 +35,12 @@ android {
         applicationId = "dev.keycode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 69
-        versionName = "0.9.29"
+        versionCode = 70
+        versionName = "0.9.30"
         vectorDrawables { useSupportLibrary = true }
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     signingConfigs {
@@ -101,6 +104,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // 内置 Tailscale（tsnet）：由 tsnetbridge/ 目录用 gomobile bind 生成，不入库。
     implementation(files("libs/tsnetbridge.aar"))
+    // 端侧离线语音识别引擎（sherpa-onnx v2.0.3，静态链接 ONNX Runtime，仅打包 arm64-v8a，不入库）。
+    implementation(files("libs/sherpa-onnx.aar"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

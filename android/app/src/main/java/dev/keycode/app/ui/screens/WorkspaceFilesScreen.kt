@@ -3,6 +3,7 @@ package dev.keycode.app.ui.screens
 import android.widget.Toast
 import java.util.Locale
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +26,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import dev.keycode.app.R
 import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.KcIcon
@@ -240,6 +245,7 @@ fun WorkspaceFilesScreen(
                 }
                 else -> {
                     val palette = LocalKeyCodePalette.current
+                    val dark = palette.canvas.luminance() < 0.18f
                     var filterQuery by remember(currentPath) { mutableStateOf("") }
                     val filteredEntries = remember(entries, filterQuery) {
                         val q = filterQuery.trim().lowercase()
@@ -248,6 +254,8 @@ fun WorkspaceFilesScreen(
                     val crumbs = remember(currentPath) {
                         if (currentPath.isBlank()) emptyList() else currentPath.split('/').filter { it.isNotBlank() }
                     }
+                    val folderTint = if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+                    val fileTint = if (dark) Color(0xFF94A3B8) else Color(0xFF475569)
 
                     Column(
                         modifier = Modifier
@@ -261,9 +269,10 @@ fun WorkspaceFilesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 8.dp)
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(palette.card)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -281,6 +290,23 @@ fun WorkspaceFilesScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
+                            if (filterQuery.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.mutedText.copy(alpha = 0.18f))
+                                        .clickable { filterQuery = "" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "清除筛选",
+                                        tint = palette.secondaryText,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
                         }
 
                         // Clickable Breadcrumb Pills
@@ -291,17 +317,23 @@ fun WorkspaceFilesScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val rootSelected = crumbs.isEmpty()
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(if (crumbs.isEmpty()) palette.accentSoft else palette.card)
+                                    .background(if (rootSelected) palette.accent.copy(alpha = if (dark) 0.18f else 0.12f) else palette.card)
+                                    .border(
+                                        0.75.dp,
+                                        if (rootSelected) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else palette.border,
+                                        CircleShape,
+                                    )
                                     .clickable { loadTree("") }
                                     .padding(horizontal = 11.dp, vertical = 5.dp),
                             ) {
                                 Text(
                                     text = "根目录",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (crumbs.isEmpty()) palette.onAccentSoft else palette.secondaryText,
+                                    color = if (rootSelected) palette.accent else palette.secondaryText,
                                 )
                             }
                             crumbs.forEachIndexed { idx, seg ->
@@ -310,46 +342,61 @@ fun WorkspaceFilesScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(if (isLast) palette.accentSoft else palette.card)
+                                        .background(if (isLast) palette.accent.copy(alpha = if (dark) 0.18f else 0.12f) else palette.card)
+                                        .border(
+                                            0.75.dp,
+                                            if (isLast) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else palette.border,
+                                            CircleShape,
+                                        )
                                         .clickable { loadTree(targetPath) }
                                         .padding(horizontal = 11.dp, vertical = 5.dp),
                                 ) {
                                     Text(
                                         text = seg,
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = if (isLast) palette.onAccentSoft else palette.secondaryText,
+                                        color = if (isLast) palette.accent else palette.secondaryText,
                                     )
                                 }
                             }
                         }
 
-                        // Borderless Grouped Tonal Card List
+                        // Grouped Tonal Card List with Semantic Duotone Badges
                         LazyColumn(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(palette.card),
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(palette.card)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(20.dp)),
                             contentPadding = PaddingValues(vertical = 4.dp),
                         ) {
                             itemsIndexed(filteredEntries, key = { _, it -> it.relativePath }) { idx, entry ->
-                                if (idx > 0) EditorialHairline(startIndent = 48.dp)
+                                if (idx > 0) EditorialHairline(startIndent = 54.dp)
                                 val isDir = entry.kind == "directory"
+                                val badgeTint = if (isDir) folderTint else fileTint
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
                                             if (isDir) loadTree(entry.relativePath) else openFile(entry.relativePath)
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    KcIcon(
-                                        resId = if (isDir) R.drawable.ic_kc_folder else R.drawable.ic_kc_file_code,
-                                        size = 19.dp,
-                                        tint = if (isDir) palette.accent else palette.secondaryText,
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(badgeTint.copy(alpha = if (dark) 0.15f else 0.11f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        KcIcon(
+                                            resId = if (isDir) R.drawable.ic_kc_folder else R.drawable.ic_tree_file_read,
+                                            size = 15.dp,
+                                            tint = badgeTint,
+                                        )
+                                    }
                                     Text(
                                         text = entry.name,
                                         style = MaterialTheme.typography.bodyMedium.copy(
@@ -360,10 +407,17 @@ fun WorkspaceFilesScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (!isDir) {
+                                    if (isDir) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = palette.mutedText.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    } else {
                                         Text(
                                             text = formatBytes(entry.sizeBytes),
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                             color = palette.mutedText,
                                         )
                                     }

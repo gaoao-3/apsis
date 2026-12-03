@@ -1,12 +1,12 @@
 package dev.keycode.app.ui.components
 
-import android.app.Activity
-import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.speech.RecognizerIntent
 import android.util.Base64
 import android.widget.Toast
+import dev.keycode.app.voice.VoiceConfig
+import dev.keycode.app.voice.VoicePhase
+import dev.keycode.app.voice.VoiceTextMerger
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -185,6 +185,7 @@ fun ThreeTierComposer(
     onOpenAgyQuota: (() -> Unit)? = null,
     canCompact: Boolean = true,
     enterBehavior: String = "send",
+    voiceConfig: VoiceConfig = VoiceConfig(),
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
     val text by textState
@@ -231,15 +232,17 @@ fun ThreeTierComposer(
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent(), handleUriPicked)
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
-    val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!spoken.isNullOrBlank()) {
-                val joined = if (text.isBlank()) spoken else "${text.trimEnd()} $spoken"
-                onTextChange(joined)
+    val voiceHandle = rememberVoiceInputHandle(
+        config = voiceConfig,
+        onCommitText = { spoken, autoSend ->
+            val merged = VoiceTextMerger.merge(textState.value, spoken)
+            onTextChange(merged)
+            if (autoSend && merged.isNotBlank()) {
+                onSend(if (isRunning) "steer" else "auto")
             }
-        }
-    }
+        },
+    )
+    val voiceState by voiceHandle.state
 
     // Detect '/' or '@' trigger at tail of input
     val slashQuery = remember(text) {
@@ -327,13 +330,22 @@ fun ThreeTierComposer(
             }
         }
 
+        // Floating Liquid Glass Voice Live Transcript / Gesture Hint Island
+        VoiceFloatingPreviewIsland(
+            voiceState = voiceState,
+            engineMode = voiceConfig.engine,
+            onRetry = { voiceHandle.retryTranscription() },
+            onDismiss = { voiceHandle.cancel() },
+        )
+
         // THE 28dp TWO-ROW LIQUID GLASS PILL COMPOSER (Gemini Web v6)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
                 .liquidGlassComposer(
                     shape = composerShape,
-                    focused = isInputFocused,
+                    focused = isInputFocused || voiceState.isActive,
                     dark = dark,
                     baseColor = palette.composer,
                 )
@@ -341,6 +353,7 @@ fun ThreeTierComposer(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Row 1: Inline Attachments Strip + Borderless Expanding Input Area
+            if (!voiceState.isActive) {
             val inputFocus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
             Column(
@@ -520,6 +533,7 @@ fun ThreeTierComposer(
                     )
                 }
             }
+            } // end if (!voiceState.isActive)
 
             // Row 2: Single Bottom Control Rail
             Row(
@@ -527,6 +541,13 @@ fun ThreeTierComposer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (voiceState.isActive) {
+                    VoiceInlineBarCenter(
+                        voiceState = voiceState,
+                        onCancel = { voiceHandle.cancel() },
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
                 // Left Horizontally-Scrollable Tool Strip: + Menu / Thinking Level / agy Mode / Perm / Quota
                 Row(
                     modifier = Modifier
@@ -591,27 +612,43 @@ fun ThreeTierComposer(
 
                     // Thinking Level Pill (Direct Inline Popover)
                     if (availableThinkingLevels.isNotEmpty()) {
+                        val thinkHaptic = LocalHapticFeedback.current
                         val thinkActive = thinkingLevel != "off"
                         val thinkLabel = THINKING_LABELS[thinkingLevel] ?: thinkingLevel
                         Box {
                             Row(
                                 modifier = Modifier
+                                    .springPress(0.95f)
                                     .clip(CircleShape)
-                                    .background(if (thinkActive) palette.accentSoft else palette.cardAlt.copy(alpha = 0.72f))
-                                    .clickable { showThinkingMenu = true }
-                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    .background(
+                                        if (thinkActive) {
+                                            palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
+                                        } else {
+                                            palette.cardAlt.copy(alpha = 0.72f)
+                                        },
+                                    )
+                                    .border(
+                                        width = if (thinkActive) 0.75.dp else 0.dp,
+                                        color = if (thinkActive) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else Color.Transparent,
+                                        shape = CircleShape,
+                                    )
+                                    .clickable {
+                                        thinkHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showThinkingMenu = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 KcIcon(
-                                    resId = R.drawable.ic_kc_thinking,
-                                    size = 13.dp,
-                                    tint = if (thinkActive) palette.onAccentSoft else palette.mutedText,
+                                    resId = R.drawable.ic_tree_thinking,
+                                    size = 13.5.dp,
+                                    tint = if (thinkActive) palette.accent else palette.mutedText,
                                 )
                                 Text(
                                     text = "思考·$thinkLabel",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (thinkActive) palette.onAccentSoft else palette.secondaryText,
+                                    color = if (thinkActive) palette.accent else palette.secondaryText,
                                     maxLines = 1,
                                 )
                             }
@@ -792,12 +829,14 @@ fun ThreeTierComposer(
                         )
                     }
                 }
+                } // end else (!voiceState.isActive)
 
                 // Right Fixed Cluster: 16dp Context Ring + Adaptive Morph Action Button
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (!voiceState.isActive) {
                     val animatedContextPct by animateFloatAsState(
                         targetValue = contextStats.contextPercent.toFloat().coerceIn(0f, 100f),
                         animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
@@ -868,12 +907,20 @@ fun ThreeTierComposer(
                             )
                         }
                     }
+                    } // end if (!voiceState.isActive)
 
-                    // Primary Morphing Action Orb (Mic / Send / Stop / Steer)
+                    val hasContentForOrb = text.isNotBlank() || pendingAttachments.isNotEmpty()
+                    val orbHaptic = LocalHapticFeedback.current
+
+                    // Primary Morphing Action Orb (Mic / Voice Controls / Send / Stop / Steer)
                     val actionState = when {
-                        isRunning && !hasContent -> "stop"
-                        isRunning && hasContent -> "steer"
-                        hasContent -> "send"
+                        voiceState.phase == VoicePhase.TRANSCRIBING -> "voice_transcribing"
+                        voiceState.phase == VoicePhase.LISTENING && voiceState.isLocked -> "voice_locked"
+                        voiceState.phase == VoicePhase.LISTENING -> "mic"
+                        voiceState.phase == VoicePhase.ERROR -> "mic"
+                        isRunning && !hasContentForOrb -> "stop"
+                        isRunning && hasContentForOrb -> "steer"
+                        hasContentForOrb -> "send"
                         else -> "mic"
                     }
                     AnimatedContent(
@@ -885,6 +932,18 @@ fun ThreeTierComposer(
                         label = "composer-action-morph",
                     ) { mode ->
                         when (mode) {
+                            "voice_transcribing" -> VoiceTranscribingOrb()
+                            "voice_locked" -> {
+                                VoiceLockedActionCluster(
+                                    voiceState = voiceState,
+                                    onConfirmInsert = { voiceHandle.finishAndCommit(false) },
+                                    onConfirmSend = if (!isRunning) {
+                                        { voiceHandle.finishAndCommit(true) }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                             "stop" -> {
                                 Box(
                                     modifier = Modifier
@@ -893,7 +952,7 @@ fun ThreeTierComposer(
                                         .clip(CircleShape)
                                         .background(palette.dangerSoft)
                                         .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onAbort()
                                         },
                                     contentAlignment = Alignment.Center,
@@ -908,7 +967,7 @@ fun ThreeTierComposer(
                                         .clip(CircleShape)
                                         .background(palette.accent)
                                         .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSend("steer")
                                         }
                                         .padding(horizontal = 11.dp, vertical = 8.dp),
@@ -931,7 +990,7 @@ fun ThreeTierComposer(
                                         .clip(CircleShape)
                                         .background(palette.accent)
                                         .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSend("auto")
                                         },
                                     contentAlignment = Alignment.Center,
@@ -940,26 +999,7 @@ fun ThreeTierComposer(
                                 }
                             }
                             else -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .springPress(0.90f)
-                                        .clip(CircleShape)
-                                        .background(palette.cardAlt.copy(alpha = 0.80f))
-                                        .clickable {
-                                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                                                putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话，识别后将填入输入框")
-                                            }
-                                            runCatching { speechLauncher.launch(intent) }.onFailure {
-                                                Toast.makeText(context, "当前系统未安装语音识别服务", Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    KcIcon(resId = R.drawable.ic_kc_mic, size = 17.dp, tint = palette.foreground)
-                                }
+                                VoiceMicOrb(voiceHandle = voiceHandle)
                             }
                         }
                     }

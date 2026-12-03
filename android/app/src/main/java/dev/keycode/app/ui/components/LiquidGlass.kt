@@ -20,10 +20,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -531,4 +537,102 @@ fun ComposerSendButton(
 @Composable
 private fun rememberPressSource(): MutableInteractionSource {
     return androidx.compose.runtime.remember { MutableInteractionSource() }
+}
+
+/**
+ * 顶部状态栏与悬浮顶栏后方的渐进柔和遮罩：
+ * - 顶部状态栏区域近乎不透明，彻底消除滚动正文与时间/电量图标重叠打架；
+ * - 向下平滑渐隐至完全透明，不影响上层液态玻璃胶囊实时折射底层画布。
+ */
+@Composable
+fun TopChromeEdgeMask(
+    height: Dp,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .height(height)
+                .drawWithCache {
+                    val brush =
+                        Brush.verticalGradient(
+                            colorStops =
+                                arrayOf(
+                                    0.00f to color,
+                                    0.44f to color,
+                                    0.64f to color.copy(alpha = 0.88f),
+                                    0.84f to color.copy(alpha = 0.40f),
+                                    1.00f to Color.Transparent,
+                                ),
+                        )
+                    onDrawBehind {
+                        drawRect(brush = brush)
+                    }
+                },
+    )
+}
+
+/**
+ * 底部 Dock 圆角渐进遮罩：
+ * - 上缘以大圆角拱形与渐进羽化柔和过渡，避免生硬横切与穿透胶囊的线条；
+ * - 覆盖输入框两侧、28dp 底角楔形空隙与底部手势导航栏区域至 100% 画布实色，
+ *   彻底杜绝滚动文字从输入框圆角缝隙或底部手势条下方漏出，同时保留输入框玻璃本体折射。
+ */
+@Composable
+fun BottomDockRoundedMask(
+    height: Dp,
+    color: Color,
+    dark: Boolean,
+    cornerRadius: Dp = 32.dp,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .height(height)
+                .drawWithCache {
+                    val r = cornerRadius.toPx().coerceAtMost(size.height * 0.45f)
+                    val upperFeather =
+                        Brush.verticalGradient(
+                            colorStops =
+                                arrayOf(
+                                    0.00f to Color.Transparent,
+                                    0.28f to color.copy(alpha = 0.20f),
+                                    0.58f to color.copy(alpha = 0.68f),
+                                    0.82f to color.copy(alpha = 0.96f),
+                                    1.00f to color,
+                                ),
+                        )
+                    val dockStartY = (size.height * 0.22f).coerceAtMost(28.dp.toPx())
+                    val dockPath =
+                        Path().apply {
+                            moveTo(0f, size.height)
+                            lineTo(0f, dockStartY + r)
+                            quadraticTo(0f, dockStartY, r, dockStartY)
+                            lineTo(size.width - r, dockStartY)
+                            quadraticTo(size.width, dockStartY, size.width, dockStartY + r)
+                            lineTo(size.width, size.height)
+                            close()
+                        }
+                    val dockFill =
+                        Brush.verticalGradient(
+                            colorStops =
+                                arrayOf(
+                                    0.00f to color.copy(alpha = if (dark) 0.58f else 0.64f),
+                                    0.36f to color.copy(alpha = 0.94f),
+                                    0.62f to color,
+                                    1.00f to color,
+                                ),
+                            startY = dockStartY,
+                            endY = size.height,
+                        )
+                    onDrawBehind {
+                        drawRect(brush = upperFeather)
+                        drawPath(path = dockPath, brush = dockFill)
+                    }
+                },
+    )
 }

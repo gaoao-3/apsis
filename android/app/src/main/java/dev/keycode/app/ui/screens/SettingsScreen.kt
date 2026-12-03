@@ -10,10 +10,18 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import dev.keycode.app.R
+import dev.keycode.app.ui.components.KcIcon
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -100,6 +108,15 @@ fun SettingsRootScreen(
             onBack = onBack,
         )
 
+        val dark = palette.canvas.luminance() < 0.18f
+        val violetTint = if (dark) Color(0xFFB794F4) else Color(0xFF7C3AED)
+        val skyTint = if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+        val indigoTint = if (dark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+        val amberTint = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
+        val coralTint = if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)
+        val emeraldTint = if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)
+        val badgeAlpha = if (dark) 0.16f else 0.12f
+
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -114,6 +131,8 @@ fun SettingsRootScreen(
                     title = "外观、配色与字体",
                     subtitle = "主题、自定义调色盘、OLED 纯黑与高刷",
                     trailingValue = themeModeLabel,
+                    iconTint = violetTint,
+                    iconContainer = violetTint.copy(alpha = badgeAlpha),
                     onClick = onOpenAppearance,
                 )
                 EditorialHairline(startIndent = 64.dp)
@@ -122,6 +141,8 @@ fun SettingsRootScreen(
                     title = "对话与工作区",
                     subtitle = "字号、思考过程、权限模式与键盘行为",
                     trailingValue = workspaceLabel,
+                    iconTint = skyTint,
+                    iconContainer = skyTint.copy(alpha = badgeAlpha),
                     onClick = onOpenChat,
                 )
             }
@@ -132,6 +153,8 @@ fun SettingsRootScreen(
                     title = "模型渠道与账号",
                     subtitle = "Agent 渠道、Pi 提供商与 Antigravity 额度",
                     trailingValue = "${state.channels.size} 个",
+                    iconTint = indigoTint,
+                    iconContainer = indigoTint.copy(alpha = badgeAlpha),
                     onClick = onOpenChannels,
                 )
                 EditorialHairline(startIndent = 64.dp)
@@ -140,6 +163,8 @@ fun SettingsRootScreen(
                     title = "通知与流体云实况",
                     subtitle = "后台保活、Android 16 实况胶囊与触感反馈",
                     trailingValue = if (notifEnabled) "已开启" else "已关闭",
+                    iconTint = amberTint,
+                    iconContainer = amberTint.copy(alpha = badgeAlpha),
                     onClick = onOpenNotifications,
                 )
                 EditorialHairline(startIndent = 64.dp)
@@ -147,6 +172,8 @@ fun SettingsRootScreen(
                     icon = Icons.Rounded.AccountTree,
                     title = "Git Worktrees 策略",
                     subtitle = "远端基线跟踪、子模块与分支命名前缀",
+                    iconTint = coralTint,
+                    iconContainer = coralTint.copy(alpha = badgeAlpha),
                     onClick = onNavigateToWorktrees,
                 )
             }
@@ -161,8 +188,8 @@ fun SettingsRootScreen(
                         "GitHub Releases 应用内直装更新"
                     },
                     trailingValue = updateTrailing,
-                    iconTint = if (availableRelease != null) palette.success else palette.accent,
-                    iconContainer = if (availableRelease != null) palette.success.copy(alpha = 0.14f) else palette.accentSoft,
+                    iconTint = emeraldTint,
+                    iconContainer = emeraldTint.copy(alpha = badgeAlpha),
                     onClick = {
                         if (availableRelease != null) {
                             store.appUpdater.openDialog()
@@ -173,15 +200,25 @@ fun SettingsRootScreen(
                 )
             }
 
-            Text(
-                text = "Apsis v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${Build.MODEL}",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.mutedText,
-                textAlign = TextAlign.Center,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 16.dp),
-            )
+                    .padding(top = 6.dp, bottom = 18.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                KcIcon(
+                    resId = R.drawable.ic_apsis_mark,
+                    size = 16.dp,
+                    tint = Color.Unspecified,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Apsis v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${Build.MODEL}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
+                )
+            }
         }
     }
     }

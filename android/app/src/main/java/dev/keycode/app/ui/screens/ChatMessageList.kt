@@ -10,6 +10,7 @@ import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.scrollToConversationBottom
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
+import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -196,13 +197,12 @@ internal fun ChatScrollOverlay(
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 12.dp),
         ) {
+            val dark = palette.canvas.luminance() < 0.18f
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .springPress(targetScale = 0.90f)
-                    .clip(CircleShape)
-                    .background(palette.card)
-                    .border(0.75.dp, palette.border, CircleShape)
+                    .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onJumpToBottom()

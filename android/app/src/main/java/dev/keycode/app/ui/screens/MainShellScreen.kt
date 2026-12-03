@@ -2,8 +2,11 @@ package dev.keycode.app.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -115,7 +118,9 @@ import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ProjectRecord
 import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.ui.components.BottomDockRoundedMask
 import dev.keycode.app.ui.components.EditorialHairline
+import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.GlassMotion
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.LocalLiquidBackdrop
@@ -129,6 +134,15 @@ import dev.keycode.app.ui.components.liquidGlassComposer
 import dev.keycode.app.ui.components.liquidGlassDrawer
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.springPress
+import dev.keycode.app.ui.components.VoiceFloatingPreviewIsland
+import dev.keycode.app.ui.components.VoiceInlineBarCenter
+import dev.keycode.app.ui.components.VoiceLockedActionCluster
+import dev.keycode.app.ui.components.VoiceMicOrb
+import dev.keycode.app.ui.components.VoiceTranscribingOrb
+import dev.keycode.app.ui.components.rememberVoiceInputHandle
+import dev.keycode.app.voice.VoicePhase
+import dev.keycode.app.voice.VoiceTextMerger
+import dev.keycode.app.voice.toVoiceConfig
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
 
@@ -184,68 +198,60 @@ fun MainShellScreen(
         scope.launch { drawerState.close() }
     }
 
-    val shellBackdrop = rememberLayerBackdrop {
-        drawRect(palette.canvas)
-        drawContent()
-    }
-
     ModalNavigationDrawer(
         drawerState = drawerState,
-        scrimColor = Color.Black.copy(alpha = if (dark) 0.62f else 0.28f),
+        scrimColor = Color.Black.copy(alpha = if (dark) 0.56f else 0.28f),
         drawerContent = {
-            CompositionLocalProvider(LocalLiquidBackdrop provides shellBackdrop) {
-                GeminiFloatingDrawerContent(
-                    store = store,
-                    projects = state.projects,
-                    threads = state.threads,
-                    archivedThreads = state.archivedThreads,
-                    collapsedProjects = state.preferences.collapsedProjects,
-                    activeThreadId = activeThreadId,
-                    searchQuery = searchQuery,
-                    onSearchChange = { searchQuery = it },
-                    connectionState = state.connectionState,
-                    hostname = state.hostname.ifBlank { state.preferences.credentials?.hostname ?: "开发主机" },
-                    latencyMs = state.latencyMs,
-                    attentionCount = attentionCount,
-                    onSelectThread = { tid ->
-                        activeThreadId = tid
-                        scope.launch { drawerState.close() }
-                    },
-                    onStartNewChat = {
-                        activeThreadId = null
-                        scope.launch { drawerState.close() }
-                    },
-                    onNewThreadInProject = { pid ->
-                        newThreadPresetProjectId = pid
-                        showNewThreadSheet = true
-                    },
-                    onAddProject = { showAddProjectSheet = true },
-                    onRenameThread = { renamingThread = it },
-                    onOpenHost = {
-                        scope.launch { drawerState.close() }
-                        onOpenHost()
-                    },
-                    onOpenUsage = {
-                        scope.launch { drawerState.close() }
-                        showUsageSheet = true
-                    },
-                    onOpenBrowser = {
-                        scope.launch { drawerState.close() }
-                        onOpenBrowser()
-                    },
-                    onOpenSettings = {
-                        scope.launch { drawerState.close() }
-                        onOpenSettings()
-                    },
-                )
-            }
+            GeminiFloatingDrawerContent(
+                store = store,
+                projects = state.projects,
+                threads = state.threads,
+                archivedThreads = state.archivedThreads,
+                collapsedProjects = state.preferences.collapsedProjects,
+                activeThreadId = activeThreadId,
+                searchQuery = searchQuery,
+                onSearchChange = { searchQuery = it },
+                connectionState = state.connectionState,
+                hostname = state.hostname.ifBlank { state.preferences.credentials?.hostname ?: "开发主机" },
+                latencyMs = state.latencyMs,
+                attentionCount = attentionCount,
+                onSelectThread = { tid ->
+                    activeThreadId = tid
+                    scope.launch { drawerState.close() }
+                },
+                onStartNewChat = {
+                    activeThreadId = null
+                    scope.launch { drawerState.close() }
+                },
+                onNewThreadInProject = { pid ->
+                    newThreadPresetProjectId = pid
+                    showNewThreadSheet = true
+                },
+                onAddProject = { showAddProjectSheet = true },
+                onRenameThread = { renamingThread = it },
+                onOpenHost = {
+                    scope.launch { drawerState.close() }
+                    onOpenHost()
+                },
+                onOpenUsage = {
+                    scope.launch { drawerState.close() }
+                    showUsageSheet = true
+                },
+                onOpenBrowser = {
+                    scope.launch { drawerState.close() }
+                    onOpenBrowser()
+                },
+                onOpenSettings = {
+                    scope.launch { drawerState.close() }
+                    onOpenSettings()
+                },
+            )
         },
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.canvas)
-                .layerBackdrop(shellBackdrop),
+                .background(palette.canvas),
         ) {
             val currentTid = activeThreadId
             if (currentTid != null) {
@@ -462,30 +468,35 @@ private fun GeminiFloatingDrawerContent(
         label = "drawer-search-border",
     )
 
-    Box(
+    val drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)
+    val drawerSurface = if (dark) palette.card else palette.canvas
+
+    Surface(
+        shape = drawerShape,
+        color = drawerSurface,
+        contentColor = palette.foreground,
+        shadowElevation = 14.dp,
         modifier = Modifier
             .fillMaxHeight()
-            .widthIn(min = 296.dp, max = 328.dp)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(start = 8.dp, top = 4.dp, bottom = 8.dp, end = 6.dp)
-            .liquidGlassDrawer(
-                shape = RoundedCornerShape(28.dp),
-                dark = dark,
-                baseColor = palette.card,
-            ),
+            .widthIn(min = 300.dp, max = 328.dp),
     ) {
-        Surface(
-            color = Color.Transparent,
-            contentColor = palette.foreground,
-            modifier = Modifier.fillMaxSize(),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val x = size.width - 0.5.dp.toPx()
+                    drawLine(
+                        color = palette.border,
+                        start = Offset(x, 24.dp.toPx()),
+                        end = Offset(x, (size.height - 24.dp.toPx()).coerceAtLeast(24.dp.toPx())),
+                        strokeWidth = 0.75.dp.toPx(),
+                    )
+                }
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
                 // Header: Apsis 品牌标 + 添加项目 + 轻盈液态玻璃态「新对话」按钮
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -1108,7 +1119,6 @@ private fun GeminiFloatingDrawerContent(
             }
         }
     }
-}
 
 @Composable
 private fun DrawerThreadRow(
@@ -1455,18 +1465,18 @@ private fun GeminiWelcomeCanvas(
                     text = if (selectedProject != null) {
                         "当前工作区：${selectedProject.name} · 直接键入即可发起会话"
                     } else {
-                        "左上角打开浮空抽屉选择或添加宿主机项目"
+                        "左上角打开侧边栏选择或添加宿主机项目"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.mutedText,
                 )
             }
 
-            // Quick Prompt Starter Pills (Gemini Style)
+            // Quick Prompt Starter Pills (Semantic Duotone SVG Badges)
             val starters = listOf(
-                "检查当前 Git 变更并总结要点",
-                "运行测试并排查所有报错",
-                "梳理当前项目核心架构",
+                Triple("检查当前 Git 变更并总结要点", R.drawable.ic_tree_git, if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)),
+                Triple("运行测试并排查所有报错", R.drawable.ic_tree_terminal, if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)),
+                Triple("梳理当前项目核心架构", R.drawable.ic_tree_graph, if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)),
             )
             Row(
                 modifier = Modifier
@@ -1474,18 +1484,27 @@ private fun GeminiWelcomeCanvas(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                starters.forEach { prompt ->
+                starters.forEach { (prompt, iconRes, badgeTint) ->
                     Row(
                         modifier = Modifier
                             .springPress(0.95f)
                             .clip(RoundedCornerShape(18.dp))
                             .background(palette.card)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
                             .clickable { launchWithPrompt(prompt) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        KcIcon(resId = R.drawable.ic_kc_thinking, size = 14.dp, tint = palette.accent)
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(badgeTint.copy(alpha = if (dark) 0.16f else 0.11f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KcIcon(resId = iconRes, size = 14.dp, tint = badgeTint)
+                        }
                         Text(
                             text = prompt,
                             style = MaterialTheme.typography.labelLarge,
@@ -1495,7 +1514,7 @@ private fun GeminiWelcomeCanvas(
                 }
             }
 
-            // Recent Active Threads Quick-Resume Card (Borderless Tonal Card)
+            // Recent Active Threads Quick-Resume Card
             if (recentThreads.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -1507,11 +1526,13 @@ private fun GeminiWelcomeCanvas(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(palette.card),
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(palette.card)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(20.dp)),
                     ) {
                         recentThreads.forEachIndexed { idx, thread ->
-                            if (idx > 0) EditorialHairline(startIndent = 46.dp)
+                            if (idx > 0) EditorialHairline(startIndent = 54.dp)
+                            val relTime = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1520,12 +1541,20 @@ private fun GeminiWelcomeCanvas(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                ProviderBrandIcon(
-                                    provider = thread.provider,
-                                    modelId = thread.modelId,
-                                    engine = thread.engine,
-                                    size = 20.dp,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(palette.cardAlt.copy(alpha = if (dark) 0.72f else 0.90f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    ProviderBrandIcon(
+                                        provider = thread.provider,
+                                        modelId = thread.modelId,
+                                        engine = thread.engine,
+                                        size = 17.dp,
+                                    )
+                                }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = thread.title.ifBlank { "未命名会话" },
@@ -1537,6 +1566,7 @@ private fun GeminiWelcomeCanvas(
                                     val sub = listOfNotNull(
                                         thread.projectName?.takeIf { it.isNotBlank() },
                                         thread.modelId?.takeIf { it.isNotBlank() }?.let { formatCleanModelName(it, it) },
+                                        relTime.takeIf { it.isNotBlank() },
                                     ).joinToString(" · ")
                                     if (sub.isNotBlank()) {
                                         Text(
@@ -1552,6 +1582,13 @@ private fun GeminiWelcomeCanvas(
                                     RunningPulse(color = palette.accent, size = 8.dp)
                                 } else if (thread.status == "waiting") {
                                     StatusDot(palette.warning)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = palette.mutedText.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(16.dp),
+                                    )
                                 }
                             }
                         }
@@ -1560,8 +1597,24 @@ private fun GeminiWelcomeCanvas(
             }
         }
 
-        // Top Floating Liquid Glass Chrome
+        // Top Floating Liquid Glass Chrome + Edge & Bottom Dock Masks
         CompositionLocalProvider(LocalLiquidBackdrop provides welcomeBackdrop) {
+            TopChromeEdgeMask(
+                height = 104.dp,
+                color = palette.canvas,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+            BottomDockRoundedMask(
+                height = 156.dp,
+                color = palette.canvas,
+                dark = dark,
+                cornerRadius = 32.dp,
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.ime),
+            )
+
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1575,10 +1628,10 @@ private fun GeminiWelcomeCanvas(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Left Menu Glass Orb
+                    // Left 44dp Menu Glass Orb
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .springPress(0.90f)
                             .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                             .clickable(onClick = onOpenDrawer),
@@ -1589,7 +1642,7 @@ private fun GeminiWelcomeCanvas(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(8.dp)
+                                    .padding(9.dp)
                                     .size(7.dp)
                                     .clip(CircleShape)
                                     .background(palette.warning),
@@ -1597,11 +1650,11 @@ private fun GeminiWelcomeCanvas(
                         }
                     }
 
-                    // Center Model & Provider Glass Capsule
+                    // Center 44dp Model & Provider Glass Capsule
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(44.dp)
                             .springPress(0.97f)
                             .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                             .clickable { onOpenNewThreadSheet(selectedProject?.id) }
@@ -1613,9 +1666,9 @@ private fun GeminiWelcomeCanvas(
                             provider = defaultProvider,
                             modelId = defaultModelId,
                             engine = defaultChannel?.driver,
-                            size = 16.dp,
+                            size = 17.dp,
                         )
-                        Spacer(Modifier.width(7.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = defaultModelLabel,
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -1623,7 +1676,7 @@ private fun GeminiWelcomeCanvas(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.width(2.dp))
+                        Spacer(Modifier.width(3.dp))
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "配置新会话模型与渠道",
@@ -1632,7 +1685,7 @@ private fun GeminiWelcomeCanvas(
                         )
                     }
 
-                    // Right Host Status Glass Orb
+                    // Right 44dp Host Status Glass Orb
                     val hostDotColor = when (connectionState) {
                         ConnectionState.CONNECTED -> palette.success
                         ConnectionState.CONNECTING -> palette.warning
@@ -1640,7 +1693,7 @@ private fun GeminiWelcomeCanvas(
                     }
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .springPress(0.90f)
                             .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                             .clickable(onClick = onOpenHost),
@@ -1650,7 +1703,7 @@ private fun GeminiWelcomeCanvas(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(8.dp)
+                                .padding(9.dp)
                                 .size(7.dp)
                                 .clip(CircleShape)
                                 .background(hostDotColor),
@@ -1666,6 +1719,19 @@ private fun GeminiWelcomeCanvas(
             }
 
             // Bottom Floating 28dp Liquid Glass Hero Composer
+            val heroVoiceConfig = remember(state.preferences) { state.preferences.toVoiceConfig() }
+            val heroVoiceHandle = rememberVoiceInputHandle(
+                config = heroVoiceConfig,
+                onCommitText = { spoken, autoSend ->
+                    val merged = VoiceTextMerger.merge(heroText, spoken)
+                    heroText = merged
+                    if (autoSend && merged.isNotBlank() && !creating) {
+                        launchWithPrompt(merged)
+                    }
+                },
+            )
+            val heroVoiceState by heroVoiceHandle.state
+
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1673,127 +1739,187 @@ private fun GeminiWelcomeCanvas(
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                     .padding(horizontal = 12.dp, vertical = 12.dp),
             ) {
+                VoiceFloatingPreviewIsland(
+                    voiceState = heroVoiceState,
+                    engineMode = heroVoiceConfig.engine,
+                    onRetry = { heroVoiceHandle.retryTranscription() },
+                    onDismiss = { heroVoiceHandle.cancel() },
+                )
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
                         .liquidGlassComposer(
                             shape = RoundedCornerShape(28.dp),
-                            focused = heroFocused,
+                            focused = heroFocused || heroVoiceState.isActive,
                             dark = dark,
                             baseColor = palette.composer,
                         )
                         .padding(start = 15.dp, end = 12.dp, top = 12.dp, bottom = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        if (heroText.isEmpty()) {
-                            Text(
-                                text = "向 Apsis 提问，直接发起新会话…",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = palette.mutedText,
+                    if (!heroVoiceState.isActive) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            if (heroText.isEmpty()) {
+                                Text(
+                                    text = "向 Apsis 提问，直接发起新会话…",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = palette.mutedText,
+                                )
+                            }
+                            BasicTextField(
+                                value = heroText,
+                                onValueChange = { heroText = it },
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.foreground),
+                                cursorBrush = SolidColor(palette.accent),
+                                maxLines = 5,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { heroFocused = it.isFocused },
                             )
                         }
-                        BasicTextField(
-                            value = heroText,
-                            onValueChange = { heroText = it },
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.foreground),
-                            cursorBrush = SolidColor(palette.accent),
-                            maxLines = 5,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { heroFocused = it.isFocused },
-                        )
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            // "+" Advanced New Thread Sheet (Worktree / Channel / Account)
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .springPress(0.90f)
-                                    .clip(CircleShape)
-                                    .background(palette.cardAlt.copy(alpha = 0.72f))
-                                    .clickable { onOpenNewThreadSheet(selectedProject?.id) },
-                                contentAlignment = Alignment.Center,
+                        if (heroVoiceState.isActive) {
+                            VoiceInlineBarCenter(
+                                voiceState = heroVoiceState,
+                                onCancel = { heroVoiceHandle.cancel() },
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                KcIcon(resId = R.drawable.ic_kc_plus, size = 16.dp, tint = palette.secondaryText)
-                            }
-
-                            // Project Switcher Pill
-                            Box {
-                                Row(
+                                // "+" Advanced New Thread Sheet (Worktree / Channel / Account)
+                                Box(
                                     modifier = Modifier
+                                        .size(32.dp)
+                                        .springPress(0.90f)
                                         .clip(CircleShape)
-                                        .background(palette.accentSoft)
-                                        .clickable { projectMenuOpen = true }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        .background(palette.cardAlt.copy(alpha = 0.72f))
+                                        .clickable { onOpenNewThreadSheet(selectedProject?.id) },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    KcIcon(resId = R.drawable.ic_kc_folder, size = 13.dp, tint = palette.onAccentSoft)
-                                    Text(
-                                        text = selectedProject?.name ?: "选择项目",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = palette.onAccentSoft,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    KcIcon(resId = R.drawable.ic_kc_plus, size = 16.dp, tint = palette.secondaryText)
                                 }
-                                DropdownMenu(
-                                    expanded = projectMenuOpen,
-                                    onDismissRequest = { projectMenuOpen = false },
-                                ) {
-                                    projects.forEach { proj ->
+
+                                // Project Switcher Pill
+                                Box {
+                                    Row(
+                                        modifier = Modifier
+                                            .springPress(0.95f)
+                                            .clip(CircleShape)
+                                            .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.13f))
+                                            .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
+                                            .clickable { projectMenuOpen = true }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        KcIcon(resId = R.drawable.ic_kc_folder, size = 13.dp, tint = palette.accent)
+                                        Text(
+                                            text = selectedProject?.name ?: "选择项目",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.accent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = projectMenuOpen,
+                                        onDismissRequest = { projectMenuOpen = false },
+                                    ) {
+                                        projects.forEach { proj ->
+                                            DropdownMenuItem(
+                                                text = { Text(proj.name) },
+                                                onClick = {
+                                                    selectedProjectId = proj.id
+                                                    projectMenuOpen = false
+                                                },
+                                            )
+                                        }
                                         DropdownMenuItem(
-                                            text = { Text(proj.name) },
+                                            text = { Text("高级新建（Worktree / 渠道）", color = palette.accent) },
                                             onClick = {
-                                                selectedProjectId = proj.id
                                                 projectMenuOpen = false
+                                                onOpenNewThreadSheet(selectedProject?.id)
                                             },
                                         )
                                     }
-                                    DropdownMenuItem(
-                                        text = { Text("高级新建（Worktree / 渠道）", color = palette.accent) },
-                                        onClick = {
-                                            projectMenuOpen = false
-                                            onOpenNewThreadSheet(selectedProject?.id)
-                                        },
-                                    )
                                 }
                             }
                         }
 
-                        // Adaptive Send Orb
-                        val canSend = heroText.isNotBlank() && !creating
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .springPress(0.90f)
-                                .clip(CircleShape)
-                                .background(if (canSend) palette.accent else palette.cardAlt)
-                                .clickable(enabled = canSend) { launchWithPrompt(heroText) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (creating) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    color = palette.onAccent,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            } else {
-                                KcIcon(
-                                    resId = R.drawable.ic_kc_send_up,
-                                    size = 17.dp,
-                                    tint = if (canSend) palette.onAccent else palette.mutedText,
-                                )
+                        // Adaptive Action Orb: Mic (empty) / Voice Controls / Send (with text) / Creating
+                        val heroActionState = when {
+                            heroVoiceState.phase == VoicePhase.TRANSCRIBING -> "voice_transcribing"
+                            heroVoiceState.phase == VoicePhase.LISTENING && heroVoiceState.isLocked -> "voice_locked"
+                            heroVoiceState.phase == VoicePhase.LISTENING -> "mic"
+                            heroVoiceState.phase == VoicePhase.ERROR -> "mic"
+                            creating -> "creating"
+                            heroText.isNotBlank() -> "send"
+                            else -> "mic"
+                        }
+                        AnimatedContent(
+                            targetState = heroActionState,
+                            transitionSpec = {
+                                (fadeIn(tween(150)) + scaleIn(initialScale = 0.82f)) togetherWith
+                                    (fadeOut(tween(110)) + scaleOut(targetScale = 0.82f))
+                            },
+                            label = "hero-action-morph",
+                        ) { mode ->
+                            when (mode) {
+                                "voice_transcribing" -> VoiceTranscribingOrb()
+                                "voice_locked" -> {
+                                    VoiceLockedActionCluster(
+                                        voiceState = heroVoiceState,
+                                        onConfirmInsert = { heroVoiceHandle.finishAndCommit(false) },
+                                        onConfirmSend = { heroVoiceHandle.finishAndCommit(true) },
+                                    )
+                                }
+                                "creating" -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.accent),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            color = palette.onAccent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                "send" -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .springPress(0.90f)
+                                            .clip(CircleShape)
+                                            .background(palette.accent)
+                                            .clickable { launchWithPrompt(heroText) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        KcIcon(
+                                            resId = R.drawable.ic_kc_send_up,
+                                            size = 17.dp,
+                                            tint = palette.onAccent,
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    VoiceMicOrb(voiceHandle = heroVoiceHandle)
+                                }
                             }
                         }
                     }

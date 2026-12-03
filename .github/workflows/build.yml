@@ -165,6 +165,21 @@ jobs:
             -o ../android/app/libs/tsnetbridge.aar keycode/tsnetbridge
           ls -lh ../android/app/libs/tsnetbridge.aar
 
+      - name: Cache sherpa-onnx AAR
+        id: sherpa-cache
+        uses: actions/cache@v4
+        with:
+          path: android/app/libs/sherpa-onnx.aar
+          key: sherpa-onnx-static-2.0.3
+
+      - name: Download sherpa-onnx AAR
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p android/app/libs
+          curl -fSL -o android/app/libs/sherpa-onnx.aar \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"
+          ls -lh android/app/libs/sherpa-onnx.aar
+
       - name: Read app version metadata
         id: meta
         run: |

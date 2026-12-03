@@ -15,12 +15,12 @@ test("parseGitHubReleaseJson 解析 tag、说明与 APK 资产", () => {
     tag_name: "v0.9.26",
     name: "KeyCode v0.9.26",
     body: "## 更新内容\n- 流体云实况通知",
-    html_url: "https://github.com/gaoao-3/keycode/releases/tag/v0.9.26",
+    html_url: "https://github.com/gaoao-3/apsis/releases/tag/v0.9.26",
     published_at: "2026-12-02T12:00:00Z",
     assets: [
       {
         name: "KeyCode-v0.9.26-release.apk",
-        browser_download_url: "https://github.com/gaoao-3/keycode/releases/download/v0.9.26/KeyCode-v0.9.26-release.apk",
+        browser_download_url: "https://github.com/gaoao-3/apsis/releases/download/v0.9.26/KeyCode-v0.9.26-release.apk",
         size: 18_500_000,
       },
     ],

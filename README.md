@@ -1,15 +1,15 @@
 <div align="center">
 
-# KeyCode
+# Apsis
 
-**把手机变成宿主机 AI 编程智能体的遥控器。**
+> 原名 KeyCode · 把手机变成宿主机 AI 编程智能体的遥控器。
 
 跑在开发机上的 Node 守护进程 + 原生 Android Compose 客户端。
 所有推理、文件读写、命令执行、Git 操作都发生在你的机器上，手机只负责显示与输入。
 
-[架构文档](./docs/ARCHITECTURE.md) · [运维手册](./ops/README.md) · [Releases](https://github.com/gaoao-3/keycode/releases)
+[架构文档](./docs/ARCHITECTURE.md) · [运维手册](./ops/README.md) · [Releases](https://github.com/gaoao-3/apsis/releases)
 
-[![Release](https://img.shields.io/github/v/release/gaoao-3/keycode?display_name=tag&label=Release&color=2ea44f)](https://github.com/gaoao-3/keycode/releases)
+[![Release](https://img.shields.io/github/v/release/gaoao-3/apsis?display_name=tag&label=Release&color=2ea44f)](https://github.com/gaoao-3/apsis/releases)
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522.6-339933?logo=node.js&logoColor=white)](#2-启动守护进程)
 [![Android](https://img.shields.io/badge/Android-26%2B-3DDC84?logo=android&logoColor=white)](#4-安装客户端)
 [![License](https://img.shields.io/badge/License-Private-blue)](#许可)
@@ -180,11 +180,11 @@ node src/index.ts pair --label "我的手机"
 
 ### 4. 安装客户端
 
-**直接下载**：[Releases 页](https://github.com/gaoao-3/keycode/releases) 取最新 APK，或：
+**直接下载**：[Releases 页](https://github.com/gaoao-3/apsis/releases) 取最新 APK，或：
 
 ```bash
 # 最新版（0.9.25）
-https://github.com/gaoao-3/keycode/releases/latest
+https://github.com/gaoao-3/apsis/releases/latest
 ```
 
 **自己构建**（需要 JDK 17+ 与 Android SDK）：

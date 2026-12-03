@@ -18,9 +18,9 @@ class AppUpdateHelperTest {
 
     @Test
     fun `trusted download url allows only github https hosts`() {
-        assertTrue(AppUpdateHelper.isTrustedDownloadUrl("https://github.com/gaoao-3/keycode/releases/download/v0.9.26/app.apk"))
+        assertTrue(AppUpdateHelper.isTrustedDownloadUrl("https://github.com/gaoao-3/apsis/releases/download/v0.9.26/app.apk"))
         assertTrue(AppUpdateHelper.isTrustedDownloadUrl("https://objects.githubusercontent.com/some/file.apk"))
-        assertFalse(AppUpdateHelper.isTrustedDownloadUrl("http://github.com/gaoao-3/keycode/app.apk"))
+        assertFalse(AppUpdateHelper.isTrustedDownloadUrl("http://github.com/gaoao-3/apsis/app.apk"))
         assertFalse(AppUpdateHelper.isTrustedDownloadUrl("https://evil.example.com/app.apk"))
     }
 
@@ -31,16 +31,16 @@ class AppUpdateHelperTest {
               "tag_name": "v0.9.26",
               "name": "KeyCode v0.9.26",
               "body": "Fluid updates & widgets",
-              "html_url": "https://github.com/gaoao-3/keycode/releases/tag/v0.9.26",
+              "html_url": "https://github.com/gaoao-3/apsis/releases/tag/v0.9.26",
               "assets": [
                 {
                   "name": "KeyCode-v0.9.26-release.apk",
-                  "browser_download_url": "https://github.com/gaoao-3/keycode/releases/download/v0.9.26/KeyCode-v0.9.26-release.apk",
+                  "browser_download_url": "https://github.com/gaoao-3/apsis/releases/download/v0.9.26/KeyCode-v0.9.26-release.apk",
                   "size": 19123456
                 },
                 {
                   "name": "SHA256SUMS.txt",
-                  "browser_download_url": "https://github.com/gaoao-3/keycode/releases/download/v0.9.26/SHA256SUMS.txt",
+                  "browser_download_url": "https://github.com/gaoao-3/apsis/releases/download/v0.9.26/SHA256SUMS.txt",
                   "size": 120
                 }
               ]

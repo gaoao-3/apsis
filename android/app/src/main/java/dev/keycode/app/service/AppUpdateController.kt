@@ -44,7 +44,7 @@ data class AndroidReleaseInfo(
 )
 
 object AppUpdateHelper {
-    const val DEFAULT_RELEASES_API_URL = "https://api.github.com/repos/gaoao-3/keycode/releases/latest"
+    const val DEFAULT_RELEASES_API_URL = "https://api.github.com/repos/gaoao-3/apsis/releases/latest"
 
     private val TRUSTED_HOSTS = setOf(
         "github.com",
@@ -160,7 +160,7 @@ sealed class AppUpdateState {
 
 /**
  * KeyCode Android 应用内更新控制器（参考 Kettu AppUpdateController）：
- * - 对接 GitHub Releases (`gaoao-3/keycode`)，自动 6 小时节流或手动触发检查；
+ * - 对接 GitHub Releases (`gaoao-3/apsis`)，自动 6 小时节流或手动触发检查；
  * - 流式下载 APK 并实时回报进度，若有 SHA256SUMS 资产则自动校验；
  * - 自动引导未知来源安装权限，并在返回前台时自动续拉系统安装器。
  */

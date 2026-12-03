@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-export const DEFAULT_GITHUB_REPO = "gaoao-3/keycode";
+export const DEFAULT_GITHUB_REPO = "gaoao-3/apsis";
 
 export interface GitHubReleaseSummary {
   readonly tagName: string;

@@ -36,10 +36,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -155,11 +157,11 @@ internal fun isStandaloneSvgSnippet(lang: String, code: String): Boolean {
  * - 两级缓存（L1 24MB 预包装 ImageBitmap LRU + L2 32MB WebP 磁盘缓存）+ 单飞并发去重（Single-Flight）
  */
 object DiagramRenderer {
-    private const val DISK_CACHE_MAGIC = 0x41505331 // "APS1"
+    private const val DISK_CACHE_MAGIC = 0x41505332 // "APS2"
     private const val DISK_CACHE_DIR = "apsis_diagram_cache"
     private const val MAX_DISK_CACHE_BYTES = 32L * 1024L * 1024L
-    const val INLINE_MAX_BITMAP_SIDE = 1680
-    const val LIGHTBOX_HIRES_MAX_SIDE = 3200
+    const val INLINE_MAX_BITMAP_SIDE = 2200
+    const val LIGHTBOX_HIRES_MAX_SIDE = 3600
 
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -807,27 +809,64 @@ fun DiagramCard(
                     }
                 }
             } else {
-                val aspect = (diagram.cssWidth.toFloat() / diagram.cssHeight.coerceAtLeast(1).toFloat())
-                    .coerceIn(0.65f, 3.2f)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showFullscreen = true
-                        }
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        bitmap = diagram.imageBitmap,
-                        contentDescription = headerTitle,
-                        contentScale = ContentScale.Fit,
+                val rawAspect = diagram.cssWidth.toFloat() / diagram.cssHeight.coerceAtLeast(1).toFloat()
+                if (rawAspect > 3.0f) {
+                    val targetHeightDp = 128.dp
+                    val targetWidthDp = (targetHeightDp.value * rawAspect).coerceIn(320f, 1600f).dp
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 84.dp, max = 380.dp)
-                            .aspectRatio(aspect, matchHeightConstraintsFirst = false),
-                    )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showFullscreen = true
+                            }
+                            .padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp),
+                        ) {
+                            Image(
+                                bitmap = diagram.imageBitmap,
+                                contentDescription = headerTitle,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .width(targetWidthDp)
+                                    .height(targetHeightDp),
+                            )
+                        }
+                        Text(
+                            text = "左右滑动浏览 · 点击全屏高清缩放",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        )
+                    }
+                } else {
+                    val aspect = rawAspect.coerceIn(0.65f, 3.0f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showFullscreen = true
+                            }
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            bitmap = diagram.imageBitmap,
+                            contentDescription = headerTitle,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 84.dp, max = 380.dp)
+                                .aspectRatio(aspect, matchHeightConstraintsFirst = false),
+                        )
+                    }
                 }
             }
         } else {

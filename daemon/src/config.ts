@@ -24,6 +24,10 @@ export interface DaemonConfig {
   readonly agyAutoApprove: boolean;
   /** 回合静默多久后才去探查是否卡死（毫秒）。 */
   readonly turnStallMs: number;
+  /** 仅限本机 Agent 子进程调用 /api/artifacts* 的受限临时令牌。 */
+  readonly artifactToken?: string;
+  /** 内置 apsis-artifact CLI 脚本所在目录。 */
+  readonly artifactBinDir?: string;
 }
 
 export function loadConfig(): DaemonConfig {

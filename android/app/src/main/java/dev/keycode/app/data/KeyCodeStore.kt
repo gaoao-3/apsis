@@ -72,6 +72,8 @@ data class KeyCodeUiState(
     val showArchived: Boolean = false,
     val hostStatus: HostStatusResponse? = null,
     val usageStats: UsageResponse? = null,
+    /** 工作区页面产物缓存（最新在前，随 WS artifact.updated 实时刷新）。 */
+    val artifacts: List<ArtifactSummary> = emptyList(),
     /** 按会话 ID 存储的客户端待发消息队列（运行中排队，回合结束后自动发送）。 */
     val queuedMessagesByThread: Map<String, List<QueuedMessageItem>> = emptyMap(),
 )
@@ -826,6 +828,146 @@ class KeyCodeStore(private val appContext: Context) {
                     applyAgyAccountInventory(parsed)
                 }
             }
+
+            "artifact.updated" -> {
+                val action = payload["action"]?.jsonPrimitive?.content ?: ""
+                if (action == "deleted") {
+                    val deletedId = payload["id"]?.jsonPrimitive?.content ?: return
+                    scope.launch {
+                        _state.update { s ->
+                            s.copy(artifacts = s.artifacts.filterNot { it.id == deletedId })
+                        }
+                    }
+                    return
+                }
+                val artElem = payload["artifact"] ?: return
+                val parsed =
+                    runCatching {
+                        KeyCodeJson.instance.decodeFromJsonElement(ArtifactSummary.serializer(), artElem)
+                    }.getOrNull() ?: return
+                scope.launch {
+                    upsertArtifactSummary(parsed)
+                }
+            }
+        }
+    }
+
+    private fun upsertArtifactSummary(item: ArtifactSummary) {
+        _state.update { s ->
+            val next = listOf(item) + s.artifacts.filterNot { it.id == item.id }
+            s.copy(artifacts = next)
+        }
+    }
+
+    suspend fun loadArtifacts(
+        workspaceCwd: String? = null,
+        threadId: String? = null,
+        query: String? = null,
+    ): Result<List<ArtifactSummary>> {
+        val creds = currentCreds() ?: return Result.failure(IllegalStateException("未连接"))
+        return runCatching {
+            val list = api.listArtifacts(creds, workspaceCwd = workspaceCwd, threadId = threadId, query = query)
+            if (query.isNullOrBlank() && threadId.isNullOrBlank()) {
+                _state.update { s ->
+                    if (workspaceCwd.isNullOrBlank()) {
+                        s.copy(artifacts = list)
+                    } else {
+                        val incomingIds = list.mapTo(HashSet()) { it.id }
+                        val others = s.artifacts.filterNot { it.workspaceCwd == workspaceCwd || it.id in incomingIds }
+                        s.copy(artifacts = list + others)
+                    }
+                }
+            }
+            list
+        }
+    }
+
+    suspend fun fetchArtifact(id: String, version: Int? = null): Result<ArtifactDetail> {
+        val creds = currentCreds() ?: return Result.failure(IllegalStateException("未连接"))
+        return runCatching {
+            val detail = api.getArtifact(creds, id = id, version = version)
+            upsertArtifactSummary(
+                ArtifactSummary(
+                    id = detail.id,
+                    title = detail.title,
+                    kind = detail.kind,
+                    threadId = detail.threadId,
+                    workspaceCwd = detail.workspaceCwd,
+                    currentVersion = detail.currentVersion,
+                    latestNote = detail.latestNote,
+                    sizeBytes = detail.sizeBytes,
+                    createdAt = detail.createdAt,
+                    updatedAt = detail.updatedAt,
+                ),
+            )
+            detail
+        }
+    }
+
+    suspend fun createArtifact(
+        title: String,
+        kind: String = "html",
+        content: String,
+        note: String? = null,
+        threadId: String? = null,
+        workspaceCwd: String? = null,
+    ): Result<ArtifactDetail> {
+        val creds = currentCreds() ?: return Result.failure(IllegalStateException("未连接"))
+        return runCatching {
+            val detail = api.createArtifact(
+                creds = creds,
+                title = title,
+                kind = kind,
+                content = content,
+                note = note,
+                threadId = threadId,
+                workspaceCwd = workspaceCwd,
+            )
+            upsertArtifactSummary(
+                ArtifactSummary(
+                    id = detail.id,
+                    title = detail.title,
+                    kind = detail.kind,
+                    threadId = detail.threadId,
+                    workspaceCwd = detail.workspaceCwd,
+                    currentVersion = detail.currentVersion,
+                    latestNote = detail.latestNote,
+                    sizeBytes = detail.sizeBytes,
+                    createdAt = detail.createdAt,
+                    updatedAt = detail.updatedAt,
+                ),
+            )
+            detail
+        }
+    }
+
+    suspend fun restoreArtifactVersion(id: String, version: Int): Result<ArtifactDetail> {
+        val creds = currentCreds() ?: return Result.failure(IllegalStateException("未连接"))
+        return runCatching {
+            val detail = api.restoreArtifactVersion(creds, id = id, version = version)
+            upsertArtifactSummary(
+                ArtifactSummary(
+                    id = detail.id,
+                    title = detail.title,
+                    kind = detail.kind,
+                    threadId = detail.threadId,
+                    workspaceCwd = detail.workspaceCwd,
+                    currentVersion = detail.currentVersion,
+                    latestNote = detail.latestNote,
+                    sizeBytes = detail.sizeBytes,
+                    createdAt = detail.createdAt,
+                    updatedAt = detail.updatedAt,
+                ),
+            )
+            detail
+        }
+    }
+
+    suspend fun deleteArtifact(id: String): Result<Unit> {
+        val creds = currentCreds() ?: return Result.failure(IllegalStateException("未连接"))
+        return runCatching {
+            api.deleteArtifact(creds, id)
+            _state.update { s -> s.copy(artifacts = s.artifacts.filterNot { it.id == id }) }
         }
     }
 

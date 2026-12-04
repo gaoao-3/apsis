@@ -275,3 +275,32 @@ export interface ThreadDetail {
   /** 该会话的消息总数（用于「加载更早的 N 条」文案）。 */
   readonly totalMessages?: number;
 }
+
+export type ArtifactKind = "html" | "markdown" | "svg" | "mermaid";
+
+export interface ArtifactVersionMeta {
+  readonly version: number;
+  readonly note: string | null;
+  readonly sizeBytes: number;
+  readonly createdAt: string;
+}
+
+export interface ArtifactSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: ArtifactKind;
+  readonly threadId: string | null;
+  readonly workspaceCwd: string | null;
+  readonly currentVersion: number;
+  readonly latestNote: string | null;
+  readonly sizeBytes: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ArtifactDetail extends ArtifactSummary {
+  readonly version: number;
+  readonly content: string;
+  readonly note: string | null;
+  readonly versions: readonly ArtifactVersionMeta[];
+}

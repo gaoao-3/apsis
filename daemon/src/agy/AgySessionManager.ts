@@ -40,6 +40,11 @@ import {
   readLatestAgyStepTelemetry,
 } from "./telemetryReader.ts";
 import {
+  APSIS_CLIENT_RENDER_INSTRUCTIONS,
+  buildArtifactProcessEnv,
+  extractInlineArtifactsFromMessage,
+} from "../artifacts.ts";
+import {
   defaultPromptCacheTtlMs,
   resolveEffectiveContextWindow,
 } from "../modelWindow.ts";
@@ -68,9 +73,7 @@ const AGY_LONG_COMMAND_INSTRUCTIONS = `执行构建、测试、安装依赖等�
 2. 若工具仍将命令转为后台，必须持续读取输出并等待进程退出；未获得最终退出码和成功/失败结果前，不得结束回合，也不得仅回复“仍在运行”。
 3. 在 KeyCode 仓库验证 daemon 时，统一执行 daemon/scripts/test.sh，不要依赖沙盒默认的 node/npx 版本。
 
-客户端渲染与快捷交互约定（Apsis 移动端）：
-- 需要绘制流程图、架构图、时序图或矢量示意图时，优先使用 \`\`\`mermaid 或 \`\`\`svg 代码块（客户端会离线高清渲染，切勿用 ASCII 字符画）。
-- 仅在每轮最终回复的最末尾（所有代码块之外），可附带 1~2 行简短的 \`<!--apsis-next: 用户最可能输入的下一步短句-->\`，方便用户在手机端一键发送下一步指令。`;
+${APSIS_CLIENT_RENDER_INSTRUCTIONS}`;
 
 /** 会话级固定规则与跨引擎历史摘要一起注入 agy 的 systemPrompt.append。 */
 export function buildAgySystemPromptAppend(contextSeed: string | null): string {
@@ -999,12 +1002,13 @@ export class AgySessionManager {
 
     // 回调只会在子进程启动之后触发，此时 managed 一定已经赋值，所以这里用声明式断言而不是强转。
     let managed!: ManagedAgySession;
+    const procEnv = buildArtifactProcessEnv(this.config, threadId, cwd, runtime.env);
     const proc = new AgyAcpProcess({
       bin: runtime.binPath,
       cwd,
       home: account?.homePath ?? null,
       extraArgs: runtime.extraArgs,
-      env: runtime.env,
+      env: procEnv,
       onNotification: (method, params) => this.onNotification(managed, method, params),
       onRequest: (method, params) => this.onAgentRequest(managed, method, params),
       onExit: (reason) => this.onProcessExit(managed, reason),
@@ -1818,7 +1822,15 @@ export class AgySessionManager {
     if (!turn) return;
     (managed as { activeTurn: ActiveTurn | null }).activeTurn = null;
 
-    const text = turn.text.trim();
+    const rawText = turn.text.trim();
+    const extractedArtifacts = extractInlineArtifactsFromMessage({
+      text: rawText,
+      db: this.db,
+      bus: this.bus,
+      threadId: managed.threadId,
+      workspaceCwd: managed.cwd,
+    });
+    const text = extractedArtifacts.text;
     const thinking = turn.thinking.trim();
     const toolCalls = [...turn.toolCalls.values()];
     const usageRecord = usage

@@ -186,6 +186,8 @@ internal sealed interface MdBlock {
 
     data class MermaidBlock(val code: String, val isClosed: Boolean = true) : MdBlock
 
+    data class ArtifactCardBlock(val artifactId: String, val fallbackTitle: String? = null) : MdBlock
+
     data object Divider : MdBlock
 }
 
@@ -543,6 +545,10 @@ private class BlockCollector(
     private fun emitHtmlBlock(raw: String) {
         val body = raw.trim()
         if (body.isEmpty()) return
+        parseArtifactCommentId(body)?.let { artId ->
+            blocks += MdBlock.ArtifactCardBlock(artifactId = artId)
+            return
+        }
         // 忽略纯 HTML 注释，避免无端起 WebView 或渲染空块
         if (body.startsWith("<!--") && body.endsWith("-->")) return
         if (isHtmlOrSvgSnippet("", body)) {
@@ -561,6 +567,21 @@ private class BlockCollector(
         val body = code.trimEnd('\n')
         if (body.isEmpty() && lang.isEmpty()) return
         val normalized = lang.substringBefore(' ').substringBefore(',').trim().lowercase()
+        if (normalized == "apsis-artifact") {
+            val meta = parseArtifactFenceMeta(lang.substringAfter(' ', ""))
+            if (!meta.id.isNullOrBlank()) {
+                blocks += MdBlock.ArtifactCardBlock(artifactId = meta.id, fallbackTitle = meta.title)
+            } else {
+                blocks +=
+                    if (meta.kind == "mermaid") {
+                        MdBlock.MermaidBlock(body)
+                    } else {
+                        MdBlock.CodeBlock(meta.kind, body)
+                    }
+                codeBlocks++
+            }
+            return
+        }
         blocks +=
             if (normalized == "mermaid") {
                 MdBlock.MermaidBlock(body)
@@ -584,6 +605,18 @@ private class BlockCollector(
                     blocks += MdBlock.MathBlock(formula)
                     return
                 }
+            }
+        }
+
+        // 独立成段的 [标题](apsis://artifact/art_xxx) → 提升为交互产物卡片
+        if (first is Link && first.next == null) {
+            val artId = parseArtifactSchemeId(first.destination.orEmpty())
+            if (artId != null) {
+                blocks += MdBlock.ArtifactCardBlock(
+                    artifactId = artId,
+                    fallbackTitle = collectText(first).trim().ifEmpty { null },
+                )
+                return
             }
         }
 
@@ -856,15 +889,30 @@ private fun inlineCacheKey(
         append('|').append(inlines.size)
     }
 
+private fun containsArtifactLink(inlines: List<MdInline>): Boolean =
+    inlines.any { node ->
+        when (node) {
+            is MdInline.LinkSpan -> parseArtifactSchemeId(node.url) != null || containsArtifactLink(node.children)
+            is MdInline.Emph -> containsArtifactLink(node.children)
+            is MdInline.Strong -> containsArtifactLink(node.children)
+            is MdInline.Strike -> containsArtifactLink(node.children)
+            else -> false
+        }
+    }
+
 internal fun renderInline(
     inlines: List<MdInline>,
     colors: InlineColors,
+    onOpenArtifact: ((String) -> Unit)? = null,
 ): AnnotatedString {
+    if (onOpenArtifact != null && containsArtifactLink(inlines)) {
+        return buildAnnotatedString { appendInlines(inlines, colors, onOpenArtifact) }
+    }
     val key = inlineCacheKey(inlines, colors)
     synchronized(inlineCacheLock) {
         inlineCache[key]?.let { return it }
     }
-    val rendered = buildAnnotatedString { appendInlines(inlines, colors) }
+    val rendered = buildAnnotatedString { appendInlines(inlines, colors, null) }
     synchronized(inlineCacheLock) {
         inlineCache[key] = rendered
     }
@@ -874,6 +922,7 @@ internal fun renderInline(
 private fun AnnotatedString.Builder.appendInlines(
     inlines: List<MdInline>,
     colors: InlineColors,
+    onOpenArtifact: ((String) -> Unit)? = null,
 ) {
     for (node in inlines) {
         when (node) {
@@ -893,17 +942,28 @@ private fun AnnotatedString.Builder.appendInlines(
                 }
             }
 
-            is MdInline.Emph -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInlines(node.children, colors) }
-            is MdInline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { appendInlines(node.children, colors) }
+            is MdInline.Emph -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInlines(node.children, colors, onOpenArtifact) }
+            is MdInline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { appendInlines(node.children, colors, onOpenArtifact) }
             is MdInline.Strike ->
                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                    appendInlines(node.children, colors)
+                    appendInlines(node.children, colors, onOpenArtifact)
                 }
 
             is MdInline.LinkSpan -> {
                 val url = node.url
-                if (url.isBlank()) {
-                    appendInlines(node.children, colors)
+                val artId = parseArtifactSchemeId(url)
+                if (artId != null && onOpenArtifact != null) {
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = "artifact:$artId",
+                            styles = TextLinkStyles(SpanStyle(color = colors.link, fontWeight = FontWeight.SemiBold)),
+                            linkInteractionListener = { onOpenArtifact(artId) },
+                        ),
+                    ) {
+                        appendInlines(node.children, colors, onOpenArtifact)
+                    }
+                } else if (url.isBlank()) {
+                    appendInlines(node.children, colors, onOpenArtifact)
                 } else {
                     withLink(
                         LinkAnnotation.Url(
@@ -911,7 +971,7 @@ private fun AnnotatedString.Builder.appendInlines(
                             TextLinkStyles(SpanStyle(color = colors.link, fontWeight = FontWeight.Medium)),
                         ),
                     ) {
-                        appendInlines(node.children, colors)
+                        appendInlines(node.children, colors, onOpenArtifact)
                     }
                 }
             }
@@ -1032,11 +1092,12 @@ private fun MarkdownBlockList(
     isStreaming: Boolean,
     colors: InlineColors,
 ) {
+    val artifactHost = LocalArtifactHost.current
     for (block in blocks) {
         when (block) {
             is MdBlock.Heading ->
                 Text(
-                    text = renderInline(block.inline, colors),
+                    text = renderInline(block.inline, colors, artifactHost.onOpenArtifact),
                     style =
                         when (block.level) {
                             1 -> MaterialTheme.typography.titleMedium.copy(
@@ -1060,7 +1121,7 @@ private fun MarkdownBlockList(
 
             is MdBlock.Paragraph ->
                 Text(
-                    text = renderInline(block.inline, colors),
+                    text = renderInline(block.inline, colors, artifactHost.onOpenArtifact),
                     style =
                         MaterialTheme.typography.bodyMedium.copy(
                             fontSize = fontSize,
@@ -1091,7 +1152,7 @@ private fun MarkdownBlockList(
                         softWrap = false,
                     )
                     Text(
-                        text = renderInline(block.inline, colors),
+                        text = renderInline(block.inline, colors, artifactHost.onOpenArtifact),
                         style =
                             MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = fontSize,
@@ -1117,8 +1178,34 @@ private fun MarkdownBlockList(
                 when {
                     isSvg && (!isStreaming || block.isClosed) ->
                         DiagramCard(kind = DiagramKind.SVG, source = block.code)
-                    isHtml && (!isStreaming || block.isClosed) ->
-                        HtmlPreviewBox(code = block.code, lang = block.lang, wrapCode = wrapCode)
+                    isHtml && (!isStreaming || block.isClosed) -> {
+                        val saveFn = artifactHost.onSaveHtmlAsArtifact
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HtmlPreviewBox(code = block.code, lang = block.lang, wrapCode = wrapCode)
+                            if (saveFn != null) {
+                                val palette = LocalKeyCodePalette.current
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    Text(
+                                        text = "存为版本化页面产物",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.accent,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.accentSoft)
+                                            .clickable {
+                                                val titleMatch = Regex("<title[^>]*>([^<]{1,60})</title>", RegexOption.IGNORE_CASE).find(block.code)
+                                                val title = titleMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() } ?: "HTML 交互页面"
+                                                saveFn(title, block.code)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     else ->
                         CodeFenceBox(lang = block.lang, code = block.code, wrapCode = wrapCode, onRunCode = onRunCode)
                 }
@@ -1130,6 +1217,12 @@ private fun MarkdownBlockList(
                 } else {
                     CodeFenceBox(lang = "mermaid", code = block.code, wrapCode = wrapCode, onRunCode = onRunCode)
                 }
+
+            is MdBlock.ArtifactCardBlock ->
+                ArtifactRefCard(
+                    artifactId = block.artifactId,
+                    fallbackTitle = block.fallbackTitle,
+                )
 
             MdBlock.Divider ->
                 HorizontalDivider(

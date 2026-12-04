@@ -75,10 +75,10 @@ async function rasterizeSvgElement(svgEl, intrinsicW, intrinsicH, dpr, maxSide) 
     return { ok: false, message: 'SVG 缺少有效尺寸' };
   }
 
-  const clampedW = Math.min(cssW, 2048);
-  const clampedH = Math.min(cssH, 2048);
+  const clampedW = Math.min(cssW, 3600);
+  const clampedH = Math.min(cssH, 2400);
   const safeDpr = (typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0) ? dpr : 2.25;
-  const cap = (typeof maxSide === 'number' && maxSide > 0) ? maxSide : 1680;
+  const cap = (typeof maxSide === 'number' && maxSide > 0) ? maxSide : 2200;
 
   const padCss = 12;
   const totalCssW = clampedW + padCss * 2;
@@ -128,6 +128,7 @@ window.apsisRenderMermaid = async function (reqId, code, themeVarsJson, dpr, max
         startOnLoad: false,
         securityLevel: 'strict',
         suppressErrorRendering: true,
+        htmlLabels: false,
         theme: 'base',
         themeVariables: vars,
         themeCSS:
@@ -140,12 +141,21 @@ window.apsisRenderMermaid = async function (reqId, code, themeVarsJson, dpr, max
     }
     const id = 'apsis-mmd-' + (++renderSeq);
     const rendered = await mermaid.render(id, code);
-    const doc = new DOMParser().parseFromString(rendered.svg, 'image/svg+xml');
-    const root = doc.documentElement;
+    let doc = new DOMParser().parseFromString(rendered.svg, 'image/svg+xml');
+    let root = doc.documentElement;
+    if (!root || root.nodeName.toLowerCase() !== 'svg') {
+      // Mermaid 某些图种（或含未闭合 <br> 的 foreignObject）会让严格 XML 解析器返回 <parsererror>；
+      // 降级用宽松 HTML5 解析器提取 <svg>，再由 XMLSerializer 规范化为合法 XML 供光栅化。
+      doc = new DOMParser().parseFromString(rendered.svg, 'text/html');
+      root = doc.querySelector('svg');
+    }
     if (!root || root.nodeName.toLowerCase() !== 'svg') {
       resetStage();
       postResult(reqId, { ok: false, message: 'Mermaid 输出不是有效 SVG' });
       return;
+    }
+    if (!root.getAttribute('xmlns')) {
+      root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     }
     const vb = (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
     const w = (vb.length >= 4 && vb[2] > 0) ? vb[2] : parseFloat(root.getAttribute('width') || '0');

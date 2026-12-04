@@ -864,5 +864,81 @@ class KeyCodeApi {
     suspend fun applyDaemonUpdate(creds: ConnectionCredentials): DaemonUpdateApplyResponse =
         request(creds.baseUrl, creds.accessToken, "POST", "/api/system/update/apply", "{}")
 
+    suspend fun listArtifacts(
+        creds: ConnectionCredentials,
+        workspaceCwd: String? = null,
+        threadId: String? = null,
+        query: String? = null,
+        limit: Int = 100,
+    ): List<ArtifactSummary> {
+        val params = mutableListOf("limit=$limit")
+        if (!workspaceCwd.isNullOrBlank()) params += "cwd=${enc(workspaceCwd)}"
+        if (!threadId.isNullOrBlank()) params += "threadId=${enc(threadId)}"
+        if (!query.isNullOrBlank()) params += "q=${enc(query)}"
+        val path = "/api/artifacts?${params.joinToString("&")}"
+        return request<ArtifactListResponse>(creds.baseUrl, creds.accessToken, "GET", path).artifacts
+    }
+
+    suspend fun getArtifact(
+        creds: ConnectionCredentials,
+        id: String,
+        version: Int? = null,
+    ): ArtifactDetail {
+        val suffix = if (version != null && version > 0) "?version=$version" else ""
+        return request<ArtifactDetailResponse>(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/artifacts/${enc(id)}$suffix",
+        ).artifact
+    }
+
+    suspend fun createArtifact(
+        creds: ConnectionCredentials,
+        title: String,
+        kind: String = "html",
+        content: String,
+        note: String? = null,
+        threadId: String? = null,
+        workspaceCwd: String? = null,
+    ): ArtifactDetail {
+        val body =
+            buildJsonObject {
+                put("title", JsonPrimitive(title))
+                put("kind", JsonPrimitive(kind))
+                put("content", JsonPrimitive(content))
+                if (!note.isNullOrBlank()) put("note", JsonPrimitive(note))
+                if (!threadId.isNullOrBlank()) put("threadId", JsonPrimitive(threadId))
+                if (!workspaceCwd.isNullOrBlank()) put("workspaceCwd", JsonPrimitive(workspaceCwd))
+            }
+        return request<ArtifactDetailResponse>(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/artifacts",
+            body.toString(),
+        ).artifact
+    }
+
+    suspend fun restoreArtifactVersion(
+        creds: ConnectionCredentials,
+        id: String,
+        version: Int,
+    ): ArtifactDetail =
+        request<ArtifactDetailResponse>(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/artifacts/${enc(id)}/versions/$version/restore",
+            "{}",
+        ).artifact
+
+    suspend fun deleteArtifact(
+        creds: ConnectionCredentials,
+        id: String,
+    ) {
+        requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/artifacts/${enc(id)}")
+    }
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

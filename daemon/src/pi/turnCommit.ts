@@ -1,3 +1,4 @@
+import { extractInlineArtifactsFromMessage } from "../artifacts.ts";
 import type { ThreadMessage } from "../types.ts";
 import type { PiEventRuntime } from "./runtime.ts";
 import { cleanPreview, type ManagedSession } from "./sessionState.ts";
@@ -16,7 +17,15 @@ export function commitActiveAssistantTurn(
   managed.activeTurn = null;
 
   const threadId = managed.threadId;
-  const finalText = turn.text.trim();
+  const rawFinalText = turn.text.trim();
+  const extracted = extractInlineArtifactsFromMessage({
+    text: rawFinalText,
+    db: rt.db,
+    bus: rt.bus,
+    threadId,
+    workspaceCwd: managed.cwd,
+  });
+  const finalText = extracted.text;
   const finalThinking = turn.thinking.trim();
   const toolCalls = [...turn.toolCalls.values()];
 

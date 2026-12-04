@@ -1,8 +1,10 @@
 import { serve } from "@hono/node-server";
 import { createNodeWebSocket } from "@hono/node-ws";
 import { Hono } from "hono";
+import crypto from "node:crypto";
 import os from "node:os";
 import qrcode from "qrcode-terminal";
+import { ensureArtifactCliDir } from "./artifacts.ts";
 import { mintPairingToken, sha256 } from "./auth.ts";
 import { detectAdvertiseUrls, loadConfig } from "./config.ts";
 import { KeyCodeDatabase } from "./db.ts";
@@ -43,14 +45,21 @@ function main(): void {
 
   db.resetStaleRunningThreads();
   const environmentId = db.getOrCreateEnvironmentId();
+  const localArtifactToken = `arttok_${crypto.randomBytes(24).toString("hex")}`;
+  const artifactBinDir = ensureArtifactCliDir(config.dataDir);
+  const runtimeConfig = {
+    ...config,
+    artifactToken: localArtifactToken,
+    artifactBinDir,
+  };
   const wsHub = new WsHub();
   const sseHub = new SseHub();
   const eventBus = new CompositeEventBus(wsHub, sseHub);
-  const channels = new ChannelRegistry(config, db);
+  const channels = new ChannelRegistry(runtimeConfig, db);
   const providers = new PiModelProviderStore();
-  const pi = new PiSessionManager(config, db, eventBus, channels);
-  const agy = new AgySessionManager(config, db, eventBus, channels);
-  const engines = new EngineRouter(config, db, eventBus, pi, agy, channels);
+  const pi = new PiSessionManager(runtimeConfig, db, eventBus, channels);
+  const agy = new AgySessionManager(runtimeConfig, db, eventBus, channels);
+  const engines = new EngineRouter(runtimeConfig, db, eventBus, pi, agy, channels);
 
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
@@ -92,7 +101,21 @@ function main(): void {
   );
 
 
-  app.route("/", createApiRouter({ config, db, pi, engines, channels, providers, wsHub, sseHub, environmentId }));
+  app.route(
+    "/",
+    createApiRouter({
+      config: runtimeConfig,
+      db,
+      pi,
+      engines,
+      channels,
+      providers,
+      wsHub,
+      sseHub,
+      environmentId,
+      localArtifactToken,
+    }),
+  );
 
   const server = serve(
     {

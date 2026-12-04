@@ -69,6 +69,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
@@ -144,6 +145,10 @@ import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.voice.toVoiceConfig
 import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.AgyQuotaSheet
+import dev.keycode.app.ui.components.ArtifactHostCallbacks
+import dev.keycode.app.ui.components.ArtifactLibrarySheet
+import dev.keycode.app.ui.components.ArtifactViewerDialog
+import dev.keycode.app.ui.components.LocalArtifactHost
 import dev.keycode.app.ui.components.ComposerFloatingCapsulesBar
 import dev.keycode.app.ui.components.ContextDetailsSheet
 import dev.keycode.app.ui.components.EngineSwitchSheet
@@ -209,6 +214,9 @@ fun ChatScreen(
     var showModelPicker by remember { mutableStateOf(false) }
     var showAgyQuotaSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
+    var openArtifactId by remember { mutableStateOf<String?>(null) }
+    var showArtifactLibrary by remember { mutableStateOf(false) }
+    var artifactsLoading by remember { mutableStateOf(false) }
     var loadingError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(threadId) {
@@ -536,6 +544,62 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(thread?.worktreePath, thread?.cwd) {
+        val cwd = thread?.worktreePath?.takeIf { it.isNotBlank() } ?: thread?.cwd?.takeIf { it.isNotBlank() }
+        if (cwd != null) {
+            artifactsLoading = true
+            store.loadArtifacts(workspaceCwd = cwd)
+            artifactsLoading = false
+        }
+    }
+
+    val workspaceCwd = thread?.worktreePath?.takeIf { it.isNotBlank() } ?: thread?.cwd
+    val workspaceArtifacts = remember(state.artifacts, workspaceCwd) {
+        if (workspaceCwd.isNullOrBlank()) state.artifacts
+        else state.artifacts.filter { it.workspaceCwd == workspaceCwd || it.workspaceCwd == null }
+    }
+    val artifactsById = remember(state.artifacts) { state.artifacts.associateBy { it.id } }
+    val artifactHost = remember(artifactsById, threadId, workspaceCwd) {
+        ArtifactHostCallbacks(
+            artifactsById = artifactsById,
+            onOpenArtifact = { id -> openArtifactId = id },
+            onFetchSummary = { id ->
+                store.fetchArtifact(id).getOrNull()?.let { d ->
+                    dev.keycode.app.data.ArtifactSummary(
+                        id = d.id,
+                        title = d.title,
+                        kind = d.kind,
+                        threadId = d.threadId,
+                        workspaceCwd = d.workspaceCwd,
+                        currentVersion = d.currentVersion,
+                        latestNote = d.latestNote,
+                        sizeBytes = d.sizeBytes,
+                        createdAt = d.createdAt,
+                        updatedAt = d.updatedAt,
+                    )
+                }
+            },
+            onSaveHtmlAsArtifact = { title, html ->
+                scope.launch {
+                    store.createArtifact(
+                        title = title,
+                        kind = "html",
+                        content = html,
+                        note = "从聊天 HTML 预览保存",
+                        threadId = threadId,
+                        workspaceCwd = workspaceCwd,
+                    ).onSuccess { saved ->
+                        openArtifactId = saved.id
+                        Toast.makeText(context, "已保存页面产物「${saved.title}」v${saved.currentVersion}", Toast.LENGTH_SHORT).show()
+                    }.onFailure {
+                        Toast.makeText(context, it.message ?: "保存失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+        )
+    }
+
+    CompositionLocalProvider(LocalArtifactHost provides artifactHost) {
     Box(
         modifier =
             Modifier
@@ -956,7 +1020,7 @@ fun ChatScreen(
                         )
                     }
 
-                    // Right Unified 44dp Liquid Glass Action Cluster (Files + Git)
+                    // Right Unified 44dp Liquid Glass Action Cluster (Artifacts + Files + Git)
                     Row(
                         modifier = Modifier
                             .height(44.dp)
@@ -965,6 +1029,45 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .springPress(0.90f)
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showArtifactLibrary = true
+                                    scope.launch {
+                                        artifactsLoading = true
+                                        store.loadArtifacts(workspaceCwd = workspaceCwd)
+                                        artifactsLoading = false
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Layers,
+                                contentDescription = "页面产物",
+                                tint = if (workspaceArtifacts.isNotEmpty()) palette.accent else palette.foreground,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            if (workspaceArtifacts.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 6.dp, end = 6.dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accent),
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(0.5.dp)
+                                .height(16.dp)
+                                .background(palette.border),
+                        )
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
@@ -1464,6 +1567,48 @@ fun ChatScreen(
                 store.api.runBash(creds, threadId, cmd)
             },
         )
+    }
+
+    openArtifactId?.let { artId ->
+        ArtifactViewerDialog(
+            artifactId = artId,
+            fetchArtifact = { id, version -> store.fetchArtifact(id, version) },
+            onRestoreVersion = { id, version -> store.restoreArtifactVersion(id, version) },
+            onSendFeedback = { prompt ->
+                stickToBottom = true
+                forceScrollTrigger = SystemClock.uptimeMillis()
+                store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
+                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { openArtifactId = null },
+        )
+    }
+
+    if (showArtifactLibrary) {
+        val workspaceName = workspaceCwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "当前工作区"
+        ArtifactLibrarySheet(
+            artifacts = workspaceArtifacts,
+            workspaceLabel = workspaceName,
+            loading = artifactsLoading,
+            onRefresh = {
+                scope.launch {
+                    artifactsLoading = true
+                    store.loadArtifacts(workspaceCwd = workspaceCwd)
+                    artifactsLoading = false
+                }
+            },
+            onOpenArtifact = { id -> openArtifactId = id },
+            onDeleteArtifact = { id ->
+                scope.launch {
+                    store.deleteArtifact(id).onFailure {
+                        Toast.makeText(context, it.message ?: "删除失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { showArtifactLibrary = false },
+        )
+    }
     }
 }
 

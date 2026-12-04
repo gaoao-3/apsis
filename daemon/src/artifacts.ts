@@ -1,0 +1,344 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import type { DaemonConfig } from "./config.ts";
+import type { KeyCodeDatabase } from "./db.ts";
+import type { DaemonEventBus } from "./pi/runtime.ts";
+import type { ArtifactKind, ArtifactSummary } from "./types.ts";
+
+export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024; // 5 MiB UTF-8
+
+export function normalizeArtifactKind(raw: string | null | undefined): ArtifactKind {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "markdown" || v === "md" || v === "doc") return "markdown";
+  if (v === "svg") return "svg";
+  if (v === "mermaid" || v === "mmd") return "mermaid";
+  return "html";
+}
+
+/** 供 Agy 与 Pi 共同注入的 Apsis 客户端渲染与页面产物约定。 */
+export const APSIS_CLIENT_RENDER_INSTRUCTIONS = `客户端渲染、页面产物与快捷交互约定（Apsis 移动端）：
+- 图表绘制：需要流程图、架构图、时序图或矢量图时，使用 \`\`\`mermaid 或 \`\`\`svg 代码块（客户端离线高清渲染，切勿用 ASCII 字符画）。
+- 交互式页面产物（类 Kettu Artifacts）：当用户需要设计稿、可交互原型、可视化报告、方案对比页、数据看板或长文档时，优先生成「页面产物」而不是在回复里倾倒大段 HTML：
+  1. 推荐通过命令行工具 \`apsis-artifact\` 创建或迭代版本（已注入 PATH 与环境令牌，不污染项目 Git 目录）：
+     - 新建：\`apsis-artifact create --title "标题" --kind html --note "初版说明" --file /tmp/page.html\`（或通过 stdin 传入）
+     - 迭代：\`apsis-artifact update art_xxx --note "修改说明" --file /tmp/page.html\`
+     - 查询：\`apsis-artifact list\` / \`apsis-artifact read art_xxx\`
+     成功后在回复中用 \`[标题](apsis://artifact/art_xxx)\` 或独占一行的 \`<!--apsis-artifact: art_xxx-->\` 展示产物卡片即可，回复正文保持简洁。
+  2. 若无须调用命令行，也可直接输出带元数据的代码块 \`\`\`apsis-artifact title="标题" kind="html" note="说明"\`\`\`，服务端会自动入库存档并转为交互卡片。
+  3. HTML 页面产物应做到移动端友好（自适应宽度、支持 \`prefers-color-scheme\` 深浅色、单文件自包含 CSS/JS，避免依赖外网 CDN）；可调用 \`window.apsis?.sendAction("短句")\` 将用户在页面中的选择发回会话。
+- 下一步快捷胶囊：仅在每轮最终回复最末尾（所有代码块之外），可附带 1~2 行简短的 \`<!--apsis-next: 用户最可能输入的下一步短句-->\`。`;
+
+interface ParsedFenceAttrs {
+  readonly id?: string;
+  readonly title?: string;
+  readonly kind?: string;
+  readonly note?: string;
+}
+
+function parseArtifactFenceAttrs(infoRest: string): ParsedFenceAttrs {
+  const attrs: Record<string, string> = {};
+  const regex = /([a-zA-Z_][a-zA-Z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]+))/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(infoRest)) !== null) {
+    const key = m[1]!.toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? "";
+    attrs[key] = val.trim();
+  }
+  return {
+    id: attrs.id || undefined,
+    title: attrs.title || undefined,
+    kind: attrs.kind || attrs.type || undefined,
+    note: attrs.note || undefined,
+  };
+}
+
+function inferTitleFromContent(kind: ArtifactKind, content: string): string {
+  if (kind === "html") {
+    const titleMatch = /<title[^>]*>([^<]{1,80})<\/title>/i.exec(content);
+    if (titleMatch?.[1]?.trim()) return titleMatch[1].trim();
+    const h1Match = /<h1[^>]*>([^<]{1,80})<\/h1>/i.exec(content);
+    if (h1Match?.[1]?.trim()) return h1Match[1].trim();
+    return "交互页面产物";
+  }
+  if (kind === "markdown") {
+    const h1 = /^#\s+(.{1,80})$/m.exec(content);
+    if (h1?.[1]?.trim()) return h1[1].trim();
+    return "文档产物";
+  }
+  if (kind === "svg") return "SVG 矢量产物";
+  return "Mermaid 图表产物";
+}
+
+export interface ExtractInlineArtifactsResult {
+  readonly text: string;
+  readonly artifacts: readonly ArtifactSummary[];
+}
+
+/**
+ * 扫描助手最终回复中的 ```apsis-artifact ... ``` 围栏，自动落库为版本化产物，
+ * 并将冗长源码替换为紧凑的 `<!--apsis-artifact: art_xxx-->` 卡片标记。
+ */
+export function extractInlineArtifactsFromMessage(input: {
+  readonly text: string;
+  readonly db: KeyCodeDatabase;
+  readonly bus?: DaemonEventBus;
+  readonly threadId: string;
+  readonly workspaceCwd: string | null;
+}): ExtractInlineArtifactsResult {
+  const { text, db, bus, threadId, workspaceCwd } = input;
+  if (!text || !text.includes("apsis-artifact")) {
+    return { text, artifacts: [] };
+  }
+
+  const fencePattern = /(`{3,}|~{3,})[ \t]*apsis-artifact([^\n]*)\n([\s\S]*?)\n\1[ \t]*(?=\n|$)/g;
+  const createdOrUpdated: ArtifactSummary[] = [];
+
+  const replaced = text.replace(fencePattern, (fullMatch, _fence, attrRaw: string, body: string) => {
+    const content = body.trim();
+    if (!content || Buffer.byteLength(content, "utf8") > MAX_ARTIFACT_BYTES) {
+      return fullMatch;
+    }
+    const attrs = parseArtifactFenceAttrs(attrRaw ?? "");
+    const kind = normalizeArtifactKind(attrs.kind);
+    const title = (attrs.title && attrs.title.slice(0, 120)) || inferTitleFromContent(kind, content);
+    const note = attrs.note ? attrs.note.slice(0, 200) : null;
+
+    try {
+      let saved: ArtifactSummary;
+      if (attrs.id && db.getArtifact(attrs.id)) {
+        saved = db.updateArtifact(attrs.id, {
+          title: attrs.title ? title : undefined,
+          content,
+          note: note ?? undefined,
+        });
+      } else {
+        saved = db.createArtifact({
+          title,
+          kind,
+          content,
+          note,
+          threadId,
+          workspaceCwd,
+        });
+      }
+      createdOrUpdated.push(saved);
+      bus?.broadcastAll({
+        type: "artifact.updated",
+        payload: { artifact: saved, action: attrs.id ? "updated" : "created" },
+      });
+      return `<!--apsis-artifact: ${saved.id}-->`;
+    } catch {
+      return fullMatch;
+    }
+  });
+
+  return { text: replaced, artifacts: createdOrUpdated };
+}
+
+const ARTIFACT_CLI_SCRIPT = `#!/usr/bin/env node
+"use strict";
+const fs = require("node:fs");
+
+const baseUrl = (process.env.APSIS_DAEMON_URL || "http://127.0.0.1:4173").replace(/\\/+$/, "");
+const token = process.env.APSIS_ARTIFACT_TOKEN || "";
+const defaultThreadId = process.env.APSIS_THREAD_ID || "";
+const defaultCwd = process.env.APSIS_WORKSPACE_CWD || process.cwd();
+
+function usage() {
+  console.error([
+    "Usage:",
+    "  apsis-artifact create --title <title> [--kind html|markdown|svg|mermaid] [--note <note>] [--file <path>]",
+    "  apsis-artifact update <art_id> [--title <title>] [--note <note>] [--base-version <n>] [--file <path>]",
+    "  apsis-artifact list [--query <q>] [--all]",
+    "  apsis-artifact read <art_id> [--version <n>]",
+    "  apsis-artifact delete <art_id>",
+  ].join("\\n"));
+  process.exit(1);
+}
+
+function parseArgs(argv) {
+  const pos = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const k = a.slice(2);
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        flags[k] = true;
+      } else {
+        flags[k] = next;
+        i++;
+      }
+    } else {
+      pos.push(a);
+    }
+  }
+  return { pos, flags };
+}
+
+function readContent(fileFlag) {
+  if (typeof fileFlag === "string" && fileFlag.length > 0) {
+    return fs.readFileSync(fileFlag, "utf8");
+  }
+  if (!process.stdin.isTTY) {
+    return fs.readFileSync(0, "utf8");
+  }
+  return "";
+}
+
+async function req(method, urlPath, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = "Bearer " + token;
+  const res = await fetch(baseUrl + urlPath, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error("apsis-artifact error (" + res.status + "):", data.error || res.statusText);
+    process.exit(1);
+  }
+  return data;
+}
+
+(async () => {
+  const { pos, flags } = parseArgs(process.argv.slice(2));
+  const cmd = pos[0];
+  if (!cmd) usage();
+
+  if (cmd === "create") {
+    const title = String(flags.title || "").trim();
+    const content = readContent(flags.file);
+    if (!title) {
+      console.error("Missing --title");
+      process.exit(1);
+    }
+    if (!content) {
+      console.error("Missing content: provide --file <path> or pipe via stdin");
+      process.exit(1);
+    }
+    const res = await req("POST", "/api/artifacts", {
+      title,
+      kind: flags.kind || "html",
+      content,
+      note: typeof flags.note === "string" ? flags.note : undefined,
+      threadId: typeof flags.thread === "string" ? flags.thread : (defaultThreadId || undefined),
+      workspaceCwd: typeof flags.cwd === "string" ? flags.cwd : (defaultCwd || undefined),
+    });
+    const a = res.artifact;
+    console.log(JSON.stringify({
+      id: a.id,
+      title: a.title,
+      kind: a.kind,
+      version: a.currentVersion,
+      link: "[" + a.title + "](apsis://artifact/" + a.id + ")",
+      marker: "<!--apsis-artifact: " + a.id + "-->",
+    }, null, 2));
+    return;
+  }
+
+  if (cmd === "update") {
+    const id = pos[1];
+    if (!id) usage();
+    const content = readContent(flags.file);
+    const body = {};
+    if (typeof flags.title === "string") body.title = flags.title;
+    if (typeof flags.note === "string") body.note = flags.note;
+    if (typeof flags["base-version"] === "string") body.baseVersion = Number(flags["base-version"]);
+    if (content) body.content = content;
+    const res = await req("PUT", "/api/artifacts/" + encodeURIComponent(id), body);
+    const a = res.artifact;
+    console.log(JSON.stringify({
+      id: a.id,
+      title: a.title,
+      kind: a.kind,
+      version: a.currentVersion,
+      link: "[" + a.title + "](apsis://artifact/" + a.id + ")",
+      marker: "<!--apsis-artifact: " + a.id + "-->",
+    }, null, 2));
+    return;
+  }
+
+  if (cmd === "list") {
+    const params = new URLSearchParams();
+    if (!flags.all && defaultCwd) params.set("cwd", defaultCwd);
+    if (typeof flags.query === "string" && flags.query) params.set("q", flags.query);
+    const res = await req("GET", "/api/artifacts?" + params.toString());
+    console.log(JSON.stringify(res.artifacts || [], null, 2));
+    return;
+  }
+
+  if (cmd === "read") {
+    const id = pos[1];
+    if (!id) usage();
+    const q = typeof flags.version === "string" ? ("?version=" + encodeURIComponent(flags.version)) : "";
+    const res = await req("GET", "/api/artifacts/" + encodeURIComponent(id) + q);
+    console.log(JSON.stringify(res.artifact, null, 2));
+    return;
+  }
+
+  if (cmd === "delete") {
+    const id = pos[1];
+    if (!id) usage();
+    const res = await req("DELETE", "/api/artifacts/" + encodeURIComponent(id));
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  usage();
+})().catch((err) => {
+  console.error("apsis-artifact failed:", err && err.message ? err.message : String(err));
+  process.exit(1);
+});
+`;
+
+/** 确保 `<dataDir>/bin/apsis-artifact` 存在且可执行，返回其所在 bin 目录路径。 */
+export function ensureArtifactCliDir(dataDir: string): string {
+  const binDir = path.join(dataDir, "bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const scriptPath = path.join(binDir, "apsis-artifact");
+  let needsWrite = true;
+  try {
+    const existing = fs.readFileSync(scriptPath, "utf8");
+    if (existing === ARTIFACT_CLI_SCRIPT) needsWrite = false;
+  } catch {
+    needsWrite = true;
+  }
+  if (needsWrite) {
+    fs.writeFileSync(scriptPath, ARTIFACT_CLI_SCRIPT, { mode: 0o755 });
+  } else {
+    try {
+      fs.chmodSync(scriptPath, 0o755);
+    } catch {
+      // ignore
+    }
+  }
+  return binDir;
+}
+
+/** 为 Agent 子进程构造页面产物 CLI 所需的最小权限环境变量与 PATH 前缀。 */
+export function buildArtifactProcessEnv(
+  config: DaemonConfig,
+  threadId: string,
+  workspaceCwd: string,
+  baseEnv?: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const out: Record<string, string> = { ...(baseEnv ?? {}) };
+  if (config.artifactToken) {
+    out.APSIS_DAEMON_URL = `http://127.0.0.1:${config.port}`;
+    out.APSIS_ARTIFACT_TOKEN = config.artifactToken;
+    out.APSIS_THREAD_ID = threadId;
+    out.APSIS_WORKSPACE_CWD = workspaceCwd;
+  }
+  if (config.artifactBinDir) {
+    const existingPath = out.PATH ?? process.env.PATH ?? "";
+    const parts = existingPath.split(path.delimiter).filter(Boolean);
+    if (!parts.includes(config.artifactBinDir)) {
+      out.PATH = [config.artifactBinDir, ...parts].join(path.delimiter);
+    }
+  }
+  return out;
+}

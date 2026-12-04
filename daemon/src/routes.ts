@@ -4,6 +4,7 @@ import { streamSSE } from "hono/streaming";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { MAX_ARTIFACT_BYTES, normalizeArtifactKind } from "./artifacts.ts";
 import { exchangePairingCode, mintPairingToken, sha256 } from "./auth.ts";
 import { applyDaemonUpdate, checkDaemonUpdate } from "./update.ts";
 import { detectAdvertiseUrls, type DaemonConfig } from "./config.ts";
@@ -51,6 +52,8 @@ export interface AppContext {
   readonly wsHub: WsHub;
   readonly sseHub: SseHub;
   readonly environmentId: string;
+  /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
+  readonly localArtifactToken?: string;
 }
 
 function toAgyAccountJson(account: {
@@ -213,6 +216,15 @@ export function createApiRouter(ctx: AppContext): Hono {
       null;
     if (!token) {
       return c.json({ error: "未提供认证令牌" }, 401);
+    }
+    // 允许本机子进程持临时受限令牌访问页面产物接口（不放开其它任何 API）
+    if (
+      ctx.localArtifactToken &&
+      token === ctx.localArtifactToken &&
+      c.req.path.startsWith("/api/artifacts")
+    ) {
+      await next();
+      return;
     }
     const device = ctx.db.findDeviceByTokenHash(sha256(token));
     if (!device) {
@@ -1319,6 +1331,124 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
     ctx.db.saveAttachment(attachment);
     return c.json({ attachment });
+  });
+
+  // --- Page Artifacts (Kettu-style versioned interactive pages) ---
+
+  app.get("/api/artifacts", (c) => {
+    const workspaceCwd = c.req.query("cwd") ?? null;
+    const threadId = c.req.query("threadId") ?? null;
+    const query = c.req.query("q") ?? null;
+    const limitRaw = Number(c.req.query("limit") ?? "100");
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(200, Math.floor(limitRaw)) : 100;
+    return c.json({
+      artifacts: ctx.db.listArtifacts({ workspaceCwd, threadId, query, limit }),
+    });
+  });
+
+  app.post("/api/artifacts", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      title?: string;
+      kind?: string;
+      content?: string;
+      html?: string;
+      note?: string;
+      threadId?: string;
+      workspaceCwd?: string;
+    };
+    const title = body.title?.trim() ?? "";
+    const content = typeof body.content === "string" ? body.content : (typeof body.html === "string" ? body.html : "");
+    if (!title) return c.json({ error: "缺少产物标题 title" }, 400);
+    if (!content) return c.json({ error: "缺少产物内容 content" }, 400);
+    if (Buffer.byteLength(content, "utf8") > MAX_ARTIFACT_BYTES) {
+      return c.json({ error: "产物内容超过 5 MiB 上限" }, 413);
+    }
+    const artifact = ctx.db.createArtifact({
+      title,
+      kind: normalizeArtifactKind(body.kind),
+      content,
+      note: body.note ?? null,
+      threadId: body.threadId ?? null,
+      workspaceCwd: body.workspaceCwd ?? null,
+    });
+    ctx.wsHub.broadcastAll({
+      type: "artifact.updated",
+      payload: { artifact, action: "created" },
+    });
+    return c.json({ artifact }, 201);
+  });
+
+  app.get("/api/artifacts/:id", (c) => {
+    const id = c.req.param("id");
+    const versionParam = c.req.query("version");
+    const version = versionParam ? Number(versionParam) : undefined;
+    const artifact = ctx.db.getArtifact(id, version);
+    if (!artifact) return c.json({ error: "产物或指定版本不存在" }, 404);
+    return c.json({ artifact });
+  });
+
+  app.put("/api/artifacts/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      title?: string;
+      content?: string;
+      html?: string;
+      note?: string;
+      baseVersion?: number;
+    };
+    const content =
+      typeof body.content === "string"
+        ? body.content
+        : typeof body.html === "string"
+          ? body.html
+          : undefined;
+    if (content !== undefined && Buffer.byteLength(content, "utf8") > MAX_ARTIFACT_BYTES) {
+      return c.json({ error: "产物内容超过 5 MiB 上限" }, 413);
+    }
+    try {
+      const artifact = ctx.db.updateArtifact(id, {
+        title: body.title,
+        content,
+        note: body.note ?? null,
+        baseVersion: typeof body.baseVersion === "number" ? body.baseVersion : undefined,
+      });
+      ctx.wsHub.broadcastAll({
+        type: "artifact.updated",
+        payload: { artifact, action: "updated" },
+      });
+      return c.json({ artifact });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith("NOT_FOUND:")) return c.json({ error: msg.slice(10) }, 404);
+      if (msg.startsWith("CONFLICT:")) return c.json({ error: msg.slice(9) }, 409);
+      return c.json({ error: msg }, 400);
+    }
+  });
+
+  app.post("/api/artifacts/:id/versions/:version/restore", (c) => {
+    const id = c.req.param("id");
+    const targetVersion = Number(c.req.param("version"));
+    if (!Number.isFinite(targetVersion) || targetVersion < 1) {
+      return c.json({ error: "无效版本号" }, 400);
+    }
+    const artifact = ctx.db.restoreArtifactVersion(id, Math.floor(targetVersion));
+    if (!artifact) return c.json({ error: "产物或目标版本不存在" }, 404);
+    ctx.wsHub.broadcastAll({
+      type: "artifact.updated",
+      payload: { artifact, action: "restored" },
+    });
+    return c.json({ artifact });
+  });
+
+  app.delete("/api/artifacts/:id", (c) => {
+    const id = c.req.param("id");
+    const deleted = ctx.db.deleteArtifact(id);
+    if (!deleted) return c.json({ error: "产物不存在" }, 404);
+    ctx.wsHub.broadcastAll({
+      type: "artifact.updated",
+      payload: { id, action: "deleted" },
+    });
+    return c.json({ ok: true, id });
   });
 
   // --- System Self-Update (GitHub Releases + git ff-only + systemd restart) ---

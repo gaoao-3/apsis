@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  ArtifactDetail,
+  ArtifactKind,
+  ArtifactSummary,
+  ArtifactVersionMeta,
   AttachmentRef,
   ChannelConfig,
   ChannelDriverId,
@@ -284,6 +288,32 @@ export class KeyCodeDatabase {
         last_probe_json TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'html',
+        thread_id TEXT,
+        workspace_cwd TEXT,
+        current_version INTEGER NOT NULL DEFAULT 1,
+        latest_note TEXT,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_artifacts_workspace ON artifacts(workspace_cwd, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_artifacts_thread ON artifacts(thread_id, updated_at);
+
+      CREATE TABLE IF NOT EXISTS artifact_versions (
+        artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        note TEXT,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (artifact_id, version)
       );
     `);
 
@@ -1373,6 +1403,257 @@ export class KeyCodeDatabase {
       const next = this.getDefaultChannel();
       if (next) this.setDefaultChannel(next.id);
     }
+    return res.changes > 0;
+  }
+
+  // --- Page Artifacts (Kettu-style versioned interactive pages) ---
+
+  private mapArtifactSummaryRow(row: {
+    id: string;
+    title: string;
+    kind: string;
+    thread_id: string | null;
+    workspace_cwd: string | null;
+    current_version: number;
+    latest_note: string | null;
+    size_bytes: number;
+    created_at: string;
+    updated_at: string;
+  }): ArtifactSummary {
+    const kind: ArtifactKind =
+      row.kind === "markdown" || row.kind === "svg" || row.kind === "mermaid" ? row.kind : "html";
+    return {
+      id: row.id,
+      title: row.title,
+      kind,
+      threadId: row.thread_id,
+      workspaceCwd: row.workspace_cwd,
+      currentVersion: row.current_version,
+      latestNote: row.latest_note,
+      sizeBytes: row.size_bytes,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  createArtifact(input: {
+    readonly title: string;
+    readonly kind?: ArtifactKind;
+    readonly content: string;
+    readonly note?: string | null;
+    readonly threadId?: string | null;
+    readonly workspaceCwd?: string | null;
+  }): ArtifactDetail {
+    const id = `art_${crypto.randomBytes(8).toString("hex")}`;
+    const now = new Date().toISOString();
+    const title = input.title.trim().slice(0, 120) || "交互页面产物";
+    const kind: ArtifactKind = input.kind ?? "html";
+    const note = input.note?.trim().slice(0, 200) || null;
+    const sizeBytes = Buffer.byteLength(input.content, "utf8");
+    const threadId = input.threadId?.trim() || null;
+    let workspaceCwd = input.workspaceCwd?.trim() || null;
+    if (!workspaceCwd && threadId) {
+      const t = this.getThreadSummary(threadId);
+      workspaceCwd = t?.worktreePath || t?.cwd || null;
+    }
+
+    this.sqlite
+      .prepare(
+        `INSERT INTO artifacts (
+          id, title, kind, thread_id, workspace_cwd, current_version, latest_note, size_bytes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+      )
+      .run(id, title, kind, threadId, workspaceCwd, note, sizeBytes, now, now);
+
+    this.sqlite
+      .prepare(
+        `INSERT INTO artifact_versions (artifact_id, version, content, note, size_bytes, created_at)
+         VALUES (?, 1, ?, ?, ?, ?)`,
+      )
+      .run(id, input.content, note, sizeBytes, now);
+
+    return this.getArtifact(id)!;
+  }
+
+  listArtifacts(options?: {
+    readonly workspaceCwd?: string | null;
+    readonly threadId?: string | null;
+    readonly query?: string | null;
+    readonly limit?: number;
+  }): ArtifactSummary[] {
+    const clauses: string[] = ["deleted_at IS NULL"];
+    const params: Array<string | number> = [];
+
+    if (options?.threadId?.trim()) {
+      clauses.push("thread_id = ?");
+      params.push(options.threadId.trim());
+    } else if (options?.workspaceCwd?.trim()) {
+      clauses.push("workspace_cwd = ?");
+      params.push(options.workspaceCwd.trim());
+    }
+
+    if (options?.query?.trim()) {
+      clauses.push("(LOWER(title) LIKE ? OR LOWER(COALESCE(latest_note, '')) LIKE ?)");
+      const pattern = `%${options.query.trim().toLowerCase()}%`;
+      params.push(pattern, pattern);
+    }
+
+    const limit = Math.max(1, Math.min(200, options?.limit ?? 100));
+    params.push(limit);
+
+    const rows = this.sqlite
+      .prepare(
+        `SELECT id, title, kind, thread_id, workspace_cwd, current_version, latest_note, size_bytes, created_at, updated_at
+         FROM artifacts
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY updated_at DESC
+         LIMIT ?`,
+      )
+      .all(...params) as Array<{
+      id: string;
+      title: string;
+      kind: string;
+      thread_id: string | null;
+      workspace_cwd: string | null;
+      current_version: number;
+      latest_note: string | null;
+      size_bytes: number;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => this.mapArtifactSummaryRow(r));
+  }
+
+  getArtifact(id: string, requestedVersion?: number): ArtifactDetail | null {
+    const row = this.sqlite
+      .prepare(
+        `SELECT id, title, kind, thread_id, workspace_cwd, current_version, latest_note, size_bytes, created_at, updated_at
+         FROM artifacts WHERE id = ? AND deleted_at IS NULL`,
+      )
+      .get(id) as
+      | {
+          id: string;
+          title: string;
+          kind: string;
+          thread_id: string | null;
+          workspace_cwd: string | null;
+          current_version: number;
+          latest_note: string | null;
+          size_bytes: number;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+
+    const versionsRows = this.sqlite
+      .prepare(
+        `SELECT version, note, size_bytes, created_at
+         FROM artifact_versions
+         WHERE artifact_id = ?
+         ORDER BY version DESC`,
+      )
+      .all(id) as Array<{ version: number; note: string | null; size_bytes: number; created_at: string }>;
+
+    const targetVersion =
+      typeof requestedVersion === "number" && Number.isFinite(requestedVersion) && requestedVersion >= 1
+        ? Math.floor(requestedVersion)
+        : row.current_version;
+
+    const verRow = this.sqlite
+      .prepare(
+        `SELECT version, content, note, size_bytes, created_at
+         FROM artifact_versions
+         WHERE artifact_id = ? AND version = ?`,
+      )
+      .get(id, targetVersion) as
+      | { version: number; content: string; note: string | null; size_bytes: number; created_at: string }
+      | undefined;
+
+    if (!verRow) return null;
+
+    const versions: ArtifactVersionMeta[] = versionsRows.map((v) => ({
+      version: v.version,
+      note: v.note,
+      sizeBytes: v.size_bytes,
+      createdAt: v.created_at,
+    }));
+
+    return {
+      ...this.mapArtifactSummaryRow(row),
+      version: verRow.version,
+      content: verRow.content,
+      note: verRow.note,
+      versions,
+    };
+  }
+
+  updateArtifact(
+    id: string,
+    patch: {
+      readonly title?: string;
+      readonly content?: string;
+      readonly note?: string | null;
+      readonly baseVersion?: number;
+    },
+  ): ArtifactDetail {
+    const current = this.getArtifact(id);
+    if (!current) {
+      throw new Error("NOT_FOUND:产物不存在");
+    }
+    if (
+      typeof patch.baseVersion === "number" &&
+      Number.isFinite(patch.baseVersion) &&
+      patch.baseVersion !== current.currentVersion
+    ) {
+      throw new Error(`CONFLICT:产物已更新到 v${current.currentVersion}，请重新读取后再修改`);
+    }
+
+    const now = new Date().toISOString();
+    const nextTitle = patch.title?.trim() ? patch.title.trim().slice(0, 120) : current.title;
+
+    if (typeof patch.content === "string") {
+      const nextVersion = current.currentVersion + 1;
+      const nextNote = patch.note?.trim() ? patch.note.trim().slice(0, 200) : null;
+      const sizeBytes = Buffer.byteLength(patch.content, "utf8");
+      this.sqlite
+        .prepare(
+          `INSERT INTO artifact_versions (artifact_id, version, content, note, size_bytes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, nextVersion, patch.content, nextNote, sizeBytes, now);
+
+      this.sqlite
+        .prepare(
+          `UPDATE artifacts
+           SET title = ?, current_version = ?, latest_note = ?, size_bytes = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(nextTitle, nextVersion, nextNote, sizeBytes, now, id);
+    } else if (nextTitle !== current.title) {
+      this.sqlite
+        .prepare("UPDATE artifacts SET title = ?, updated_at = ? WHERE id = ?")
+        .run(nextTitle, now, id);
+    }
+
+    return this.getArtifact(id)!;
+  }
+
+  restoreArtifactVersion(id: string, targetVersion: number): ArtifactDetail | null {
+    const target = this.getArtifact(id, targetVersion);
+    if (!target) return null;
+    return this.updateArtifact(id, {
+      content: target.content,
+      note: `恢复自 v${targetVersion}`,
+    });
+  }
+
+  deleteArtifact(id: string): boolean {
+    const now = new Date().toISOString();
+    const res = this.sqlite
+      .prepare("UPDATE artifacts SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL")
+      .run(now, now, id);
     return res.changes > 0;
   }
 }

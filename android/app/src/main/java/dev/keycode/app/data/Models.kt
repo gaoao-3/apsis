@@ -752,3 +752,56 @@ data class DaemonUpdateApplyResponse(
     val restarting: Boolean = false,
     val message: String = "",
 )
+
+@Immutable
+@Serializable
+data class ArtifactVersionMeta(
+    val version: Int = 1,
+    val note: String? = null,
+    val sizeBytes: Int = 0,
+    val createdAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class ArtifactSummary(
+    val id: String,
+    val title: String,
+    val kind: String = "html",
+    val threadId: String? = null,
+    val workspaceCwd: String? = null,
+    val currentVersion: Int = 1,
+    val latestNote: String? = null,
+    val sizeBytes: Int = 0,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class ArtifactDetail(
+    val id: String,
+    val title: String,
+    val kind: String = "html",
+    val threadId: String? = null,
+    val workspaceCwd: String? = null,
+    val currentVersion: Int = 1,
+    val latestNote: String? = null,
+    val sizeBytes: Int = 0,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+    val version: Int = 1,
+    val content: String = "",
+    val note: String? = null,
+    val versions: List<ArtifactVersionMeta> = emptyList(),
+)
+
+@Serializable
+data class ArtifactListResponse(
+    val artifacts: List<ArtifactSummary> = emptyList(),
+)
+
+@Serializable
+data class ArtifactDetailResponse(
+    val artifact: ArtifactDetail,
+)

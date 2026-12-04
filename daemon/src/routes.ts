@@ -1478,6 +1478,15 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
+  app.get("/api/push/missed", (c) => {
+    const rawSince = Number(c.req.query("since") ?? "0");
+    const sinceMs = Number.isFinite(rawSince) && rawSince > 0 ? rawSince : Date.now() - 60_000;
+    return c.json({
+      nowMs: Date.now(),
+      events: ctx.wsHub.listSettledSince(sinceMs),
+    });
+  });
+
   app.get("/api/push/status", (c) => {
     const device = resolveAuthedDevice(c.req.header("authorization"), c.req.query("token"));
     const status = ctx.fcm?.getStatus() ?? {

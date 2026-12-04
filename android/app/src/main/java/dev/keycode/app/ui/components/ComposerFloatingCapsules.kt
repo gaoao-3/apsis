@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,6 +69,8 @@ import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.TodoItem
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 
 @Immutable
@@ -141,6 +144,10 @@ fun ComposerExpandedDrawerHost(
     onClearQueue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val motionScheduler = LocalMotionScheduler.current
+    LaunchedEffect(expandedDrawer) {
+        motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 280_000_000L)
+    }
     val bloomOrigin = TransformOrigin(0.24f, 1f)
     val enterAnim =
         expandVertically(

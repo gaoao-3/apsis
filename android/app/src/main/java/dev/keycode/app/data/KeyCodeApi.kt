@@ -1022,6 +1022,12 @@ class KeyCodeApi {
     suspend fun getPushStatus(creds: ConnectionCredentials): PushStatusResponse =
         request(creds.baseUrl, creds.accessToken, "GET", "/api/push/status", fastRead = true)
 
+    suspend fun getMissedSettledEvents(
+        creds: ConnectionCredentials,
+        sinceMs: Long,
+    ): MissedSettledResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/push/missed?since=$sinceMs", fastRead = true)
+
     suspend fun savePushServiceAccount(
         creds: ConnectionCredentials,
         serviceAccountJson: String,

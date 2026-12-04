@@ -10,6 +10,7 @@ import dev.keycode.app.service.AppUpdateController
 import dev.keycode.app.service.ApsisPushManager
 import dev.keycode.app.service.FluidCloudLiveUpdates
 import dev.keycode.app.service.FluidCloudMarkdown
+import dev.keycode.app.service.KeepAlivePolicy
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.share.SharedDraftPayload
 import dev.keycode.app.ui.components.QueuedMessageItem
@@ -117,6 +118,13 @@ class KeyCodeStore(private val appContext: Context) {
     private var activeCredentials: ConnectionCredentials? = null
     private var retryAttempt = 0
     private var keepAlivePermissionGranted = NotificationHelper.hasNotificationPermission(appContext)
+    @Volatile
+    private var lastSettledSeenAtMs: Long = System.currentTimeMillis()
+    @Volatile
+    private var prevActiveRunsForGrace: Int = 0
+    @Volatile
+    private var idleGraceUntilMs: Long = 0L
+    private var idleGraceJob: Job? = null
     private var pingJob: Job? = null
     private var backgroundMetaJob: Job? = null
     @Volatile private var lastBackgroundAtMs: Long = 0L
@@ -263,13 +271,115 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
+    private fun closeWebSocketOnly() {
+        runCatching { webSocket?.cancel() }
+        webSocket = null
+    }
+
+    /** 轻量前台保活服务检测到系统网络切换（Wi-Fi/5G/VPN）时触发秒级重连与漏消息补拉。 */
+    fun onBackgroundNetworkChanged() {
+        val creds = activeCredentials ?: _state.value.preferences.credentials ?: return
+        activeCredentials = creds
+        if (NotificationHelper.isAppForeground) return
+        api.evictIdleConnections()
+        if (_state.value.preferences.tsnetEnabled) {
+            val tsPhase = TsnetTunnel.status().phase
+            if (tsPhase == TsnetTunnel.Phase.STOPPED || tsPhase == TsnetTunnel.Phase.FAILED || api.currentSocksPort() == null) {
+                startTsnetTunnel()
+            }
+        }
+        val ws = webSocket
+        if (ws == null || _state.value.connectionState != ConnectionState.CONNECTED) {
+            retryAttempt = 0
+            reconnectJob?.cancel()
+            reconnectJob = null
+            connectAndBootstrap(creds)
+        } else {
+            val sent = runCatching { ws.send("""{"type":"ping"}""") }.getOrDefault(false)
+            if (!sent) {
+                closeWebSocketOnly()
+                retryAttempt = 0
+                connectAndBootstrap(creds)
+            } else {
+                scope.launch { catchUpMissedSettledAlerts(creds) }
+            }
+        }
+    }
+
+    /** 轻量前台保活服务的 45s 后台低频心跳：探活 WebSocket，若假死则立即自愈并补拉漏提醒。 */
+    fun keepAliveHeartbeatTick() {
+        val creds = activeCredentials ?: _state.value.preferences.credentials ?: return
+        activeCredentials = creds
+        val ws = webSocket
+        if (ws == null || _state.value.connectionState != ConnectionState.CONNECTED) {
+            onBackgroundNetworkChanged()
+            return
+        }
+        val ok = runCatching { ws.send("""{"type":"ping"}""") }.getOrDefault(false)
+        if (!ok) {
+            closeWebSocketOnly()
+            onBackgroundNetworkChanged()
+        }
+    }
+
+    private suspend fun catchUpMissedSettledAlerts(creds: ConnectionCredentials) {
+        val pref = _state.value.preferences
+        if (!pref.backgroundNotificationsEnabled) return
+        val since = lastSettledSeenAtMs
+        val resp = runCatching { api.getMissedSettledEvents(creds, since) }.getOrNull() ?: return
+        if (resp.nowMs > lastSettledSeenAtMs) {
+            lastSettledSeenAtMs = resp.nowMs
+        }
+        resp.events.forEach { alert ->
+            if (alert.occurredAtMs > lastSettledSeenAtMs) {
+                lastSettledSeenAtMs = alert.occurredAtMs
+            }
+            NotificationHelper.postAgentAlert(
+                context = appContext,
+                alert = alert,
+                notifyOnComplete = pref.notifyOnComplete,
+                notifyOnError = pref.notifyOnError,
+                notifyOnApproval = pref.notifyOnApproval,
+                notifySound = pref.notifySound,
+                notifyVibration = pref.notifyVibration,
+                showDetails = pref.liveUpdatesShowDetails,
+            )
+        }
+    }
+
+    fun setKeepAliveMode(mode: KeepAliveMode) {
+        scope.launch {
+            prefs.setKeepAliveMode(mode)
+        }
+    }
+
     private fun syncKeepAliveService() {
         val st = _state.value
         val pref = st.preferences
-        val shouldRun = pref.credentials != null && pref.backgroundNotificationsEnabled && keepAlivePermissionGranted
         val activeRuns = st.threads.count {
             it.archivedAt == null && (it.status == "running" || it.status == "waiting")
         }
+        val nowMs = SystemClock.elapsedRealtime()
+        if (activeRuns > 0) {
+            idleGraceUntilMs = 0L
+            idleGraceJob?.cancel()
+            idleGraceJob = null
+        } else if (prevActiveRunsForGrace > 0) {
+            // 智能模式下任务刚结束时给 60s 缓冲，让完成态流体云和尾包平滑收尾后再退出前台服务
+            idleGraceUntilMs = nowMs + 60_000L
+            idleGraceJob?.cancel()
+            idleGraceJob = scope.launch {
+                delay(61_000L)
+                syncKeepAliveService()
+            }
+        }
+        prevActiveRunsForGrace = activeRuns
+        val withinIdleGrace = idleGraceUntilMs > nowMs
+        val hasRegisteredFcm =
+            st.fcmConfiguredInApp &&
+                !st.fcmToken.isNullOrBlank() &&
+                (st.pushStatus?.configured == true && st.pushStatus.hasCurrentDeviceToken)
+
         fluidCloud.sync(
             enabled = pref.credentials != null && pref.backgroundNotificationsEnabled,
             liveUpdatesEnabled = pref.liveUpdatesEnabled,
@@ -281,6 +391,15 @@ class KeyCodeStore(private val appContext: Context) {
             notifyOnComplete = pref.notifyOnComplete,
             notifyOnError = pref.notifyOnError,
             notifyOnApproval = pref.notifyOnApproval,
+        )
+        val shouldRun = KeepAlivePolicy.shouldRun(
+            mode = pref.keepAliveMode,
+            hasCredentials = pref.credentials != null,
+            backgroundNotificationsEnabled = pref.backgroundNotificationsEnabled,
+            hasNotificationPermission = keepAlivePermissionGranted,
+            hasRegisteredFcm = hasRegisteredFcm,
+            activeRuns = activeRuns,
+            withinIdleGrace = withinIdleGrace,
         )
         AgentKeepAliveService.sync(appContext, shouldRun, activeRuns)
         syncHomeScreenWidgets(st)
@@ -838,6 +957,7 @@ class KeyCodeStore(private val appContext: Context) {
                     subscribedThreadId?.let { tid ->
                         webSocket.send("""{"type":"subscribe","threadId":"$tid"}""")
                     }
+                    scope.launch { catchUpMissedSettledAlerts(creds) }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -1119,6 +1239,7 @@ class KeyCodeStore(private val appContext: Context) {
         runCatching { api.getPushStatus(creds) }.onSuccess { st ->
             _state.update { it.copy(pushStatus = st) }
         }
+        syncKeepAliveService()
     }
 
     suspend fun refreshPushStatus(): Result<PushStatusResponse?> {
@@ -1134,6 +1255,7 @@ class KeyCodeStore(private val appContext: Context) {
         return runCatching {
             val st = api.savePushServiceAccount(creds, rawJson)
             _state.update { it.copy(pushStatus = st) }
+            syncKeepAliveService()
             st
         }
     }
@@ -1143,6 +1265,7 @@ class KeyCodeStore(private val appContext: Context) {
         return runCatching {
             val st = api.deletePushServiceAccount(creds)
             _state.update { it.copy(pushStatus = st) }
+            syncKeepAliveService()
             st
         }
     }
@@ -1279,6 +1402,7 @@ class KeyCodeStore(private val appContext: Context) {
 
             "thread.settled" -> {
                 val alert = runCatching { KeyCodeJson.instance.decodeFromJsonElement(SettledAlertEvent.serializer(), payload) }.getOrNull() ?: return
+                lastSettledSeenAtMs = maxOf(lastSettledSeenAtMs, System.currentTimeMillis())
                 val p = _state.value.preferences
                 if (p.backgroundNotificationsEnabled) {
                     NotificationHelper.postAgentAlert(

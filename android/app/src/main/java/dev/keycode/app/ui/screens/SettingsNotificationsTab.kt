@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -87,9 +88,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.BuildConfig
 import dev.keycode.app.data.ConnectionState
+import dev.keycode.app.data.KeepAliveMode
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.service.AgentKeepAliveService
 import dev.keycode.app.service.NotificationHelper
+import dev.keycode.app.ui.components.EditorialSegmentedControl
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.UsageQuerySheet
@@ -175,6 +179,80 @@ internal fun NotificationsTab(
             )
 
             if (effectiveChecked) {
+                val modes = remember { listOf(KeepAliveMode.SMART, KeepAliveMode.ALWAYS, KeepAliveMode.FCM_ONLY) }
+                val modeLabels = remember { listOf("智能双轨", "常驻保活", "仅 FCM") }
+                val selectedModeIdx = modes.indexOf(prefs.keepAliveMode).coerceAtLeast(0)
+                val fcmReady = state.fcmConfiguredInApp && !state.fcmToken.isNullOrBlank() && state.pushStatus?.configured == true && state.pushStatus?.hasCurrentDeviceToken == true
+                val serviceAlive = remember(channelRefreshTick, prefs.keepAliveMode, fcmReady, state.threads) {
+                    AgentKeepAliveService.isServiceRunning()
+                }
+                val modeHint = when (prefs.keepAliveMode) {
+                    KeepAliveMode.SMART -> if (fcmReady) {
+                        "FCM 已就绪：闲时自动退出前台保活（零耗电），任务运行期复用流体云实况保活"
+                    } else {
+                        "尚未拿到 FCM 令牌：已自动启用轻量前台保活服务（切网秒重连 + 漏消息补拉）"
+                    }
+                    KeepAliveMode.ALWAYS ->
+                        "不依赖 Google 服务：始终通过轻量前台服务保活长连接（当前${if (serviceAlive) "运行中" else "待启动"}）"
+                    KeepAliveMode.FCM_ONLY ->
+                        "不挂前台服务，完全由 FCM 离线推送唤醒（需保持手机可连通 Google）"
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "后台推送保活策略",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.foreground,
+                    )
+                    EditorialSegmentedControl(
+                        items = modeLabels,
+                        selectedIndex = selectedModeIdx,
+                        onSelect = { idx -> store.setKeepAliveMode(modes[idx]) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = modeHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                }
+
+                val ignoringBattery = remember(channelRefreshTick) {
+                    runCatching {
+                        context.getSystemService(PowerManager::class.java)
+                            ?.isIgnoringBatteryOptimizations(context.packageName) == true
+                    }.getOrDefault(false)
+                }
+                ListItem(
+                    colors = listItemColors,
+                    headlineContent = { Text("电池优化白名单") },
+                    supportingContent = {
+                        Text(
+                            if (ignoringBattery) {
+                                "已设为「不受限制」，锁屏与休眠时轻量保活不易被系统中断"
+                            } else {
+                                "当前受系统省电限制 · 点击前往系统将 Apsis 设为「不受限制」以防后台断连"
+                            },
+                        )
+                    },
+                    trailingContent = {
+                        Text(
+                            text = if (ignoringBattery) "已放行" else "去设置",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (ignoringBattery) palette.success else palette.accent,
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }.onFailure { onOpenSystemSettings() }
+                    },
+                )
+
                 ListItem(
                     colors = listItemColors,
                     headlineContent = { Text("任务完成提醒") },

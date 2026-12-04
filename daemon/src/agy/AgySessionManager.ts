@@ -1766,16 +1766,19 @@ export class AgySessionManager {
 
     // 手机端批准之前先记录下来，App 里就是一个待确认卡片。
     const requestId = crypto.randomUUID();
+    const requestMethod = isQuestion && options.length > 0 ? "select" : "confirm";
+    const requestTitle = `${riskPrefix}${payload.toolCall?.title ?? payload.toolCall?.name ?? "Antigravity 请求权限"}`;
+    const requestMessage = risk.summary
+      ? risk.summary.slice(0, 500)
+      : typeof payload.toolCall?.rawInput === "object"
+        ? JSON.stringify(payload.toolCall?.rawInput).slice(0, 400)
+        : null;
     this.db.savePendingRequest({
       id: requestId,
       threadId: managed.threadId,
-      method: isQuestion && options.length > 0 ? "select" : "confirm",
-      title: `${riskPrefix}${payload.toolCall?.title ?? payload.toolCall?.name ?? "Antigravity 请求权限"}`,
-      message: risk.summary
-        ? risk.summary.slice(0, 500)
-        : typeof payload.toolCall?.rawInput === "object"
-          ? JSON.stringify(payload.toolCall?.rawInput).slice(0, 400)
-          : null,
+      method: requestMethod,
+      title: requestTitle,
+      message: requestMessage,
       options: options.map((option) => option.name),
       placeholder: null,
       prefill: null,
@@ -1787,6 +1790,20 @@ export class AgySessionManager {
       payload: { threadId: managed.threadId, requestId },
     });
     this.broadcastShellSnapshot();
+    const waitSummary = this.db.getThreadSummary(managed.threadId);
+    if (waitSummary) {
+      this.bus.broadcastAll({
+        type: "thread.settled",
+        payload: {
+          threadId: managed.threadId,
+          kind: "needs-input",
+          title: waitSummary.title,
+          body: requestMessage ? `${requestTitle}：${requestMessage}`.slice(0, 200) : requestTitle,
+          requestId,
+          requestMethod,
+        },
+      });
+    }
 
     return new Promise<unknown>((resolve) => {
       const timer = setTimeout(() => {

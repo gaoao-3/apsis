@@ -544,9 +544,12 @@ class FluidCloudLiveUpdates(private val context: Context) {
 
     @Volatile
     private var lastPostedNotification: Notification? = null
+    @Volatile
+    private var lastPostedIsOngoing: Boolean = false
     private var lastRenderKey: RenderKey? = null
 
     fun currentForegroundNotificationPair(): Pair<Int, Notification>? {
+        if (!lastPostedIsOngoing) return null
         val notif = lastPostedNotification ?: return null
         return LIVE_ISLAND_NOTIFICATION_ID to notif
     }
@@ -613,6 +616,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
     fun cancel() {
         lastRenderKey = null
         lastPostedNotification = null
+        lastPostedIsOngoing = false
         AgentKeepAliveService.detachIfUsing(LIVE_ISLAND_NOTIFICATION_ID)
         nm?.cancel(LIVE_ISLAND_NOTIFICATION_ID)
     }
@@ -653,8 +657,13 @@ class FluidCloudLiveUpdates(private val context: Context) {
 
         ensureChannel()
         val notification = buildNotification(snapshot, showDetails)
+        val isOngoing = snapshot.kind == FluidCloudReducer.Kind.RUNNING || snapshot.kind == FluidCloudReducer.Kind.WAITING
         lastRenderKey = renderKey
         lastPostedNotification = notification
+        lastPostedIsOngoing = isOngoing
+        if (!isOngoing) {
+            AgentKeepAliveService.detachIfUsing(LIVE_ISLAND_NOTIFICATION_ID)
+        }
         runCatching { nm?.notify(LIVE_ISLAND_NOTIFICATION_ID, notification) }
     }
 

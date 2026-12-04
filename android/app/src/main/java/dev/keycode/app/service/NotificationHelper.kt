@@ -407,10 +407,18 @@ object NotificationHelper {
             builder.setVibrate(longArrayOf(0))
         }
 
-        // 非测试会话提醒挂载直达操作（通知栏内直接回复 + 标为已读），离线 FCM 唤醒后也能一键响应
+        // 非测试会话提醒挂载直达操作：
+        // - 等待确认类（confirm）直接给「批准 / 拒绝」（离线 FCM 唤醒也能一键审批）
+        // - 其他会话提醒挂载「回复 + 已读」
         if (!isTest && alert.threadId.isNotBlank()) {
-            builder.addAction(buildAlertQuickReplyAction(context, alert.threadId, notifId))
-            builder.addAction(buildMarkReadAction(context, alert.threadId, notifId))
+            val reqId = alert.requestId?.takeIf { it.isNotBlank() }
+            if (alert.kind == "needs-input" && reqId != null && alert.requestMethod == "confirm") {
+                builder.addAction(buildApprovalAction(context, alert.threadId, reqId, notifId, approve = true))
+                builder.addAction(buildApprovalAction(context, alert.threadId, reqId, notifId, approve = false))
+            } else {
+                builder.addAction(buildAlertQuickReplyAction(context, alert.threadId, notifId))
+                builder.addAction(buildMarkReadAction(context, alert.threadId, notifId))
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -449,6 +457,30 @@ object NotificationHelper {
             .setAllowGeneratedReplies(true)
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
             .setAuthenticationRequired(true)
+            .build()
+    }
+
+    private fun buildApprovalAction(
+        context: Context,
+        threadId: String,
+        requestId: String,
+        notifId: Int,
+        approve: Boolean,
+    ): NotificationCompat.Action {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = if (approve) FluidCloudLiveUpdates.ACTION_APPROVE_REQUEST else FluidCloudLiveUpdates.ACTION_DENY_REQUEST
+            putExtra(FluidCloudLiveUpdates.EXTRA_THREAD_ID, threadId)
+            putExtra(FluidCloudLiveUpdates.EXTRA_REQUEST_ID, requestId)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            notifId xor (if (approve) 0x7A11 else 0x7A22),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Action.Builder(0, if (approve) "批准" else "拒绝", pi)
+            .setAuthenticationRequired(true)
+            .setShowsUserInterface(false)
             .build()
     }
 

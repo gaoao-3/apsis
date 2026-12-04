@@ -77,6 +77,18 @@ object MotionTokens {
         stiffness = 580f,
     )
 
+    /** 二次元 Q 弹微交互弹簧：带恰到好处的轻快过冲（用于星芒、徽章散开、连招切换）。 */
+    val AnimePopSpring = spring<Float>(
+        dampingRatio = 0.62f,
+        stiffness = 480f,
+    )
+
+    /** 工具卡片与执行树展开弹簧：清脆有节奏感，像卡牌翻开般灵动。 */
+    val AnimeCardSpring = spring<IntSize>(
+        dampingRatio = 0.72f,
+        stiffness = 420f,
+    )
+
     val NavigationTween = tween<Float>(
         durationMillis = 240,
         easing = FastOutSlowInEasing,

@@ -711,6 +711,15 @@ data class SettledAlertEvent(
     val kind: String,
     val title: String,
     val body: String,
+    val requestId: String? = null,
+    val requestMethod: String? = null,
+    val occurredAtMs: Long = 0L,
+)
+
+@Serializable
+data class MissedSettledResponse(
+    val nowMs: Long = 0L,
+    val events: List<SettledAlertEvent> = emptyList(),
 )
 
 @Serializable

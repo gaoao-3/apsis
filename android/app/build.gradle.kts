@@ -32,11 +32,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.keycode.app"
+        applicationId = "dev.apsis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 74
-        versionName = "0.9.34"
+        versionCode = 75
+        versionName = "0.9.35"
         buildConfigField("Boolean", "HAS_GOOGLE_SERVICES", file("google-services.json").isFile.toString())
         vectorDrawables { useSupportLibrary = true }
         ndk {
@@ -141,6 +141,16 @@ dependencies {
 }
 
 // 若本地或 CI 已放入 google-services.json，自动启用 Firebase 插件；公开仓库缺省时仍可正常编译。
-if (file("google-services.json").isFile) {
+// debug 变体带 .debug 后缀，若 google-services.json 未登记 debug 包名则仅对 release 启用，避免单测/调试构建失败。
+val googleServicesFile = file("google-services.json")
+if (googleServicesFile.isFile) {
     apply(plugin = "com.google.gms.google-services")
+    val hasDebugClient = googleServicesFile.readText().contains("\"dev.apsis.app.debug\"")
+    if (!hasDebugClient) {
+        tasks.configureEach {
+            if (name == "processDebugGoogleServices") {
+                enabled = false
+            }
+        }
+    }
 }

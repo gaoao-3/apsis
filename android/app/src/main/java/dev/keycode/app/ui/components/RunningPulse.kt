@@ -6,29 +6,20 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * 「进行中」呼吸指示器。
+ * 「进行中」呼吸指示器（单节点 Draw 阶段直绘，0 重组、0 离屏图层）。
  *
- * 替代 indeterminate `CircularProgressIndicator`：那个转圈在 12～14dp 的尺寸下
- * 看起来像一根静止的弯弧，反而让人以为卡住了。
- *
- * 画法：外圈光晕从 0.55 放大到 1.0 并淡出 + 内点轻微呼吸，同一 1600ms 周期，
- * 读起来是「在动」，但比转圈安静，不会跟正文抢注意力。
+ * 外圈柔和扩散并淡出 + 内核轻微呼吸，同一 1600ms 周期，
+ * 读起来明确「在运行」，同时比转圈更沉静，且在列表多行并发运行时几乎零开销。
  */
 @Composable
 fun RunningPulse(
@@ -37,8 +28,8 @@ fun RunningPulse(
     size: Dp = 14.dp,
 ) {
     val transition = rememberInfiniteTransition(label = "running-pulse")
-    val haloScale by transition.animateFloat(
-        initialValue = 0.5f,
+    val haloScaleState = transition.animateFloat(
+        initialValue = 0.48f,
         targetValue = 1f,
         animationSpec =
             infiniteRepeatable(
@@ -47,8 +38,8 @@ fun RunningPulse(
             ),
         label = "running-pulse-halo",
     )
-    val haloAlpha by transition.animateFloat(
-        initialValue = 0.32f,
+    val haloAlphaState = transition.animateFloat(
+        initialValue = 0.34f,
         targetValue = 0f,
         animationSpec =
             infiniteRepeatable(
@@ -57,8 +48,8 @@ fun RunningPulse(
             ),
         label = "running-pulse-halo-alpha",
     )
-    val coreAlpha by transition.animateFloat(
-        initialValue = 0.55f,
+    val coreAlphaState = transition.animateFloat(
+        initialValue = 0.58f,
         targetValue = 1f,
         animationSpec =
             infiniteRepeatable(
@@ -68,25 +59,24 @@ fun RunningPulse(
         label = "running-pulse-core",
     )
 
-    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = haloScale
-                        scaleY = haloScale
-                        alpha = haloAlpha
-                    }.clip(CircleShape)
-                    .background(color),
-        )
-        Box(
-            modifier =
-                Modifier
-                    .size(size * 0.55f)
-                    .graphicsLayer { alpha = coreAlpha }
-                    .clip(CircleShape)
-                    .background(color),
-        )
-    }
+    Spacer(
+        modifier = modifier
+            .size(size)
+            .drawBehind {
+                val maxRadius = this.size.minDimension * 0.5f
+                val haloA = haloAlphaState.value
+                if (haloA > 0.005f) {
+                    drawCircle(
+                        color = color,
+                        radius = maxRadius * haloScaleState.value,
+                        alpha = haloA,
+                    )
+                }
+                drawCircle(
+                    color = color,
+                    radius = maxRadius * 0.54f,
+                    alpha = coreAlphaState.value,
+                )
+            },
+    )
 }

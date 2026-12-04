@@ -37,6 +37,8 @@ class ApsisFirebaseMessagingService : FirebaseMessagingService() {
         val body = data["body"]?.trim().orEmpty()
             .ifEmpty { message.notification?.body?.trim().orEmpty() }
             .ifEmpty { "点击查看详情" }
+        val requestId = data["requestId"]?.trim()?.takeIf { it.isNotEmpty() }
+        val requestMethod = data["requestMethod"]?.trim()?.takeIf { it.isNotEmpty() }
 
         serviceScope.launch {
             val prefs = runCatching { PreferencesStore(applicationContext).flow.first() }.getOrNull()
@@ -50,6 +52,8 @@ class ApsisFirebaseMessagingService : FirebaseMessagingService() {
                     kind = kind,
                     title = title,
                     body = body,
+                    requestId = requestId,
+                    requestMethod = requestMethod,
                 ),
                 notifyOnComplete = prefs?.notifyOnComplete ?: true,
                 notifyOnError = prefs?.notifyOnError ?: true,

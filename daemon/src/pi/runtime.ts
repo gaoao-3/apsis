@@ -28,6 +28,7 @@ export interface PiEventRuntime {
     threadId: string,
     kind: "completed" | "failed" | "needs-input",
     body: string | null,
+    meta?: { readonly requestId?: string; readonly requestMethod?: string },
   ): void;
 }
 

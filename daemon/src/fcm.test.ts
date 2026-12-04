@@ -102,16 +102,36 @@ test("FcmPushService 走 HTTP v1 推送、复用 OAuth 令牌并自动清理失�
     assert.equal(db.hasDevicePushToken("dev-dead"), false);
     assert.equal(db.hasDevicePushToken("dev-ok"), true);
 
-    // 第二次发送应复用缓存的 OAuth access_token
+    // 第二次发送应复用缓存的 OAuth access_token，并透传 requestId/requestMethod 与 collapse_key
     const res2 = await service.sendToDevices({
       threadId: "thr-2",
       kind: "needs-input",
       title: "需要确认",
       body: "是否执行删除？",
+      requestId: "req-99",
+      requestMethod: "confirm",
     });
     assert.equal(res2.ok, true);
     assert.equal(res2.attempted, 1);
     assert.equal(oauthCalls, 1);
+    assert.equal(fcmBodies.length, 3);
+    const lastPayload = fcmBodies[2] as { message: { android: { collapse_key: string }; data: Record<string, string> } };
+    assert.equal(lastPayload.message.android.collapse_key, "apsis_needs-input_thr-2");
+    assert.equal(lastPayload.message.data.requestId, "req-99");
+    assert.equal(lastPayload.message.data.requestMethod, "confirm");
+
+    // 当目标设备已通过 WebSocket 在线时，excludeDeviceIds 应跳过 FCM 且视为成功
+    const resSkipped = await service.sendToDevices(
+      {
+        threadId: "thr-3",
+        kind: "completed",
+        title: "在线会话",
+        body: "已直推 WebSocket",
+      },
+      { excludeDeviceIds: new Set(["dev-ok"]) },
+    );
+    assert.equal(resSkipped.ok, true);
+    assert.equal(resSkipped.attempted, 0);
     assert.equal(fcmBodies.length, 3);
 
     const removed = service.removeServiceAccount();

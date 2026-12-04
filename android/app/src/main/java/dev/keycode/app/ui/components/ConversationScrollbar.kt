@@ -1,6 +1,8 @@
 package dev.keycode.app.ui.components
 
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
@@ -9,22 +11,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
+import dev.keycode.app.ui.theme.MotionTokens
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -115,8 +122,42 @@ internal fun ConversationScrollbar(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
+    val motionScheduler = LocalMotionScheduler.current
     val scope = rememberCoroutineScope()
     var dragging by remember { mutableStateOf(false) }
+    var visible by remember { mutableStateOf(false) }
+
+    val active = state.isScrollInProgress || dragging
+    LaunchedEffect(active) {
+        if (active) {
+            visible = true
+        } else {
+            delay(1_150L)
+            visible = false
+        }
+    }
+    DisposableEffect(dragging) {
+        if (!dragging) {
+            onDispose {}
+        } else {
+            val lease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
+            onDispose { lease.close() }
+        }
+    }
+
+    val visibilityState = animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (visible) 140 else 360,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "scrollbar-visibility",
+    )
+    val dragProgressState = animateFloatAsState(
+        targetValue = if (dragging) 1f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "scrollbar-drag-width",
+    )
 
     val trackColor = palette.separator
     val thumbColor = palette.accent
@@ -124,7 +165,7 @@ internal fun ConversationScrollbar(
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .width(14.dp)
+            .width(16.dp)
             .padding(vertical = 4.dp)
             // Drag handling reads geometry on demand; no composition-time layout reads.
             .pointerInput(Unit) {
@@ -154,23 +195,26 @@ internal fun ConversationScrollbar(
                     }
                 }
             }
-            // Everything is read inside the draw phase: scrolling invalidates drawing only.
+            // Everything is read inside the draw phase: scrolling & fading invalidate drawing only.
             .drawBehind {
+                val vis = visibilityState.value
+                if (vis <= 0.01f) return@drawBehind
                 val metrics = measureScrollbar(state, size.height, this) ?: return@drawBehind
+                val drag = dragProgressState.value.coerceIn(0f, 1f)
                 val centerX = size.width / 2f
 
-                val trackWidth = 2.dp.toPx()
+                val trackWidth = (2.dp + 0.5.dp * drag).toPx()
                 drawRoundRect(
-                    color = trackColor.copy(alpha = 0.22f),
+                    color = trackColor.copy(alpha = (0.20f + 0.10f * drag) * vis),
                     topLeft = Offset(centerX - trackWidth / 2f, metrics.trackTop),
                     size = Size(trackWidth, metrics.trackHeight),
                     cornerRadius = CornerRadius(trackWidth / 2f),
                 )
 
-                val thumbWidth = if (dragging) 6.dp.toPx() else 4.dp.toPx()
+                val thumbWidth = (3.8.dp + 2.6.dp * drag).toPx()
                 val thumbTop = metrics.trackTop + metrics.fraction * metrics.maxTravel
                 drawRoundRect(
-                    color = thumbColor.copy(alpha = if (dragging) 0.95f else 0.62f),
+                    color = thumbColor.copy(alpha = (0.58f + 0.37f * drag) * vis),
                     topLeft = Offset(centerX - thumbWidth / 2f, thumbTop),
                     size = Size(thumbWidth, metrics.thumbHeight),
                     cornerRadius = CornerRadius(thumbWidth / 2f),

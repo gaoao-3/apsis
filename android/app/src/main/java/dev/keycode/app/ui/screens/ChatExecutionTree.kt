@@ -2,15 +2,27 @@ package dev.keycode.app.ui.screens
 
 import android.widget.Toast
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +50,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,12 +61,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -73,8 +93,14 @@ import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.toolDisplayName
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 private val LEADING_CD_PREFIX_REGEX =
     Regex("""^\s*cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*(?:&&|;)\s*""")
@@ -197,8 +223,38 @@ internal fun formatTreeDuration(ms: Long): String =
 private fun formatCharCount(length: Int): String =
     if (length >= 1000) String.format(Locale.US, "%.1fk", length / 1000.0) else "$length"
 
+/** 绘制一枚精致的二次元「Kira☆」四芒星矢量光点（无 emoji，纯 DrawScope 路径）。 */
+private fun DrawScope.drawKiraStar(
+    center: Offset,
+    outerRadius: Float,
+    color: Color,
+    alpha: Float,
+    rotationDeg: Float = 0f,
+) {
+    if (alpha <= 0.01f || outerRadius <= 0.2f) return
+    val inner = outerRadius * 0.28f
+    val path = Path().apply {
+        moveTo(center.x, center.y - outerRadius)
+        quadraticTo(center.x, center.y, center.x + outerRadius, center.y)
+        quadraticTo(center.x, center.y, center.x, center.y + outerRadius)
+        quadraticTo(center.x, center.y, center.x - outerRadius, center.y)
+        quadraticTo(center.x, center.y, center.x, center.y - outerRadius)
+        close()
+    }
+    rotate(degrees = rotationDeg, pivot = center) {
+        drawPath(path = path, color = color.copy(alpha = alpha))
+        drawCircle(
+            color = Color.White.copy(alpha = (alpha * 0.7f).coerceAtMost(1f)),
+            radius = inner,
+            center = center,
+        )
+    }
+}
+
 /**
- * 22dp 双色语义 SVG 节点徽章：替代生硬的单色小图标与外框盒子，让每个思考/工具节点拥有独立可辨识的视觉气质。
+ * 22dp 双色语义 SVG 节点徽章：
+ * 运行态不再用枯燥转圈盖住图标，而是保留语义图标做元气呼吸缩放，
+ * 并在外圈绘制「双段非对称星轨 + 绕轨 Kira 四芒星」咏唱光环（全在 Draw 阶段，0 帧重组）。
  */
 @Composable
 internal fun TreeSemanticIconBadge(
@@ -211,32 +267,113 @@ internal fun TreeSemanticIconBadge(
 ) {
     val palette = LocalKeyCodePalette.current
     val isDark = palette.canvas.luminance() < 0.5f
+    val baseTint = spec.resolveTint(isDark)
     val tint =
         when {
             isError -> palette.danger
-            isRunning -> palette.accent
-            else -> spec.resolveTint(isDark)
+            isRunning -> baseTint
+            else -> baseTint
         }
-    val bgAlpha = if (isDark) 0.16f else 0.11f
+    val orbitAccent = palette.accent
+    val bgAlpha = if (isDark) 0.17f else 0.12f
+
+    if (!isRunning) {
+        Box(
+            modifier =
+                modifier
+                    .size(size)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(tint.copy(alpha = bgAlpha)),
+            contentAlignment = Alignment.Center,
+        ) {
+            KcIcon(
+                resId = spec.iconRes,
+                size = iconSize,
+                tint = tint,
+            )
+        }
+        return
+    }
+
+    val infinite = rememberInfiniteTransition(label = "anime-badge-orbit")
+    val orbitDegState = infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1550, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "badge-orbit-deg",
+    )
+    val breathState = infinite.animateFloat(
+        initialValue = 0.90f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 760, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "badge-breath",
+    )
 
     Box(
         modifier =
             modifier
                 .size(size)
-                .clip(RoundedCornerShape(7.dp))
-                .background(tint.copy(alpha = bgAlpha)),
+                .drawBehind {
+                    val deg = orbitDegState.value
+                    val strokePx = 1.45.dp.toPx()
+                    val inset = strokePx * 0.6f
+                    val arcSize = Size(this.size.width - inset * 2f, this.size.height - inset * 2f)
+                    val topLeft = Offset(inset, inset)
+                    // 双段非对称星轨光弧
+                    drawArc(
+                        color = tint.copy(alpha = 0.85f),
+                        startAngle = deg,
+                        sweepAngle = 115f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                    drawArc(
+                        color = orbitAccent.copy(alpha = 0.45f),
+                        startAngle = deg + 185f,
+                        sweepAngle = 70f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx * 0.85f, cap = StrokeCap.Round),
+                    )
+                    // 绕轨飞行的四芒星芒
+                    val rad = Math.toRadians((deg + 115f).toDouble())
+                    val r = (this.size.minDimension * 0.5f) - inset
+                    val sparkCenter = Offset(
+                        x = this.size.width * 0.5f + (cos(rad) * r).toFloat(),
+                        y = this.size.height * 0.5f + (sin(rad) * r).toFloat(),
+                    )
+                    drawKiraStar(
+                        center = sparkCenter,
+                        outerRadius = 3.2.dp.toPx(),
+                        color = tint,
+                        alpha = 0.95f,
+                        rotationDeg = deg * 0.5f,
+                    )
+                }
+                .padding(2.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(tint.copy(alpha = if (isDark) 0.22f else 0.14f)),
         contentAlignment = Alignment.Center,
     ) {
-        if (isRunning) {
-            CircularProgressIndicator(
-                strokeWidth = 1.6.dp,
-                color = tint,
-                modifier = Modifier.size(iconSize - 1.dp),
-            )
-        } else {
+        Box(
+            modifier = Modifier.graphicsLayer {
+                val s = breathState.value
+                scaleX = s
+                scaleY = s
+            },
+        ) {
             KcIcon(
                 resId = spec.iconRes,
-                size = iconSize,
+                size = iconSize - 1.dp,
                 tint = tint,
             )
         }
@@ -244,7 +381,8 @@ internal fun TreeSemanticIconBadge(
 }
 
 /**
- * 矢量树枝连接线：在节点左侧绘制主干纵线与圆润二次贝塞尔分支折角（无任何 ASCII 字符）。
+ * 矢量树枝连接线：在节点左侧绘制主干纵线与圆润二次贝塞尔分支折角，
+ * 运行中支持沿折角流过的发光能量小光点（全在 drawBehind 内计算，0 重组）。
  */
 private fun Modifier.treeBranchConnector(
     trunkX: Dp,
@@ -254,6 +392,8 @@ private fun Modifier.treeBranchConnector(
     lineColor: Color,
     strokeWidth: Dp = 1.2.dp,
     cornerRadius: Dp = 6.dp,
+    pulseProgressState: State<Float>? = null,
+    pulseColor: Color = lineColor,
 ): Modifier =
     drawBehind {
         val tx = trunkX.toPx()
@@ -293,6 +433,39 @@ private fun Modifier.treeBranchConnector(
                 path = lPath,
                 color = lineColor,
                 style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+
+        // 能量脉冲光点：从主干顶部滑过折角冲向正在执行的叶子
+        if (pulseProgressState != null) {
+            val t = pulseProgressState.value.coerceIn(0f, 1f)
+            val pos = when {
+                t < 0.55f -> {
+                    val u = t / 0.55f
+                    Offset(tx, u * (ay - r).coerceAtLeast(0f))
+                }
+                t < 0.75f -> {
+                    val u = (t - 0.55f) / 0.20f
+                    val inv = 1f - u
+                    val x = inv * inv * tx + 2f * inv * u * tx + u * u * (tx + r)
+                    val y = inv * inv * (ay - r).coerceAtLeast(0f) + 2f * inv * u * ay + u * u * ay
+                    Offset(x, y)
+                }
+                else -> {
+                    val u = (t - 0.75f) / 0.25f
+                    Offset(tx + r + u * (endX - (tx + r)), ay)
+                }
+            }
+            val glowAlpha = sin(t * PI).toFloat().coerceIn(0f, 1f)
+            drawCircle(
+                color = pulseColor.copy(alpha = 0.28f * glowAlpha),
+                radius = 4.2.dp.toPx(),
+                center = pos,
+            )
+            drawCircle(
+                color = pulseColor.copy(alpha = 0.92f * glowAlpha),
+                radius = 1.9.dp.toPx(),
+                center = pos,
             )
         }
     }
@@ -352,12 +525,12 @@ internal fun AssistantExecutionTree(
 
     if (visibleSteps.isEmpty()) return
 
-    // 单步纯思考直出轻量折叠行
+    // 单步纯思考直出轻量折叠行（同样默认折叠，保持对话清爽）
     if (visibleSteps.size == 1 && !visibleSteps[0].hasTools && !visibleSteps[0].hasCommentary && visibleSteps[0].hasThinking) {
         val onlyStep = visibleSteps[0]
         ThinkingCollapseBox(
             thinking = onlyStep.thinking.orEmpty(),
-            initiallyExpanded = onlyStep.isLive && turn.isStreamingThinking,
+            initiallyExpanded = false,
             isStreaming = onlyStep.isLive && turn.isStreamingThinking,
         )
         return
@@ -374,21 +547,60 @@ internal fun AssistantExecutionTree(
     val runningCount = remember(visibleSteps) { visibleSteps.sumOf { s -> s.toolCalls.count { it.status == "running" } } }
     val isActive = turn.isStreaming || runningCount > 0
 
+    // 默认全部不展开工具调用，保持主对话干净利落；点击即可展开查看完整树状执行轨迹
     var manualExpanded by rememberSaveable(turn.id) { mutableStateOf<Boolean?>(null) }
-    val defaultExpanded =
-        when (toolDisplayMode) {
-            ToolDisplayMode.ALL -> isActive || failedCount > 0
-            ToolDisplayMode.HIDE_SUCCESS -> runningCount > 0 || failedCount > 0
-            ToolDisplayMode.MINIMAL -> false
-            ToolDisplayMode.ZEN -> runningCount > 0 || failedCount > 0
-        }
-    val expanded = manualExpanded ?: defaultExpanded
+    val expanded = manualExpanded ?: false
 
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = MotionTokens.MicroSpring,
+        animationSpec = MotionTokens.AnimePopSpring,
         label = "tree-root-chevron",
     )
+
+    // 完成瞬间「Kira☆」星芒绽放 + Q 弹缩放反馈；出错瞬间俏皮轻颤
+    var wasActive by remember(turn.id) { mutableStateOf(isActive) }
+    var prevFailedCount by remember(turn.id) { mutableStateOf(failedCount) }
+    val clearBurstAnim = remember(turn.id) { Animatable(0f) }
+    val errorShakeAnim = remember(turn.id) { Animatable(0f) }
+    val clearBurstState = clearBurstAnim.asState()
+    val errorShakeState = errorShakeAnim.asState()
+
+    LaunchedEffect(isActive, failedCount) {
+        if (wasActive && !isActive && failedCount == 0 && totalTools > 0) {
+            clearBurstAnim.snapTo(0f)
+            clearBurstAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+            )
+            clearBurstAnim.snapTo(0f)
+        }
+        wasActive = isActive
+        if (failedCount > prevFailedCount) {
+            errorShakeAnim.snapTo(0f)
+            errorShakeAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 380, easing = LinearEasing),
+            )
+            errorShakeAnim.snapTo(0f)
+        }
+        prevFailedCount = failedCount
+    }
+
+    // 仅在运行中启用一条低成本无限循环，同时驱动斜向流星扫光与树枝能量光点
+    val activeFlowState: State<Float>? = if (isActive) {
+        val activeInf = rememberInfiniteTransition(label = "anime-tree-flow")
+        activeInf.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1650, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "anime-flow-t",
+        )
+    } else {
+        null
+    }
 
     // 根节点叠层彩色双色微缩图标（优先展示出现过的不同语义类别：思考 + Git + 终端 + 读写…）
     val stackedSpecs =
@@ -436,11 +648,12 @@ internal fun AssistantExecutionTree(
             isActive -> palette.accent.copy(alpha = if (isDark) 0.10f else 0.07f)
             else -> palette.cardAlt.copy(alpha = if (isDark) 0.34f else 0.48f)
         }
-    val rootBg by animateColorAsState(
+    val rootBgState = animateColorAsState(
         targetValue = targetRootBg,
         animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "tree-root-bg",
     )
+    val motionScheduler = LocalMotionScheduler.current
     val trunkColor =
         when {
             failedCount > 0 -> palette.danger.copy(alpha = 0.42f)
@@ -455,17 +668,88 @@ internal fun AssistantExecutionTree(
         }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // 轻盈通透的根节点摘要行（去掉厚重外框，突出彩色双色 SVG 叠层徽章）
+        // 轻盈通透的根节点摘要行：运行期斜切流星扫光 + 完成瞬间四芒星绽放 + 出错轻颤（全在 Draw/graphicsLayer 阶段）
+        val shimmerAccent = palette.accent
+        val shimmerLavender = if (isDark) Color(0xFFB794F4) else Color(0xFF7C3AED)
+        val shimmerSakura = if (isDark) Color(0xFFF472B6) else Color(0xFFEC4899)
+        val clearStarColor = palette.success
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 38.dp)
+                    .graphicsLayer {
+                        val b = clearBurstState.value
+                        if (b > 0.001f) {
+                            val pop = 1f + 0.026f * sin(b * PI).toFloat()
+                            scaleX = pop
+                            scaleY = pop
+                        }
+                        val sh = errorShakeState.value
+                        if (sh > 0.001f) {
+                            val damp = (1f - sh)
+                            translationX = sin(sh * 5f * PI).toFloat() * 4.dp.toPx() * damp
+                        }
+                    }
                     .springPress(0.985f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(rootBg)
+                    .drawBehind { drawRect(rootBgState.value) }
+                    .drawWithCache {
+                        val shimmerAlpha = if (isDark) 0.16f else 0.13f
+                        onDrawWithContent {
+                            drawContent()
+                            // 咏唱态斜向流星高光扫过
+                            val flow = activeFlowState?.value
+                            if (flow != null) {
+                                val bandW = size.width * 0.44f
+                                val startX = -bandW + flow * (size.width + bandW * 2f)
+                                val brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        shimmerAccent.copy(alpha = shimmerAlpha),
+                                        shimmerLavender.copy(alpha = shimmerAlpha * 1.15f),
+                                        shimmerSakura.copy(alpha = shimmerAlpha * 0.75f),
+                                        Color.Transparent,
+                                    ),
+                                    start = Offset(startX, 0f),
+                                    end = Offset(startX + bandW, size.height),
+                                )
+                                drawRect(brush = brush)
+                            }
+                            // 完成瞬间「Kira☆」四芒星爆裂扩散
+                            val burst = clearBurstState.value
+                            if (burst > 0.005f && burst < 0.995f) {
+                                val origin = Offset(44.dp.toPx(), size.height * 0.5f)
+                                val fade = (1f - burst).coerceIn(0f, 1f)
+                                drawCircle(
+                                    color = clearStarColor.copy(alpha = 0.30f * fade),
+                                    radius = (10.dp + 24.dp * burst).toPx(),
+                                    center = origin,
+                                    style = Stroke(width = (1.6.dp * fade).toPx().coerceAtLeast(0.5f)),
+                                )
+                                val angles = floatArrayOf(-38f, 34f, 146f, 218f)
+                                val colors = arrayOf(clearStarColor, shimmerAccent, shimmerSakura, shimmerLavender)
+                                for (i in angles.indices) {
+                                    val rad = Math.toRadians(angles[i].toDouble())
+                                    val dist = (8.dp + 18.dp * burst).toPx()
+                                    val p = Offset(
+                                        x = origin.x + (cos(rad) * dist).toFloat(),
+                                        y = origin.y + (sin(rad) * dist).toFloat(),
+                                    )
+                                    drawKiraStar(
+                                        center = p,
+                                        outerRadius = (4.2.dp * (0.4f + 0.6f * fade)).toPx(),
+                                        color = colors[i],
+                                        alpha = 0.92f * fade,
+                                        rotationDeg = burst * 75f + i * 22f,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 320_000_000L)
                         manualExpanded = !expanded
                     }
                     .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -479,13 +763,13 @@ internal fun AssistantExecutionTree(
                 modifier =
                     Modifier
                         .size(16.dp)
-                        .graphicsLayer { rotationZ = chevronRotation },
+                        .graphicsLayer { rotationZ = chevronRotationState.value },
             )
 
             when {
                 isActive -> {
                     TreeSemanticIconBadge(
-                        spec = TreeIcons.Graph,
+                        spec = activeTool?.let { resolveToolIconSpec(it) } ?: TreeIcons.Graph,
                         size = 22.dp,
                         iconSize = 13.dp,
                         isRunning = true,
@@ -511,7 +795,7 @@ internal fun AssistantExecutionTree(
                 }
 
                 else -> {
-                    StackedSemanticIconBadges(specs = stackedSpecs, palette = palette)
+                    StackedSemanticIconBadges(specs = stackedSpecs, palette = palette, expanded = expanded)
                 }
             }
 
@@ -565,11 +849,14 @@ internal fun AssistantExecutionTree(
             }
         }
 
-        // 折叠且运行时的单行实时叶子预告
-        if (!expanded && isActive && activeTool != null) {
-            val activeSpec = remember(activeTool) { resolveToolIconSpec(activeTool) }
-            val activeSummary = remember(activeTool) { formatCompactArgsSummary(activeTool) }
-            Row(
+        // 折叠且运行时的单行「连招预告」：工具接力切换时 Q 弹翻入，左侧能量光点沿树枝流淌
+        AnimatedVisibility(
+            visible = !expanded && isActive && activeTool != null,
+            enter = expandVertically(expandFrom = Alignment.Top, animationSpec = MotionTokens.AnimeCardSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
+        ) {
+            val currentTool = activeTool ?: return@AnimatedVisibility
+            Box(
                 modifier =
                     Modifier
                         .fillMaxWidth()
@@ -579,51 +866,81 @@ internal fun AssistantExecutionTree(
                             anchorY = 17.dp,
                             isLast = true,
                             lineColor = palette.accent.copy(alpha = 0.44f),
+                            pulseProgressState = activeFlowState,
+                            pulseColor = palette.accent,
                         )
                         .padding(start = 34.dp, top = 5.dp, end = 8.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                TreeSemanticIconBadge(
-                    spec = activeSpec,
-                    size = 20.dp,
-                    iconSize = 12.5.dp,
-                    isRunning = activeTool.status == "running",
-                )
-                Text(
-                    text = resolveToolTitle(activeTool),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = palette.secondaryText,
-                )
-                if (activeSummary.isNotBlank()) {
-                    Text(
-                        text = activeSummary,
-                        style =
-                            MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                        color = palette.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                AnimatedContent(
+                    targetState = currentTool,
+                    contentKey = { "${it.toolCallId}:${it.toolName}:${it.status}" },
+                    transitionSpec = {
+                        (
+                            slideInVertically(
+                                initialOffsetY = { it / 2 },
+                                animationSpec = MotionTokens.PlacementSpring,
+                            ) + scaleIn(
+                                initialScale = 0.94f,
+                                animationSpec = MotionTokens.AnimePopSpring,
+                            ) + fadeIn(MotionTokens.FadeTween)
+                        ) togetherWith (
+                            slideOutVertically(
+                                targetOffsetY = { -it / 2 },
+                                animationSpec = tween(140, easing = FastOutSlowInEasing),
+                            ) + fadeOut(MotionTokens.ExitFadeTween)
+                        )
+                    },
+                    label = "anime-live-tool-ticker",
+                ) { liveTool ->
+                    val activeSpec = remember(liveTool) { resolveToolIconSpec(liveTool) }
+                    val activeSummary = remember(liveTool) { formatCompactArgsSummary(liveTool) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        TreeSemanticIconBadge(
+                            spec = activeSpec,
+                            size = 20.dp,
+                            iconSize = 12.5.dp,
+                            isRunning = liveTool.status == "running",
+                        )
+                        Text(
+                            text = resolveToolTitle(liveTool),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.secondaryText,
+                        )
+                        if (activeSummary.isNotBlank()) {
+                            Text(
+                                text = activeSummary,
+                                style =
+                                    MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // 展开后的无框通透层级树体
+        // 展开后的无框通透层级树体（二次元卡牌波浪错峰弹入）
         AnimatedVisibility(
             visible = expanded,
             enter =
                 expandVertically(
                     expandFrom = Alignment.Top,
-                    animationSpec = MotionTokens.TreeNodeSpring,
-                ) + fadeIn(tween(190, easing = FastOutSlowInEasing)),
+                    animationSpec = MotionTokens.AnimeCardSpring,
+                ) + fadeIn(MotionTokens.FadeTween),
             exit =
                 shrinkVertically(
                     shrinkTowards = Alignment.Top,
                     animationSpec = MotionTokens.SheetCollapseSpring,
-                ) + fadeOut(tween(145, easing = FastOutSlowInEasing)),
+                ) + fadeOut(MotionTokens.ExitFadeTween),
         ) {
             Column(
                 modifier =
@@ -645,14 +962,26 @@ internal fun AssistantExecutionTree(
                             step.hasRunning -> palette.accent.copy(alpha = 0.38f)
                             else -> defaultSubTrunkColor
                         }
-                    ExecutionStepBranch(
-                        step = step,
-                        isLastStep = isLastStep,
-                        trunkColor = branchColor,
-                        subTrunkColor = subBranchColor,
-                        isStreamingThinking = step.isLive && turn.isStreamingThinking,
-                        onOpenSubagent = onOpenSubagent,
-                    )
+                    val dealState = rememberAnimeDealProgress(key = step.id, index = index)
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            val p = dealState.value.coerceIn(0f, 1.15f)
+                            alpha = p.coerceIn(0f, 1f)
+                            translationX = (1f - p.coerceIn(0f, 1f)) * (-10.dp.toPx())
+                            val s = 0.95f + 0.05f * p
+                            scaleX = s
+                            scaleY = s
+                        },
+                    ) {
+                        ExecutionStepBranch(
+                            step = step,
+                            isLastStep = isLastStep,
+                            trunkColor = branchColor,
+                            subTrunkColor = subBranchColor,
+                            isStreamingThinking = step.isLive && turn.isStreamingThinking,
+                            onOpenSubagent = onOpenSubagent,
+                        )
+                    }
                 }
             }
         }
@@ -691,15 +1020,40 @@ private fun buildTreeRootTitle(
     return parts.ifEmpty { listOf("执行过程") }.joinToString(" · ")
 }
 
+/** 展开执行树时的卡牌错峰弹入状态（仅在 graphicsLayer 内读取，0 重组）。 */
+@Composable
+private fun rememberAnimeDealProgress(
+    key: Any,
+    index: Int,
+): State<Float> {
+    val anim = remember(key) { Animatable(0f) }
+    LaunchedEffect(key) {
+        val delayMs = (index.coerceAtMost(5) * 28L)
+        if (delayMs > 0L) delay(delayMs)
+        anim.animateTo(
+            targetValue = 1f,
+            animationSpec = MotionTokens.AnimePopSpring,
+        )
+    }
+    return anim.asState()
+}
+
 @Composable
 private fun StackedSemanticIconBadges(
     specs: List<TreeIconSpec>,
     palette: KeyCodePalette,
+    expanded: Boolean = false,
 ) {
     val isDark = palette.canvas.luminance() < 0.5f
     val badgeSize = 21.dp
     val overlapStep = 14.dp
-    val totalWidth = badgeSize + overlapStep * (specs.size - 1).coerceAtLeast(0)
+    val totalWidth = badgeSize + overlapStep * (specs.size - 1).coerceAtLeast(0) + 4.dp
+    // 展开时像二次元手牌一样微幅扇形散开并轻倾，收起时 Q 弹合拢
+    val fanProgressState = animateFloatAsState(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = MotionTokens.AnimePopSpring,
+        label = "stacked-badge-fan",
+    )
 
     Box(
         modifier = Modifier.width(totalWidth),
@@ -707,10 +1061,19 @@ private fun StackedSemanticIconBadges(
     ) {
         specs.forEachIndexed { idx, spec ->
             val tint = spec.resolveTint(isDark)
+            val centered = idx - (specs.size - 1) * 0.5f
             Box(
                 modifier =
                     Modifier
                         .offset(x = overlapStep * idx)
+                        .graphicsLayer {
+                            val fan = fanProgressState.value
+                            translationX = idx * 2.dp.toPx() * fan
+                            rotationZ = centered * 6f * fan
+                            val s = 1f + 0.05f * fan
+                            scaleX = s
+                            scaleY = s
+                        }
                         .size(badgeSize)
                         .clip(RoundedCornerShape(7.dp))
                         .background(palette.canvas)
@@ -1121,7 +1484,7 @@ internal fun TreeToolCallNode(
     val actionLabel = remember(tc.taskAction) { resolveTaskActionLabel(tc.taskAction) }
     val hasExpandableDetail = tc.argsJson.isNotBlank() || !tc.resultText.isNullOrBlank() || tc.bypassedSandbox
 
-    val rowHighlightBg by animateColorAsState(
+    val rowHighlightBgState = animateColorAsState(
         targetValue =
             when {
                 tc.status == "error" -> palette.danger.copy(alpha = 0.08f)
@@ -1139,7 +1502,10 @@ internal fun TreeToolCallNode(
                     .fillMaxWidth()
                     .heightIn(min = 32.dp)
                     .clip(RoundedCornerShape(9.dp))
-                    .background(rowHighlightBg)
+                    .drawBehind {
+                        val bg = rowHighlightBgState.value
+                        if (bg.alpha > 0.004f) drawRect(bg)
+                    }
                     .then(
                         if (hasExpandableDetail) {
                             Modifier.clickable {
@@ -1279,19 +1645,23 @@ internal fun TreeToolCallNode(
             }
         }
 
-        // 三级叶子：展开后的精致色调卡片
+        // 三级叶子：展开后的精致色调卡片（带二次元左上角弹性绽放）
         AnimatedVisibility(
             visible = expanded && hasExpandableDetail,
             enter =
                 expandVertically(
                     expandFrom = Alignment.Top,
-                    animationSpec = MotionTokens.TreeNodeSpring,
-                ) + fadeIn(tween(190, easing = FastOutSlowInEasing)),
+                    animationSpec = MotionTokens.AnimeCardSpring,
+                ) + scaleIn(
+                    initialScale = 0.95f,
+                    transformOrigin = TransformOrigin(0.15f, 0f),
+                    animationSpec = MotionTokens.AnimePopSpring,
+                ) + fadeIn(MotionTokens.FadeTween),
             exit =
                 shrinkVertically(
                     shrinkTowards = Alignment.Top,
                     animationSpec = MotionTokens.SheetCollapseSpring,
-                ) + fadeOut(tween(145, easing = FastOutSlowInEasing)),
+                ) + fadeOut(MotionTokens.ExitFadeTween),
         ) {
             Column(
                 modifier =

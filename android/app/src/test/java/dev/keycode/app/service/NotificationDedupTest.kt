@@ -1,6 +1,7 @@
 package dev.keycode.app.service
 
 import android.app.NotificationManager
+import dev.keycode.app.data.KeepAliveMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -103,5 +104,79 @@ class NotificationDedupTest {
         assertEquals("静默" to false, NotificationHelper.formatChannelStatus(NotificationManager.IMPORTANCE_DEFAULT, false))
         assertEquals("横幅" to false, NotificationHelper.formatChannelStatus(NotificationManager.IMPORTANCE_HIGH, true))
         assertEquals("静默横幅" to false, NotificationHelper.formatChannelStatus(NotificationManager.IMPORTANCE_HIGH, false))
+    }
+
+    @Test
+    fun evaluatesDualTrackKeepAlivePolicyAccurately() {
+        // SMART + FCM 就绪 + 闲置 -> 退出前台保活（零耗电）
+        assertFalse(
+            KeepAlivePolicy.shouldRun(
+                mode = KeepAliveMode.SMART,
+                hasCredentials = true,
+                backgroundNotificationsEnabled = true,
+                hasNotificationPermission = true,
+                hasRegisteredFcm = true,
+                activeRuns = 0,
+                withinIdleGrace = false,
+            ),
+        )
+        // SMART + FCM 就绪 + 任务运行或 60s 缓冲期内 -> 保持前台保活
+        assertTrue(
+            KeepAlivePolicy.shouldRun(
+                mode = KeepAliveMode.SMART,
+                hasCredentials = true,
+                backgroundNotificationsEnabled = true,
+                hasNotificationPermission = true,
+                hasRegisteredFcm = true,
+                activeRuns = 1,
+                withinIdleGrace = false,
+            ),
+        )
+        assertTrue(
+            KeepAlivePolicy.shouldRun(
+                mode = KeepAliveMode.SMART,
+                hasCredentials = true,
+                backgroundNotificationsEnabled = true,
+                hasNotificationPermission = true,
+                hasRegisteredFcm = true,
+                activeRuns = 0,
+                withinIdleGrace = true,
+            ),
+        )
+        // SMART + 无 FCM 令牌（国内无代理）-> 自动常驻轻量保活
+        assertTrue(
+            KeepAlivePolicy.shouldRun(
+                mode = KeepAliveMode.SMART,
+                hasCredentials = true,
+                backgroundNotificationsEnabled = true,
+                hasNotificationPermission = true,
+                hasRegisteredFcm = false,
+                activeRuns = 0,
+                withinIdleGrace = false,
+            ),
+        )
+        // ALWAYS -> 即使 FCM 就绪也常驻保活；FCM_ONLY -> 永不挂前台服务
+        assertTrue(
+            KeepAlivePolicy.shouldRun(
+                mode = KeepAliveMode.ALWAYS,
+                hasCredentials = true,
+                backgroundNotificationsEnabled = true,
+                hasNotificationPermission = true,
+                hasRegisteredFcm = true,
+                activeRuns = 0,
+                withinIdleGrace = false,
+            ),
+        )
+        assertFalse(
+            KeepAlivePolicy.shouldRun(
+                mode = KeepAliveMode.FCM_ONLY,
+                hasCredentials = true,
+                backgroundNotificationsEnabled = true,
+                hasNotificationPermission = true,
+                hasRegisteredFcm = false,
+                activeRuns = 2,
+                withinIdleGrace = true,
+            ),
+        )
     }
 }

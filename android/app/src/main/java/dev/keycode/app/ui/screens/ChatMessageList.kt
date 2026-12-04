@@ -39,6 +39,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -192,8 +194,12 @@ internal fun ChatScrollOverlay(
 
         androidx.compose.animation.AnimatedVisibility(
             visible = scrolledAway,
-            enter = fadeIn(tween(180)) + scaleIn(tween(180)),
-            exit = fadeOut(tween(140)) + scaleOut(tween(140)),
+            enter = fadeIn(MotionTokens.FadeTween) +
+                scaleIn(initialScale = 0.78f, animationSpec = MotionTokens.SnappyOrbSpring) +
+                slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MotionTokens.PlacementSpring),
+            exit = fadeOut(MotionTokens.ExitFadeTween) +
+                scaleOut(targetScale = 0.80f, animationSpec = tween(130)) +
+                slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(140)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 12.dp),
@@ -854,11 +860,11 @@ internal fun LiveStreamItem(
 internal fun StreamingCursor() {
     val palette = LocalKeyCodePalette.current
     val infiniteTransition = rememberInfiniteTransition(label = "cursor-pulse")
-    val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.15f,
+    val alphaState = infiniteTransition.animateFloat(
+        initialValue = 0.18f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(450, easing = LinearEasing),
+            animation = tween(520, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "cursor-alpha",
@@ -867,8 +873,13 @@ internal fun StreamingCursor() {
         modifier = Modifier
             .padding(start = 3.dp, bottom = 4.dp)
             .size(width = 7.dp, height = 15.dp)
+            .graphicsLayer {
+                val a = alphaState.value
+                alpha = a
+                scaleY = 0.90f + 0.10f * a
+            }
             .clip(RoundedCornerShape(1.5.dp))
-            .background(palette.accent.copy(alpha = alpha)),
+            .background(palette.accent),
     )
 }
 

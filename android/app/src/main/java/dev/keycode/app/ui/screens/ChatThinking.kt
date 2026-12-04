@@ -135,6 +135,8 @@ import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.TodoListCard
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.components.GlassActionButton
 import dev.keycode.app.ui.components.LocalLiquidBackdrop
 import androidx.compose.runtime.CompositionLocalProvider
@@ -230,6 +232,7 @@ internal fun ThinkingCollapseBox(
     var fullExpand by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     val palette = LocalKeyCodePalette.current
+    val motionScheduler = LocalMotionScheduler.current
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -257,6 +260,7 @@ internal fun ThinkingCollapseBox(
                 .clip(RoundedCornerShape(10.dp))
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 260_000_000L)
                     expanded = !expanded
                 }
                 .padding(horizontal = 4.dp, vertical = 5.dp),
@@ -303,8 +307,8 @@ internal fun ThinkingCollapseBox(
 
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(tween(MotionTokens.FadeDurationMs)),
-            exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs, easing = FastOutSlowInEasing)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
+            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
         ) {
             val railColor = palette.accent.copy(alpha = 0.36f)
             Column(

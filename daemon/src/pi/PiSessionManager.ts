@@ -698,6 +698,7 @@ export class PiSessionManager {
     threadId: string,
     kind: "completed" | "failed" | "needs-input",
     body: string | null,
+    meta?: { readonly requestId?: string; readonly requestMethod?: string },
   ): void {
     const summary = this.db.getThreadSummary(threadId);
     this.broadcastShellSnapshot();
@@ -709,6 +710,8 @@ export class PiSessionManager {
           kind,
           title: summary.title,
           body: body ?? "已完成，点击查看结果",
+          ...(meta?.requestId ? { requestId: meta.requestId } : {}),
+          ...(meta?.requestMethod ? { requestMethod: meta.requestMethod } : {}),
         },
       });
     }

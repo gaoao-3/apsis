@@ -67,11 +67,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -195,15 +198,18 @@ fun VoiceFloatingPreviewIsland(
 
     AnimatedVisibility(
         visible = showIsland,
-        enter = fadeIn(tween(160)) + expandVertically(expandFrom = Alignment.Bottom, animationSpec = tween(200)),
-        exit = fadeOut(tween(120)) + shrinkVertically(shrinkTowards = Alignment.Bottom, animationSpec = tween(160)),
+        enter = fadeIn(MotionTokens.FadeTween) +
+            expandVertically(expandFrom = Alignment.Bottom, animationSpec = MotionTokens.SheetExpandSpring) +
+            scaleIn(initialScale = 0.95f, animationSpec = MotionTokens.ScaleRevealSpring),
+        exit = fadeOut(MotionTokens.ExitFadeTween) +
+            shrinkVertically(shrinkTowards = Alignment.Bottom, animationSpec = MotionTokens.SheetCollapseSpring),
         modifier = modifier,
     ) {
         val accentTint = when {
             voiceState.phase == VoicePhase.ERROR || voiceState.isCancelling -> palette.danger
             else -> palette.accent
         }
-        val borderColor by animateColorAsState(
+        val borderColorState = animateColorAsState(
             targetValue = accentTint.copy(alpha = if (dark) 0.42f else 0.34f),
             animationSpec = tween(180),
             label = "voice-island-border",
@@ -218,7 +224,14 @@ fun VoiceFloatingPreviewIsland(
                     dark = dark,
                     baseColor = palette.card,
                 )
-                .border(0.75.dp, borderColor, RoundedCornerShape(20.dp))
+                .drawBehind {
+                    val r = 20.dp.toPx()
+                    drawRoundRect(
+                        color = borderColorState.value,
+                        cornerRadius = CornerRadius(r, r),
+                        style = Stroke(width = 0.75.dp.toPx()),
+                    )
+                }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -438,7 +451,7 @@ fun VoiceWaveformCanvas(
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val infinite = rememberInfiniteTransition(label = "voice-wave-breath")
-    val phase by infinite.animateFloat(
+    val phaseState = infinite.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -461,43 +474,49 @@ fun VoiceWaveformCanvas(
         Color(0xFF7C3AED)
     }
 
-    Canvas(modifier = modifier) {
-        val count = amplitudes.size.coerceAtLeast(1)
-        val totalW = size.width
-        val totalH = size.height
-        val slotW = totalW / count
-        val barW = (slotW * 0.52f).coerceIn(2.2.dp.toPx(), 4.dp.toPx())
-        val minH = (totalH * 0.16f).coerceAtLeast(4.dp.toPx())
-        val maxH = totalH * 0.94f
-        val brush = Brush.horizontalGradient(listOf(primaryColor, secondaryColor, primaryColor))
+    // 缓存渐变 Brush，并将 120Hz 相位读取严格延迟到 onDrawBehind，消除每帧对象分配与组合重组
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val brush = Brush.horizontalGradient(listOf(primaryColor, secondaryColor, primaryColor))
+            onDrawBehind {
+                val phase = phaseState.value
+                val count = amplitudes.size.coerceAtLeast(1)
+                val totalW = size.width
+                val totalH = size.height
+                val slotW = totalW / count
+                val barW = (slotW * 0.52f).coerceIn(2.2.dp.toPx(), 4.dp.toPx())
+                val minH = (totalH * 0.16f).coerceAtLeast(4.dp.toPx())
+                val maxH = totalH * 0.94f
 
-        for (i in 0 until count) {
-            val amp = amplitudes[i].coerceIn(0f, 1f)
-            val normPos = i.toFloat() / (count - 1).coerceAtLeast(1)
-            // 边缘衰减包络 + 柔和正弦呼吸，让波形呈现出类 Apple/ChatGPT 的优雅有机轮廓
-            val envelope = 0.55f + 0.45f * sin(normPos * PI).toFloat()
-            val breath = if (isTranscribing) {
-                0.28f + 0.24f * sin(phase + i * 0.42f).toFloat()
-            } else {
-                0.08f + 0.06f * sin(phase + i * 0.35f).toFloat()
+                for (i in 0 until count) {
+                    val amp = amplitudes[i].coerceIn(0f, 1f)
+                    val normPos = i.toFloat() / (count - 1).coerceAtLeast(1)
+                    // 边缘衰减包络 + 柔和正弦呼吸，让波形呈现出优雅有机轮廓
+                    val envelope = 0.55f + 0.45f * sin(normPos * PI).toFloat()
+                    val breath = if (isTranscribing) {
+                        0.28f + 0.24f * sin(phase + i * 0.42f).toFloat()
+                    } else {
+                        0.08f + 0.06f * sin(phase + i * 0.35f).toFloat()
+                    }
+                    val combined = if (isTranscribing) {
+                        (breath * envelope).coerceIn(0.12f, 0.85f)
+                    } else {
+                        ((amp * 0.92f + breath) * envelope).coerceIn(0.08f, 1f)
+                    }
+                    val h = minH + (maxH - minH) * combined
+                    val left = i * slotW + (slotW - barW) / 2f
+                    val top = (totalH - h) / 2f
+                    drawRoundRect(
+                        brush = brush,
+                        topLeft = Offset(left, top),
+                        size = Size(barW, h),
+                        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        alpha = if (amp > 0.05f || isTranscribing) 0.95f else 0.55f,
+                    )
+                }
             }
-            val combined = if (isTranscribing) {
-                (breath * envelope).coerceIn(0.12f, 0.85f)
-            } else {
-                ((amp * 0.92f + breath) * envelope).coerceIn(0.08f, 1f)
-            }
-            val h = minH + (maxH - minH) * combined
-            val left = i * slotW + (slotW - barW) / 2f
-            val top = (totalH - h) / 2f
-            drawRoundRect(
-                brush = brush,
-                topLeft = Offset(left, top),
-                size = Size(barW, h),
-                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                alpha = if (amp > 0.05f || isTranscribing) 0.95f else 0.55f,
-            )
-        }
-    }
+        },
+    )
 }
 
 /**
@@ -677,12 +696,12 @@ fun VoiceMicOrb(
     val cancelThresholdPx = with(density) { -68.dp.toPx() }
     val lockThresholdPx = with(density) { -56.dp.toPx() }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isHoldRecording) 1.18f else 1f,
         animationSpec = MotionTokens.MicroSpring,
         label = "mic-orb-scale",
     )
-    val bgColor by animateColorAsState(
+    val bgColorState = animateColorAsState(
         targetValue = when {
             isCancelling -> palette.danger
             isHoldRecording -> palette.accent
@@ -703,11 +722,12 @@ fun VoiceMicOrb(
         modifier = modifier
             .size(36.dp)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .clip(CircleShape)
-            .background(bgColor)
+            .drawBehind { drawRect(bgColorState.value) }
             .pointerInput(cancelThresholdPx, lockThresholdPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

@@ -3,20 +3,70 @@ import type { DaemonEventBus } from "./pi/runtime.ts";
 
 interface ClientSocket {
   readonly ws: WSContext;
+  readonly deviceId: string | null;
   readonly subscribedThreads: Set<string>;
 }
 
+export interface SettledAlertRecord {
+  readonly threadId: string;
+  readonly kind: "completed" | "failed" | "needs-input";
+  readonly title: string;
+  readonly body: string;
+  readonly requestId?: string;
+  readonly requestMethod?: string;
+  readonly occurredAtMs: number;
+}
+
+const MAX_RECENT_SETTLED = 32;
+const RECENT_SETTLED_TTL_MS = 10 * 60 * 1000;
+
 export class WsHub implements DaemonEventBus {
   private readonly clients = new Set<ClientSocket>();
+  private readonly recentSettled: SettledAlertRecord[] = [];
 
-  register(ws: WSContext): ClientSocket {
-    const client: ClientSocket = { ws, subscribedThreads: new Set() };
+  register(ws: WSContext, deviceId: string | null = null): ClientSocket {
+    const client: ClientSocket = { ws, deviceId, subscribedThreads: new Set() };
     this.clients.add(client);
     return client;
   }
 
   unregister(client: ClientSocket): void {
     this.clients.delete(client);
+  }
+
+  onlineDeviceIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const client of this.clients) {
+      if (client.deviceId) ids.add(client.deviceId);
+    }
+    return ids;
+  }
+
+  isDeviceOnline(deviceId: string): boolean {
+    for (const client of this.clients) {
+      if (client.deviceId === deviceId) return true;
+    }
+    return false;
+  }
+
+  recordSettledAlert(record: SettledAlertRecord): void {
+    this.pruneSettled(record.occurredAtMs);
+    this.recentSettled.push(record);
+    if (this.recentSettled.length > MAX_RECENT_SETTLED) {
+      this.recentSettled.splice(0, this.recentSettled.length - MAX_RECENT_SETTLED);
+    }
+  }
+
+  listSettledSince(sinceMs: number, nowMs: number = Date.now()): SettledAlertRecord[] {
+    this.pruneSettled(nowMs);
+    return this.recentSettled.filter((r) => r.occurredAtMs > sinceMs).slice(-20);
+  }
+
+  private pruneSettled(nowMs: number): void {
+    const cutoff = nowMs - RECENT_SETTLED_TTL_MS;
+    while (this.recentSettled.length > 0 && this.recentSettled[0]!.occurredAtMs < cutoff) {
+      this.recentSettled.shift();
+    }
   }
 
   handleClientMessage(client: ClientSocket, raw: string): void {

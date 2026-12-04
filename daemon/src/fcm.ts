@@ -19,6 +19,13 @@ export interface FcmPushPayload {
   readonly title: string;
   readonly body: string;
   readonly sentAt?: string;
+  readonly requestId?: string;
+  readonly requestMethod?: string;
+}
+
+export interface FcmSendOptions {
+  readonly onlyDeviceId?: string;
+  readonly excludeDeviceIds?: ReadonlySet<string>;
 }
 
 export interface FcmStatusSnapshot {
@@ -343,8 +350,12 @@ export class FcmPushService {
 
   async sendToDevices(
     payload: FcmPushPayload,
-    onlyDeviceId?: string,
+    onlyDeviceIdOrOptions?: string | FcmSendOptions,
   ): Promise<FcmSendSummary> {
+    const opts: FcmSendOptions =
+      typeof onlyDeviceIdOrOptions === "string"
+        ? { onlyDeviceId: onlyDeviceIdOrOptions }
+        : (onlyDeviceIdOrOptions ?? {});
     const sa = this.serviceAccount;
     if (!sa) {
       return {
@@ -356,11 +367,21 @@ export class FcmPushService {
       };
     }
 
-    const targets = this.db
+    const allTargets = this.db
       .listPushTargets()
-      .filter((t) => (!onlyDeviceId || t.deviceId === onlyDeviceId));
+      .filter((t) => (!opts.onlyDeviceId || t.deviceId === opts.onlyDeviceId));
+    const targets = allTargets.filter((t) => !opts.excludeDeviceIds?.has(t.deviceId));
 
     if (targets.length === 0) {
+      if (allTargets.length > 0 && opts.excludeDeviceIds && opts.excludeDeviceIds.size > 0) {
+        return {
+          ok: true,
+          attempted: 0,
+          delivered: 0,
+          pruned: 0,
+          error: null,
+        };
+      }
       return {
         ok: false,
         attempted: 0,
@@ -381,26 +402,32 @@ export class FcmPushService {
 
     const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
     const sentAt = payload.sentAt || new Date().toISOString();
+    const collapseKey = `apsis_${payload.kind}_${payload.threadId}`.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 64);
     let delivered = 0;
     let pruned = 0;
     let lastErr: string | null = null;
 
     for (const target of targets) {
+      const dataPayload: Record<string, string> = {
+        type: "thread.settled",
+        threadId: payload.threadId,
+        kind: payload.kind,
+        title: payload.title.slice(0, 120),
+        body: payload.body.slice(0, 500),
+        sentAt,
+      };
+      if (payload.requestId) dataPayload.requestId = payload.requestId;
+      if (payload.requestMethod) dataPayload.requestMethod = payload.requestMethod;
+
       const body = JSON.stringify({
         message: {
           token: target.fcmToken,
           android: {
             priority: "HIGH",
             ttl: "3600s",
+            collapse_key: collapseKey,
           },
-          data: {
-            type: "thread.settled",
-            threadId: payload.threadId,
-            kind: payload.kind,
-            title: payload.title.slice(0, 120),
-            body: payload.body.slice(0, 500),
-            sentAt,
-          },
+          data: dataPayload,
         },
       });
       try {

@@ -174,20 +174,14 @@ internal fun ToolCallList(
 
     if (mode == ToolDisplayMode.ZEN && !hasError && !hasRunning) return
 
-    val defaultExpanded = when (mode) {
-        ToolDisplayMode.ALL -> isStreaming || hasRunning || hasError
-        ToolDisplayMode.HIDE_SUCCESS -> hasError || hasRunning
-        ToolDisplayMode.MINIMAL -> isStreaming && hasRunning
-        ToolDisplayMode.ZEN -> false
+    // 默认不展开工具调用，保持主对话简洁
+    var groupExpanded by remember(toolCalls.firstOrNull()?.toolCallId, mode) {
+        mutableStateOf(false)
     }
 
-    var groupExpanded by remember(toolCalls.size, mode) {
-        mutableStateOf(defaultExpanded)
-    }
-
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (groupExpanded) 180f else 0f,
-        animationSpec = MotionTokens.MicroSpring,
+        animationSpec = MotionTokens.AnimePopSpring,
         label = "tools-chevron",
     )
 
@@ -212,7 +206,12 @@ internal fun ToolCallList(
                 modifier = Modifier.weight(1f),
             ) {
                 when {
-                    hasRunning -> CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp), color = palette.accent)
+                    hasRunning -> TreeSemanticIconBadge(
+                        spec = toolCalls.lastOrNull { it.status == "running" }?.let { resolveToolIconSpec(it) } ?: TreeIcons.Generic,
+                        size = 20.dp,
+                        iconSize = 12.dp,
+                        isRunning = true,
+                    )
                     hasError -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(15.dp))
                     else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
                 }
@@ -238,14 +237,14 @@ internal fun ToolCallList(
                 tint = palette.mutedText,
                 modifier = Modifier
                     .size(16.dp)
-                    .graphicsLayer { rotationZ = chevronRotation },
+                    .graphicsLayer { rotationZ = chevronRotationState.value },
             )
         }
 
         AnimatedVisibility(
             visible = groupExpanded,
-            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(tween(MotionTokens.FadeDurationMs)),
-            exit = shrinkVertically(animationSpec = tween(MotionTokens.ExitDurationMs, easing = FastOutSlowInEasing)) + fadeOut(tween(MotionTokens.ExitDurationMs)),
+            enter = expandVertically(animationSpec = MotionTokens.AnimeCardSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
         ) {
             Column(
                 modifier = Modifier

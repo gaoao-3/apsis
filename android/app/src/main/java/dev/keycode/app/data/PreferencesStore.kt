@@ -32,9 +32,19 @@ enum class ThemeMode { SYSTEM, DARK, LIGHT }
 
 enum class ToolDisplayMode { ALL, HIDE_SUCCESS, MINIMAL, ZEN }
 
+/**
+ * 后台推送保活策略：
+ * - SMART（推荐）：FCM 就绪时仅在任务运行/待审批期拉起轻量前台服务（结束 60s 后自动退下）；
+ *   若尚未拿到 FCM 令牌（无代理/国内直连），自动启用轻量前台服务保活与切网秒重连。
+ * - ALWAYS：始终保持轻量前台长连服务（不依赖 Google FCM）。
+ * - FCM_ONLY：不挂前台服务，完全由 FCM 离线推送唤醒（最省电）。
+ */
+enum class KeepAliveMode { SMART, ALWAYS, FCM_ONLY }
+
 data class AppPreferences(
     val credentials: ConnectionCredentials? = null,
     val backgroundNotificationsEnabled: Boolean = true,
+    val keepAliveMode: KeepAliveMode = KeepAliveMode.SMART,
     val notifyOnComplete: Boolean = true,
     val notifyOnError: Boolean = true,
     val notifyOnApproval: Boolean = true,
@@ -120,6 +130,7 @@ class PreferencesStore(
         val ENV_ID = stringPreferencesKey("env_id")
         val HOSTNAME = stringPreferencesKey("hostname")
         val BG_NOTIFICATIONS = booleanPreferencesKey("bg_notifications")
+        val KEEP_ALIVE_MODE = stringPreferencesKey("keep_alive_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val THEME_PRESET = stringPreferencesKey("theme_preset")
         val DYNAMIC_COLORS = booleanPreferencesKey("dynamic_colors")
@@ -209,6 +220,10 @@ class PreferencesStore(
             AppPreferences(
                 credentials = creds,
                 backgroundNotificationsEnabled = prefs[Keys.BG_NOTIFICATIONS] ?: true,
+                keepAliveMode =
+                    prefs[Keys.KEEP_ALIVE_MODE]?.let {
+                        runCatching { KeepAliveMode.valueOf(it) }.getOrNull()
+                    } ?: KeepAliveMode.SMART,
                 notifyOnComplete = prefs[Keys.NOTIFY_COMPLETE] ?: true,
                 notifyOnError = prefs[Keys.NOTIFY_ERROR] ?: true,
                 notifyOnApproval = prefs[Keys.NOTIFY_APPROVAL] ?: true,
@@ -370,6 +385,10 @@ class PreferencesStore(
 
     suspend fun setBackgroundNotifications(enabled: Boolean) {
         context.keyCodeDataStore.edit { it[Keys.BG_NOTIFICATIONS] = enabled }
+    }
+
+    suspend fun setKeepAliveMode(mode: KeepAliveMode) {
+        context.keyCodeDataStore.edit { it[Keys.KEEP_ALIVE_MODE] = mode.name }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {

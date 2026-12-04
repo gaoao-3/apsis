@@ -63,16 +63,35 @@ function main(): void {
       kind?: string;
       title?: string;
       body?: string;
+      requestId?: string;
+      requestMethod?: string;
     } | null;
     if (!p?.threadId) return;
     const kind =
       p.kind === "failed" || p.kind === "needs-input" ? p.kind : "completed";
-    void fcm.sendToDevices({
+    const title = p.title || "会话更新";
+    const body = p.body || "点击查看结果";
+    wsHub.recordSettledAlert({
       threadId: p.threadId,
       kind,
-      title: p.title || "Apsis 会话更新",
-      body: p.body || "点击查看结果",
+      title,
+      body,
+      requestId: p.requestId,
+      requestMethod: p.requestMethod,
+      occurredAtMs: Date.now(),
     });
+    // 仅向当前未连着活跃 WebSocket 的离线设备发 FCM，避免双通道竞态与配额浪费
+    void fcm.sendToDevices(
+      {
+        threadId: p.threadId,
+        kind,
+        title,
+        body,
+        requestId: p.requestId,
+        requestMethod: p.requestMethod,
+      },
+      { excludeDeviceIds: wsHub.onlineDeviceIds() },
+    );
   });
   const channels = new ChannelRegistry(runtimeConfig, db);
   const providers = new PiModelProviderStore();
@@ -99,7 +118,7 @@ function main(): void {
             ws.close(4401, "Unauthorized");
             return;
           }
-          registered = wsHub.register(ws);
+          registered = wsHub.register(ws, device.id);
           ws.send(
             JSON.stringify({
               type: "shell.snapshot",

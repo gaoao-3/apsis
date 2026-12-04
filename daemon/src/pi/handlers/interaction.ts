@@ -35,7 +35,10 @@ export function handleExtensionUiRequest(
     type: "ui.request",
     payload: { threadId, request: req },
   });
-  rt.emitSnapshotAndSettled(threadId, "needs-input", req.title);
+  rt.emitSnapshotAndSettled(threadId, "needs-input", req.title, {
+    requestId: req.id,
+    requestMethod: req.method,
+  });
 }
 
 export function handleCompactionStart(rt: PiEventRuntime, managed: ManagedSession): void {

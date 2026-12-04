@@ -18,6 +18,7 @@ import type {
   TodoItem,
   ToolCallRecord,
 } from "./types.ts";
+import { resolveEffectiveContextWindow } from "./modelWindow.ts";
 
 export interface DeviceRecord {
   readonly id: string;
@@ -799,7 +800,7 @@ export class KeyCodeDatabase {
     const cutoff = new Date(Date.now() - rangeDays * 24 * 60 * 60 * 1000).toISOString();
     const rows = this.sqlite
       .prepare(
-        `SELECT m.thread_id, t.title, t.provider, t.model_id, m.usage_json, m.created_at
+        `SELECT m.thread_id, t.title, t.provider, t.engine, t.model_id, m.usage_json, m.created_at
          FROM messages m
          JOIN threads t ON m.thread_id = t.id
          WHERE m.role = 'assistant' AND m.usage_json IS NOT NULL AND m.created_at >= ?
@@ -809,17 +810,33 @@ export class KeyCodeDatabase {
       thread_id: string;
       title: string;
       provider: string | null;
+      engine: string | null;
       model_id: string | null;
       usage_json: string;
       created_at: string;
     }>;
 
-    const dailyMap = new Map<string, { input: number; cached: number; output: number; cost: number }>();
-    const providerMap = new Map<string, { input: number; cached: number; output: number; cost: number }>();
-    const threadMap = new Map<string, { title: string; input: number; cached: number; output: number; cost: number }>();
+    const dailyMap = new Map<
+      string,
+      { input: number; cached: number; cacheWrite: number; thinking: number; output: number; cost: number }
+    >();
+    const providerMap = new Map<
+      string,
+      { input: number; cached: number; cacheWrite: number; thinking: number; output: number; cost: number }
+    >();
+    const modelMap = new Map<
+      string,
+      { provider: string; input: number; cached: number; cacheWrite: number; thinking: number; output: number; cost: number }
+    >();
+    const threadMap = new Map<
+      string,
+      { title: string; input: number; cached: number; cacheWrite: number; thinking: number; output: number; cost: number }
+    >();
 
     let totalInput = 0;
     let totalCached = 0;
+    let totalCacheWrite = 0;
+    let totalThinking = 0;
     let totalOutput = 0;
     let totalCost = 0;
 
@@ -827,65 +844,140 @@ export class KeyCodeDatabase {
       const u = JSON.parse(r.usage_json) as {
         inputTokens?: number;
         cachedTokens?: number;
+        cacheWriteTokens?: number;
+        thinkingTokens?: number;
+        responseTokens?: number;
         outputTokens?: number;
         costUsd?: number;
       };
       const input = u.inputTokens ?? 0;
       const cached = u.cachedTokens ?? 0;
+      const cacheWrite = u.cacheWriteTokens ?? 0;
+      const thinking = u.thinkingTokens ?? 0;
       const output = u.outputTokens ?? 0;
       const cost = u.costUsd ?? 0;
 
       totalInput += input;
       totalCached += cached;
+      totalCacheWrite += cacheWrite;
+      totalThinking += thinking;
       totalOutput += output;
       totalCost += cost;
 
       const dateKey = r.created_at.slice(0, 10);
-      const daily = dailyMap.get(dateKey) ?? { input: 0, cached: 0, output: 0, cost: 0 };
+      const daily = dailyMap.get(dateKey) ?? { input: 0, cached: 0, cacheWrite: 0, thinking: 0, output: 0, cost: 0 };
       daily.input += input;
       daily.cached += cached;
+      daily.cacheWrite += cacheWrite;
+      daily.thinking += thinking;
       daily.output += output;
       daily.cost += cost;
       dailyMap.set(dateKey, daily);
 
-      const provKey = (r.provider || "pi").toLowerCase();
-      const prov = providerMap.get(provKey) ?? { input: 0, cached: 0, output: 0, cost: 0 };
+      const provKey = (r.provider || r.engine || "pi").toLowerCase();
+      const prov = providerMap.get(provKey) ?? { input: 0, cached: 0, cacheWrite: 0, thinking: 0, output: 0, cost: 0 };
       prov.input += input;
       prov.cached += cached;
+      prov.cacheWrite += cacheWrite;
+      prov.thinking += thinking;
       prov.output += output;
       prov.cost += cost;
       providerMap.set(provKey, prov);
 
-      const thr = threadMap.get(r.thread_id) ?? { title: r.title || "未命名会话", input: 0, cached: 0, output: 0, cost: 0 };
+      const modelKey = (r.model_id || `${provKey}/default`).trim();
+      const mod = modelMap.get(modelKey) ?? {
+        provider: provKey,
+        input: 0,
+        cached: 0,
+        cacheWrite: 0,
+        thinking: 0,
+        output: 0,
+        cost: 0,
+      };
+      mod.input += input;
+      mod.cached += cached;
+      mod.cacheWrite += cacheWrite;
+      mod.thinking += thinking;
+      mod.output += output;
+      mod.cost += cost;
+      modelMap.set(modelKey, mod);
+
+      const thr = threadMap.get(r.thread_id) ?? {
+        title: r.title || "未命名会话",
+        input: 0,
+        cached: 0,
+        cacheWrite: 0,
+        thinking: 0,
+        output: 0,
+        cost: 0,
+      };
       thr.input += input;
       thr.cached += cached;
+      thr.cacheWrite += cacheWrite;
+      thr.thinking += thinking;
       thr.output += output;
       thr.cost += cost;
       threadMap.set(r.thread_id, thr);
     }
 
-    const totalProcessed = totalInput + totalCached + totalOutput;
+    const totalResponse = Math.max(0, totalOutput - totalThinking);
+    const totalProcessed = totalInput + totalCached + totalCacheWrite + totalOutput;
     const overallCacheHitRate = (totalCached + totalInput) > 0
       ? (totalCached / (totalCached + totalInput)) * 100
       : 0;
 
     const daily = Array.from(dailyMap.entries())
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([date, v]) => ({ date, ...v, total: v.input + v.cached + v.output }));
+      .map(([date, v]) => ({
+        date,
+        input: v.input,
+        cached: v.cached,
+        cacheWrite: v.cacheWrite,
+        thinking: v.thinking,
+        output: v.output,
+        cost: Math.round(v.cost * 10000) / 10000,
+        total: v.input + v.cached + v.cacheWrite + v.output,
+      }));
 
-    const providers = Array.from(providerMap.entries()).map(([name, v]) => ({
-      name,
-      totalTokens: v.input + v.cached + v.output,
-      costUsd: Math.round(v.cost * 10000) / 10000,
-      percentage: totalProcessed > 0 ? ((v.input + v.cached + v.output) / totalProcessed) * 100 : 0,
-    }));
+    const providers = Array.from(providerMap.entries())
+      .map(([name, v]) => {
+        const tot = v.input + v.cached + v.cacheWrite + v.output;
+        return {
+          name,
+          totalTokens: tot,
+          cachedTokens: v.cached,
+          cacheHitRate: v.input + v.cached > 0 ? Math.round((v.cached / (v.input + v.cached)) * 1000) / 10 : 0,
+          costUsd: Math.round(v.cost * 10000) / 10000,
+          percentage: totalProcessed > 0 ? (tot / totalProcessed) * 100 : 0,
+        };
+      })
+      .sort((a, b) => b.totalTokens - a.totalTokens);
 
-    const threadUsage = Array.from(threadMap.entries()).map(([id, v]) => ({
-      id,
-      title: v.title,
-      totalTokens: v.input + v.cached + v.output,
-      costUsd: Math.round(v.cost * 10000) / 10000,
-    }));
+    const models = Array.from(modelMap.entries())
+      .map(([modelId, v]) => {
+        const tot = v.input + v.cached + v.cacheWrite + v.output;
+        return {
+          modelId,
+          provider: v.provider,
+          totalTokens: tot,
+          inputTokens: v.input,
+          cachedTokens: v.cached,
+          cacheHitRate: v.input + v.cached > 0 ? Math.round((v.cached / (v.input + v.cached)) * 1000) / 10 : 0,
+          costUsd: Math.round(v.cost * 10000) / 10000,
+          percentage: totalProcessed > 0 ? (tot / totalProcessed) * 100 : 0,
+        };
+      })
+      .sort((a, b) => b.totalTokens - a.totalTokens);
+
+    const threadUsage = Array.from(threadMap.entries())
+      .map(([id, v]) => ({
+        id,
+        title: v.title,
+        totalTokens: v.input + v.cached + v.cacheWrite + v.output,
+        cachedTokens: v.cached,
+        costUsd: Math.round(v.cost * 10000) / 10000,
+      }))
+      .sort((a, b) => b.totalTokens - a.totalTokens);
 
     const activeDays = daily.filter((d) => d.total > 0).length;
     const avgDailyTokens = activeDays > 0 ? Math.round(totalProcessed / activeDays) : 0;
@@ -894,6 +986,9 @@ export class KeyCodeDatabase {
       rangeDays,
       totalInput,
       totalCached,
+      totalCacheWrite,
+      totalThinking,
+      totalResponse,
       totalOutput,
       totalProcessed,
       totalCostUsd: Math.round(totalCost * 10000) / 10000,
@@ -902,7 +997,8 @@ export class KeyCodeDatabase {
       avgDailyTokens,
       daily,
       providers,
-      threads: threadUsage.sort((a, b) => b.totalTokens - a.totalTokens),
+      models,
+      threads: threadUsage,
     };
   }
   clearMessages(threadId: string): void {
@@ -957,16 +1053,54 @@ export class KeyCodeDatabase {
 
   // --- Context Stats ---
 
+  updateMessageUsage(messageId: string, usage: ThreadMessage["usage"]): void {
+    this.sqlite
+      .prepare("UPDATE messages SET usage_json = ? WHERE id = ?")
+      .run(usage ? JSON.stringify(usage) : null, messageId);
+  }
+
   getContextStats(threadId: string): ContextStats {
     const row = this.sqlite
       .prepare("SELECT context_json FROM thread_context_stats WHERE thread_id = ?")
       .get(threadId) as { context_json: string } | undefined;
-    if (!row) return EMPTY_CONTEXT_STATS;
-    try {
-      return JSON.parse(row.context_json) as ContextStats;
-    } catch {
-      return EMPTY_CONTEXT_STATS;
+    const threadRow = this.sqlite
+      .prepare("SELECT engine, model_id FROM threads WHERE id = ?")
+      .get(threadId) as { engine?: string; model_id?: string | null } | undefined;
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.context_json) as ContextStats;
+        if (!parsed.contextWindowSource || parsed.contextWindow <= 0) {
+          const resolved = resolveEffectiveContextWindow({
+            modelId: threadRow?.model_id,
+            engine: threadRow?.engine,
+            persistedWindow: parsed.contextWindow,
+            usedTokens: parsed.contextTokens,
+          });
+          const pct =
+            resolved.contextWindow > 0
+              ? Math.min(100, Math.round((parsed.contextTokens / resolved.contextWindow) * 1000) / 10)
+              : 0;
+          return {
+            ...parsed,
+            contextWindow: resolved.contextWindow,
+            contextPercent: pct,
+            contextWindowSource: resolved.source,
+          };
+        }
+        return parsed;
+      } catch {
+        // fall through to engine+model-aware default
+      }
     }
+    const resolved = resolveEffectiveContextWindow({
+      modelId: threadRow?.model_id,
+      engine: threadRow?.engine,
+    });
+    return {
+      ...EMPTY_CONTEXT_STATS,
+      contextWindow: resolved.contextWindow,
+      contextWindowSource: resolved.source,
+    };
   }
 
   clearContextStats(threadId: string): void {

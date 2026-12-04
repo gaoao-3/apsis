@@ -1,0 +1,611 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import type { ContextBreakdownCategory } from "../types.ts";
+
+/**
+ * Antigravity 本地只读遥测读取器（零网络请求）。
+ *
+ * `agy acp` 的 JSON-RPC `usage_update` 只包含 `{ used, size }`；
+ * 但 `agy` 自身会将每一步的完整 `modelUsage`（input / cacheRead / output / thinking / response）、
+ * 首字延迟（ttftMs）、流式耗时（streamingMs）以及上下文明细（maxContextTokens + groups）
+ * 写入 `<home>/.gemini/antigravity-cli/conversations/<sessionId>.db`。
+ *
+ * 本模块以无锁头部检查 + 只读短连接打开该 SQLite 文件，并用轻量 Protobuf wire 解码提取真实统计，
+ * 绝不写入、绝不阻塞 `agy` 进程，也不发任何外部请求。
+ */
+
+const SQLITE_MAGIC = "SQLite format 3\0";
+const SQLITE_HEADER_BYTES = 100;
+const SQLITE_MIN_BYTES = 4096;
+const SQLITE_WAL_HEADER_BYTES = 32;
+const BUSY_TIMEOUT_MS = 600;
+
+export interface AgyStepTelemetry {
+  readonly stepIndex: number;
+  readonly isCompaction: boolean;
+  readonly model: string | null;
+  readonly inputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly outputTokens: number;
+  readonly thinkingTokens: number;
+  readonly responseTokens: number;
+  readonly ttftMs: number | null;
+  readonly streamingMs: number | null;
+  readonly speedTps: number | null;
+  readonly maxContextTokens: number;
+  readonly estimatedContextUsed: number;
+  readonly breakdown: readonly ContextBreakdownCategory[];
+}
+
+interface Cursor {
+  off: number;
+}
+
+const utf8 = new TextDecoder("utf-8");
+
+function asBytes(raw: unknown): Uint8Array | null {
+  if (!raw) return null;
+  if (raw instanceof Uint8Array) return raw;
+  if (ArrayBuffer.isView(raw)) {
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  }
+  return null;
+}
+
+function readVarint(buf: Uint8Array, cursor: Cursor, limit: number): bigint {
+  let result = 0n;
+  let shift = 0n;
+  while (cursor.off < limit) {
+    const byte = buf[cursor.off++]!;
+    result |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return result;
+    shift += 7n;
+    if (shift > 70n) break;
+  }
+  return result;
+}
+
+function readSubLimit(buf: Uint8Array, cursor: Cursor, limit: number): number {
+  const len = Number(BigInt.asUintN(32, readVarint(buf, cursor, limit)));
+  return Math.min(limit, cursor.off + Math.max(0, len));
+}
+
+function readString(buf: Uint8Array, cursor: Cursor, limit: number): string {
+  const end = readSubLimit(buf, cursor, limit);
+  const text = utf8.decode(buf.subarray(cursor.off, end));
+  cursor.off = end;
+  return text;
+}
+
+function skipField(buf: Uint8Array, cursor: Cursor, wireType: number, limit: number): void {
+  switch (wireType) {
+    case 0:
+      readVarint(buf, cursor, limit);
+      break;
+    case 1:
+      cursor.off = Math.min(limit, cursor.off + 8);
+      break;
+    case 2:
+      cursor.off = readSubLimit(buf, cursor, limit);
+      break;
+    case 5:
+      cursor.off = Math.min(limit, cursor.off + 4);
+      break;
+    default:
+      cursor.off = limit;
+      break;
+  }
+}
+
+function readDurationMs(buf: Uint8Array, cursor: Cursor, limit: number): number | null {
+  const end = readSubLimit(buf, cursor, limit);
+  let seconds = 0;
+  let nanos = 0;
+  while (cursor.off < end) {
+    const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, end)));
+    const fn = tag >>> 3;
+    const wt = tag & 7;
+    if (fn === 0) break;
+    if (fn === 1 && wt === 0) seconds = Number(BigInt.asIntN(64, readVarint(buf, cursor, end)));
+    else if (fn === 2 && wt === 0) nanos = Number(BigInt.asIntN(32, readVarint(buf, cursor, end)));
+    else skipField(buf, cursor, wt, end);
+  }
+  cursor.off = end;
+  const ms = seconds * 1000 + Math.round(nanos / 1_000_000);
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+interface DecodedModelUsage {
+  readonly model: string | null;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly thinkingTokens: number;
+  readonly responseTokens: number;
+  readonly requestId: string | null;
+}
+
+function decodeModelUsage(buf: Uint8Array, cursor: Cursor, limit: number): DecodedModelUsage {
+  const end = readSubLimit(buf, cursor, limit);
+  let model: string | null = null;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let thinkingTokens = 0;
+  let responseTokens = 0;
+  let requestId: string | null = null;
+
+  while (cursor.off < end) {
+    const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, end)));
+    const fn = tag >>> 3;
+    const wt = tag & 7;
+    if (fn === 0) break;
+    if (fn === 1 && wt === 2) {
+      const text = readString(buf, cursor, end).trim();
+      if (text) model = text;
+    } else if (fn === 2 && wt === 0) {
+      inputTokens = Number(BigInt.asUintN(64, readVarint(buf, cursor, end)));
+    } else if (fn === 3 && wt === 0) {
+      outputTokens = Number(BigInt.asUintN(64, readVarint(buf, cursor, end)));
+    } else if (fn === 5 && wt === 0) {
+      cacheReadTokens = Number(BigInt.asUintN(64, readVarint(buf, cursor, end)));
+    } else if ((fn === 7 || fn === 11) && wt === 2) {
+      const text = readString(buf, cursor, end).trim();
+      if (text && !requestId) requestId = text;
+    } else if (fn === 9 && wt === 0) {
+      thinkingTokens = Number(BigInt.asUintN(64, readVarint(buf, cursor, end)));
+    } else if (fn === 10 && wt === 0) {
+      responseTokens = Number(BigInt.asUintN(64, readVarint(buf, cursor, end)));
+    } else {
+      skipField(buf, cursor, wt, end);
+    }
+  }
+  cursor.off = end;
+  if (responseTokens === 0 && outputTokens > 0) {
+    responseTokens = Math.max(0, outputTokens - thinkingTokens);
+  }
+  return {
+    model,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    thinkingTokens,
+    responseTokens,
+    requestId,
+  };
+}
+
+interface RawContextGroup {
+  readonly name: string;
+  readonly tokens: number;
+}
+
+interface DecodedContextMeta {
+  readonly estimatedTokensUsed: number;
+  readonly maxContextTokens: number;
+  readonly groups: readonly RawContextGroup[];
+}
+
+function decodeContextGroup(buf: Uint8Array, cursor: Cursor, limit: number): RawContextGroup {
+  const end = readSubLimit(buf, cursor, limit);
+  let name = "";
+  let tokens = 0;
+  while (cursor.off < end) {
+    const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, end)));
+    const fn = tag >>> 3;
+    const wt = tag & 7;
+    if (fn === 0) break;
+    if (fn === 1 && wt === 2) name = readString(buf, cursor, end).trim();
+    else if (fn === 4 && wt === 0) tokens = Math.max(0, Number(BigInt.asIntN(32, readVarint(buf, cursor, end))));
+    else skipField(buf, cursor, wt, end);
+  }
+  cursor.off = end;
+  return { name, tokens };
+}
+
+function decodeContextWindowMeta(buf: Uint8Array, cursor: Cursor, limit: number): DecodedContextMeta | null {
+  const end = readSubLimit(buf, cursor, limit);
+  let estimatedTokensUsed = 0;
+  let maxContextTokens = 0;
+  const groups: RawContextGroup[] = [];
+
+  while (cursor.off < end) {
+    const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, end)));
+    const fn = tag >>> 3;
+    const wt = tag & 7;
+    if (fn === 0) break;
+    if (fn === 1 && wt === 0) {
+      estimatedTokensUsed = Math.max(0, Number(BigInt.asIntN(32, readVarint(buf, cursor, end))));
+    } else if (fn === 4 && wt === 0) {
+      maxContextTokens = Math.max(0, Number(BigInt.asIntN(32, readVarint(buf, cursor, end))));
+    } else if (fn === 3 && wt === 2) {
+      const tbEnd = readSubLimit(buf, cursor, end);
+      while (cursor.off < tbEnd) {
+        const tbTag = Number(BigInt.asUintN(32, readVarint(buf, cursor, tbEnd)));
+        const tbFn = tbTag >>> 3;
+        const tbWt = tbTag & 7;
+        if (tbFn === 0) break;
+        if (tbFn === 1 && tbWt === 2) groups.push(decodeContextGroup(buf, cursor, tbEnd));
+        else skipField(buf, cursor, tbWt, tbEnd);
+      }
+      cursor.off = tbEnd;
+    } else {
+      skipField(buf, cursor, wt, end);
+    }
+  }
+  cursor.off = end;
+  if (groups.length === 0 && estimatedTokensUsed === 0 && maxContextTokens === 0) return null;
+  return { estimatedTokensUsed, maxContextTokens, groups };
+}
+
+interface DecodedStepMeta {
+  readonly stepIndex: number;
+  readonly genMetadataIdx: number | null;
+  readonly modelUsage: DecodedModelUsage | null;
+}
+
+export function decodeAgyStepMetadataBlob(raw: unknown, fallbackIdx: number): DecodedStepMeta {
+  const buf = asBytes(raw);
+  if (!buf || buf.length === 0) {
+    return { stepIndex: fallbackIdx, genMetadataIdx: null, modelUsage: null };
+  }
+  const cursor: Cursor = { off: 0 };
+  const limit = buf.length;
+  let stepIndex = fallbackIdx;
+  let genMetadataIdx: number | null = null;
+  let modelUsage: DecodedModelUsage | null = null;
+
+  while (cursor.off < limit) {
+    const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, limit)));
+    const fn = tag >>> 3;
+    const wt = tag & 7;
+    if (fn === 0) break;
+    if (fn === 9 && wt === 2) {
+      modelUsage = decodeModelUsage(buf, cursor, limit);
+    } else if (fn === 20 && wt === 2) {
+      const subEnd = readSubLimit(buf, cursor, limit);
+      while (cursor.off < subEnd) {
+        const sTag = Number(BigInt.asUintN(32, readVarint(buf, cursor, subEnd)));
+        const sFn = sTag >>> 3;
+        const sWt = sTag & 7;
+        if (sFn === 0) break;
+        if (sFn === 2 && sWt === 0) stepIndex = Number(BigInt.asUintN(32, readVarint(buf, cursor, subEnd)));
+        else if (sFn === 3 && sWt === 0) genMetadataIdx = Number(BigInt.asUintN(32, readVarint(buf, cursor, subEnd)));
+        else skipField(buf, cursor, sWt, subEnd);
+      }
+      cursor.off = subEnd;
+    } else {
+      skipField(buf, cursor, wt, limit);
+    }
+  }
+  return { stepIndex, genMetadataIdx, modelUsage };
+}
+
+interface DecodedGenMeta {
+  readonly model: string | null;
+  readonly usage: DecodedModelUsage | null;
+  readonly ttftMs: number | null;
+  readonly streamingMs: number | null;
+  readonly contextWindow: DecodedContextMeta | null;
+}
+
+export function decodeAgyGenMetadataBlob(raw: unknown): DecodedGenMeta | null {
+  const buf = asBytes(raw);
+  if (!buf || buf.length === 0) return null;
+  const cursor: Cursor = { off: 0 };
+  const limit = buf.length;
+
+  while (cursor.off < limit) {
+    const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, limit)));
+    const fn = tag >>> 3;
+    const wt = tag & 7;
+    if (fn === 0) break;
+    if (fn === 1 && wt === 2) {
+      const end = readSubLimit(buf, cursor, limit);
+      let model: string | null = null;
+      let usage: DecodedModelUsage | null = null;
+      let ttftMs: number | null = null;
+      let streamingMs: number | null = null;
+      let contextWindow: DecodedContextMeta | null = null;
+
+      while (cursor.off < end) {
+        const cTag = Number(BigInt.asUintN(32, readVarint(buf, cursor, end)));
+        const cFn = cTag >>> 3;
+        const cWt = cTag & 7;
+        if (cFn === 0) break;
+        if (cFn === 4 && cWt === 2) {
+          usage = decodeModelUsage(buf, cursor, end);
+        } else if (cFn === 9 && cWt === 2) {
+          const csEnd = readSubLimit(buf, cursor, end);
+          while (cursor.off < csEnd) {
+            const csTag = Number(BigInt.asUintN(32, readVarint(buf, cursor, csEnd)));
+            const csFn = csTag >>> 3;
+            const csWt = csTag & 7;
+            if (csFn === 0) break;
+            if (csFn === 10 && csWt === 2) contextWindow = decodeContextWindowMeta(buf, cursor, csEnd);
+            else skipField(buf, cursor, csWt, csEnd);
+          }
+          cursor.off = csEnd;
+        } else if (cFn === 11 && cWt === 2) {
+          ttftMs = readDurationMs(buf, cursor, end);
+        } else if (cFn === 12 && cWt === 2) {
+          streamingMs = readDurationMs(buf, cursor, end);
+        } else if (cFn === 19 && cWt === 2) {
+          const text = readString(buf, cursor, end).trim();
+          if (text) model = text;
+        } else {
+          skipField(buf, cursor, cWt, end);
+        }
+      }
+      cursor.off = end;
+      return { model: model ?? usage?.model ?? null, usage, ttftMs, streamingMs, contextWindow };
+    }
+    skipField(buf, cursor, wt, limit);
+  }
+  return null;
+}
+
+/** 将 agy 原始上下文分组归类为 Apsis 移动端 5 大清晰分类。 */
+export function normalizeAgyContextBreakdown(
+  rawGroups: readonly RawContextGroup[],
+): ContextBreakdownCategory[] {
+  const buckets = new Map<string, { label: string; tokens: number }>([
+    ["system", { label: "系统指令与规则", tokens: 0 }],
+    ["tools_mcp", { label: "工具与 MCP 定义", tokens: 0 }],
+    ["conversation", { label: "对话历史（用户/助手）", tokens: 0 }],
+    ["tool_outputs", { label: "工具调用与输出", tokens: 0 }],
+    ["thinking", { label: "思考 / 推理残留", tokens: 0 }],
+  ]);
+
+  for (const g of rawGroups) {
+    if (!g.tokens || g.tokens <= 0) continue;
+    const lower = g.name.toLowerCase();
+    let key: string;
+    if (/system|instruction|rule|prompt|memory|context_file|workspace|persona/.test(lower)) {
+      key = "system";
+    } else if (/mcp|skill|schema|declaration|tool_def|definition|plugin/.test(lower)) {
+      key = "tools_mcp";
+    } else if (/think|reason|thought/.test(lower)) {
+      key = "thinking";
+    } else if (/tool|command|bash|file|search|output|result|diff|browser|artifact/.test(lower)) {
+      key = "tool_outputs";
+    } else {
+      key = "conversation";
+    }
+    buckets.get(key)!.tokens += g.tokens;
+  }
+
+  return Array.from(buckets.entries())
+    .filter(([, item]) => item.tokens > 0)
+    .map(([id, item]) => ({ id, label: item.label, tokens: item.tokens }));
+}
+
+/** 按实际 API 输入总量（新输入 + 缓存读）等比校准各分组 token，使分组之和贴合真实上下文占用。 */
+export function calibrateContextBreakdown(
+  categories: readonly ContextBreakdownCategory[],
+  actualTotalTokens: number,
+): ContextBreakdownCategory[] {
+  if (categories.length === 0 || actualTotalTokens <= 0) return [...categories];
+  const rawSum = categories.reduce((sum, item) => sum + item.tokens, 0);
+  if (rawSum <= 0) return [...categories];
+  const ratio = actualTotalTokens / rawSum;
+  // 误差在 2% 以内不做缩放，避免无谓抖动
+  if (Math.abs(ratio - 1) <= 0.02) return [...categories];
+  return categories.map((item) => ({
+    ...item,
+    tokens: Math.max(1, Math.round(item.tokens * ratio)),
+  }));
+}
+
+/** 校验目标 SQLite 文件已完成初始化，避免在建表或回滚事务途中加锁冲突。 */
+export function isSqliteReadyForRead(dbPath: string): boolean {
+  let info: fs.Stats | undefined;
+  try {
+    info = fs.statSync(dbPath, { throwIfNoEntry: false });
+  } catch {
+    return false;
+  }
+  if (!info || !info.isFile() || info.size < SQLITE_MIN_BYTES) return false;
+  try {
+    const journal = fs.statSync(`${dbPath}-journal`, { throwIfNoEntry: false });
+    if (journal && journal.size > 0) return false;
+  } catch {
+    // ignore
+  }
+  let fd = -1;
+  try {
+    fd = fs.openSync(dbPath, "r");
+    const header = Buffer.allocUnsafe(SQLITE_HEADER_BYTES);
+    if (fs.readSync(fd, header, 0, SQLITE_HEADER_BYTES, 0) < SQLITE_HEADER_BYTES) return false;
+    if (header.toString("latin1", 0, 16) !== SQLITE_MAGIC) return false;
+    const writeVersion = header[18];
+    const readVersion = header[19];
+    const pageCount = header.readUInt32BE(28);
+    const schemaCookie = header.readUInt32BE(40);
+    if (pageCount >= 2 && schemaCookie > 0) return true;
+    if (writeVersion === 2 && readVersion === 2) {
+      const wal = fs.statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
+      return Boolean(wal && wal.size > SQLITE_WAL_HEADER_BYTES);
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function resolveAgyConversationDbPath(homePath: string, sessionId: string): string {
+  return path.join(homePath, ".gemini", "antigravity-cli", "conversations", `${sessionId}.db`);
+}
+
+/**
+ * 读取指定 Antigravity 会话本地 `.db` 中最近一条含模型用量的步骤遥测。
+ * 返回 null 表示文件不存在/尚无模型步骤/正被占用，调用方安全降级即可。
+ */
+export async function readLatestAgyStepTelemetry(
+  homePath: string,
+  sessionId: string,
+): Promise<AgyStepTelemetry | null> {
+  if (!homePath || !sessionId || !/^[a-zA-Z0-9._-]+$/.test(sessionId)) return null;
+  const dbPath = resolveAgyConversationDbPath(homePath, sessionId);
+  if (!isSqliteReadyForRead(dbPath)) return null;
+
+  const { DatabaseSync } = await import("node:sqlite");
+  let db: InstanceType<typeof DatabaseSync> | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+    try {
+      db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+    } catch {
+      // ignore
+    }
+
+    const stepRows = db
+      .prepare("SELECT idx, step_type, metadata FROM steps ORDER BY idx DESC LIMIT 20")
+      .all() as Array<{ idx: number; step_type: number; metadata: Uint8Array | null }>;
+
+    if (stepRows.length === 0) return null;
+
+    const getGenByIdx = (genIdx: number): DecodedGenMeta | null => {
+      const row = db!
+        .prepare("SELECT data FROM gen_metadata WHERE idx = ?")
+        .get(genIdx) as { data: Uint8Array | null } | undefined;
+      return row ? decodeAgyGenMetadataBlob(row.data) : null;
+    };
+
+    const getLatestGen = (): DecodedGenMeta | null => {
+      const row = db!
+        .prepare("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1")
+        .get() as { data: Uint8Array | null } | undefined;
+      return row ? decodeAgyGenMetadataBlob(row.data) : null;
+    };
+
+    for (const row of stepRows) {
+      const stepMeta = decodeAgyStepMetadataBlob(row.metadata, row.idx);
+      const stepUsage = stepMeta.modelUsage;
+      if (!stepUsage && stepMeta.genMetadataIdx === null) continue;
+
+      const matchedGen =
+        stepMeta.genMetadataIdx !== null
+          ? getGenByIdx(stepMeta.genMetadataIdx)
+          : getGenByIdx(0);
+      const gen =
+        matchedGen &&
+        (!stepUsage ||
+          (stepUsage.requestId && matchedGen.usage?.requestId
+            ? stepUsage.requestId === matchedGen.usage.requestId
+            : stepUsage.inputTokens === matchedGen.usage?.inputTokens &&
+              stepUsage.outputTokens === matchedGen.usage?.outputTokens))
+          ? matchedGen
+          : getLatestGen();
+
+      const usage = stepUsage ?? gen?.usage;
+      if (!usage) continue;
+
+      const rawInput = usage.inputTokens;
+      const cacheReadTokens = usage.cacheReadTokens;
+      // 某些上游将 inputTokens 报为含缓存的总输入，若 inputTokens >= cacheReadTokens 且 cacheRead > 0，
+      // 统一按非缓存新输入口径拆分，避免与 cacheRead 重复计算。
+      const inputTokens =
+        cacheReadTokens > 0 && rawInput >= cacheReadTokens ? rawInput - cacheReadTokens : rawInput;
+      const outputTokens = usage.outputTokens;
+      const thinkingTokens = usage.thinkingTokens;
+      const responseTokens =
+        usage.responseTokens > 0 ? usage.responseTokens : Math.max(0, outputTokens - thinkingTokens);
+
+      const streamingMs = gen?.streamingMs ?? null;
+      const ttftMs = gen?.ttftMs ?? null;
+      const speedTps =
+        streamingMs !== null && streamingMs > 0 && outputTokens > 0
+          ? Math.round((outputTokens / (streamingMs / 1000)) * 10) / 10
+          : null;
+
+      const ctxMeta = gen?.contextWindow ?? null;
+      const rawBreakdown = ctxMeta ? normalizeAgyContextBreakdown(ctxMeta.groups) : [];
+      const apiInputTotal = inputTokens + cacheReadTokens;
+      const breakdown = calibrateContextBreakdown(rawBreakdown, apiInputTotal);
+
+      return {
+        stepIndex: stepMeta.stepIndex,
+        isCompaction: false,
+        model: gen?.model ?? usage.model ?? null,
+        inputTokens,
+        cacheReadTokens,
+        outputTokens,
+        thinkingTokens,
+        responseTokens,
+        ttftMs,
+        streamingMs,
+        speedTps,
+        maxContextTokens: ctxMeta?.maxContextTokens ?? 0,
+        estimatedContextUsed: ctxMeta?.estimatedTokensUsed ?? 0,
+        breakdown,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/** 兜底估算上下文构成（供 Pi 或 agy 尚无 gen_metadata 分组时使用）。 */
+export function estimateContextBreakdownFromMessages(
+  messages: readonly {
+    readonly role: string;
+    readonly text: string;
+    readonly thinking?: string | null;
+    readonly toolCalls?: readonly { readonly argsPreview?: string; readonly resultPreview?: string }[];
+  }[],
+  totalContextTokens: number,
+): ContextBreakdownCategory[] {
+  if (totalContextTokens <= 0) return [];
+  const approxTokens = (s: string | null | undefined): number => {
+    if (!s) return 0;
+    // 中英混合约 2.8 chars / token
+    return Math.ceil(s.length / 2.8);
+  };
+
+  let convRaw = 0;
+  let toolRaw = 0;
+  let thinkRaw = 0;
+  for (const m of messages) {
+    convRaw += approxTokens(m.text);
+    thinkRaw += approxTokens(m.thinking);
+    for (const tc of m.toolCalls ?? []) {
+      toolRaw += approxTokens(tc.argsPreview) + approxTokens(tc.resultPreview);
+    }
+  }
+
+  const contentSum = convRaw + toolRaw + thinkRaw;
+  // 若实测总上下文大于消息正文估算，差额即系统指令 + 工具/MCP 定义固定开销
+  const overhead = Math.max(0, totalContextTokens - contentSum);
+  const scale = contentSum > totalContextTokens && contentSum > 0 ? totalContextTokens / contentSum : 1;
+
+  const sysTokens = Math.round(overhead * 0.55);
+  const mcpTokens = Math.max(0, overhead - sysTokens);
+  const convTokens = Math.round(convRaw * scale);
+  const toolTokens = Math.round(toolRaw * scale);
+  const thinkTokens = Math.round(thinkRaw * scale);
+
+  const items: ContextBreakdownCategory[] = [];
+  if (sysTokens > 0) items.push({ id: "system", label: "系统指令与规则", tokens: sysTokens });
+  if (mcpTokens > 0) items.push({ id: "tools_mcp", label: "工具与 MCP 定义", tokens: mcpTokens });
+  if (convTokens > 0) items.push({ id: "conversation", label: "对话历史（用户/助手）", tokens: convTokens });
+  if (toolTokens > 0) items.push({ id: "tool_outputs", label: "工具调用与输出", tokens: toolTokens });
+  if (thinkTokens > 0) items.push({ id: "thinking", label: "思考 / 推理残留", tokens: thinkTokens });
+  return items;
+}

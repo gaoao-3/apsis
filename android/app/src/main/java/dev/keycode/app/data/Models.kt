@@ -18,6 +18,8 @@ data class UsageDailyStat(
     val date: String = "",
     val input: Long = 0,
     val cached: Long = 0,
+    val cacheWrite: Long = 0,
+    val thinking: Long = 0,
     val output: Long = 0,
     val cost: Double = 0.0,
     val total: Long = 0,
@@ -27,6 +29,20 @@ data class UsageDailyStat(
 data class UsageProviderStat(
     val name: String = "",
     val totalTokens: Long = 0,
+    val cachedTokens: Long = 0,
+    val cacheHitRate: Double = 0.0,
+    val costUsd: Double = 0.0,
+    val percentage: Double = 0.0,
+)
+
+@Serializable
+data class UsageModelStat(
+    val modelId: String = "",
+    val provider: String = "",
+    val totalTokens: Long = 0,
+    val inputTokens: Long = 0,
+    val cachedTokens: Long = 0,
+    val cacheHitRate: Double = 0.0,
     val costUsd: Double = 0.0,
     val percentage: Double = 0.0,
 )
@@ -36,6 +52,7 @@ data class UsageThreadStat(
     val id: String = "",
     val title: String = "",
     val totalTokens: Long = 0,
+    val cachedTokens: Long = 0,
     val costUsd: Double = 0.0,
 )
 
@@ -44,6 +61,9 @@ data class UsageResponse(
     val rangeDays: Int = 30,
     val totalInput: Long = 0,
     val totalCached: Long = 0,
+    val totalCacheWrite: Long = 0,
+    val totalThinking: Long = 0,
+    val totalResponse: Long = 0,
     val totalOutput: Long = 0,
     val totalProcessed: Long = 0,
     val totalCostUsd: Double = 0.0,
@@ -52,6 +72,7 @@ data class UsageResponse(
     val avgDailyTokens: Long = 0,
     val daily: List<UsageDailyStat> = emptyList(),
     val providers: List<UsageProviderStat> = emptyList(),
+    val models: List<UsageModelStat> = emptyList(),
     val threads: List<UsageThreadStat> = emptyList(),
 )
 
@@ -281,6 +302,7 @@ data class AgyAccountsResponse(
 data class AgyModelInfo(
     val modelId: String,
     val name: String,
+    val contextWindow: Int = 0,
 )
 
 @Immutable
@@ -524,18 +546,38 @@ data class TodoItem(
 
 @Immutable
 @Serializable
+data class ContextBreakdownCategory(
+    val id: String = "",
+    val label: String = "",
+    val tokens: Int = 0,
+)
+
+@Immutable
+@Serializable
 data class ContextStats(
     val contextTokens: Int = 0,
     val contextWindow: Int = 128_000,
     val contextPercent: Double = 0.0,
+    val contextWindowSource: String? = null,
     val turnInputTokens: Int = 0,
     val turnCachedTokens: Int = 0,
+    val turnCacheWriteTokens: Int = 0,
+    val turnThinkingTokens: Int = 0,
+    val turnResponseTokens: Int = 0,
     val turnCacheHitRate: Double = 0.0,
     val totalInputTokens: Int = 0,
     val totalCachedTokens: Int = 0,
+    val totalCacheWriteTokens: Int = 0,
+    val totalThinkingTokens: Int = 0,
     val totalOutputTokens: Int = 0,
     val cumulativeCacheHitRate: Double = 0.0,
     val totalCostUsd: Double = 0.0,
+    val lastRequestAt: String? = null,
+    val cacheTtlMs: Long = 300_000L,
+    val lastTurnSpeedTps: Double? = null,
+    val lastTurnTtftMs: Long? = null,
+    val breakdownSource: String? = null,
+    val breakdown: List<ContextBreakdownCategory> = emptyList(),
 )
 
 @Immutable

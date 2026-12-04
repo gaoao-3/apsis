@@ -35,6 +35,14 @@ import {
   findNativeSubagentId,
   readAgySubagentTranscript,
 } from "./subagentTranscript.ts";
+import {
+  estimateContextBreakdownFromMessages,
+  readLatestAgyStepTelemetry,
+} from "./telemetryReader.ts";
+import {
+  defaultPromptCacheTtlMs,
+  resolveEffectiveContextWindow,
+} from "../modelWindow.ts";
 
 const IDLE_REAP_MS = 10 * 60_000;
 /** 单个工具的输出上限：保留尾部（报错通常在后面），头部明确标注被截断。 */
@@ -78,6 +86,7 @@ export interface ManagedAgyAccount extends AgyAccountState {
 interface AgyModel {
   readonly modelId: string;
   readonly name: string;
+  readonly contextWindow?: number;
 }
 
 interface AcpToolCall {
@@ -840,24 +849,44 @@ export class AgySessionManager {
         },
       );
     });
+    const withWindow = (list: readonly AgyModel[]): readonly AgyModel[] =>
+      list.map((m) => ({
+        ...m,
+        contextWindow:
+          m.contextWindow && m.contextWindow > 0
+            ? m.contextWindow
+            : resolveEffectiveContextWindow({ engine: "agy", modelId: m.modelId }).contextWindow,
+      }));
     if (models.length > 0) {
-      this.modelCache = { at: Date.now(), models };
+      const enriched = withWindow(models);
+      this.modelCache = { at: Date.now(), models: enriched };
+      return enriched;
     }
-    return models;
+    return withWindow(models);
   }
 
   getCachedModels(): readonly AgyModel[] {
+    const enrich = (list: readonly AgyModel[]): readonly AgyModel[] =>
+      list.map((m) => ({
+        ...m,
+        contextWindow:
+          m.contextWindow && m.contextWindow > 0
+            ? m.contextWindow
+            : resolveEffectiveContextWindow({ engine: "agy", modelId: m.modelId }).contextWindow,
+      }));
     for (const session of this.sessions.values()) {
       const modelOption = session.configOptions.find((option) => option.category === "model");
       if (modelOption?.options && modelOption.options.length > 0) {
-        return modelOption.options.map((entry) => ({
-          modelId: entry.value,
-          name: entry.name ?? entry.value,
-        }));
+        return enrich(
+          modelOption.options.map((entry) => ({
+            modelId: entry.value,
+            name: entry.name ?? entry.value,
+          })),
+        );
       }
     }
     for (const session of this.sessions.values()) {
-      if (session.models.length > 0) return session.models;
+      if (session.models.length > 0) return enrich(session.models);
     }
     return [];
   }
@@ -1335,7 +1364,12 @@ export class AgySessionManager {
       promptCompleted: false,
       promptUsage: null,
       contextUsed: previousStats.contextTokens,
-      contextWindow: previousStats.contextWindow || 1_048_576,
+      contextWindow:
+        previousStats.contextWindow ||
+        resolveEffectiveContextWindow({
+          engine: "agy",
+          modelId: this.db.getThreadSummary(threadId)?.modelId,
+        }).contextWindow,
     };
     managed.activeTurn = turn;
 
@@ -1448,7 +1482,31 @@ export class AgySessionManager {
   async updateModel(threadId: string, modelId: string): Promise<void> {
     const managed = await this.ensureSession(threadId);
     await this.setConfigOption(managed, "model", modelId);
-    this.db.updateThread(threadId, { modelId: managed.modelId ?? modelId, provider: "agy" });
+    const appliedModel = managed.modelId ?? modelId;
+    this.db.updateThread(threadId, { modelId: appliedModel, provider: "agy" });
+    // 切换模型时立刻按新模型重算有效上下文上限与占比（参考 Kettu #3310），避免沿用旧模型的 512K/840K
+    const prev = this.db.getContextStats(threadId);
+    const resolved = resolveEffectiveContextWindow({
+      engine: "agy",
+      modelId: appliedModel,
+      usedTokens: prev.contextTokens,
+    });
+    const nextWindow = resolved.contextWindow;
+    const nextPercent =
+      nextWindow > 0
+        ? Math.min(100, Math.round((prev.contextTokens / nextWindow) * 1000) / 10)
+        : 0;
+    const nextStats = {
+      ...prev,
+      contextWindow: nextWindow,
+      contextPercent: nextPercent,
+      contextWindowSource: resolved.source,
+    };
+    this.db.setContextStats(threadId, nextStats);
+    this.bus.broadcastThread(threadId, {
+      type: "context.updated",
+      payload: { threadId, contextStats: nextStats },
+    });
     this.broadcastShellSnapshot();
   }
 
@@ -1594,9 +1652,38 @@ export class AgySessionManager {
       return;
     }
 
-    if (kind === "usage_update" && turn) {
-      turn.contextUsed = Number(update.used ?? turn.contextUsed);
-      turn.contextWindow = Number(update.size ?? turn.contextWindow);
+    if (kind === "usage_update") {
+      const prev = this.db.getContextStats(managed.threadId);
+      const nextUsed = Number(update.used ?? (turn ? turn.contextUsed : prev.contextTokens));
+      const nextWindow = Number(update.size ?? (turn ? turn.contextWindow : 0));
+      const safeUsed = Number.isFinite(nextUsed) && nextUsed >= 0 ? nextUsed : prev.contextTokens;
+      const runtimeWindow = Number.isFinite(nextWindow) && nextWindow > 0 ? nextWindow : 0;
+      const resolved = resolveEffectiveContextWindow({
+        modelId: managed.modelId,
+        engine: "agy",
+        runtimeWindow,
+        persistedWindow: prev.contextWindow,
+        usedTokens: safeUsed,
+      });
+      if (turn) {
+        turn.contextUsed = safeUsed;
+        if (resolved.contextWindow > 0) turn.contextWindow = resolved.contextWindow;
+      }
+      if (resolved.contextWindow > 0) {
+        const nextStats = {
+          ...prev,
+          contextTokens: safeUsed,
+          contextWindow: resolved.contextWindow,
+          contextWindowSource: resolved.source,
+          contextPercent: Math.min(100, Math.round((safeUsed / resolved.contextWindow) * 1000) / 10),
+          cacheTtlMs: defaultPromptCacheTtlMs("agy", managed.modelId),
+        };
+        this.db.setContextStats(managed.threadId, nextStats);
+        this.bus.broadcastThread(managed.threadId, {
+          type: "context.updated",
+          payload: { threadId: managed.threadId, contextStats: nextStats },
+        });
+      }
       return;
     }
 
@@ -1764,36 +1851,216 @@ export class AgySessionManager {
       });
     }
 
+    const nowIso = new Date().toISOString();
+    const prevStatsBeforeTurn = this.db.getContextStats(managed.threadId);
     if (usageRecord || turn.contextWindow > 0) {
       const inputTokens = usageRecord?.inputTokens ?? turn.contextUsed;
       const cachedTokens = usageRecord?.cachedTokens ?? 0;
-      this.db.setContextStats(managed.threadId, {
-        contextTokens: turn.contextUsed || inputTokens,
-        contextWindow: turn.contextWindow,
+      const outputTokens = usageRecord?.outputTokens ?? 0;
+      const contextTokens = turn.contextUsed > 0 ? turn.contextUsed : inputTokens;
+      const resolvedWindow = resolveEffectiveContextWindow({
+        modelId: managed.modelId,
+        engine: "agy",
+        runtimeWindow: turn.contextWindow > 0 ? turn.contextWindow : 0,
+        persistedWindow: prevStatsBeforeTurn.contextWindow,
+        usedTokens: contextTokens,
+      });
+      const contextWindow = resolvedWindow.contextWindow;
+      const totalInputTokens = prevStatsBeforeTurn.totalInputTokens + inputTokens;
+      const totalCachedTokens = prevStatsBeforeTurn.totalCachedTokens + cachedTokens;
+      const totalOutputTokens = prevStatsBeforeTurn.totalOutputTokens + outputTokens;
+      const nextStats = {
+        ...prevStatsBeforeTurn,
+        contextTokens,
+        contextWindow,
+        contextWindowSource: resolvedWindow.source,
         contextPercent:
-          turn.contextWindow > 0
-            ? Math.min(100, ((turn.contextUsed || inputTokens) / turn.contextWindow) * 100)
-            : 0,
+          contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 1000) / 10) : 0,
         turnInputTokens: inputTokens,
         turnCachedTokens: cachedTokens,
         turnCacheHitRate:
-          inputTokens + cachedTokens > 0 ? (cachedTokens / (inputTokens + cachedTokens)) * 100 : 0,
-        totalInputTokens: inputTokens,
-        totalCachedTokens: cachedTokens,
-        totalOutputTokens: usageRecord?.outputTokens ?? 0,
+          inputTokens + cachedTokens > 0
+            ? Math.round((cachedTokens / (inputTokens + cachedTokens)) * 1000) / 10
+            : 0,
+        totalInputTokens,
+        totalCachedTokens,
+        totalOutputTokens,
         cumulativeCacheHitRate:
-          inputTokens + cachedTokens > 0 ? (cachedTokens / (inputTokens + cachedTokens)) * 100 : 0,
-        totalCostUsd: 0,
-      });
+          totalInputTokens + totalCachedTokens > 0
+            ? Math.round((totalCachedTokens / (totalInputTokens + totalCachedTokens)) * 1000) / 10
+            : 0,
+        totalCostUsd: prevStatsBeforeTurn.totalCostUsd + (usageRecord?.costUsd ?? 0),
+        lastRequestAt: nowIso,
+        cacheTtlMs: defaultPromptCacheTtlMs("agy", managed.modelId),
+      };
+      this.db.setContextStats(managed.threadId, nextStats);
       this.bus.broadcastThread(managed.threadId, {
         type: "context.updated",
-        payload: { threadId: managed.threadId },
+        payload: { threadId: managed.threadId, contextStats: nextStats },
       });
+    }
+
+    if (managed.sessionId && (committed.text || committed.thinking || committed.toolCalls.length > 0)) {
+      void this.enrichTurnTelemetryFromLocalDb(
+        managed,
+        committed.id,
+        prevStatsBeforeTurn,
+        turn.contextUsed,
+        turn.contextWindow,
+        nowIso,
+      );
     }
 
     this.bus.broadcastThread(managed.threadId, {
       type: "stream.delta",
       payload: { threadId: managed.threadId, liveStream: null },
+    });
+  }
+
+  /**
+   * 异步读取 agy 本地 `conversations/<sessionId>.db` 的最新一步遥测（零网络请求）：
+   * 补齐真实缓存读、思考/正文输出拆分、首字延迟、输出速率与 5 维上下文明细，
+   * 并回写该条 assistant 消息的 `usage_json` 以纳入全局用量统计。
+   */
+  private async enrichTurnTelemetryFromLocalDb(
+    managed: ManagedAgySession,
+    messageId: string,
+    prevStatsBeforeTurn: ReturnType<KeyCodeDatabase["getContextStats"]>,
+    turnContextUsed: number,
+    turnContextWindow: number,
+    finishedAtIso: string,
+  ): Promise<void> {
+    const sessionId = managed.sessionId;
+    if (!sessionId) return;
+    const account = managed.accountId
+      ? findAgyAccount(this.config.agyAccountsDir, managed.accountId)
+      : null;
+    const homePath = account?.homePath ?? os.homedir();
+
+    let telemetry = await readLatestAgyStepTelemetry(homePath, sessionId);
+    if (!telemetry) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      telemetry = await readLatestAgyStepTelemetry(homePath, sessionId);
+    }
+
+    const latest = this.db.getContextStats(managed.threadId);
+    const contextTokens =
+      turnContextUsed > 0
+        ? turnContextUsed
+        : telemetry && telemetry.estimatedContextUsed > 0
+          ? telemetry.estimatedContextUsed
+          : telemetry
+            ? telemetry.inputTokens + telemetry.cacheReadTokens
+            : latest.contextTokens;
+
+    // 优先采用本地 gen_metadata.maxContextTokens（如 Gemini 4 = 512K、Claude 5.5 = 840K）作为真实有效上下文容量
+    const resolvedWindow = resolveEffectiveContextWindow({
+      modelId: managed.modelId ?? telemetry?.model,
+      engine: "agy",
+      effectiveWindow: telemetry && telemetry.maxContextTokens > 0 ? telemetry.maxContextTokens : 0,
+      runtimeWindow: turnContextWindow > 0 ? turnContextWindow : 0,
+      persistedWindow: latest.contextWindow,
+      usedTokens: contextTokens,
+    });
+    const contextWindow = resolvedWindow.contextWindow;
+
+    const breakdown =
+      telemetry && telemetry.breakdown.length > 0
+        ? telemetry.breakdown
+        : contextTokens > 0
+          ? estimateContextBreakdownFromMessages(
+              this.db.listMessagesTail(managed.threadId, 40).map((m) => ({
+                role: m.role,
+                text: m.text,
+                thinking: m.thinking,
+                toolCalls: m.toolCalls.map((tc) => ({
+                  argsPreview: tc.argsJson,
+                  resultPreview: tc.resultText ?? "",
+                })),
+              })),
+              contextTokens,
+            )
+          : (latest.breakdown ?? []);
+    const breakdownSource: "measured" | "estimated" | null =
+      telemetry && telemetry.breakdown.length > 0
+        ? "measured"
+        : breakdown.length > 0
+          ? "estimated"
+          : (latest.breakdownSource ?? null);
+
+    if (!telemetry) {
+      if (breakdown.length > 0) {
+        const updated = {
+          ...latest,
+          contextTokens,
+          contextWindow,
+          contextWindowSource: resolvedWindow.source,
+          contextPercent:
+            contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 1000) / 10) : 0,
+          breakdownSource,
+          breakdown,
+        };
+        this.db.setContextStats(managed.threadId, updated);
+        this.bus.broadcastThread(managed.threadId, {
+          type: "context.updated",
+          payload: { threadId: managed.threadId, contextStats: updated },
+        });
+      }
+      return;
+    }
+
+    const inputTokens = telemetry.inputTokens;
+    const cachedTokens = telemetry.cacheReadTokens;
+    const outputTokens = telemetry.outputTokens;
+    const thinkingTokens = telemetry.thinkingTokens;
+    const responseTokens = telemetry.responseTokens;
+
+    this.db.updateMessageUsage(messageId, {
+      inputTokens,
+      cachedTokens,
+      outputTokens,
+      thinkingTokens,
+      responseTokens,
+      speedTps: telemetry.speedTps,
+      ttftMs: telemetry.ttftMs,
+      costUsd: 0,
+    });
+
+    const totalInputTokens = prevStatsBeforeTurn.totalInputTokens + inputTokens;
+    const totalCachedTokens = prevStatsBeforeTurn.totalCachedTokens + cachedTokens;
+    const totalOutputTokens = prevStatsBeforeTurn.totalOutputTokens + outputTokens;
+    const totalThinkingTokens = (prevStatsBeforeTurn.totalThinkingTokens ?? 0) + thinkingTokens;
+    const turnDenom = inputTokens + cachedTokens;
+    const cumDenom = totalInputTokens + totalCachedTokens;
+
+    const enrichedStats = {
+      ...latest,
+      contextTokens,
+      contextWindow,
+      contextWindowSource: resolvedWindow.source,
+      contextPercent:
+        contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 1000) / 10) : 0,
+      turnInputTokens: inputTokens,
+      turnCachedTokens: cachedTokens,
+      turnThinkingTokens: thinkingTokens,
+      turnResponseTokens: responseTokens,
+      turnCacheHitRate: turnDenom > 0 ? Math.round((cachedTokens / turnDenom) * 1000) / 10 : 0,
+      totalInputTokens,
+      totalCachedTokens,
+      totalOutputTokens,
+      totalThinkingTokens,
+      cumulativeCacheHitRate: cumDenom > 0 ? Math.round((totalCachedTokens / cumDenom) * 1000) / 10 : 0,
+      lastRequestAt: finishedAtIso,
+      cacheTtlMs: defaultPromptCacheTtlMs("agy", managed.modelId ?? telemetry.model),
+      lastTurnSpeedTps: telemetry.speedTps,
+      lastTurnTtftMs: telemetry.ttftMs,
+      breakdownSource,
+      breakdown,
+    };
+    this.db.setContextStats(managed.threadId, enrichedStats);
+    this.bus.broadcastThread(managed.threadId, {
+      type: "context.updated",
+      payload: { threadId: managed.threadId, contextStats: enrichedStats },
     });
   }
 

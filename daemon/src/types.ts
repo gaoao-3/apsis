@@ -96,6 +96,12 @@ export interface ProjectRecord {
   readonly updatedAt: string;
 }
 
+export interface ContextBreakdownCategory {
+  readonly id: string;
+  readonly label: string;
+  readonly tokens: number;
+}
+
 export interface ContextStats {
   readonly contextTokens: number;
   readonly contextWindow: number;
@@ -108,6 +114,21 @@ export interface ContextStats {
   readonly totalOutputTokens: number;
   readonly cumulativeCacheHitRate: number;
   readonly totalCostUsd: number;
+  /** 窗口容量来源：runtime=引擎实测，catalog=模型目录声明，inferred=模型族推断，unknown=未知兜底。 */
+  readonly contextWindowSource?: "runtime" | "catalog" | "inferred" | "unknown";
+  readonly turnCacheWriteTokens?: number;
+  readonly turnThinkingTokens?: number;
+  readonly turnResponseTokens?: number;
+  readonly totalCacheWriteTokens?: number;
+  readonly totalThinkingTokens?: number;
+  /** 最近一次模型请求完成时刻（ISO-8601），用于前端计算提示词缓存保鲜倒计时。 */
+  readonly lastRequestAt?: string | null;
+  /** 提示词缓存有效窗口（毫秒），默认 5 分钟。 */
+  readonly cacheTtlMs?: number;
+  readonly lastTurnSpeedTps?: number | null;
+  readonly lastTurnTtftMs?: number | null;
+  readonly breakdownSource?: "measured" | "estimated" | null;
+  readonly breakdown?: readonly ContextBreakdownCategory[];
 }
 
 export interface TodoItem {
@@ -170,6 +191,11 @@ export interface ThreadMessage {
     readonly inputTokens: number;
     readonly cachedTokens: number;
     readonly outputTokens: number;
+    readonly cacheWriteTokens?: number;
+    readonly thinkingTokens?: number;
+    readonly responseTokens?: number;
+    readonly speedTps?: number | null;
+    readonly ttftMs?: number | null;
     readonly costUsd: number;
   } | null;
   readonly createdAt: string;

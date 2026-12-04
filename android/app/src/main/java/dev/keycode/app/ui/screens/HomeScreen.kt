@@ -1044,7 +1044,13 @@ private fun EditorialThreadRow(
                         add("待办 ${thread.todoSummary.completed}/${thread.todoSummary.total}" to false)
                     }
                     if (thread.contextPercent > 0) {
-                        add(String.format(Locale.US, "%.0f%% · %.0f%%缓存", thread.contextPercent, thread.cacheHitRate) to false)
+                        val ctxText = dev.keycode.app.ui.components.formatCompactContextPercent(1, thread.contextPercent)
+                        val label = if (thread.cacheHitRate > 0.5) {
+                            String.format(Locale.US, "窗口 %s · %.0f%%缓存", ctxText, thread.cacheHitRate)
+                        } else {
+                            "窗口 $ctxText"
+                        }
+                        add(label to false)
                     }
                 }
             }

@@ -133,6 +133,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.keycode.app.R
 import dev.keycode.app.data.AgyModeInfo
+import dev.keycode.app.data.AgyModelInfo
 import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ModelDescriptor
@@ -334,17 +335,7 @@ fun ChatScreen(
         if (!isAgyThread) return@LaunchedEffect
         val creds = store.currentCreds() ?: return@LaunchedEffect
         runCatching { store.api.fetchAgyModels(creds) }.onSuccess { models ->
-            agyModels = models.map { model ->
-                ModelDescriptor(
-                    provider = "agy",
-                    id = model.modelId,
-                    name = model.name,
-                    reasoning = true,
-                    supportsImage = true,
-                    contextWindow = 1_048_576,
-                    maxTokens = 65_536,
-                )
-            }
+            agyModels = models.map { it.toModelDescriptor() }
         }
         if (agyAccountInfo?.quota == null) {
             store.loadAgyQuotas(accountId = thread?.agyAccount, force = false)
@@ -1280,17 +1271,7 @@ fun ChatScreen(
                             } else {
                                 runCatching {
                                     val models = store.api.fetchAgyModels(creds, force = true)
-                                    agyModels = models.map { model ->
-                                        ModelDescriptor(
-                                            provider = "agy",
-                                            id = model.modelId,
-                                            name = model.name,
-                                            reasoning = true,
-                                            supportsImage = true,
-                                            contextWindow = 1_048_576,
-                                            maxTokens = 65_536,
-                                        )
-                                    }
+                                    agyModels = models.map { it.toModelDescriptor() }
                                     models.size
                                 }
                             }
@@ -1339,17 +1320,7 @@ fun ChatScreen(
                     } else {
                         runCatching {
                             val models = store.api.fetchAgyModels(creds, force = true)
-                            agyModels = models.map { model ->
-                                ModelDescriptor(
-                                    provider = "agy",
-                                    id = model.modelId,
-                                    name = model.name,
-                                    reasoning = true,
-                                    supportsImage = true,
-                                    contextWindow = 1_048_576,
-                                    maxTokens = 65_536,
-                                )
-                            }
+                            agyModels = models.map { it.toModelDescriptor() }
                             models.size
                         }
                     }
@@ -1494,4 +1465,23 @@ fun ChatScreen(
             },
         )
     }
+}
+
+private fun AgyModelInfo.toModelDescriptor(): ModelDescriptor {
+    val effectiveWindow =
+        contextWindow.takeIf { it > 0 }
+            ?: if (modelId.lowercase().startsWith("claude-opus-5") || modelId.lowercase().startsWith("claude-sonnet-5")) {
+                840_000
+            } else {
+                512_000
+            }
+    return ModelDescriptor(
+        provider = "agy",
+        id = modelId,
+        name = name,
+        reasoning = true,
+        supportsImage = true,
+        contextWindow = effectiveWindow,
+        maxTokens = 65_536,
+    )
 }

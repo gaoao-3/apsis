@@ -155,7 +155,8 @@ private fun formatCreditLabel(credit: AgyQuotaCredit): String {
 }
 
 /**
- * 供账号选择器使用的紧凑单行摘要，例如：`Pro · Gemini 100% · Claude 60%`。
+ * 供账号选择器使用的紧凑单行摘要，例如：`Ultra · Gemini 66%(周) · Claude/GPT 87%(周)`。
+ * 每个模型组展示剩余最低的瓶颈窗口，避免 5h 满额掩盖周额度见底。
  */
 fun summarizeAgyAccountQuota(quota: AgyAccountQuota?): String? {
     if (quota == null) return null
@@ -167,11 +168,17 @@ fun summarizeAgyAccountQuota(quota: AgyAccountQuota?): String? {
         buildList {
             compactTierLabel(quota.planTier)?.let { add(it) }
             quota.groups.take(3).forEach { group ->
-                val primary =
-                    group.buckets.firstOrNull { it.window == "5h" }
-                        ?: group.buckets.minByOrNull { it.remainingFraction }
+                val bottleneck =
+                    group.buckets.minByOrNull { it.remainingFraction }
                         ?: return@forEach
-                add("${compactGroupName(group.displayName)} ${formatQuotaPercent(primary.remainingFraction)}")
+                val fiveHour = group.buckets.firstOrNull { it.window == "5h" }
+                val windowSuffix =
+                    if (bottleneck.window == "weekly" && fiveHour != null && fiveHour.remainingFraction > bottleneck.remainingFraction + 0.01) {
+                        "(周)"
+                    } else {
+                        ""
+                    }
+                add("${compactGroupName(group.displayName)} ${formatQuotaPercent(bottleneck.remainingFraction)}$windowSuffix")
             }
         }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
@@ -180,10 +187,8 @@ fun summarizeAgyAccountQuota(quota: AgyAccountQuota?): String? {
 fun minAgyQuotaFraction(quota: AgyAccountQuota?): Double? {
     if (quota == null || quota.groups.isEmpty()) return null
     return quota.groups
-        .mapNotNull { group ->
-            group.buckets.firstOrNull { it.window == "5h" }?.remainingFraction
-                ?: group.buckets.minOfOrNull { it.remainingFraction }
-        }.minOrNull()
+        .flatMap { it.buckets }
+        .minOfOrNull { it.remainingFraction }
 }
 
 private fun formatDisabledAgo(
@@ -606,7 +611,7 @@ private fun AgyQuotaBucketRow(
 }
 
 @Composable
-private fun QuotaPill(
+internal fun QuotaPill(
     text: String,
     bg: Color,
     fg: Color,
@@ -680,6 +685,7 @@ fun AgyQuotaSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -693,9 +699,10 @@ fun AgyQuotaSheet(
                         Text(
                             text = "Antigravity 额度",
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = palette.foreground,
                         )
                         Text(
-                            text = "实时查询各账号模型窗口剩余比例与重置时间",
+                            text = "默认仅读本地缓存，点击刷新调用官方 agy /usage",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.secondaryText,
                         )

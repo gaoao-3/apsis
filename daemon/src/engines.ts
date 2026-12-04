@@ -176,7 +176,9 @@ export class EngineRouter {
     return this.db.getThreadSummary(threadId)?.engine ?? "pi";
   }
 
-  async listAgyModels(force = false): Promise<readonly { modelId: string; name: string }[]> {
+  async listAgyModels(
+    force = false,
+  ): Promise<readonly { modelId: string; name: string; contextWindow?: number }[]> {
     return this.agy.listModels(force);
   }
 

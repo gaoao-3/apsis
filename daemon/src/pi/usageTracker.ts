@@ -1,3 +1,5 @@
+import { estimateContextBreakdownFromMessages } from "../agy/telemetryReader.ts";
+import { defaultPromptCacheTtlMs, resolveEffectiveContextWindow } from "../modelWindow.ts";
 import type { ContextStats, ThreadMessage } from "../types.ts";
 import type { PiEventRuntime } from "./runtime.ts";
 import type { ManagedSession } from "./sessionState.ts";
@@ -7,7 +9,7 @@ import { resolveContextWindow } from "./modelCatalog.ts";
  * 唯一的用量入口。
  *
  * - `commitToTotals=false`：流式中间态，只更新上下文占用与命中率，不累加总量与成本。
- * - `commitToTotals=true`：回合结束（message_end 带 usage），累加线程总量与成本。
+ * - `commitToTotals=true`：回合结束（message_end 带 usage），累加线程总量与成本并估算上下文构成。
  */
 export function ingestUsage(
   rt: PiEventRuntime,
@@ -19,6 +21,12 @@ export function ingestUsage(
   const cacheRead = typeof usage.cacheRead === "number" ? usage.cacheRead : 0;
   const cacheWrite = typeof usage.cacheWrite === "number" ? usage.cacheWrite : 0;
   const output = typeof usage.output === "number" ? usage.output : 0;
+  const reasoning =
+    typeof usage.reasoning === "number"
+      ? usage.reasoning
+      : typeof usage.thinking === "number"
+        ? usage.thinking
+        : 0;
   const totalTokens =
     typeof usage.totalTokens === "number" && usage.totalTokens > 0
       ? usage.totalTokens
@@ -30,21 +38,30 @@ export function ingestUsage(
 
   const summary = rt.db.getThreadSummary(managed.threadId);
   const prev = rt.db.getContextStats(managed.threadId);
-  // 窗口以 pi 汇报的真实值（get_state）为准，其次查模型目录，最后沿用上一次已知值。
-  // 绝不把「未知」直接当 128k——那会把 21.8% 的占用画成 100%。
-  const resolved =
-    managed.contextWindow > 0
-      ? managed.contextWindow
-      : resolveContextWindow(rt.getCachedModels(), summary?.provider, summary?.modelId);
-  const contextWindow =
-    resolved > 0 ? resolved : prev.contextWindow > 0 ? prev.contextWindow : 128_000;
-  if (resolved > 0 && managed.contextWindow !== resolved) {
-    managed.contextWindow = resolved;
+
+  const catalogWindow = resolveContextWindow(
+    rt.getCachedModels(),
+    summary?.provider,
+    summary?.modelId,
+  );
+  const contextTokens = totalTokens > 0 ? totalTokens : prev.contextTokens;
+  const resolvedWindow = resolveEffectiveContextWindow({
+    modelId: summary?.modelId,
+    engine: "pi",
+    runtimeWindow: managed.contextWindow > 0 ? managed.contextWindow : 0,
+    catalogWindow,
+    persistedWindow: prev.contextWindow,
+    usedTokens: contextTokens,
+  });
+  const contextWindow = resolvedWindow.contextWindow;
+  if (contextWindow > 0 && resolvedWindow.source !== "unknown" && managed.contextWindow !== contextWindow) {
+    managed.contextWindow = contextWindow;
   }
 
-  const turnInputTokens = input + cacheWrite;
+  const turnInputTokens = input;
   const turnCachedTokens = cacheRead;
-  const turnDenom = turnInputTokens + turnCachedTokens;
+  const turnCacheWriteTokens = cacheWrite;
+  const turnDenom = turnInputTokens + turnCachedTokens + turnCacheWriteTokens;
   const turnCacheHitRate =
     turnDenom > 0
       ? Math.round((turnCachedTokens / turnDenom) * 1000) / 10
@@ -52,28 +69,60 @@ export function ingestUsage(
 
   const nextTotalInput = commitToTotals ? prev.totalInputTokens + turnInputTokens : prev.totalInputTokens;
   const nextTotalCached = commitToTotals ? prev.totalCachedTokens + turnCachedTokens : prev.totalCachedTokens;
+  const nextTotalCacheWrite = commitToTotals
+    ? (prev.totalCacheWriteTokens ?? 0) + turnCacheWriteTokens
+    : (prev.totalCacheWriteTokens ?? 0);
+  const nextTotalThinking = commitToTotals
+    ? (prev.totalThinkingTokens ?? 0) + reasoning
+    : (prev.totalThinkingTokens ?? 0);
   const nextTotalOutput = commitToTotals ? prev.totalOutputTokens + output : prev.totalOutputTokens;
   const nextTotalCost = commitToTotals ? prev.totalCostUsd + costUsd : prev.totalCostUsd;
-  const cumDenom = nextTotalInput + nextTotalCached;
+  const cumDenom = nextTotalInput + nextTotalCached + nextTotalCacheWrite;
   const cumulativeCacheHitRate =
     cumDenom > 0 ? Math.round((nextTotalCached / cumDenom) * 1000) / 10 : 0;
 
-  const contextTokens = totalTokens > 0 ? totalTokens : prev.contextTokens;
   const contextPercent =
     contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 1000) / 10) : 0;
 
+  const breakdown =
+    commitToTotals && contextTokens > 0
+      ? estimateContextBreakdownFromMessages(
+          rt.db.listMessagesTail(managed.threadId, 40).map((m) => ({
+            role: m.role,
+            text: m.text,
+            thinking: m.thinking,
+            toolCalls: m.toolCalls.map((tc) => ({
+              argsPreview: tc.argsJson,
+              resultPreview: tc.resultText ?? "",
+            })),
+          })),
+          contextTokens,
+        )
+      : prev.breakdown;
+
+  const nowIso = new Date().toISOString();
   const stats: ContextStats = {
     contextTokens,
     contextWindow,
     contextPercent,
+    contextWindowSource: resolvedWindow.source,
     turnInputTokens: turnInputTokens || prev.turnInputTokens,
     turnCachedTokens: turnCachedTokens || prev.turnCachedTokens,
+    turnCacheWriteTokens: turnCacheWriteTokens || prev.turnCacheWriteTokens || 0,
+    turnThinkingTokens: reasoning || prev.turnThinkingTokens || 0,
+    turnResponseTokens: Math.max(0, output - reasoning) || prev.turnResponseTokens || 0,
     turnCacheHitRate,
     totalInputTokens: nextTotalInput,
     totalCachedTokens: nextTotalCached,
+    totalCacheWriteTokens: nextTotalCacheWrite,
+    totalThinkingTokens: nextTotalThinking,
     totalOutputTokens: nextTotalOutput,
     cumulativeCacheHitRate,
     totalCostUsd: Math.round(nextTotalCost * 10_000) / 10_000,
+    lastRequestAt: commitToTotals ? nowIso : (prev.lastRequestAt ?? nowIso),
+    cacheTtlMs: defaultPromptCacheTtlMs("pi", summary?.modelId),
+    breakdownSource: breakdown && breakdown.length > 0 ? "estimated" : (prev.breakdownSource ?? null),
+    breakdown: breakdown ?? prev.breakdown,
   };
 
   rt.db.setContextStats(managed.threadId, stats);
@@ -86,6 +135,9 @@ export function ingestUsage(
   return {
     inputTokens: turnInputTokens,
     cachedTokens: turnCachedTokens,
+    cacheWriteTokens: turnCacheWriteTokens,
+    thinkingTokens: reasoning,
+    responseTokens: Math.max(0, output - reasoning),
     outputTokens: output,
     costUsd,
   };

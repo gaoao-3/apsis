@@ -189,6 +189,17 @@ jobs:
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "Detected versionName=${VERSION_NAME}, sha=${SHORT_SHA}"
 
+      - name: Configure Firebase google-services.json (optional)
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > android/app/google-services.json
+            echo "Injected android/app/google-services.json for FCM"
+          else
+            echo "No GOOGLE_SERVICES_JSON_B64 secret set; building without embedded Firebase config"
+          fi
+
       - name: Configure Release Signing
         env:
           KEYCODE_KEYSTORE_BASE64: ${{ secrets.KEYCODE_KEYSTORE_BASE64 }}

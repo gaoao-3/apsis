@@ -354,6 +354,18 @@ export class KeyCodeDatabase {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN channel_id TEXT");
     }
     this.sqlite.exec("UPDATE threads SET channel_id = engine WHERE channel_id IS NULL");
+
+    const deviceColumns = new Set(
+      (this.sqlite.prepare("PRAGMA table_info(devices)").all() as { name: string }[]).map(
+        (row) => row.name,
+      ),
+    );
+    if (!deviceColumns.has("fcm_token")) {
+      this.sqlite.exec("ALTER TABLE devices ADD COLUMN fcm_token TEXT");
+    }
+    if (!deviceColumns.has("fcm_updated_at")) {
+      this.sqlite.exec("ALTER TABLE devices ADD COLUMN fcm_updated_at TEXT");
+    }
   }
 
   getOrCreateEnvironmentId(): string {
@@ -400,6 +412,40 @@ export class KeyCodeDatabase {
       )
       .run(id, label, tokenHash, now, now);
     return { id, label, createdAt: now, lastSeenAt: now };
+  }
+
+  updateDevicePushToken(deviceId: string, fcmToken: string | null): boolean {
+    const clean = fcmToken?.trim() || null;
+    const now = clean ? new Date().toISOString() : null;
+    const res = this.sqlite
+      .prepare("UPDATE devices SET fcm_token = ?, fcm_updated_at = ? WHERE id = ?")
+      .run(clean, now, deviceId);
+    return res.changes > 0;
+  }
+
+  clearDevicePushTokenByValue(fcmToken: string): number {
+    const res = this.sqlite
+      .prepare("UPDATE devices SET fcm_token = NULL, fcm_updated_at = NULL WHERE fcm_token = ?")
+      .run(fcmToken);
+    return Number(res.changes ?? 0);
+  }
+
+  hasDevicePushToken(deviceId: string): boolean {
+    const row = this.sqlite
+      .prepare("SELECT fcm_token FROM devices WHERE id = ?")
+      .get(deviceId) as { fcm_token?: string | null } | undefined;
+    return Boolean(row?.fcm_token && row.fcm_token.trim().length > 0);
+  }
+
+  listPushTargets(): Array<{ readonly deviceId: string; readonly label: string; readonly fcmToken: string }> {
+    const rows = this.sqlite
+      .prepare("SELECT id, label, fcm_token FROM devices WHERE fcm_token IS NOT NULL AND TRIM(fcm_token) != ''")
+      .all() as Array<{ id: string; label: string; fcm_token: string }>;
+    return rows.map((r) => ({
+      deviceId: r.id,
+      label: r.label,
+      fcmToken: r.fcm_token,
+    }));
   }
 
   findDeviceByTokenHash(tokenHash: string): DeviceRecord | null {

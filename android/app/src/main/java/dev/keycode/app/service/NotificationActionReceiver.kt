@@ -4,12 +4,13 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.core.app.RemoteInput as CompatRemoteInput
 import dev.keycode.app.KeyCodeApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-/** 处理流体云 / 实况通知卡片上的直接操作（快捷回复、停止会话、审批确认、收起）。 */
+/** 处理流体云实况通知与任务提醒卡片上的直接操作（快捷回复、停止会话、审批确认、已读、划掉同步）。 */
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
@@ -20,6 +21,37 @@ class NotificationActionReceiver : BroadcastReceiver() {
             FluidCloudLiveUpdates.ACTION_DISMISS_ISLAND -> {
                 store.fluidCloud.dismissTransient()
                 return
+            }
+
+            NotificationHelper.ACTION_ALERT_DISMISSED -> {
+                NotificationHelper.onAlertDismissed(context.applicationContext)
+                return
+            }
+
+            NotificationHelper.ACTION_ALERT_MARK_READ -> {
+                val threadId = intent.getStringExtra(NotificationHelper.EXTRA_THREAD_ID) ?: return
+                NotificationHelper.cancelThreadAlert(context.applicationContext, threadId)
+                return
+            }
+
+            NotificationHelper.ACTION_ALERT_QUICK_REPLY -> {
+                val threadId = intent.getStringExtra(NotificationHelper.EXTRA_THREAD_ID) ?: return
+                val replyText = CompatRemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(NotificationHelper.KEY_ALERT_REPLY_TEXT)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                if (replyText.isEmpty()) return
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        store.quickReplyFromNotification(threadId, replyText, isRunning = false)
+                    } finally {
+                        // 结束内联回复转圈并同步更新/撤销提醒分组摘要
+                        NotificationHelper.cancelThreadAlert(context.applicationContext, threadId)
+                        pending.finish()
+                    }
+                }
             }
 
             FluidCloudLiveUpdates.ACTION_STOP_THREAD -> {
@@ -63,6 +95,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     try {
                         store.respondApprovalFromNotification(threadId, requestId, confirmed)
                     } finally {
+                        NotificationHelper.cancelThreadAlert(context.applicationContext, threadId)
                         pending.finish()
                     }
                 }

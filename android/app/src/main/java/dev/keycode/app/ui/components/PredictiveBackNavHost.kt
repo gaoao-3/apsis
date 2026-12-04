@@ -3,13 +3,14 @@ package dev.keycode.app.ui.components
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,8 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.currentBackStackEntryAsState
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.CancellationException
 
@@ -36,24 +39,30 @@ fun PredictiveBackNavHost(
     startDestination: String,
     builder: NavGraphBuilder.() -> Unit,
 ) {
+    val scheduler = LocalMotionScheduler.current
     val backProgress = remember { Animatable(0f) }
     var backEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    // 预分配圆角形状，避免预测返回手势期间 120Hz 每帧在 graphicsLayer 内 new 对象
+    val backClipShape = remember { RoundedCornerShape(28.dp) }
     val currentEntry by navController.currentBackStackEntryAsState()
     val canPop = currentEntry?.destination?.route != "home" && navController.previousBackStackEntry != null
 
     LaunchedEffect(currentEntry?.id) {
         backProgress.snapTo(0f)
-        // Glass effects step down for the duration of the transition only.
+        // 页面转场期间同步拉高 120Hz 帧率预算并降级重度玻璃折射，保证零掉帧
         GlassMotion.reduced.value = true
+        val lease = scheduler.beginMotion(MotionPriority.CRITICAL)
         try {
-            kotlinx.coroutines.delay(320)
+            kotlinx.coroutines.delay(300)
         } finally {
+            lease.close()
             GlassMotion.reduced.value = false
         }
     }
 
     PredictiveBackHandler(enabled = canPop) { progressFlow ->
         GlassMotion.gestureActive.value = true
+        val lease = scheduler.beginMotion(MotionPriority.CRITICAL)
         try {
             progressFlow.collect { event ->
                 backEdge = event.swipeEdge
@@ -64,6 +73,7 @@ fun PredictiveBackNavHost(
             backProgress.animateTo(0f, animationSpec = MotionTokens.BackSpring)
             throw e
         } finally {
+            lease.close()
             GlassMotion.gestureActive.value = false
         }
     }
@@ -77,8 +87,12 @@ fun PredictiveBackNavHost(
             scaleY = 1f - 0.10f * progress
             translationX = direction * 28.dp.toPx() * progress
             alpha = 1f - 0.12f * progress
-            shape = RoundedCornerShape(26.dp * progress)
-            clip = raw > 0.001f
+            if (raw > 0.001f) {
+                shape = backClipShape
+                clip = true
+            } else {
+                clip = false
+            }
         },
     ) {
         NavHost(
@@ -87,26 +101,32 @@ fun PredictiveBackNavHost(
             enterTransition = {
                 slideInHorizontally(
                     initialOffsetX = { (it * 0.22f).toInt() },
-                    animationSpec = spring(stiffness = 500f, dampingRatio = 0.82f),
-                ) + fadeIn(tween(200, easing = LinearOutSlowInEasing))
+                    animationSpec = MotionTokens.PageSlideSpring,
+                ) + fadeIn(tween(190, easing = LinearOutSlowInEasing))
             },
             exitTransition = {
                 slideOutHorizontally(
-                    targetOffsetX = { -(it * 0.10f).toInt() },
-                    animationSpec = spring(stiffness = 500f, dampingRatio = 0.82f),
-                ) + fadeOut(tween(160, easing = FastOutLinearInEasing))
+                    targetOffsetX = { -(it * 0.08f).toInt() },
+                    animationSpec = MotionTokens.PageSlideSpring,
+                ) + scaleOut(
+                    targetScale = 0.97f,
+                    animationSpec = MotionTokens.PageDepthSpring,
+                ) + fadeOut(tween(150, easing = FastOutLinearInEasing))
             },
             popEnterTransition = {
                 slideInHorizontally(
-                    initialOffsetX = { -(it * 0.10f).toInt() },
-                    animationSpec = spring(stiffness = 500f, dampingRatio = 0.82f),
-                ) + fadeIn(tween(200, easing = LinearOutSlowInEasing))
+                    initialOffsetX = { -(it * 0.08f).toInt() },
+                    animationSpec = MotionTokens.PageSlideSpring,
+                ) + scaleIn(
+                    initialScale = 0.97f,
+                    animationSpec = MotionTokens.PageDepthSpring,
+                ) + fadeIn(tween(190, easing = LinearOutSlowInEasing))
             },
             popExitTransition = {
                 slideOutHorizontally(
                     targetOffsetX = { (it * 0.22f).toInt() },
-                    animationSpec = spring(stiffness = 500f, dampingRatio = 0.82f),
-                ) + fadeOut(tween(160, easing = FastOutLinearInEasing))
+                    animationSpec = MotionTokens.PageSlideSpring,
+                ) + fadeOut(tween(150, easing = FastOutLinearInEasing))
             },
             builder = builder,
         )

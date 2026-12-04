@@ -289,6 +289,7 @@ fun SettingsSubPageScreen(
                 "chat" -> ChatTab(prefs, scope, store, onNavigateToWorktrees)
                 "channels" -> ChannelsTab(state, store)
                 "notifications" -> NotificationsTab(
+                    store = store,
                     prefs = prefs,
                     hasPerm = hasPerm,
                     canPostPromoted = store.fluidCloud.canPostPromoted(),

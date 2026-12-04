@@ -35,8 +35,9 @@ android {
         applicationId = "dev.keycode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 73
-        versionName = "0.9.33"
+        versionCode = 74
+        versionName = "0.9.34"
+        buildConfigField("Boolean", "HAS_GOOGLE_SERVICES", file("google-services.json").isFile.toString())
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += "arm64-v8a"
@@ -136,4 +137,10 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.androidsvg)
+    implementation(libs.firebase.messaging)
+}
+
+// 若本地或 CI 已放入 google-services.json，自动启用 Firebase 插件；公开仓库缺省时仍可正常编译。
+if (file("google-services.json").isFile) {
+    apply(plugin = "com.google.gms.google-services")
 }

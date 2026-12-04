@@ -59,6 +59,24 @@ object MotionTokens {
         stiffness = 500f,
     )
 
+    /** 全屏页面平移动画：临界阻尼避免边缘回弹露缝，同时保持手势跟手感。 */
+    val PageSlideSpring = spring<IntOffset>(
+        dampingRatio = 0.94f,
+        stiffness = 460f,
+    )
+
+    /** 页面景深缩放与底栏弹层内容显影弹簧。 */
+    val PageDepthSpring = spring<Float>(
+        dampingRatio = 0.92f,
+        stiffness = 420f,
+    )
+
+    /** 发送 / 停止 / 语音主按钮形变切换弹簧：轻快利落。 */
+    val SnappyOrbSpring = spring<Float>(
+        dampingRatio = 0.78f,
+        stiffness = 580f,
+    )
+
     val NavigationTween = tween<Float>(
         durationMillis = 240,
         easing = FastOutSlowInEasing,

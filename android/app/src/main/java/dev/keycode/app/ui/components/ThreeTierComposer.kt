@@ -838,74 +838,11 @@ fun ThreeTierComposer(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (!voiceState.isActive) {
-                    val animatedContextPct by animateFloatAsState(
-                        targetValue = contextStats.contextPercent.toFloat().coerceIn(0f, 100f),
-                        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
-                        label = "ctx-ring-pct",
+                    ContextUsageRingPill(
+                        contextStats = contextStats,
+                        palette = palette,
+                        onOpenContextSheet = onOpenContextSheet,
                     )
-                    val ringColor = when {
-                        animatedContextPct >= 80f -> palette.danger
-                        animatedContextPct >= 55f -> palette.warning
-                        else -> palette.accent
-                    }
-                    val hasCacheHit = isPromptCacheWarm(contextStats)
-                    val ringLabel = formatCompactContextPercent(
-                        contextTokens = contextStats.contextTokens,
-                        contextPercent = animatedContextPct.toDouble(),
-                        contextWindow = contextStats.contextWindow,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onOpenContextSheet() }
-                            .padding(horizontal = 6.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.BottomEnd) {
-                            Canvas(modifier = Modifier.size(16.dp)) {
-                                val strokeW = 2.dp.toPx()
-                                drawArc(
-                                    color = palette.mutedText.copy(alpha = 0.25f),
-                                    startAngle = 0f,
-                                    sweepAngle = 360f,
-                                    useCenter = false,
-                                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
-                                )
-                                val sweep =
-                                    if (contextStats.contextTokens > 0) {
-                                        ((animatedContextPct / 100f) * 360f).coerceAtLeast(10f)
-                                    } else {
-                                        (animatedContextPct / 100f) * 360f
-                                    }
-                                if (sweep > 0f) {
-                                    drawArc(
-                                        color = ringColor,
-                                        startAngle = -90f,
-                                        sweepAngle = sweep,
-                                        useCenter = false,
-                                        style = Stroke(width = strokeW, cap = StrokeCap.Round),
-                                    )
-                                }
-                            }
-                            if (hasCacheHit) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.success),
-                                )
-                            }
-                        }
-                        Text(
-                            text = ringLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = if (animatedContextPct >= 80f) palette.danger else palette.secondaryText,
-                        )
-                    }
 
                     val hasContent = text.isNotBlank() || pendingAttachments.isNotEmpty()
                     val haptic = LocalHapticFeedback.current
@@ -913,8 +850,10 @@ fun ThreeTierComposer(
                     // Running + typing dual queue button ("+ 排队")
                     AnimatedVisibility(
                         visible = isRunning && hasContent,
-                        enter = fadeIn(MotionTokens.FadeTween) + scaleIn(initialScale = 0.85f),
-                        exit = fadeOut(MotionTokens.ExitFadeTween) + scaleOut(targetScale = 0.85f),
+                        enter = fadeIn(MotionTokens.FadeTween) +
+                            scaleIn(initialScale = 0.85f, animationSpec = MotionTokens.SnappyOrbSpring),
+                        exit = fadeOut(MotionTokens.ExitFadeTween) +
+                            scaleOut(targetScale = 0.85f, animationSpec = MotionTokens.SnappyOrbSpring),
                     ) {
                         Box(
                             modifier = Modifier
@@ -954,8 +893,8 @@ fun ThreeTierComposer(
                     AnimatedContent(
                         targetState = actionState,
                         transitionSpec = {
-                            (fadeIn(tween(150)) + scaleIn(initialScale = 0.82f)) togetherWith
-                                (fadeOut(tween(110)) + scaleOut(targetScale = 0.82f))
+                            (fadeIn(tween(150)) + scaleIn(initialScale = 0.80f, animationSpec = MotionTokens.SnappyOrbSpring)) togetherWith
+                                (fadeOut(tween(105)) + scaleOut(targetScale = 0.80f, animationSpec = MotionTokens.SnappyOrbSpring))
                         },
                         label = "composer-action-morph",
                     ) { mode ->
@@ -1491,6 +1430,89 @@ fun PiBrandBadge(
                 color = contentColor,
             )
         }
+    }
+}
+
+@Composable
+private fun ContextUsageRingPill(
+    contextStats: ContextStats,
+    palette: dev.keycode.app.ui.theme.KeyCodePalette,
+    onOpenContextSheet: () -> Unit,
+) {
+    val targetPct = contextStats.contextPercent.toFloat().coerceIn(0f, 100f)
+    // 独立隔离动画作用域：弧度仅在 Canvas Draw 阶段读取，绝不触发外层 ThreeTierComposer 重组
+    val animatedPctState = animateFloatAsState(
+        targetValue = targetPct,
+        animationSpec = MotionTokens.ContainerSpring,
+        label = "ctx-ring-pct",
+    )
+    val hasCacheHit = isPromptCacheWarm(contextStats)
+    val ringLabel = formatCompactContextPercent(
+        contextTokens = contextStats.contextTokens,
+        contextPercent = targetPct.toDouble(),
+        contextWindow = contextStats.contextWindow,
+    )
+    val labelColor = if (targetPct >= 80f) palette.danger else palette.secondaryText
+    val trackColor = palette.mutedText.copy(alpha = 0.25f)
+
+    Row(
+        modifier = Modifier
+            .springPress(0.94f)
+            .clip(CircleShape)
+            .clickable { onOpenContextSheet() }
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(contentAlignment = Alignment.BottomEnd) {
+            Canvas(modifier = Modifier.size(16.dp)) {
+                val pct = animatedPctState.value
+                val strokeW = 2.dp.toPx()
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                )
+                val sweep =
+                    if (contextStats.contextTokens > 0) {
+                        ((pct / 100f) * 360f).coerceAtLeast(10f)
+                    } else {
+                        (pct / 100f) * 360f
+                    }
+                if (sweep > 0f) {
+                    val ringColor = when {
+                        pct >= 80f -> palette.danger
+                        pct >= 55f -> palette.warning
+                        else -> palette.accent
+                    }
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                    )
+                }
+            }
+            if (hasCacheHit) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(palette.success),
+                )
+            }
+        }
+        Text(
+            text = ringLabel,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+            ),
+            color = labelColor,
+        )
     }
 }
 

@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -36,6 +37,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -215,20 +220,33 @@ fun EditorialSegmentedControl(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val count = items.size.coerceAtLeast(1)
+    val thumbProgressState = animateFloatAsState(
+        targetValue = selectedIndex.coerceIn(0, count - 1).toFloat(),
+        animationSpec = MotionTokens.ContainerSpring,
+        label = "seg-thumb-slide",
+    )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(palette.cardAlt)
-            .padding(3.dp),
+            .padding(3.dp)
+            .drawBehind {
+                val gapPx = 2.dp.toPx()
+                val slotWidth = ((size.width - gapPx * (count - 1)) / count).coerceAtLeast(0f)
+                val x = thumbProgressState.value * (slotWidth + gapPx)
+                val radiusPx = 9.dp.toPx()
+                drawRoundRect(
+                    color = palette.card,
+                    topLeft = Offset(x, 0f),
+                    size = Size(slotWidth, size.height),
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                )
+            },
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         items.forEachIndexed { index, label ->
             val selected = index == selectedIndex
-            val bg by animateColorAsState(
-                targetValue = if (selected) palette.card else Color.Transparent,
-                animationSpec = tween(MotionTokens.FadeDurationMs),
-                label = "seg-bg",
-            )
             val fg by animateColorAsState(
                 targetValue = if (selected) palette.foreground else palette.mutedText,
                 animationSpec = tween(MotionTokens.FadeDurationMs),
@@ -239,7 +257,6 @@ fun EditorialSegmentedControl(
                     .weight(1f)
                     .height(32.dp)
                     .clip(RoundedCornerShape(9.dp))
-                    .background(bg)
                     .clickable {
                         if (!selected) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -289,7 +306,7 @@ fun EditorialBottomBar(
         ) {
             RootTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
-                val pillBg by animateColorAsState(
+                val pillBgState = animateColorAsState(
                     targetValue = if (selected) palette.card else Color.Transparent,
                     animationSpec = tween(MotionTokens.FadeDurationMs),
                     label = "tab-pill-bg",
@@ -306,7 +323,7 @@ fun EditorialBottomBar(
                         .height(42.dp)
                         .springPress(targetScale = 0.94f, interactionSource = interactionSource)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(pillBg)
+                        .drawBehind { drawRect(pillBgState.value) }
                         .clickable(
                             interactionSource = interactionSource,
                             indication = LocalIndication.current,

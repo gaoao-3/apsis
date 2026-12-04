@@ -112,14 +112,27 @@ export class SseHub {
 export class CompositeEventBus implements DaemonEventBus {
   private readonly wsHub: DaemonEventBus;
   private readonly sseHub: SseHub;
+  private readonly onBroadcastAll?: (event: { readonly type: string; readonly payload: unknown }) => void;
 
-  constructor(wsHub: DaemonEventBus, sseHub: SseHub) {
+  constructor(
+    wsHub: DaemonEventBus,
+    sseHub: SseHub,
+    onBroadcastAll?: (event: { readonly type: string; readonly payload: unknown }) => void,
+  ) {
     this.wsHub = wsHub;
     this.sseHub = sseHub;
+    this.onBroadcastAll = onBroadcastAll;
   }
 
   broadcastAll(event: { readonly type: string; readonly payload: unknown }): void {
     this.wsHub.broadcastAll(event);
+    if (this.onBroadcastAll) {
+      try {
+        this.onBroadcastAll(event);
+      } catch {
+        // 推送等旁路观察者不得影响主事件总线
+      }
+    }
     if (event.type === "shell.snapshot" && this.sseHub.listenerCount() > 0) {
       const payload = event.payload as { threads?: Array<{ id?: string }> } | null;
       const threads = payload?.threads;

@@ -310,6 +310,7 @@ class MainActivity : ComponentActivity() {
         NotificationHelper.isAppForeground = true
         val store = (application as KeyCodeApp).store
         store.onPermissionStatusChanged()
+        store.onAppForeground()
         store.appUpdater.onActivityResumed()
     }
 
@@ -317,6 +318,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         frameRateController.stop()
         NotificationHelper.isAppForeground = false
+        (application as KeyCodeApp).store.onAppBackground()
     }
 
     override fun onDestroy() {

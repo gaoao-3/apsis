@@ -46,10 +46,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -58,12 +60,18 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,6 +100,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun NotificationsTab(
+    store: KeyCodeStore,
     prefs: dev.keycode.app.data.AppPreferences,
     hasPerm: Boolean,
     canPostPromoted: Boolean,
@@ -106,8 +115,33 @@ internal fun NotificationsTab(
     onToggleHaptic: (Boolean) -> Unit,
     onOpenSystemSettings: () -> Unit,
 ) {
+    val state by store.state.collectAsState()
+    val context = LocalContext.current
+    val palette = LocalKeyCodePalette.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val effectiveChecked = prefs.backgroundNotificationsEnabled && hasPerm
     val listItemColors = editorialListItemColors()
+    var showServiceAccountDialog by remember { mutableStateOf(false) }
+    var serviceAccountDraft by remember { mutableStateOf("") }
+    var fcmBusy by remember { mutableStateOf(false) }
+    var channelRefreshTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                channelRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(state.connectionState) {
+        if (state.connectionState == ConnectionState.CONNECTED) {
+            store.refreshPushStatus()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -170,10 +204,175 @@ internal fun NotificationsTab(
 
             ListItem(
                 colors = listItemColors,
-                headlineContent = { Text("系统通知渠道设置") },
-                supportingContent = { Text(if (hasPerm) "已授权 · 点击前往系统调整提示音与横幅" else "未授权 · 点击前往系统手动开启") },
+                headlineContent = { Text("系统通知分组设置") },
+                supportingContent = { Text(if (hasPerm) "已按「智能体提醒 / 实时状态与保活」分渠道 · 点击调整各渠道铃声与横幅" else "未授权 · 点击前往系统手动开启") },
                 modifier = Modifier.clickable(onClick = onOpenSystemSettings),
             )
+            if (hasPerm) {
+                val channelDefs = remember {
+                    listOf(
+                        NotificationHelper.CHANNEL_ALERT_APPROVAL to "等待审批",
+                        NotificationHelper.CHANNEL_ALERT_FAILED to "执行异常",
+                        NotificationHelper.CHANNEL_ALERT_COMPLETED to "任务完成",
+                        NotificationHelper.CHANNEL_ALERT_SYSTEM to "测试系统",
+                        dev.keycode.app.service.FluidCloudLiveUpdates.CHANNEL_LIVE_ISLAND to "流体云实况",
+                        NotificationHelper.CHANNEL_CONNECTION to "后台保活",
+                    )
+                }
+                val channelStatuses = remember(channelRefreshTick, hasPerm) {
+                    NotificationHelper.ensureChannels(context)
+                    store.fluidCloud.ensureChannel()
+                    channelDefs.map { (cid, label) ->
+                        val (statusLabel, isBlocked) = NotificationHelper.readChannelStatus(context, cid)
+                        Triple(cid, label, statusLabel to isBlocked)
+                    }
+                }
+                val blockedLabels = channelStatuses
+                    .filter { it.third.second }
+                    .map { it.second }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    channelStatuses.forEach { (channelId, label, statusPair) ->
+                        val (statusLabel, isBlocked) = statusPair
+                        FilterChip(
+                            selected = isBlocked,
+                            onClick = {
+                                NotificationHelper.ensureChannels(context)
+                                store.fluidCloud.ensureChannel()
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                                        },
+                                    )
+                                }.onFailure { onOpenSystemSettings() }
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = palette.cardAlt,
+                                labelColor = palette.foreground,
+                                selectedContainerColor = palette.dangerSoft,
+                                selectedLabelColor = palette.danger,
+                            ),
+                            label = { Text("$label · $statusLabel") },
+                        )
+                    }
+                }
+                if (blockedLabels.isNotEmpty()) {
+                    Text(
+                        text = "系统已静音/关闭：${blockedLabels.joinToString("、")}，点击上方标签可直接恢复。",
+                        color = palette.danger,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    )
+                }
+            }
+        }
+
+        SectionCard("FCM 离线推送（Firebase）") {
+            val push = state.pushStatus
+            val tokenSuffix = state.fcmToken?.takeLast(8)
+            val clientSummary = when {
+                !state.fcmConfiguredInApp -> "当前 APK 未内置 google-services.json（打包前放入 android/app/ 或在 GitHub Secrets 配置 GOOGLE_SERVICES_JSON_B64）"
+                tokenSuffix != null -> "已获取 FCM 令牌（…$tokenSuffix）${if (push?.hasCurrentDeviceToken == true) " · 已同步到宿主机" else " · 同步中"}"
+                else -> "已内置 Firebase 配置，正在向 Google 获取设备令牌…"
+            }
+            val hostSummary = when {
+                push == null -> "未连接宿主机或尚未查询状态"
+                push.configured -> "已配置 Firebase 项目 ${push.projectId} · 已登记 ${push.registeredDevices} 台设备" +
+                    (push.lastError?.let { "\n最近异常：$it" } ?: "")
+                else -> "待配置服务账号 JSON（可点右侧直接粘贴，或在宿主机放入 ~/.keycode/fcm-service-account.json）"
+            }
+
+            ListItem(
+                colors = listItemColors,
+                headlineContent = { Text("手机端 FCM 令牌") },
+                supportingContent = { Text(clientSummary) },
+                trailingContent = {
+                    TextButton(
+                        enabled = !fcmBusy,
+                        onClick = {
+                            scope.launch {
+                                fcmBusy = true
+                                store.refreshPushStatus().onFailure {
+                                    Toast.makeText(context, it.message ?: "刷新失败", Toast.LENGTH_SHORT).show()
+                                }
+                                fcmBusy = false
+                            }
+                        },
+                    ) {
+                        Text("刷新")
+                    }
+                },
+            )
+            ListItem(
+                colors = listItemColors,
+                headlineContent = { Text("宿主机推送服务账号") },
+                supportingContent = { Text(hostSummary) },
+                trailingContent = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            enabled = !fcmBusy,
+                            onClick = {
+                                serviceAccountDraft = ""
+                                showServiceAccountDialog = true
+                            },
+                        ) {
+                            Text(if (push?.configured == true) "更换" else "配置")
+                        }
+                        if (push?.configured == true) {
+                            TextButton(
+                                enabled = !fcmBusy,
+                                onClick = {
+                                    scope.launch {
+                                        fcmBusy = true
+                                        store.removeFcmServiceAccount()
+                                            .onSuccess { Toast.makeText(context, "已移除服务账号", Toast.LENGTH_SHORT).show() }
+                                            .onFailure { Toast.makeText(context, it.message ?: "移除失败", Toast.LENGTH_SHORT).show() }
+                                        fcmBusy = false
+                                    }
+                                },
+                            ) {
+                                Text("移除")
+                            }
+                        }
+                    }
+                },
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    enabled = !fcmBusy && push?.configured == true && (push.registeredDevices > 0 || !state.fcmToken.isNullOrBlank()),
+                    onClick = {
+                        scope.launch {
+                            fcmBusy = true
+                            store.sendTestPush()
+                                .onSuccess { res ->
+                                    val msg = if (res.ok) "已发送测试推送（送达 ${res.delivered}/${res.attempted}）" else (res.error ?: "推送失败")
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "测试推送失败", Toast.LENGTH_LONG).show()
+                                }
+                            fcmBusy = false
+                        }
+                    },
+                    shape = CircleShape,
+                ) {
+                    Text(if (fcmBusy) "处理中…" else "发送 FCM 测试推送")
+                }
+            }
         }
 
         SectionCard("流体云 / 实况通知 (Live Updates)") {
@@ -196,11 +395,33 @@ internal fun NotificationsTab(
                     )
                 },
             )
+            if (Build.VERSION.SDK_INT >= 36 && !canPostPromoted) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS").apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    },
+                                )
+                            }.onFailure { onOpenSystemSettings() }
+                        },
+                        shape = CircleShape,
+                    ) {
+                        Text("前往系统开启实况通知权限")
+                    }
+                }
+            }
             if (prefs.liveUpdatesEnabled && effectiveChecked) {
                 ListItem(
                     colors = listItemColors,
-                    headlineContent = { Text("实况卡展示任务与回答详情") },
-                    supportingContent = { Text("关闭后仅显示脱敏的运行/待审批数量，保护锁屏隐私") },
+                    headlineContent = { Text("通知与实况卡展示任务详情") },
+                    supportingContent = { Text("关闭后锁屏仅显示脱敏的待审批/运行数量，保护对话与代码隐私") },
                     trailingContent = {
                         Switch(
                             checked = prefs.liveUpdatesShowDetails,
@@ -224,5 +445,57 @@ internal fun NotificationsTab(
                 },
             )
         }
+    }
+
+    if (showServiceAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!fcmBusy) showServiceAccountDialog = false },
+            title = { Text("配置 Firebase 服务账号 JSON") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "在 Firebase 控制台「项目设置 → 服务账号」生成新私钥 JSON，粘贴到下方后会安全写入宿主机 ~/.keycode/fcm-service-account.json（权限 600）。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = serviceAccountDraft,
+                        onValueChange = { serviceAccountDraft = it },
+                        placeholder = { Text("{\"type\":\"service_account\",\"project_id\":...}") },
+                        minLines = 5,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !fcmBusy && serviceAccountDraft.trim().isNotEmpty(),
+                    onClick = {
+                        scope.launch {
+                            fcmBusy = true
+                            store.saveFcmServiceAccount(serviceAccountDraft.trim())
+                                .onSuccess { st ->
+                                    showServiceAccountDialog = false
+                                    Toast.makeText(context, "已启用 FCM（${st.projectId}）", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "保存失败", Toast.LENGTH_LONG).show()
+                                }
+                            fcmBusy = false
+                        }
+                    },
+                ) {
+                    Text("保存并启用")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !fcmBusy,
+                    onClick = { showServiceAccountDialog = false },
+                ) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }

@@ -324,7 +324,7 @@ internal class FluidCloudReducer {
             return if (totalCount > 3) "$head +${totalCount - 3}" else head
         }
 
-        val hostLabel = hostname.ifBlank { "KeyCode" }
+        val hostLabel = hostname.ifBlank { "Apsis" }
         val totalActive = waiting.size + running.size
 
         if (waiting.isNotEmpty()) {
@@ -553,13 +553,27 @@ class FluidCloudLiveUpdates(private val context: Context) {
 
     fun ensureChannel() {
         val manager = nm ?: return
-        if (manager.getNotificationChannel(CHANNEL_LIVE_ISLAND) != null) return
+        NotificationHelper.ensureChannelGroups(manager)
+        val existing = manager.getNotificationChannel(CHANNEL_LIVE_ISLAND)
+        if (existing != null) {
+            val updated = NotificationChannel(
+                CHANNEL_LIVE_ISLAND,
+                "流体云 / 实况通知",
+                existing.importance,
+            ).apply {
+                description = "在状态栏胶囊与锁屏实时展示智能体运行进度、待审批与完成状态"
+                group = NotificationHelper.CHANNEL_GROUP_REALTIME
+            }
+            manager.createNotificationChannel(updated)
+            return
+        }
         val channel = NotificationChannel(
             CHANNEL_LIVE_ISLAND,
             "流体云 / 实况通知",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = "在状态栏胶囊与锁屏实时展示智能体运行进度、待审批与完成状态"
+            group = NotificationHelper.CHANNEL_GROUP_REALTIME
             setShowBadge(false)
             setSound(null, null)
             enableVibration(false)
@@ -687,14 +701,23 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val redactedBody = when (snap.kind) {
             FluidCloudReducer.Kind.WAITING -> "有 ${maxOf(1, snap.waitingCount)} 项请求等待处理"
             FluidCloudReducer.Kind.RUNNING -> "${maxOf(1, snap.activeCount)} 个任务运行中"
-            FluidCloudReducer.Kind.DONE -> "任务已完成，打开 KeyCode 查看详情"
-            FluidCloudReducer.Kind.ERROR -> "任务异常，打开 KeyCode 查看详情"
-            FluidCloudReducer.Kind.IDLE -> "KeyCode"
+            FluidCloudReducer.Kind.DONE -> "任务已完成，解锁查看详情"
+            FluidCloudReducer.Kind.ERROR -> "任务异常，解锁查看详情"
+            FluidCloudReducer.Kind.IDLE -> "实时动态"
         }
 
+        val isActiveJourney = snap.kind == FluidCloudReducer.Kind.RUNNING || snap.kind == FluidCloudReducer.Kind.WAITING
         val contentTitle = if (showDetails) snap.title else snap.hostname
         val contentText = if (showDetails) snap.subtitle else redactedBody
-        val subText = if (showDetails) snap.hostname else "KeyCode"
+        val subText = if (showDetails) snap.hostname else "实时动态"
+
+        val publicVersion = Notification.Builder(context, CHANNEL_LIVE_ISLAND)
+            .setSmallIcon(Icon.createWithResource(context, R.drawable.ic_notification))
+            .setContentTitle(snap.hostname)
+            .setContentText(redactedBody)
+            .setColor(accent)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .build()
 
         val builder = Notification.Builder(context, CHANNEL_LIVE_ISLAND)
             .setSmallIcon(Icon.createWithResource(context, R.drawable.ic_notification))
@@ -703,9 +726,12 @@ class FluidCloudLiveUpdates(private val context: Context) {
             .setSubText(subText)
             .setColor(accent)
             .setColorized(false)
-            .setOngoing(true)
+            .setOngoing(isActiveJourney)
+            .setAutoCancel(!isActiveJourney)
             .setOnlyAlertOnce(true)
+            .setGroup(NotificationHelper.GROUP_LIVE_STATUS)
             .setVisibility(if (showDetails) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setCategory(if (snap.kind == FluidCloudReducer.Kind.RUNNING) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
             .setContentIntent(contentPi)
             .setDeleteIntent(dismissPi)
@@ -729,16 +755,14 @@ class FluidCloudLiveUpdates(private val context: Context) {
         }
 
         if (Build.VERSION.SDK_INT >= 36) {
-            if (snap.shortChip.isNotBlank()) {
-                builder.setShortCriticalText(snap.shortChip)
-            }
-            val extras = Bundle().apply {
-                putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
-            }
-            builder.addExtras(extras)
-
-            val useProgress = snap.kind == FluidCloudReducer.Kind.RUNNING || snap.kind == FluidCloudReducer.Kind.WAITING
-            if (useProgress) {
+            if (isActiveJourney) {
+                if (snap.shortChip.isNotBlank()) {
+                    builder.setShortCriticalText(snap.shortChip)
+                }
+                val extras = Bundle().apply {
+                    putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+                }
+                builder.addExtras(extras)
                 builder.setStyle(buildProgressStyle(snap, showDetails))
             } else {
                 builder.setStyle(
@@ -848,7 +872,10 @@ class FluidCloudLiveUpdates(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
         val pi = PendingIntent.getBroadcast(context, LIVE_ISLAND_NOTIFICATION_ID + 3, intent, flags)
-        val actionBuilder = Notification.Action.Builder(null, label, pi).addRemoteInput(remoteInput)
+        val actionBuilder = Notification.Action.Builder(null, label, pi)
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(true)
+            .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             actionBuilder.setAuthenticationRequired(true)
         }

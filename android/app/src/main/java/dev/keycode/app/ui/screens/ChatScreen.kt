@@ -179,6 +179,9 @@ import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.scrollToConversationBottom
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -205,6 +208,17 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val motionScheduler = LocalMotionScheduler.current
+
+    // 列表滚动期间向帧调度器声明 INTERACTIVE 租约，锁定 120Hz 并避免低优后台任务抢帧
+    DisposableEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress) {
+            onDispose {}
+        } else {
+            val lease = motionScheduler.beginMotion(MotionPriority.INTERACTIVE)
+            onDispose { lease.close() }
+        }
+    }
 
     // Never read through `value` during composition: keystrokes must stay inside the composer.
     val inputText = remember(threadId) { mutableStateOf("") }
@@ -218,11 +232,16 @@ fun ChatScreen(
     var showArtifactLibrary by remember { mutableStateOf(false) }
     var artifactsLoading by remember { mutableStateOf(false) }
     var loadingError by remember { mutableStateOf<String?>(null) }
+    var reloadNonce by remember(threadId) { mutableIntStateOf(0) }
+    val activeBaseUrl = state.preferences.credentials?.baseUrl
 
-    LaunchedEffect(threadId) {
+    LaunchedEffect(threadId, reloadNonce, activeBaseUrl) {
         loadingError = null
         store.openThread(threadId).onFailure {
-            loadingError = it.message ?: "无法加载会话"
+            // 已有缓存快照时不覆盖为报错空屏，交给顶部重连条提示。
+            if (state.activeThreadDetail?.thread?.id != threadId && store.peekCachedThreadDetail(threadId) == null) {
+                loadingError = it.message ?: "无法加载会话"
+            }
         }
         // 消费从系统 ShareActivity 分享进来的草稿文本与本地缓存附件
         store.consumeSharedDraft(threadId)?.let { draft ->
@@ -262,17 +281,32 @@ fun ChatScreen(
     }
 
     val detail = state.activeThreadDetail?.takeIf { it.thread.id == threadId }
-    // 骨架最小显示时长：本地缓存命中时 detail 可能 30ms 就到位，直接切会闪一下。
-    var skeletonFloorPassed by remember(threadId) { mutableStateOf(false) }
+    // 连接从断开/重连切回 CONNECTED 时，若会话仍未加载成功则立刻自动重试。
+    LaunchedEffect(state.connectionState, detail == null, loadingError != null) {
+        if (state.connectionState == dev.keycode.app.data.ConnectionState.CONNECTED && (detail == null || loadingError != null)) {
+            loadingError = null
+            store.openThread(threadId).onFailure {
+                if (store.peekCachedThreadDetail(threadId) == null) {
+                    loadingError = it.message ?: "无法加载会话"
+                }
+            }
+        }
+    }
+    // 骨架最小显示时长：命中内存缓存时 0ms 直接展示，冷加载时保底 260ms 防止一帧闪烁。
+    var skeletonFloorPassed by remember(threadId) {
+        mutableStateOf(detail != null || store.peekCachedThreadDetail(threadId) != null)
+    }
     LaunchedEffect(threadId) {
-        delay(260)
-        skeletonFloorPassed = true
+        if (!skeletonFloorPassed) {
+            delay(260)
+            skeletonFloorPassed = true
+        }
     }
     val isPreloading = (detail == null || !skeletonFloorPassed) && loadingError == null
-    // 骨架淡出的同时让内容轻微显影，避免「一帧硬切」。
-    val contentReveal by animateFloatAsState(
+    // 骨架淡出的同时让内容轻微显影，延迟到 Draw 阶段避免整页重组。
+    val contentRevealState = animateFloatAsState(
         targetValue = if (isPreloading) 0f else 1f,
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        animationSpec = MotionTokens.PageDepthSpring,
         label = "chat-content-reveal",
     )
     val thread = detail?.thread ?: state.threads.find { it.id == threadId }
@@ -623,10 +657,31 @@ fun ChatScreen(
                         Modifier
                             .fillMaxSize()
                             .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
-                            .graphicsLayer { alpha = contentReveal },
+                            .graphicsLayer { alpha = contentRevealState.value }
+                            .padding(horizontal = 28.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(loadingError!!, color = MaterialTheme.colorScheme.error)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = loadingError!!,
+                            color = palette.danger,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        Button(
+                            onClick = {
+                                loadingError = null
+                                store.reconnectNow(threadId)
+                                reloadNonce++
+                            },
+                            shape = CircleShape,
+                        ) {
+                            Text("重新连接并加载")
+                        }
+                    }
                 }
             } else if (messages.isEmpty() && liveStream == null) {
                 Box(
@@ -634,7 +689,7 @@ fun ChatScreen(
                         Modifier
                             .fillMaxSize()
                             .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
-                            .graphicsLayer { alpha = contentReveal }
+                            .graphicsLayer { alpha = contentRevealState.value }
                             .padding(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -679,7 +734,11 @@ fun ChatScreen(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .graphicsLayer { alpha = contentReveal }
+                            .graphicsLayer {
+                                val r = contentRevealState.value
+                                alpha = r
+                                translationY = (1f - r) * 6.dp.toPx()
+                            }
                             .overscroll(rememberOverscrollEffect())
                             .pointerInput(Unit) {
                                 detectTapGestures(
@@ -845,6 +904,11 @@ fun ChatScreen(
                         Modifier
                             .fillMaxSize()
                             .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
+                    onRetry = {
+                        loadingError = null
+                        store.reconnectNow(threadId)
+                        reloadNonce++
+                    },
                 )
             }
         }
@@ -1105,7 +1169,11 @@ fun ChatScreen(
                 ReconnectionBanner(
                     connectionState = state.connectionState,
                     connectionError = state.connectionError,
-                    onRetry = { scope.launch { store.refreshBootstrap() } },
+                    onRetry = {
+                        loadingError = null
+                        store.reconnectNow(threadId)
+                        reloadNonce++
+                    },
                 )
             }
 

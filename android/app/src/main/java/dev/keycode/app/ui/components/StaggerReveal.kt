@@ -1,23 +1,23 @@
 package dev.keycode.app.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
+import dev.keycode.app.ui.theme.MotionTokens
+import kotlinx.coroutines.delay
 
 /**
- * 一次性错峰显影。
+ * 一次性错峰显影（100% 延迟到 Draw 阶段，0 帧重组）。
  *
- * 只在「刚刚换了分组 / 刚刚展开」这种明确时机用（见 HomeScreen 的 expandBurst）：
- * 卡片按索引依次淡入 + 8dp 上浮，读起来像内容铺开。
- *
- * 刻意**不**绑在列表滚动上——懒加载列表如果在滚动入屏时也做延迟，
- * 快速滑动会变成内容追着手指跳出来，反而更廉价。
+ * 返回 `State<Float>`（`Animatable.asState()`），仅在 [Modifier.revealProgress] 的
+ * `graphicsLayer` Lambda 内读取进度，彻底避免卡片树在 120Hz 显影期间逐帧重组。
  *
  * @param key 变化时重播；传 null 表示不动画（直接可见）
  * @param delayMs 该条目的延迟，通常 = index × 26ms（建议封顶 6 条）
@@ -26,29 +26,34 @@ import androidx.compose.ui.unit.dp
 fun rememberRevealProgress(
     key: Any?,
     delayMs: Int,
-): Float {
+): State<Float> {
+    val scheduler = LocalMotionScheduler.current
     val progress = remember(key, delayMs) { Animatable(if (delayMs <= 0) 1f else 0f) }
     LaunchedEffect(key, delayMs) {
         if (delayMs > 0) {
+            scheduler.pulseAutoAnimation(
+                level = MotionPriority.INTERACTIVE,
+                durationNanos = (delayMs + 280L) * 1_000_000L,
+            )
+            delay(delayMs.toLong())
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec =
-                    tween(
-                        durationMillis = 220,
-                        delayMillis = delayMs,
-                        easing = FastOutSlowInEasing,
-                    ),
+                animationSpec = MotionTokens.PageDepthSpring,
             )
         }
     }
-    return progress.value
+    return progress.asState()
 }
 
 fun Modifier.revealProgress(
-    progress: Float,
+    progress: State<Float>,
     riseDp: Int = 8,
 ): Modifier =
     this.graphicsLayer {
-        alpha = progress
-        translationY = (1f - progress) * riseDp.dp.toPx()
+        val p = progress.value.coerceIn(0f, 1f)
+        alpha = p
+        translationY = (1f - p) * riseDp.dp.toPx()
+        val s = 0.985f + 0.015f * p
+        scaleX = s
+        scaleY = s
     }

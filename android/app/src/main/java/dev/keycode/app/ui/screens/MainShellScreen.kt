@@ -10,11 +10,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -79,6 +81,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -92,10 +95,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -106,6 +111,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 import java.time.Duration
 import java.time.Instant
@@ -173,9 +180,19 @@ fun MainShellScreen(
     var showUsageSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
 
-    // 抽屉滑动动画期间暂停 lens 折射，保持 120Hz 锁帧
-    LaunchedEffect(drawerState.isAnimationRunning) {
-        GlassMotion.gestureActive.value = drawerState.isAnimationRunning
+    // 抽屉滑动动画期间拉高 120Hz 帧率预算并暂停 lens 折射，保持锁帧跟手
+    val motionScheduler = LocalMotionScheduler.current
+    DisposableEffect(drawerState.isAnimationRunning) {
+        if (!drawerState.isAnimationRunning) {
+            onDispose {}
+        } else {
+            GlassMotion.gestureActive.value = true
+            val lease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
+            onDispose {
+                lease.close()
+                GlassMotion.gestureActive.value = false
+            }
+        }
     }
 
     val attentionCount = remember(state.threads) {
@@ -680,8 +697,12 @@ private fun GeminiFloatingDrawerContent(
                         val hasRunningOrWaiting = projThreads.any { it.status == "running" || it.status == "waiting" }
                         val isCollapsed = (proj.id in collapsedProjects && searchQuery.isBlank()) || !hasThreads
 
-                        item(key = "proj_${proj.id}") {
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                        item(key = "proj_${proj.id}", contentType = "proj_group") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(placementSpec = MotionTokens.PlacementSpring),
+                            ) {
                                 val chevronRot by animateFloatAsState(
                                     targetValue = if (!isCollapsed && hasThreads) 90f else 0f,
                                     animationSpec = MotionTokens.MicroSpring,
@@ -852,7 +873,7 @@ private fun GeminiFloatingDrawerContent(
                     }
 
                     if (orphanThreads.isNotEmpty()) {
-                        item(key = "hdr_orphan") {
+                        item(key = "hdr_orphan", contentType = "orphan_header") {
                             Text(
                                 text = "其他会话",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -860,43 +881,45 @@ private fun GeminiFloatingDrawerContent(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
-                        items(orphanThreads, key = { it.id }) { thread ->
-                            DrawerThreadRow(
-                                thread = thread,
-                                selected = thread.id == activeThreadId,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectThread(thread.id)
-                                },
-                                onPinToggle = {
-                                    scope.launch {
-                                        val creds = store.currentCreds() ?: return@launch
-                                        runCatching { store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null) }
-                                            .onSuccess { store.refreshBootstrap() }
-                                    }
-                                },
-                                onRename = { onRenameThread(thread) },
-                                onArchive = {
-                                    scope.launch {
-                                        val creds = store.currentCreds() ?: return@launch
-                                        runCatching { store.api.patchThread(creds, thread.id, archived = true) }
-                                            .onSuccess { store.refreshBootstrap() }
-                                    }
-                                },
-                                onDelete = {
-                                    scope.launch {
-                                        val creds = store.currentCreds() ?: return@launch
-                                        runCatching { store.api.deleteThread(creds, thread.id) }
-                                            .onSuccess { store.refreshBootstrap() }
-                                    }
-                                },
-                            )
+                        items(orphanThreads, key = { it.id }, contentType = { "drawer_thread" }) { thread ->
+                            Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.PlacementSpring)) {
+                                DrawerThreadRow(
+                                    thread = thread,
+                                    selected = thread.id == activeThreadId,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectThread(thread.id)
+                                    },
+                                    onPinToggle = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching { store.api.patchThread(creds, thread.id, pinned = thread.pinnedAt == null) }
+                                                .onSuccess { store.refreshBootstrap() }
+                                        }
+                                    },
+                                    onRename = { onRenameThread(thread) },
+                                    onArchive = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching { store.api.patchThread(creds, thread.id, archived = true) }
+                                                .onSuccess { store.refreshBootstrap() }
+                                        }
+                                    },
+                                    onDelete = {
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching { store.api.deleteThread(creds, thread.id) }
+                                                .onSuccess { store.refreshBootstrap() }
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
 
                     // 可折叠「已归档」入口（仅存在归档会话时出现，不污染空列表）
                     if (filteredArchived.isNotEmpty()) {
-                        item(key = "archived_section") {
+                        item(key = "archived_section", contentType = "archived_section") {
                             val archRot by animateFloatAsState(
                                 targetValue = if (archivedExpanded) 90f else 0f,
                                 animationSpec = MotionTokens.MicroSpring,
@@ -1135,12 +1158,12 @@ private fun DrawerThreadRow(
     val dark = palette.canvas.luminance() < 0.18f
     var menuOpen by remember { mutableStateOf(false) }
 
-    val rowBg by animateColorAsState(
+    val rowBgState = animateColorAsState(
         targetValue = if (selected) palette.accent.copy(alpha = if (dark) 0.16f else 0.11f) else Color.Transparent,
         animationSpec = tween(180, easing = FastOutSlowInEasing),
         label = "drawer-row-bg",
     )
-    val rowBorder by animateColorAsState(
+    val rowBorderState = animateColorAsState(
         targetValue = if (selected) palette.accent.copy(alpha = if (dark) 0.30f else 0.24f) else Color.Transparent,
         animationSpec = tween(180, easing = FastOutSlowInEasing),
         label = "drawer-row-border",
@@ -1164,14 +1187,28 @@ private fun DrawerThreadRow(
             .fillMaxWidth()
             .springPress(0.985f)
             .clip(RoundedCornerShape(13.dp))
-            .background(rowBg)
-            .border(0.75.dp, rowBorder, RoundedCornerShape(13.dp))
+            .drawBehind {
+                val radiusPx = 13.dp.toPx()
+                val cr = CornerRadius(radiusPx, radiusPx)
+                val bg = rowBgState.value
+                if (bg.alpha > 0.005f) {
+                    drawRoundRect(color = bg, cornerRadius = cr)
+                }
+                val bd = rowBorderState.value
+                if (bd.alpha > 0.005f) {
+                    drawRoundRect(color = bd, cornerRadius = cr, style = Stroke(width = 0.75.dp.toPx()))
+                }
+            }
             .clickable(onClick = onClick)
             .padding(start = 8.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (selected) {
+        AnimatedVisibility(
+            visible = selected,
+            enter = expandHorizontally(animationSpec = MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkHorizontally(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
+        ) {
             Box(
                 modifier = Modifier
                     .width(3.dp)

@@ -35,6 +35,8 @@ android/app/*.iml
 *.apk
 *.aab
 android/app/libs/sherpa-onnx.aar
+android/app/google-services.json
+android/.kotlin/
 *.keystore
 *.jks
 keystore.properties

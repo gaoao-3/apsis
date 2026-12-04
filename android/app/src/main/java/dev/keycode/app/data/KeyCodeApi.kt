@@ -1,7 +1,13 @@
 package dev.keycode.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -77,6 +83,11 @@ class KeyCodeApi {
 
     fun currentSocksPort(): Int? = socksPort
 
+    /** 清理休眠/切网后可能已半开失效的空闲 TCP 连接，避免回前台后首包卡死在死 socket 上。 */
+    fun evictIdleConnections() {
+        runCatching { httpClient.connectionPool.evictAll() }
+    }
+
     val httpClient: OkHttpClient =
         OkHttpClient
             .Builder()
@@ -85,11 +96,26 @@ class KeyCodeApi {
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .pingInterval(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
+
+    /**
+     * 用于会话加载、bootstrap、健康探测等读路径的短超时客户端（与 httpClient 共享连接池与线程池），
+     * 防止后台休眠后的死连接把界面卡住 60 秒。
+     */
+    private val fastReadClient: OkHttpClient by lazy {
+        httpClient
+            .newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-    suspend fun probeHealth(baseUrl: String): HealthResponse = request(baseUrl, null, "GET", "/health")
+    suspend fun probeHealth(baseUrl: String): HealthResponse =
+        request(baseUrl, null, "GET", "/health", fastRead = true)
 
     suspend fun exchangePair(
         baseUrl: String,
@@ -107,7 +133,14 @@ class KeyCodeApi {
     suspend fun bootstrap(
         creds: ConnectionCredentials,
         archived: Boolean = false,
-    ): BootstrapResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/bootstrap${if (archived) "?archived=1" else ""}")
+    ): BootstrapResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/bootstrap${if (archived) "?archived=1" else ""}",
+            fastRead = true,
+        )
 
     suspend fun refreshCatalog(creds: ConnectionCredentials): CatalogResponse =
         request(creds.baseUrl, creds.accessToken, "POST", "/api/catalog/refresh", "{}")
@@ -196,6 +229,7 @@ class KeyCodeApi {
             creds.accessToken,
             "GET",
             "/api/threads/$threadId?limit=$messageLimit",
+            fastRead = true,
         )
 
     /** 按 (before, beforeId) 游标向前翻页，拿到当前已加载历史之前的一页。 */
@@ -635,10 +669,50 @@ class KeyCodeApi {
         method: String,
         path: String,
         jsonBody: String? = null,
+        fastRead: Boolean = false,
     ): T {
-        val raw = requestRaw(baseUrl, token, method, path, jsonBody)
+        val raw = requestRaw(baseUrl, token, method, path, jsonBody, fastRead = fastRead)
         return KeyCodeJson.instance.decodeFromString(raw)
     }
+
+    private suspend fun executeCancellable(
+        client: OkHttpClient,
+        req: Request,
+    ): String =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(req)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { resp ->
+                            try {
+                                val bodyStr = resp.body?.string().orEmpty()
+                                if (!resp.isSuccessful) {
+                                    val errMsg =
+                                        runCatching {
+                                            KeyCodeJson.instance
+                                                .parseToJsonElement(bodyStr)
+                                                .jsonObject["error"]
+                                                ?.jsonPrimitive
+                                                ?.contentOrNull
+                                        }.getOrNull() ?: "请求失败 (${resp.code})"
+                                    if (cont.isActive) cont.resumeWithException(ApiException(resp.code, errMsg))
+                                    return
+                                }
+                                if (cont.isActive) cont.resume(bodyStr)
+                            } catch (t: Throwable) {
+                                if (cont.isActive) cont.resumeWithException(t)
+                            }
+                        }
+                    }
+                },
+            )
+        }
 
     private suspend fun requestRaw(
         baseUrl: String,
@@ -646,37 +720,34 @@ class KeyCodeApi {
         method: String,
         path: String,
         jsonBody: String? = null,
-    ): String =
-        withContext(Dispatchers.IO) {
-            val cleanBase = baseUrl.trimEnd('/')
-            val builder = Request.Builder().url("$cleanBase$path")
-            if (!token.isNullOrBlank()) {
-                builder.header("Authorization", "Bearer $token")
-            }
-            when (method) {
-                "GET" -> builder.get()
-                "DELETE" -> if (jsonBody != null) builder.delete(jsonBody.toRequestBody(jsonMedia)) else builder.delete()
-                "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(jsonMedia))
-                "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody(jsonMedia))
-                else -> builder.method(method, jsonBody?.toRequestBody(jsonMedia))
-            }
-            val response = httpClient.newCall(builder.build()).execute()
-            response.use { resp ->
-                val bodyStr = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val errMsg =
-                        runCatching {
-                            KeyCodeJson.instance
-                                .parseToJsonElement(bodyStr)
-                                .jsonObject["error"]
-                                ?.jsonPrimitive
-                                ?.contentOrNull
-                        }.getOrNull() ?: "请求失败 (${resp.code})"
-                    throw ApiException(resp.code, errMsg)
-                }
-                bodyStr
+        fastRead: Boolean = false,
+    ): String {
+        val cleanBase = baseUrl.trimEnd('/')
+        val builder = Request.Builder().url("$cleanBase$path")
+        if (!token.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer $token")
+        }
+        when (method) {
+            "GET" -> builder.get()
+            "DELETE" -> if (jsonBody != null) builder.delete(jsonBody.toRequestBody(jsonMedia)) else builder.delete()
+            "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(jsonMedia))
+            "PATCH" -> builder.patch((jsonBody ?: "{}").toRequestBody(jsonMedia))
+            else -> builder.method(method, jsonBody?.toRequestBody(jsonMedia))
+        }
+        val req = builder.build()
+        val client = if (fastRead) fastReadClient else httpClient
+        return try {
+            executeCancellable(client, req)
+        } catch (io: IOException) {
+            // 幂等 GET 碰到后台休眠残留的半开死连接时：立即清空空闲连接池并换新连接重试一次。
+            if (method == "GET" && io !is ApiException) {
+                evictIdleConnections()
+                executeCancellable(client, req)
+            } else {
+                throw io
             }
         }
+    }
 
     // --- Agent Channels & Pi API Model Providers ---
 
@@ -939,6 +1010,31 @@ class KeyCodeApi {
     ) {
         requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/artifacts/${enc(id)}")
     }
+
+    suspend fun registerPushToken(
+        creds: ConnectionCredentials,
+        token: String,
+    ) {
+        val body = buildJsonObject { put("token", JsonPrimitive(token)) }
+        requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/devices/push-token", body.toString())
+    }
+
+    suspend fun getPushStatus(creds: ConnectionCredentials): PushStatusResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/push/status", fastRead = true)
+
+    suspend fun savePushServiceAccount(
+        creds: ConnectionCredentials,
+        serviceAccountJson: String,
+    ): PushStatusResponse {
+        val body = buildJsonObject { put("serviceAccountJson", JsonPrimitive(serviceAccountJson)) }
+        return request(creds.baseUrl, creds.accessToken, "POST", "/api/push/service-account", body.toString())
+    }
+
+    suspend fun deletePushServiceAccount(creds: ConnectionCredentials): PushStatusResponse =
+        request(creds.baseUrl, creds.accessToken, "DELETE", "/api/push/service-account")
+
+    suspend fun sendTestPush(creds: ConnectionCredentials): PushTestResponse =
+        request(creds.baseUrl, creds.accessToken, "POST", "/api/push/test", "{}")
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

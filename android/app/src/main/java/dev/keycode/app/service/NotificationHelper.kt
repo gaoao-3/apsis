@@ -1,30 +1,173 @@
 package dev.keycode.app.service
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
+import android.app.NotificationChannelGroup
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.StyleSpan
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import dev.keycode.app.MainActivity
 import dev.keycode.app.R
 import dev.keycode.app.data.SettledAlertEvent
 
 object NotificationHelper {
+    // 系统设置中的两级渠道组
+    const val CHANNEL_GROUP_ALERTS = "apsis_group_alerts"
+    const val CHANNEL_GROUP_REALTIME = "apsis_group_realtime"
+
+    // 细分通知渠道（可分别在系统设置里调铃声/横幅/静音）
     const val CHANNEL_CONNECTION = "keycode-connection"
-    const val CHANNEL_ALERTS = "keycode-alerts"
+    const val CHANNEL_ALERT_APPROVAL = "apsis_alert_approval"
+    const val CHANNEL_ALERT_FAILED = "apsis_alert_failed"
+    const val CHANNEL_ALERT_COMPLETED = "apsis_alert_completed"
+    const val CHANNEL_ALERT_SYSTEM = "apsis_alert_system"
+    private const val LEGACY_CHANNEL_ALERTS = "keycode-alerts"
+
+    // 通知栏折叠分组 Key（让任务提醒与流体云/保活彻底隔离，绝不混堆）
+    const val GROUP_ALERTS = "apsis.group.alerts"
+    const val GROUP_LIVE_STATUS = "apsis.group.live_status"
+    const val GROUP_SERVICE = "apsis.group.service"
+
+    // 提醒卡片快捷交互与划掉同步广播
+    const val ACTION_ALERT_DISMISSED = "dev.keycode.app.action.ALERT_DISMISSED"
+    const val ACTION_ALERT_MARK_READ = "dev.keycode.app.action.ALERT_MARK_READ"
+    const val ACTION_ALERT_QUICK_REPLY = "dev.keycode.app.action.ALERT_QUICK_REPLY"
+    const val EXTRA_THREAD_ID = "extra_thread_id"
+    const val KEY_ALERT_REPLY_TEXT = "key_alert_reply_text"
+    private const val EXTRA_ALERT_KIND = "apsis.alert_kind"
+
+    private const val NOTIFICATION_ID_ALERT_SUMMARY = 0x4150_5300
+
+    private const val COLOR_APPROVAL = 0xFFF59E0B.toInt()
+    private const val COLOR_FAILED = 0xFFEF4444.toInt()
+    private const val COLOR_COMPLETED = 0xFF10B981.toInt()
+    private const val COLOR_SYSTEM = 0xFF2563EB.toInt()
 
     @Volatile
     var isAppForeground: Boolean = false
 
     @Volatile
     var visibleThreadId: String? = null
+
+    private const val DEDUP_WINDOW_MS = 8_000L
+    private val dedupLock = Any()
+    private val recentAlerts = LinkedHashMap<String, Long>(32, 0.75f, true)
+
+    /** 防止 WebSocket 在线提醒与 FCM 离线推送在同一事件上重复弹窗。 */
+    internal fun shouldSuppressDuplicate(
+        threadId: String,
+        kind: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (kind == "test") return false
+        val key = "$threadId|$kind"
+        synchronized(dedupLock) {
+            val prev = recentAlerts[key]
+            if (prev != null && nowMs - prev in 0..DEDUP_WINDOW_MS) {
+                return true
+            }
+            recentAlerts[key] = nowMs
+            if (recentAlerts.size > 64) {
+                val it = recentAlerts.entries.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            return false
+        }
+    }
+
+    internal fun clearDedupForTest() {
+        synchronized(dedupLock) { recentAlerts.clear() }
+    }
+
+    internal fun channelIdForKind(kind: String): String = when (kind) {
+        "needs-input" -> CHANNEL_ALERT_APPROVAL
+        "failed" -> CHANNEL_ALERT_FAILED
+        "test" -> CHANNEL_ALERT_SYSTEM
+        else -> CHANNEL_ALERT_COMPLETED
+    }
+
+    internal fun subTextForKind(kind: String): String = when (kind) {
+        "needs-input" -> "等待确认"
+        "failed" -> "执行异常"
+        "test" -> "FCM 测试"
+        else -> "任务完成"
+    }
+
+    /** 按最高紧急度动态选择分组摘要所属渠道，避免某低优渠道被关闭后连带隐藏整个摘要。 */
+    internal fun pickSummaryChannelId(kinds: Collection<String>): String = when {
+        kinds.any { it == "needs-input" } -> CHANNEL_ALERT_APPROVAL
+        kinds.any { it == "failed" } -> CHANNEL_ALERT_FAILED
+        kinds.any { it == "completed" } -> CHANNEL_ALERT_COMPLETED
+        else -> CHANNEL_ALERT_SYSTEM
+    }
+
+    /** 生成符合 Android 规范的简洁摘要标题与副文本（不重复系统头已展示的应用名）。 */
+    internal fun buildGroupSummaryHeadline(kinds: Collection<String>): Pair<String, String> {
+        val total = kinds.size
+        val approval = kinds.count { it == "needs-input" }
+        val failed = kinds.count { it == "failed" }
+        val completed = kinds.count { it == "completed" }
+        return when {
+            approval > 0 && failed > 0 ->
+                "${approval} 项待审批 · ${failed} 项异常" to "共 $total 条会话提醒"
+            approval > 0 && completed > 0 ->
+                "${approval} 项待审批 · ${completed} 条已完成" to "共 $total 条会话提醒"
+            approval > 0 ->
+                "${approval} 项待审批" to "$total 个会话待处理"
+            failed > 0 && completed > 0 ->
+                "${failed} 项执行异常 · ${completed} 条已完成" to "共 $total 条会话提醒"
+            failed > 0 ->
+                "${failed} 项执行异常" to "$total 个会话待查看"
+            else ->
+                "$total 条会话提醒" to "$total 个会话待查看"
+        }
+    }
+
+    /** 将系统渠道的当前实际重要性映射为可读状态标签与是否被系统屏蔽。 */
+    internal fun formatChannelStatus(importance: Int, hasSound: Boolean): Pair<String, Boolean> = when (importance) {
+        NotificationManager.IMPORTANCE_NONE -> "已关闭" to true
+        NotificationManager.IMPORTANCE_MIN -> "折叠" to false
+        NotificationManager.IMPORTANCE_LOW -> "静音" to false
+        NotificationManager.IMPORTANCE_DEFAULT -> (if (hasSound) "提醒" else "静默") to false
+        NotificationManager.IMPORTANCE_HIGH -> (if (hasSound) "横幅" else "静默横幅") to false
+        else -> "默认" to false
+    }
+
+    /** 排序键：审批 > 异常 > 完成 > 测试，同优先级按时间倒序（最新在前）。 */
+    internal fun buildAlertSortKey(kind: String, nowMs: Long = System.currentTimeMillis()): String {
+        val rank = when (kind) {
+            "needs-input" -> 0
+            "failed" -> 1
+            "completed" -> 2
+            else -> 3
+        }
+        val invertedTs = (9_999_999_999_999L - nowMs.coerceIn(0L, 9_999_999_999_999L))
+            .toString()
+            .padStart(13, '0')
+        return "${rank}_$invertedTs"
+    }
+
+    internal fun alertNotificationId(threadId: String): Int {
+        val raw = threadId.hashCode()
+        return if (raw == NOTIFICATION_ID_ALERT_SUMMARY || raw == 0) raw xor 0x5A5A else raw
+    }
 
     fun hasNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
@@ -34,35 +177,130 @@ object NotificationHelper {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    fun ensureChannelGroups(manager: NotificationManager) {
+        manager.createNotificationChannelGroups(
+            listOf(
+                NotificationChannelGroup(CHANNEL_GROUP_ALERTS, "智能体提醒"),
+                NotificationChannelGroup(CHANNEL_GROUP_REALTIME, "实时状态与后台保活"),
+            ),
+        )
+    }
+
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_CONNECTION) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_CONNECTION,
-                    "后台连接保持",
-                    NotificationManager.IMPORTANCE_MIN,
-                ).apply {
-                    description = "维持与电脑端 KeyCode 守护进程的长连接，以接收本地提醒"
-                    setShowBadge(false)
-                    setSound(null, null)
-                    enableVibration(false)
-                },
-            )
+        ensureChannelGroups(manager)
+
+        // 清理早期合并单渠道，避免系统设置里出现重复项
+        if (manager.getNotificationChannel(LEGACY_CHANNEL_ALERTS) != null) {
+            runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ALERTS) }
         }
-        if (manager.getNotificationChannel(CHANNEL_ALERTS) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ALERTS,
-                    "智能体状态提醒",
-                    NotificationManager.IMPORTANCE_HIGH,
-                ).apply {
-                    description = "当会话运行完成、出错或需要你确认批准时第一时间提醒"
-                    enableVibration(true)
-                    setShowBadge(true)
-                },
-            )
+
+        // 组 1：智能体提醒（细分 4 渠道，支持各自独立定制横幅/铃声/免打扰）
+        createOrAssignChannel(
+            manager = manager,
+            id = CHANNEL_ALERT_APPROVAL,
+            name = "等待审批与确认",
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            groupId = CHANNEL_GROUP_ALERTS,
+            description = "当智能体需要你批准命令或输入决策时优先横幅提醒",
+            showBadge = true,
+            vibration = true,
+            silent = false,
+        )
+        createOrAssignChannel(
+            manager = manager,
+            id = CHANNEL_ALERT_FAILED,
+            name = "执行异常与报错",
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            groupId = CHANNEL_GROUP_ALERTS,
+            description = "当会话遇到异常中断或工具失败时及时提醒",
+            showBadge = true,
+            vibration = true,
+            silent = false,
+        )
+        createOrAssignChannel(
+            manager = manager,
+            id = CHANNEL_ALERT_COMPLETED,
+            name = "任务完成提醒",
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            groupId = CHANNEL_GROUP_ALERTS,
+            description = "当智能体完成当前轮次回复时提醒查看结果",
+            showBadge = true,
+            vibration = false,
+            silent = false,
+        )
+        createOrAssignChannel(
+            manager = manager,
+            id = CHANNEL_ALERT_SYSTEM,
+            name = "测试与系统通知",
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            groupId = CHANNEL_GROUP_ALERTS,
+            description = "FCM 推送连通性测试及其他系统消息",
+            showBadge = false,
+            vibration = false,
+            silent = false,
+        )
+
+        // 组 2：实时状态与后台保活
+        createOrAssignChannel(
+            manager = manager,
+            id = CHANNEL_CONNECTION,
+            name = "后台长连接保活",
+            importance = NotificationManager.IMPORTANCE_MIN,
+            groupId = CHANNEL_GROUP_REALTIME,
+            description = "维持与电脑端守护进程的长连接，默认静默折叠",
+            showBadge = false,
+            vibration = false,
+            silent = true,
+        )
+    }
+
+    /** 查询某个渠道在系统里的当前生效状态，供设置页实时展示提醒级别与屏蔽告警。 */
+    fun readChannelStatus(context: Context, channelId: String): Pair<String, Boolean> {
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return "默认" to false
+        val ch = manager.getNotificationChannel(channelId) ?: return "未创建" to false
+        val groupBlocked = ch.group?.let { gid ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.getNotificationChannelGroup(gid)?.isBlocked == true
+            } else {
+                false
+            }
+        } ?: false
+        if (groupBlocked) return "组已关" to true
+        return formatChannelStatus(ch.importance, ch.sound != null)
+    }
+
+    private fun createOrAssignChannel(
+        manager: NotificationManager,
+        id: String,
+        name: String,
+        importance: Int,
+        groupId: String,
+        description: String,
+        showBadge: Boolean,
+        vibration: Boolean,
+        silent: Boolean,
+    ) {
+        val existing = manager.getNotificationChannel(id)
+        if (existing != null) {
+            // 仅同步渠道名称、说明与所属分组，绝不覆写用户在系统里自定义的静音/铃声偏好
+            val updated = NotificationChannel(id, name, existing.importance).apply {
+                this.description = description
+                this.group = groupId
+            }
+            manager.createNotificationChannel(updated)
+            return
         }
+        val channel = NotificationChannel(id, name, importance).apply {
+            this.description = description
+            this.group = groupId
+            setShowBadge(showBadge)
+            enableVibration(vibration)
+            if (silent) setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+        manager.createNotificationChannel(channel)
     }
 
     fun postAgentAlert(
@@ -73,49 +311,107 @@ object NotificationHelper {
         notifyOnApproval: Boolean = true,
         notifySound: Boolean = true,
         notifyVibration: Boolean = true,
+        showDetails: Boolean = true,
     ) {
         if (!hasNotificationPermission(context)) return
-        if (isAppForeground && visibleThreadId == alert.threadId) return
+        val isTest = alert.kind == "test"
+        if (!isTest && isAppForeground && visibleThreadId == alert.threadId) return
         if (alert.kind == "completed" && !notifyOnComplete) return
         if (alert.kind == "failed" && !notifyOnError) return
         if (alert.kind == "needs-input" && !notifyOnApproval) return
+        if (shouldSuppressDuplicate(alert.threadId, alert.kind)) return
 
         ensureChannels(context)
-        val deepLinkIntent = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("keycode://threads/${Uri.encode(alert.threadId)}"),
-            context,
-            MainActivity::class.java,
-        ).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val channelId = channelIdForKind(alert.kind)
+        val subText = subTextForKind(alert.kind)
+        val accentColor = when (alert.kind) {
+            "needs-input" -> COLOR_APPROVAL
+            "failed" -> COLOR_FAILED
+            "test" -> COLOR_SYSTEM
+            else -> COLOR_COMPLETED
+        }
+        val category = when (alert.kind) {
+            "needs-input" -> NotificationCompat.CATEGORY_REMINDER
+            "failed" -> NotificationCompat.CATEGORY_ERROR
+            else -> NotificationCompat.CATEGORY_MESSAGE
+        }
+        val priority = when (alert.kind) {
+            "needs-input", "failed" -> NotificationCompat.PRIORITY_HIGH
+            else -> NotificationCompat.PRIORITY_DEFAULT
         }
 
+        val deepLinkIntent = if (isTest) {
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        } else {
+            Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("keycode://threads/${Uri.encode(alert.threadId)}"),
+                context,
+                MainActivity::class.java,
+            ).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        }
+
+        val notifId = alertNotificationId(alert.threadId)
         val pendingIntent = PendingIntent.getActivity(
             context,
-            alert.threadId.hashCode(),
+            notifId,
             deepLinkIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val deleteIntent = PendingIntent.getBroadcast(
+            context,
+            notifId xor 0x1A2B,
+            Intent(context, NotificationActionReceiver::class.java).apply {
+                action = ACTION_ALERT_DISMISSED
+                putExtra(EXTRA_THREAD_ID, alert.threadId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
 
-        val prefix = when (alert.kind) {
-            "needs-input" -> "[需确认] "
-            "failed" -> "[异常] "
-            else -> ""
-        }
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+        val publicVersion = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("$prefix${alert.title}")
+            .setColor(accentColor)
+            .setContentTitle(subText)
+            .setContentText("有 1 条新动态，解锁查看详情")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val nowMs = System.currentTimeMillis()
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(accentColor)
+            .setSubText(subText)
+            .setContentTitle(alert.title.ifBlank { "会话提醒" })
             .setContentText(alert.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(alert.body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(category)
+            .setPriority(priority)
+            .setWhen(nowMs)
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setSilent(!notifySound)
-            .apply {
-                if (!notifyVibration) setVibrate(longArrayOf(0))
-            }
+            .setVisibility(if (showDetails) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
+            .setGroup(GROUP_ALERTS)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setSortKey(buildAlertSortKey(alert.kind, nowMs))
+            .addExtras(Bundle().apply { putString(EXTRA_ALERT_KIND, alert.kind) })
             .setContentIntent(pendingIntent)
-            .build()
+            .setDeleteIntent(deleteIntent)
+
+        if (!notifyVibration) {
+            builder.setVibrate(longArrayOf(0))
+        }
+
+        // 非测试会话提醒挂载直达操作（通知栏内直接回复 + 标为已读），离线 FCM 唤醒后也能一键响应
+        if (!isTest && alert.threadId.isNotBlank()) {
+            builder.addAction(buildAlertQuickReplyAction(context, alert.threadId, notifId))
+            builder.addAction(buildMarkReadAction(context, alert.threadId, notifId))
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -124,8 +420,177 @@ object NotificationHelper {
         }
 
         runCatching {
-            NotificationManagerCompat.from(context)
-                .notify(alert.threadId.hashCode(), notification)
+            val compat = NotificationManagerCompat.from(context)
+            compat.notify(notifId, builder.build())
+            syncAlertGroupSummary(context)
         }
+    }
+
+    private fun buildAlertQuickReplyAction(
+        context: Context,
+        threadId: String,
+        notifId: Int,
+    ): NotificationCompat.Action {
+        val remoteInput = RemoteInput.Builder(KEY_ALERT_REPLY_TEXT)
+            .setLabel("回复此会话…")
+            .build()
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_ALERT_QUICK_REPLY
+            putExtra(EXTRA_THREAD_ID, threadId)
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pi = PendingIntent.getBroadcast(context, notifId xor 0x3C4D, intent, flags)
+        return NotificationCompat.Action.Builder(0, "回复", pi)
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(true)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setAuthenticationRequired(true)
+            .build()
+    }
+
+    private fun buildMarkReadAction(
+        context: Context,
+        threadId: String,
+        notifId: Int,
+    ): NotificationCompat.Action {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_ALERT_MARK_READ
+            putExtra(EXTRA_THREAD_ID, threadId)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            notifId xor 0x5E6F,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Action.Builder(0, "已读", pi)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
+    }
+
+    /** 进入某会话或点击「已读」后自动消掉对应提醒卡片，并同步更新或撤掉聚合摘要。 */
+    fun cancelThreadAlert(context: Context, threadId: String) {
+        if (threadId.isBlank()) return
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(alertNotificationId(threadId))
+            syncAlertGroupSummary(context)
+        }
+    }
+
+    /** 用户在通知栏手势划掉单条提醒时同步刷新/撤销聚合摘要，避免残留过期条数。 */
+    fun onAlertDismissed(context: Context) {
+        runCatching { syncAlertGroupSummary(context) }
+    }
+
+    /** 通知栏存在 ≥ 2 条提醒时展示静默 InboxStyle 折叠摘要，≤ 1 条时自动撤销。 */
+    private fun syncAlertGroupSummary(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val activeAlerts = manager.activeNotifications.filter { sbn ->
+            sbn.id != NOTIFICATION_ID_ALERT_SUMMARY &&
+                sbn.notification.group == GROUP_ALERTS &&
+                (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+        }
+        if (activeAlerts.size < 2) {
+            manager.cancel(NOTIFICATION_ID_ALERT_SUMMARY)
+            return
+        }
+
+        val sorted = activeAlerts.sortedBy { it.notification.sortKey ?: "" }
+        val kinds = sorted.map { sbn ->
+            sbn.notification.extras.getString(EXTRA_ALERT_KIND) ?: inferKindFromChannel(sbn.notification.channelId)
+        }
+        val (headline, summarySubText) = buildGroupSummaryHeadline(kinds)
+
+        val preferredChannel = pickSummaryChannelId(kinds)
+        val summaryChannel = if (manager.getNotificationChannel(preferredChannel)?.importance != NotificationManager.IMPORTANCE_NONE) {
+            preferredChannel
+        } else {
+            sorted.firstOrNull { sbn ->
+                val cid = sbn.notification.channelId
+                cid != null && manager.getNotificationChannel(cid)?.importance != NotificationManager.IMPORTANCE_NONE
+            }?.notification?.channelId ?: preferredChannel
+        }
+
+        val summaryAccent = when {
+            kinds.any { it == "needs-input" } -> COLOR_APPROVAL
+            kinds.any { it == "failed" } -> COLOR_FAILED
+            else -> COLOR_SYSTEM
+        }
+
+        val inbox = NotificationCompat.InboxStyle()
+            .setBigContentTitle(headline)
+            .setSummaryText(summarySubText)
+        sorted.take(6).forEach { sbn ->
+            val extras = sbn.notification.extras
+            val sub = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.takeIf { it.isNotBlank() }
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() } ?: "会话"
+            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            val header = if (sub != null) "[$sub] $title" else title
+            val line = SpannableStringBuilder().apply {
+                append(header)
+                setSpan(StyleSpan(Typeface.BOLD), 0, header.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (text.isNotBlank()) {
+                    append("  ")
+                    append(text.take(64))
+                }
+            }
+            inbox.addLine(line)
+        }
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_ALERT_SUMMARY,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val publicSummary = NotificationCompat.Builder(context, summaryChannel)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(summaryAccent)
+            .setContentTitle(headline)
+            .setContentText(summarySubText)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val summary = NotificationCompat.Builder(context, summaryChannel)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(summaryAccent)
+            .setContentTitle(headline)
+            .setContentText(summarySubText)
+            .setSubText(summarySubText)
+            .setNumber(activeAlerts.size)
+            .setStyle(inbox)
+            .setGroup(GROUP_ALERTS)
+            .setGroupSummary(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicSummary)
+            .setContentIntent(pi)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_ALERT_SUMMARY, summary)
+    }
+
+    private fun inferKindFromChannel(channelId: String?): String = when (channelId) {
+        CHANNEL_ALERT_APPROVAL -> "needs-input"
+        CHANNEL_ALERT_FAILED -> "failed"
+        CHANNEL_ALERT_SYSTEM -> "test"
+        else -> "completed"
     }
 }

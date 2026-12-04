@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -206,12 +207,14 @@ fun Modifier.liquidGlassBar(
     dark: Boolean,
     scrolled: Boolean = false,
 ): Modifier {
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (scrolled) 0.96f else 1f,
         animationSpec = MotionTokens.FadeTween,
         label = "editorial-bar-alpha",
     )
-    return this.background(baseColor.copy(alpha = alpha))
+    return this.drawBehind {
+        drawRect(baseColor.copy(alpha = alphaState.value))
+    }
 }
 
 /**
@@ -246,7 +249,7 @@ fun Modifier.liquidGlassComposer(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.composer,
 ): Modifier {
-    val haloAlpha by animateFloatAsState(
+    val haloAlphaState = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
         animationSpec = MotionTokens.FadeTween,
         label = "composer-gemini-halo",
@@ -273,13 +276,14 @@ fun Modifier.liquidGlassComposer(
             )
             onDrawWithContent {
                 drawContent()
-                if (haloAlpha > 0.01f) {
+                val halo = haloAlphaState.value
+                if (halo > 0.01f) {
                     drawLine(
                         brush = geminiTopGlow,
                         start = Offset(size.width * 0.14f, 0.9.dp.toPx()),
                         end = Offset(size.width * 0.86f, 0.9.dp.toPx()),
                         strokeWidth = 1.6.dp.toPx(),
-                        alpha = haloAlpha,
+                        alpha = halo,
                     )
                 }
             }
@@ -349,14 +353,15 @@ fun Modifier.springPress(
 ): Modifier {
     val source = interactionSource ?: rememberPressSource()
     val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed) targetScale else 1f,
         animationSpec = MotionTokens.MicroSpring,
         label = "spring-press-scale",
     )
     return this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
     }
 }
 

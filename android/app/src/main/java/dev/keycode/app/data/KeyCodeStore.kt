@@ -7,6 +7,7 @@ import android.os.SystemClock
 import kotlinx.coroutines.isActive
 import dev.keycode.app.service.AgentKeepAliveService
 import dev.keycode.app.service.AppUpdateController
+import dev.keycode.app.service.ApsisPushManager
 import dev.keycode.app.service.FluidCloudLiveUpdates
 import dev.keycode.app.service.FluidCloudMarkdown
 import dev.keycode.app.service.NotificationHelper
@@ -72,6 +73,10 @@ data class KeyCodeUiState(
     val showArchived: Boolean = false,
     val hostStatus: HostStatusResponse? = null,
     val usageStats: UsageResponse? = null,
+    /** FCM 离线推送状态与本机设备令牌。 */
+    val fcmConfiguredInApp: Boolean = false,
+    val fcmToken: String? = null,
+    val pushStatus: PushStatusResponse? = null,
     /** 工作区页面产物缓存（最新在前，随 WS artifact.updated 实时刷新）。 */
     val artifacts: List<ArtifactSummary> = emptyList(),
     /** 按会话 ID 存储的客户端待发消息队列（运行中排队，回合结束后自动发送）。 */
@@ -113,6 +118,26 @@ class KeyCodeStore(private val appContext: Context) {
     private var retryAttempt = 0
     private var keepAlivePermissionGranted = NotificationHelper.hasNotificationPermission(appContext)
     private var pingJob: Job? = null
+    private var backgroundMetaJob: Job? = null
+    @Volatile private var lastBackgroundAtMs: Long = 0L
+    /** 最近访问过的会话详情内存缓存（LRU 上限 10 条），切回会话或从后台恢复时 0ms 秒开再后台刷新。 */
+    private val detailCacheLock = Any()
+    private val threadDetailCache = object : LinkedHashMap<String, ThreadDetail>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ThreadDetail>?): Boolean = size > 10
+    }
+
+    private fun cacheThreadDetail(detail: ThreadDetail) {
+        synchronized(detailCacheLock) {
+            threadDetailCache[detail.thread.id] = detail
+        }
+    }
+
+    fun peekCachedThreadDetail(threadId: String): ThreadDetail? =
+        synchronized(detailCacheLock) { threadDetailCache[threadId] }
+
+    private fun clearThreadDetailCache() {
+        synchronized(detailCacheLock) { threadDetailCache.clear() }
+    }
 
     init {
         startPingLoop()
@@ -136,6 +161,7 @@ class KeyCodeStore(private val appContext: Context) {
                     disconnectWs()
                     stopThreadSse()
                     pingJob?.cancel()
+                    clearThreadDetailCache()
                     _state.update {
                         it.copy(
                             connectionState = ConnectionState.DISCONNECTED,
@@ -167,6 +193,74 @@ class KeyCodeStore(private val appContext: Context) {
     fun onPermissionStatusChanged() {
         keepAlivePermissionGranted = NotificationHelper.hasNotificationPermission(appContext)
         syncKeepAliveService()
+    }
+
+    /** App 进入后台：记录时间并暂停前台心跳，避免休眠期无意义唤醒射频。 */
+    fun onAppBackground() {
+        lastBackgroundAtMs = SystemClock.elapsedRealtime()
+        pingJob?.cancel()
+        pingJob = null
+    }
+
+    /**
+     * App 回到前台：
+     * - 清理 Android Doze / 切网后残留的半开死连接，避免首包卡在 60s 超时上；
+     * - 若离开较久或连接已断开，立刻跳过退避重新选路并重连，同时自动补拉当前停留的会话详情。
+     */
+    fun onAppForeground() {
+        val now = SystemClock.elapsedRealtime()
+        val awayMs = if (lastBackgroundAtMs > 0L) (now - lastBackgroundAtMs).coerceAtLeast(0L) else 0L
+        lastBackgroundAtMs = 0L
+        startPingLoop()
+
+        val creds = activeCredentials ?: _state.value.preferences.credentials ?: return
+        activeCredentials = creds
+
+        val st = _state.value
+        val needsFullReconnect =
+            awayMs >= 15_000L ||
+                st.connectionState != ConnectionState.CONNECTED ||
+                webSocket == null
+        val activeTid = subscribedThreadId
+        val missingDetail = activeTid != null && st.activeThreadDetail?.thread?.id != activeTid
+
+        if (needsFullReconnect || awayMs >= 5_000L || missingDetail) {
+            api.evictIdleConnections()
+            if (st.preferences.tsnetEnabled) {
+                val tsPhase = TsnetTunnel.status().phase
+                if (tsPhase == TsnetTunnel.Phase.STOPPED || tsPhase == TsnetTunnel.Phase.FAILED || api.currentSocksPort() == null) {
+                    startTsnetTunnel()
+                }
+            }
+            if (needsFullReconnect) {
+                retryAttempt = 0
+                reconnectJob?.cancel()
+                reconnectJob = null
+                connectAndBootstrap(creds)
+            } else if (activeTid != null) {
+                scope.launch { openThread(activeTid) }
+            }
+        }
+    }
+
+    /** 用户手动点击重连/重试时立即清池、跳过退避并恢复会话。 */
+    fun reconnectNow(threadIdToReload: String? = subscribedThreadId) {
+        val creds = activeCredentials ?: _state.value.preferences.credentials ?: return
+        activeCredentials = creds
+        api.evictIdleConnections()
+        retryAttempt = 0
+        reconnectJob?.cancel()
+        reconnectJob = null
+        if (_state.value.preferences.tsnetEnabled) {
+            val tsPhase = TsnetTunnel.status().phase
+            if (tsPhase == TsnetTunnel.Phase.STOPPED || tsPhase == TsnetTunnel.Phase.FAILED || api.currentSocksPort() == null) {
+                startTsnetTunnel()
+            }
+        }
+        connectAndBootstrap(creds)
+        if (!threadIdToReload.isNullOrBlank()) {
+            scope.launch { openThread(threadIdToReload) }
+        }
     }
 
     private fun syncKeepAliveService() {
@@ -323,12 +417,14 @@ class KeyCodeStore(private val appContext: Context) {
     }
 
     suspend fun stopThreadFromNotification(threadId: String) {
-        val creds = activeCredentials ?: return
+        val creds = runCatching { awaitCredentialsForOpen() }.getOrNull() ?: return
+        awaitTsnetIfNeeded(creds)
         runCatching { api.abortThread(creds, threadId) }
     }
 
     suspend fun quickReplyFromNotification(threadId: String, text: String, isRunning: Boolean) {
-        val creds = activeCredentials ?: return
+        val creds = runCatching { awaitCredentialsForOpen() }.getOrNull() ?: return
+        awaitTsnetIfNeeded(creds)
         val mode = if (isRunning) "steer" else "auto"
         fluidCloud.recordQuickReply(threadId, text)
         runCatching { api.sendMessage(creds, threadId, text, mode, emptyList()) }
@@ -336,7 +432,8 @@ class KeyCodeStore(private val appContext: Context) {
     }
 
     suspend fun respondApprovalFromNotification(threadId: String, requestId: String, confirmed: Boolean) {
-        val creds = activeCredentials ?: return
+        val creds = runCatching { awaitCredentialsForOpen() }.getOrNull() ?: return
+        awaitTsnetIfNeeded(creds)
         runCatching {
             api.respondUiRequest(
                 creds = creds,
@@ -389,8 +486,6 @@ class KeyCodeStore(private val appContext: Context) {
             val rtt = SystemClock.elapsedRealtime() - start
             val active = data.threads.filter { it.archivedAt == null }
             val archived = data.threads.filter { it.archivedAt != null }
-            val hostStatus = runCatching { api.getHostStatus(creds) }.getOrNull()
-            val usageStats = runCatching { api.getUsage(creds, 30) }.getOrNull()
             _state.update {
                 it.copy(
                     connectionState = ConnectionState.CONNECTED,
@@ -408,12 +503,29 @@ class KeyCodeStore(private val appContext: Context) {
                     defaultAgyAccountId = data.defaultAgyAccountId,
                     channels = data.channels,
                     piProviders = data.piProviders,
-                    hostStatus = hostStatus,
-                    usageStats = usageStats,
                 )
             }
             syncKeepAliveService()
             openWebSocket(creds)
+            // 非关键状态数据放到后台异步拉取，不阻塞首屏和会话恢复。
+            backgroundMetaJob?.cancel()
+            backgroundMetaJob = scope.launch(Dispatchers.IO) {
+                val hostStatus = runCatching { api.getHostStatus(creds) }.getOrNull()
+                val usageStats = runCatching { api.getUsage(creds, 30) }.getOrNull()
+                if (activeCredentials == creds && (hostStatus != null || usageStats != null)) {
+                    _state.update {
+                        it.copy(
+                            hostStatus = hostStatus ?: it.hostStatus,
+                            usageStats = usageStats ?: it.usageStats,
+                        )
+                    }
+                }
+                syncPushTokenAndStatusInternal(creds)
+            }
+            // 若用户当前停留在某个会话页（例如后台久了切回 App），连接恢复后立即自动刷新该会话。
+            subscribedThreadId?.let { activeTid ->
+                scope.launch { openThread(activeTid) }
+            }
         } catch (err: Exception) {
             _state.update {
                 it.copy(
@@ -466,21 +578,27 @@ class KeyCodeStore(private val appContext: Context) {
     private fun startPingLoop() {
         pingJob?.cancel()
         pingJob = scope.launch(Dispatchers.IO) {
+            var consecutiveFailures = 0
             while (isActive) {
-                delay(7000L)
-                val creds = activeCredentials
-                if (creds != null && _state.value.connectionState == ConnectionState.CONNECTED) {
-                    val start = SystemClock.elapsedRealtime()
-                    val ok = runCatching {
-                        val req = Request.Builder()
-                            .url("${creds.baseUrl}/api/bootstrap")
-                            .header("Authorization", "Bearer ${creds.accessToken}")
-                            .build()
-                        api.httpClient.newCall(req).execute().use { it.isSuccessful }
-                    }.getOrDefault(false)
-                    if (ok) {
-                        val rtt = SystemClock.elapsedRealtime() - start
-                        _state.update { it.copy(latencyMs = rtt) }
+                delay(12_000L)
+                if (!NotificationHelper.isAppForeground) continue
+                val creds = activeCredentials ?: continue
+                if (_state.value.connectionState != ConnectionState.CONNECTED) continue
+                val start = SystemClock.elapsedRealtime()
+                val ok = runCatching {
+                    api.probeHealth(creds.baseUrl)
+                    true
+                }.getOrDefault(false)
+                if (ok) {
+                    consecutiveFailures = 0
+                    val rtt = SystemClock.elapsedRealtime() - start
+                    _state.update { it.copy(latencyMs = rtt) }
+                } else {
+                    consecutiveFailures += 1
+                    if (consecutiveFailures >= 2 && activeCredentials == creds) {
+                        consecutiveFailures = 0
+                        api.evictIdleConnections()
+                        connectAndBootstrap(creds)
                     }
                 }
             }
@@ -971,6 +1089,76 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
+    // --- FCM Offline Push ---
+
+    fun onFcmTokenRefreshed(token: String) {
+        val clean = token.trim().takeIf { it.isNotEmpty() } ?: return
+        _state.update { it.copy(fcmConfiguredInApp = true, fcmToken = clean) }
+        val creds = activeCredentials ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { api.registerPushToken(creds, clean) }
+            runCatching { api.getPushStatus(creds) }.onSuccess { st ->
+                _state.update { it.copy(pushStatus = st) }
+            }
+        }
+    }
+
+    private suspend fun syncPushTokenAndStatusInternal(creds: ConnectionCredentials) {
+        val configuredInApp = ApsisPushManager.isFirebaseConfigured(appContext)
+        val token = if (configuredInApp) ApsisPushManager.fetchToken(appContext) else null
+        _state.update {
+            it.copy(
+                fcmConfiguredInApp = configuredInApp,
+                fcmToken = token ?: it.fcmToken,
+            )
+        }
+        val activeToken = token ?: _state.value.fcmToken
+        if (!activeToken.isNullOrBlank()) {
+            runCatching { api.registerPushToken(creds, activeToken) }
+        }
+        runCatching { api.getPushStatus(creds) }.onSuccess { st ->
+            _state.update { it.copy(pushStatus = st) }
+        }
+    }
+
+    suspend fun refreshPushStatus(): Result<PushStatusResponse?> {
+        val creds = currentCreds() ?: return Result.failure(IllegalStateException("未连接"))
+        return runCatching {
+            syncPushTokenAndStatusInternal(creds)
+            _state.value.pushStatus
+        }
+    }
+
+    suspend fun saveFcmServiceAccount(rawJson: String): Result<PushStatusResponse> {
+        val creds = currentCreds() ?: return Result.failure(IllegalStateException("未连接"))
+        return runCatching {
+            val st = api.savePushServiceAccount(creds, rawJson)
+            _state.update { it.copy(pushStatus = st) }
+            st
+        }
+    }
+
+    suspend fun removeFcmServiceAccount(): Result<PushStatusResponse> {
+        val creds = currentCreds() ?: return Result.failure(IllegalStateException("未连接"))
+        return runCatching {
+            val st = api.deletePushServiceAccount(creds)
+            _state.update { it.copy(pushStatus = st) }
+            st
+        }
+    }
+
+    suspend fun sendTestPush(): Result<PushTestResponse> {
+        val creds = currentCreds() ?: return Result.failure(IllegalStateException("未连接"))
+        return runCatching {
+            syncPushTokenAndStatusInternal(creds)
+            val res = api.sendTestPush(creds)
+            runCatching { api.getPushStatus(creds) }.onSuccess { st ->
+                _state.update { it.copy(pushStatus = st) }
+            }
+            res
+        }
+    }
+
     private fun applyThreadEvent(
         type: String,
         payload: JsonObject,
@@ -1101,6 +1289,7 @@ class KeyCodeStore(private val appContext: Context) {
                         notifyOnApproval = p.notifyOnApproval,
                         notifySound = p.notifySound,
                         notifyVibration = p.notifyVibration,
+                        showDetails = p.liveUpdatesShowDetails,
                     )
                 }
             }
@@ -1143,23 +1332,69 @@ class KeyCodeStore(private val appContext: Context) {
             } else {
                 emptyList()
             }
-        _state.update {
-            it.copy(
-                activeThreadDetail =
-                    detail.copy(
-                        messages = olderPrefix + detail.messages + pending,
-                        hasMoreHistory = detail.hasMoreHistory || olderPrefix.isNotEmpty(),
-                    ),
+        val merged =
+            detail.copy(
+                messages = olderPrefix + detail.messages + pending,
+                hasMoreHistory = detail.hasMoreHistory || olderPrefix.isNotEmpty(),
             )
+        cacheThreadDetail(merged)
+        _state.update {
+            it.copy(activeThreadDetail = merged)
         }
     }
+
+    /** 冷启/进程重建后短暂等待 prefs 凭证与内置 Tailscale SOCKS 就绪，避免立刻抛错或直连死路。 */
+    private suspend fun awaitCredentialsForOpen(): ConnectionCredentials {
+        activeCredentials?.let { return it }
+        val loaded = runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                prefs.flow.first { it.credentials != null }.credentials
+            }
+        }.getOrNull()
+        if (loaded != null) {
+            activeCredentials = loaded
+            return loaded
+        }
+        error("尚未连接主机")
+    }
+
+    private suspend fun awaitTsnetIfNeeded(creds: ConnectionCredentials) {
+        if (!_state.value.preferences.tsnetEnabled) return
+        if (!EndpointProber.isTailnetHost(creds.baseUrl)) return
+        if (api.currentSocksPort() != null) return
+        if (tsnetJob?.isActive != true) {
+            startTsnetTunnel(preferredProbe = creds.baseUrl)
+        }
+        runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                TsnetTunnel.statusFlow.first {
+                    api.currentSocksPort() != null ||
+                        it.phase == TsnetTunnel.Phase.READY ||
+                        it.phase == TsnetTunnel.Phase.FAILED
+                }
+            }
+        }
+    }
+
     suspend fun openThread(threadId: String): Result<ThreadDetail> = runCatching {
-        val creds = activeCredentials ?: error("尚未连接主机")
+        // 先用内存缓存瞬时展示（0ms），后台静默同步最新消息与流状态，避免切回或前台恢复时白屏卡骨架。
+        if (_state.value.activeThreadDetail?.thread?.id != threadId) {
+            peekCachedThreadDetail(threadId)?.let { cached ->
+                _state.update { st ->
+                    if (st.activeThreadDetail?.thread?.id == threadId) st else st.copy(activeThreadDetail = cached)
+                }
+            }
+        }
         if (subscribedThreadId != null && subscribedThreadId != threadId) {
             webSocket?.send("""{"type":"unsubscribe","threadId":"$subscribedThreadId"}""")
         }
         subscribedThreadId = threadId
         NotificationHelper.visibleThreadId = threadId
+        NotificationHelper.cancelThreadAlert(appContext, threadId)
+
+        val creds = awaitCredentialsForOpen()
+        awaitTsnetIfNeeded(creds)
+
         webSocket?.send("""{"type":"subscribe","threadId":"$threadId"}""")
         val detail = api.getThreadDetail(creds, threadId)
         applyThreadDetailSnapshot(threadId, detail)
@@ -1200,6 +1435,8 @@ class KeyCodeStore(private val appContext: Context) {
     }
 
     fun leaveThread(threadId: String) {
+        // 离开前把当前最新详情存入内存 LRU 缓存，下次切回秒开。
+        _state.value.activeThreadDetail?.takeIf { it.thread.id == threadId }?.let { cacheThreadDetail(it) }
         if (subscribedThreadId == threadId) {
             webSocket?.send("""{"type":"unsubscribe","threadId":"$threadId"}""")
             subscribedThreadId = null

@@ -805,3 +805,26 @@ data class ArtifactListResponse(
 data class ArtifactDetailResponse(
     val artifact: ArtifactDetail,
 )
+
+@Immutable
+@Serializable
+data class PushStatusResponse(
+    val configured: Boolean = false,
+    val projectId: String? = null,
+    val clientEmail: String? = null,
+    val serviceAccountPath: String = "",
+    val registeredDevices: Int = 0,
+    val hasCurrentDeviceToken: Boolean = false,
+    val lastSentAt: String? = null,
+    val lastError: String? = null,
+)
+
+@Immutable
+@Serializable
+data class PushTestResponse(
+    val ok: Boolean = false,
+    val attempted: Int = 0,
+    val delivered: Int = 0,
+    val pruned: Int = 0,
+    val error: String? = null,
+)

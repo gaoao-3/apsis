@@ -12,6 +12,7 @@ import { AgySessionManager } from "./agy/AgySessionManager.ts";
 import { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import { EngineRouter } from "./engines.ts";
+import { FcmPushService } from "./fcm.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { createApiRouter, extractBearerToken } from "./routes.ts";
 import { CompositeEventBus, SseHub } from "./sse.ts";
@@ -54,7 +55,25 @@ function main(): void {
   };
   const wsHub = new WsHub();
   const sseHub = new SseHub();
-  const eventBus = new CompositeEventBus(wsHub, sseHub);
+  const fcm = new FcmPushService({ db, dataDir: config.dataDir });
+  const eventBus = new CompositeEventBus(wsHub, sseHub, (event) => {
+    if (event.type !== "thread.settled") return;
+    const p = event.payload as {
+      threadId?: string;
+      kind?: string;
+      title?: string;
+      body?: string;
+    } | null;
+    if (!p?.threadId) return;
+    const kind =
+      p.kind === "failed" || p.kind === "needs-input" ? p.kind : "completed";
+    void fcm.sendToDevices({
+      threadId: p.threadId,
+      kind,
+      title: p.title || "Apsis 会话更新",
+      body: p.body || "点击查看结果",
+    });
+  });
   const channels = new ChannelRegistry(runtimeConfig, db);
   const providers = new PiModelProviderStore();
   const pi = new PiSessionManager(runtimeConfig, db, eventBus, channels);
@@ -112,6 +131,7 @@ function main(): void {
       providers,
       wsHub,
       sseHub,
+      fcm,
       environmentId,
       localArtifactToken,
     }),

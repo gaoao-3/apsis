@@ -68,9 +68,9 @@ class AgentKeepAliveService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val (title, text) = if (activeRuns > 0) {
-                "KeyCode · $activeRuns 个会话运行中" to "完成后或需要你处理时将第一时间通知你"
+                "$activeRuns 个会话运行中" to "完成后或需要你处理时将第一时间通知你"
             } else {
-                "KeyCode 正在保持连接" to "已连接到主机，随时接收任务提醒"
+                "已连接至主机" to "保持长连接中，随时接收任务提醒"
             }
             return NotificationCompat.Builder(context, NotificationHelper.CHANNEL_CONNECTION)
                 .setSmallIcon(R.drawable.ic_notification)
@@ -79,6 +79,8 @@ class AgentKeepAliveService : Service() {
                 .setOngoing(true)
                 .setSilent(true)
                 .setShowWhen(false)
+                .setGroup(NotificationHelper.GROUP_SERVICE)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setContentIntent(pi)
                 .build()

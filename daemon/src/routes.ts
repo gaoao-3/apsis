@@ -30,6 +30,7 @@ import type { AgyAccountQuota } from "./agy/quota.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
 import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
+import type { FcmPushService } from "./fcm.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
 import type {
@@ -51,6 +52,7 @@ export interface AppContext {
   readonly engines: EngineRouter;
   readonly wsHub: WsHub;
   readonly sseHub: SseHub;
+  readonly fcm?: FcmPushService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
@@ -1449,6 +1451,90 @@ export function createApiRouter(ctx: AppContext): Hono {
       payload: { id, action: "deleted" },
     });
     return c.json({ ok: true, id });
+  });
+
+  // --- FCM Offline Push Notifications ---
+
+  const resolveAuthedDevice = (headerAuth: string | undefined, queryToken: string | undefined) => {
+    const tok = extractBearerToken(headerAuth) ?? queryToken?.trim() ?? null;
+    return tok ? ctx.db.findDeviceByTokenHash(sha256(tok)) : null;
+  };
+
+  app.post("/api/devices/push-token", async (c) => {
+    const device = resolveAuthedDevice(c.req.header("authorization"), c.req.query("token"));
+    if (!device) return c.json({ error: "仅已配对设备可注册推送令牌" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { token?: string | null };
+    const token = typeof body.token === "string" ? body.token.trim() : "";
+    if (token.length > 4096) {
+      return c.json({ error: "推送令牌过长" }, 400);
+    }
+    ctx.db.updateDevicePushToken(device.id, token || null);
+    const status = ctx.fcm?.getStatus();
+    return c.json({
+      ok: true,
+      deviceId: device.id,
+      registered: token.length > 0,
+      registeredDevices: status?.registeredDevices ?? ctx.db.listPushTargets().length,
+    });
+  });
+
+  app.get("/api/push/status", (c) => {
+    const device = resolveAuthedDevice(c.req.header("authorization"), c.req.query("token"));
+    const status = ctx.fcm?.getStatus() ?? {
+      configured: false,
+      projectId: null,
+      clientEmail: null,
+      serviceAccountPath: "",
+      registeredDevices: ctx.db.listPushTargets().length,
+      lastSentAt: null,
+      lastError: null,
+    };
+    return c.json({
+      ...status,
+      hasCurrentDeviceToken: device ? ctx.db.hasDevicePushToken(device.id) : false,
+    });
+  });
+
+  app.post("/api/push/service-account", async (c) => {
+    if (!ctx.fcm) return c.json({ error: "当前守护进程未启用推送模块" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as { serviceAccountJson?: string };
+    const raw = typeof body.serviceAccountJson === "string" ? body.serviceAccountJson.trim() : "";
+    if (!raw) return c.json({ error: "缺少 serviceAccountJson" }, 400);
+    try {
+      const status = ctx.fcm.saveServiceAccountJson(raw);
+      const device = resolveAuthedDevice(c.req.header("authorization"), c.req.query("token"));
+      return c.json({
+        ...status,
+        hasCurrentDeviceToken: device ? ctx.db.hasDevicePushToken(device.id) : false,
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.delete("/api/push/service-account", (c) => {
+    if (!ctx.fcm) return c.json({ error: "当前守护进程未启用推送模块" }, 503);
+    const status = ctx.fcm.removeServiceAccount();
+    const device = resolveAuthedDevice(c.req.header("authorization"), c.req.query("token"));
+    return c.json({
+      ...status,
+      hasCurrentDeviceToken: device ? ctx.db.hasDevicePushToken(device.id) : false,
+    });
+  });
+
+  app.post("/api/push/test", async (c) => {
+    if (!ctx.fcm) return c.json({ error: "当前守护进程未启用推送模块" }, 503);
+    const device = resolveAuthedDevice(c.req.header("authorization"), c.req.query("token"));
+    const result = await ctx.fcm.sendToDevices(
+      {
+        threadId: "fcm-test",
+        kind: "test",
+        title: "Apsis FCM 测试推送",
+        body: `推送链路正常 · 来自 ${os.hostname()}`,
+      },
+      device && ctx.db.hasDevicePushToken(device.id) ? device.id : undefined,
+    );
+    return c.json(result, result.ok ? 200 : 400);
   });
 
   // --- System Self-Update (GitHub Releases + git ff-only + systemd restart) ---

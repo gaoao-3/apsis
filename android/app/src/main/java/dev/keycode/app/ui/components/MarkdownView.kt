@@ -749,7 +749,9 @@ private class BlockCollector(
 /** 解析入口：纯字符串 → 渲染块。 */
 internal fun splitBlocks(markdown: String): List<MdBlock> {
     if (markdown.isBlank()) return emptyList()
-    val extracted = extractMath(markdown)
+    val sanitized = NextStepExtractor.stripNextStepComments(markdown)
+    if (sanitized.isBlank()) return emptyList()
+    val extracted = extractMath(sanitized)
     val styles = InlineStyleRefs()
     val collector = BlockCollector(extracted.inlineFormulas, extracted.blockFormulas, styles)
     val document = mdParser.parse(extracted.source)
@@ -1110,17 +1112,21 @@ private fun MarkdownBlockList(
             )
 
             is MdBlock.CodeBlock -> {
-                val isHtmlOrSvg = isHtmlOrSvgSnippet(block.lang, block.code)
-                if (isHtmlOrSvg && (!isStreaming || block.isClosed)) {
-                    HtmlPreviewBox(code = block.code, lang = block.lang, wrapCode = wrapCode)
-                } else {
-                    CodeFenceBox(lang = block.lang, code = block.code, wrapCode = wrapCode, onRunCode = onRunCode)
+                val isSvg = isStandaloneSvgSnippet(block.lang, block.code)
+                val isHtml = !isSvg && isHtmlOrSvgSnippet(block.lang, block.code)
+                when {
+                    isSvg && (!isStreaming || block.isClosed) ->
+                        DiagramCard(kind = DiagramKind.SVG, source = block.code)
+                    isHtml && (!isStreaming || block.isClosed) ->
+                        HtmlPreviewBox(code = block.code, lang = block.lang, wrapCode = wrapCode)
+                    else ->
+                        CodeFenceBox(lang = block.lang, code = block.code, wrapCode = wrapCode, onRunCode = onRunCode)
                 }
             }
 
             is MdBlock.MermaidBlock ->
                 if (!isStreaming || block.isClosed) {
-                    MermaidBox(code = block.code)
+                    DiagramCard(kind = DiagramKind.MERMAID, source = block.code)
                 } else {
                     CodeFenceBox(lang = "mermaid", code = block.code, wrapCode = wrapCode, onRunCode = onRunCode)
                 }
@@ -1670,150 +1676,4 @@ private fun CodeFenceBox(
     if (showPreview) {
         CodePreviewSheet(lang = lang, code = code, onDismiss = { showPreview = false })
     }
-}
-
-/**
- * ```mermaid 围栏：真正的图形渲染交给共享的 HTML 预览卡（池化 WebView + 运行时 shim）。
- */
-@Composable
-private fun MermaidBox(code: String) {
-    val palette = LocalKeyCodePalette.current
-    val isDark = palette.canvas.luminance() < 0.18f
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.AccountTree,
-                contentDescription = null,
-                tint = palette.accent,
-                modifier = Modifier.size(15.dp),
-            )
-            Text(
-                text = "Mermaid 图表",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.mutedText,
-            )
-        }
-        HtmlPreviewBox(
-            code = mermaidDocument(code, isDark = isDark),
-            lang = "mermaid",
-            sourceCode = code,
-        )
-    }
-}
-
-/** Minimal HTML shell that boots mermaid.js and swaps the SVG in; failures fall back to a message. */
-private fun mermaidDocument(
-    source: String,
-    isDark: Boolean,
-): String {
-    val escaped =
-        source
-            .replace("\\", "\\\\")
-            .replace("</", "<\\/")
-            .replace("'", "\\'")
-            .replace("\r\n", "\\n")
-            .replace("\n", "\\n")
-            .replace("\r", "\\n")
-    return """
-<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<style>
-  html, body { margin: 0; padding: 8px; background: transparent; }
-  #out { display: flex; justify-content: center; }
-  #out svg { max-width: 100%; height: auto; }
-  #err { color: #d05a5a; font: 12px/1.5 system-ui, sans-serif; white-space: pre-wrap; }
-  #hint { color: #8a8a8a; font: 11px/1.5 system-ui, sans-serif; margin-bottom: 6px; }
-  #hint pre { background: rgba(127,127,127,0.12); padding: 8px; border-radius: 6px;
-              font: 11px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-</style>
-</head>
-<body>
-<div id="hint"></div>
-<div id="out"></div>
-<div id="err"></div>
-<script>
-  // 逐个试 CDN：国内网络对 jsdelivr/unpkg 常常不通，先试国内镜像再回退。
-  var CDNS = [
-    'https://cdn.staticfile.net/mermaid/10.9.1/mermaid.min.js',
-    'https://cdn.bootcdn.net/ajax/libs/mermaid/10.9.1/mermaid.min.js',
-    'https://unpkg.com/mermaid@10.9.1/dist/mermaid.min.js',
-    'https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js'
-  ];
-  var tried = [];
-  var settled = false;
-  function setHint(msg) {
-    document.getElementById('hint').textContent = msg || '';
-  }
-  function fail(src) {
-    if (settled) return;
-    settled = true;
-    setHint('');
-    document.getElementById('err').textContent =
-      '无法加载 mermaid.js（已尝试：' + tried.join(' , ') + '）。\n' +
-      '当前网络可能离线或全部 CDN 不可达。\n\n源码：\n' + src;
-  }
-  function render(src) {
-    if (settled) return;
-    if (!window.mermaid) { tryNext(src); return; }
-    settled = true;
-    try {
-      mermaid.initialize({ startOnLoad: false, theme: '${if (isDark) "dark" else "default"}', securityLevel: 'loose' });
-      mermaid.render('kcmd', src).then(function (res) {
-        setHint('');
-        document.getElementById('out').innerHTML = res.svg;
-      }).catch(function (e) {
-        setHint('');
-        document.getElementById('err').textContent =
-          'Mermaid 渲染失败：' + (e && e.message ? e.message : e) + '\n\n源码：\n' + src;
-      });
-    } catch (e) {
-      setHint('');
-      document.getElementById('err').textContent = 'Mermaid 初始化失败：' + e + '\n\n源码：\n' + src;
-    }
-  }
-  var idx = 0;
-  function tryNext(src) {
-    if (settled) return;
-    if (idx >= CDNS.length) { fail(src); return; }
-    var url = CDNS[idx++];
-    var host = url.replace(/^https:\/\/([^/]+).*/, '$1');
-    tried.push(host);
-    setHint('正在加载 Mermaid (' + host + ')…');
-    var s = document.createElement('script');
-    var advanced = false;
-    var timer = null;
-    function advance() {
-      if (advanced || settled) return;
-      advanced = true;
-      if (timer) clearTimeout(timer);
-      tryNext(src);
-    }
-    s.onload = function () {
-      if (advanced || settled) return;
-      if (timer) clearTimeout(timer);
-      if (window.mermaid) {
-        advanced = true;
-        render(src);
-      } else {
-        advance();
-      }
-    };
-    s.onerror = advance;
-    timer = setTimeout(function () {
-      if (!window.mermaid && !document.getElementById('out').innerHTML) advance();
-    }, 4500);
-    s.src = url;
-    document.head.appendChild(s);
-  }
-  tryNext('$escaped');
-</script>
-</body>
-</html>
-""".trimIndent()
 }

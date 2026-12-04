@@ -395,8 +395,17 @@ export class PiSessionManager {
       this.db.updateThread(threadId, { provider: canonical.provider, modelId: canonical.id });
     }
 
-    // 从别的引擎切过来时，带上一段历史摘要注入系统提示，避免新引擎完全失忆。
+    // 从别的引擎切过来时，带上一段历史摘要注入系统提示，避免新引擎完全失忆；
+    // 同时注入 Apsis 移动端 Mermaid/SVG 图表与下一步建议胶囊约定。
     const contextSeed = this.db.getContextSeed(threadId);
+    const apsisRenderHint = [
+      "客户端渲染与快捷交互约定（Apsis 移动端）：",
+      "- 需要绘制流程图、架构图、时序图或矢量示意图时，优先使用 ```mermaid 或 ```svg 代码块（客户端会离线高清渲染，切勿用 ASCII 字符画）。",
+      "- 仅在每轮最终回复的最末尾（所有代码块之外），可附带 1~2 行简短的 <!--apsis-next: 用户最可能输入的下一步短句-->，方便用户在手机端一键发送下一步指令。",
+    ].join("\n");
+    const piSystemPromptAppend = contextSeed?.trim()
+      ? `${apsisRenderHint}\n\n${contextSeed.trim()}`
+      : apsisRenderHint;
 
     const runtime =
       channel && this.channels
@@ -412,7 +421,7 @@ export class PiSessionManager {
       provider: startProvider,
       modelId: startModelId,
       thinkingLevel: summary.thinkingLevel,
-      systemPromptAppend: contextSeed,
+      systemPromptAppend: piSystemPromptAppend,
       extraArgs: runtime.extraArgs,
       env: runtime.env,
     });

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -22,19 +24,32 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Commit
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Source
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,10 +59,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,18 +72,53 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.GitDiffFile
 import dev.keycode.app.data.GitStatusResponse
 import dev.keycode.app.data.KeyCodeStore
-import kotlinx.coroutines.async
 import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.highlightCode
+import dev.keycode.app.ui.components.rememberHighlightColors
+import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import java.util.UUID
+
+private enum class DiffFilterMode(val label: String) {
+    ALL("全部"),
+    MODIFIED("修改"),
+    ADDED("新增"),
+    ANNOTATED("已批注"),
+    UNREVIEWED("未审"),
+}
+
+private data class CommentDraftTarget(
+    val filePath: String,
+    val lineIndex: Int?,
+    val lineNumber: Int?,
+    val lineKind: DiffLineKind?,
+    val codeLine: String?,
+    val editingCommentId: String? = null,
+    val initialText: String = "",
+)
+
+private val QUICK_REVIEW_PRESETS = listOf(
+    "检查边界条件",
+    "简化这段逻辑",
+    "补充单元测试",
+    "优化命名与注释",
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,20 +127,35 @@ fun GitScreen(
     threadId: String,
     onBack: () -> Unit,
 ) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
 
     var statusResp by remember { mutableStateOf<GitStatusResponse?>(null) }
     var diffFiles by remember { mutableStateOf<List<GitDiffFile>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var commitMessage by remember { mutableStateOf("") }
     var committing by remember { mutableStateOf(false) }
+    var showCommitDialog by remember { mutableStateOf(false) }
     var showWorktreeDialog by remember { mutableStateOf(false) }
+    var showSendReviewDialog by remember { mutableStateOf(false) }
+    var filterMode by remember { mutableStateOf(DiffFilterMode.ALL) }
+
+    // 审查批注列表、已审状态与展开状态（按会话隔离）
+    val reviewComments = remember(threadId) { mutableStateListOf<DiffReviewComment>() }
+    val reviewedPaths = remember(threadId) { mutableStateMapOf<String, Boolean>() }
+    val expandedPaths = remember(threadId) { mutableStateMapOf<String, Boolean>() }
+    var activeCommentTarget by remember { mutableStateOf<CommentDraftTarget?>(null) }
 
     fun refresh() {
         scope.launch {
             loading = true
-            val creds = store.currentCreds() ?: return@launch
+            val creds = store.currentCreds() ?: run {
+                loading = false
+                return@launch
+            }
             runCatching {
                 val s = async { store.api.getGitStatus(creds, threadId) }
                 val d = async { store.api.getGitDiff(creds, threadId) }
@@ -97,6 +163,12 @@ fun GitScreen(
             }.onSuccess { (s, d) ->
                 statusResp = s
                 diffFiles = d.files
+                // 默认展开前 4 个文件（其余折叠防大提交卡顿）
+                d.files.forEachIndexed { idx, f ->
+                    if (!expandedPaths.containsKey(f.path)) {
+                        expandedPaths[f.path] = idx < 4
+                    }
+                }
             }.onFailure {
                 Toast.makeText(context, it.message ?: "读取 Git 状态失败", Toast.LENGTH_SHORT).show()
             }
@@ -109,15 +181,58 @@ fun GitScreen(
     }
 
     val status = statusResp?.status
+    val totalInsertions = remember(diffFiles) { diffFiles.sumOf { it.insertions } }
+    val totalDeletions = remember(diffFiles) { diffFiles.sumOf { it.deletions } }
+    val reviewedCount = diffFiles.count { reviewedPaths[it.path] == true }
+    val annotatedFileSet = reviewComments.map { it.filePath }.toSet()
+    val allExpanded = diffFiles.isNotEmpty() && diffFiles.all { expandedPaths[it.path] != false }
+
+    val filteredFiles = remember(diffFiles, filterMode, reviewComments.size, reviewedPaths.toMap()) {
+        when (filterMode) {
+            DiffFilterMode.ALL -> diffFiles
+            DiffFilterMode.MODIFIED -> diffFiles.filter { it.status == "modified" || it.status == "renamed" }
+            DiffFilterMode.ADDED -> diffFiles.filter { it.status == "added" || it.status == "untracked" }
+            DiffFilterMode.ANNOTATED -> diffFiles.filter { it.path in annotatedFileSet }
+            DiffFilterMode.UNREVIEWED -> diffFiles.filter { reviewedPaths[it.path] != true }
+        }
+    }
+
+    val emeraldTint = if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)
+    val coralTint = if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)
+    val violetTint = if (dark) Color(0xFFB794F4) else Color(0xFF7C3AED)
 
     Scaffold(
+        containerColor = palette.canvas,
+        contentColor = palette.foreground,
         topBar = {
             KeyCodeHeader(
-                title = "Git 变更与提交",
-                subtitle = status?.branch?.let { (if (status.isWorktree) "Worktree · " else "") + it },
+                title = "变更审查",
+                subtitle = status?.branch?.let { b ->
+                    val prefix = if (status.isWorktree) "Worktree · " else ""
+                    val ab = buildString {
+                        if (status.ahead > 0) append(" ↑${status.ahead}")
+                        if (status.behind > 0) append(" ↓${status.behind}")
+                    }
+                    "$prefix$b$ab"
+                },
                 onBack = onBack,
                 actions = {
-                    val tint = LocalKeyCodePalette.current.foreground
+                    val tint = palette.foreground
+                    if (diffFiles.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val next = !allExpanded
+                                diffFiles.forEach { expandedPaths[it.path] = next }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                                contentDescription = if (allExpanded) "全部折叠" else "全部展开",
+                                tint = tint,
+                            )
+                        }
+                    }
                     if (status?.isRepo == true && !status.isWorktree) {
                         IconButton(onClick = { showWorktreeDialog = true }) {
                             Icon(Icons.Rounded.Add, contentDescription = "创建 Worktree", tint = tint)
@@ -130,49 +245,93 @@ fun GitScreen(
             )
         },
         bottomBar = {
-            if (status?.isRepo == true && diffFiles.isNotEmpty()) {
+            if (status?.isRepo == true && (diffFiles.isNotEmpty() || reviewComments.isNotEmpty())) {
                 Surface(
-                    color = LocalKeyCodePalette.current.chrome,
+                    color = palette.card,
+                    contentColor = palette.foreground,
                     tonalElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .imePadding()
+                        .border(0.75.dp, palette.border)
                         .navigationBarsPadding(),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedTextField(
-                            value = commitMessage,
-                            onValueChange = { commitMessage = it },
-                            label = { Text("提交说明（留空将自动生成）") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    committing = true
-                                    val creds = store.currentCreds() ?: return@launch
-                                    runCatching { store.api.commitGitChanges(creds, threadId, commitMessage) }
-                                        .onSuccess { res ->
-                                            commitMessage = ""
-                                            Toast.makeText(context, "已提交 ${res.hash}", Toast.LENGTH_SHORT).show()
-                                            refresh()
-                                        }
-                                        .onFailure {
-                                            Toast.makeText(context, it.message ?: "提交失败", Toast.LENGTH_SHORT).show()
-                                        }
-                                    committing = false
+                        if (reviewComments.isNotEmpty()) {
+                            // Compact Commit button on the left + Prominent Send Review CTA on the right
+                            if (diffFiles.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { showCommitDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Commit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("提交", style = MaterialTheme.typography.labelLarge)
                                 }
-                            },
-                            enabled = !committing,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Rounded.Commit, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (committing) "正在提交…" else "全部暂存并提交 (${diffFiles.size} 个文件)")
+                            }
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showSendReviewDialog = true
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accent,
+                                    contentColor = palette.onAccent,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "发送 ${reviewComments.size} 条批注给 Agent",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
+                        } else {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "${diffFiles.size} 个变更文件",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.foreground,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "+$totalInsertions",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = emeraldTint,
+                                    )
+                                    Text(
+                                        text = "-$totalDeletions",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = coralTint,
+                                    )
+                                    Text(
+                                        text = "· 已审 $reviewedCount/${diffFiles.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedText,
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = { showCommitDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accent,
+                                    contentColor = palette.onAccent,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.Commit, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("暂存并提交", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
+                            }
                         }
                     }
                 }
@@ -185,27 +344,36 @@ fun GitScreen(
                 .padding(padding),
         ) {
             when {
-                loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                loading -> CircularProgressIndicator(
+                    color = palette.accent,
+                    modifier = Modifier.align(Alignment.Center),
+                )
                 status?.isRepo != true -> {
                     Text(
                         text = "当前会话目录不是 Git 仓库",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = palette.secondaryText,
                         modifier = Modifier.align(Alignment.Center),
                     )
                 }
                 diffFiles.isEmpty() -> {
                     Column(
-                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
                             Icons.Rounded.Source,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
+                            tint = palette.accent,
                             modifier = Modifier.size(36.dp),
                         )
-                        Text("工作区很干净，当前没有未提交的改动")
+                        Text(
+                            text = "工作区很干净，当前没有未提交的改动",
+                            color = palette.foreground,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                         if (!status.isWorktree) {
                             OutlinedButton(onClick = { showWorktreeDialog = true }) {
                                 Text("为当前会话创建隔离 Worktree")
@@ -216,16 +384,435 @@ fun GitScreen(
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(diffFiles, key = { it.path }) { file ->
-                            DiffFileCard(file = file)
+                        // Top Review Summary & Filter Strip
+                        item(key = "changes-summary") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.card)
+                                        .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(violetTint.copy(alpha = if (dark) 0.16f else 0.12f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.RateReview,
+                                            contentDescription = null,
+                                            tint = violetTint,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = "${diffFiles.size} 个文件变动",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = palette.foreground,
+                                            )
+                                            Text(
+                                                text = "+$totalInsertions",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = emeraldTint,
+                                            )
+                                            Text(
+                                                text = "-$totalDeletions",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = coralTint,
+                                            )
+                                        }
+                                        Text(
+                                            text = "点击任意代码行添加行内批注，审完一键回传给 Agent 修改",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedText,
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    DiffFilterMode.entries.forEach { mode ->
+                                        if (mode == DiffFilterMode.ANNOTATED && reviewComments.isEmpty()) return@forEach
+                                        val countLabel = when (mode) {
+                                            DiffFilterMode.ALL -> " (${diffFiles.size})"
+                                            DiffFilterMode.ANNOTATED -> " (${annotatedFileSet.size})"
+                                            DiffFilterMode.UNREVIEWED -> " (${diffFiles.size - reviewedCount})"
+                                            else -> ""
+                                        }
+                                        FilterChip(
+                                            selected = filterMode == mode,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                filterMode = mode
+                                            },
+                                            label = { Text("${mode.label}$countLabel") },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (filteredFiles.isEmpty()) {
+                            item(key = "filter-empty") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 36.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "当前筛选条件下暂无匹配文件",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.mutedText,
+                                    )
+                                }
+                            }
+                        } else {
+                            items(filteredFiles, key = { it.path }) { file ->
+                                val fileComments = reviewComments.filter { it.filePath == file.path }
+                                val isReviewed = reviewedPaths[file.path] == true
+                                val isExpanded = expandedPaths[file.path] != false
+                                DiffFileCard(
+                                    file = file,
+                                    expanded = isExpanded,
+                                    reviewed = isReviewed,
+                                    comments = fileComments,
+                                    onToggleExpand = { expandedPaths[file.path] = !isExpanded },
+                                    onToggleReviewed = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val next = !isReviewed
+                                        reviewedPaths[file.path] = next
+                                        if (next) expandedPaths[file.path] = false
+                                    },
+                                    onAddFileComment = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        activeCommentTarget = CommentDraftTarget(
+                                            filePath = file.path,
+                                            lineIndex = null,
+                                            lineNumber = null,
+                                            lineKind = null,
+                                            codeLine = null,
+                                        )
+                                    },
+                                    onTapDiffLine = { parsed ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        activeCommentTarget = CommentDraftTarget(
+                                            filePath = file.path,
+                                            lineIndex = parsed.index,
+                                            lineNumber = parsed.anchorLineNumber,
+                                            lineKind = parsed.kind,
+                                            codeLine = parsed.content,
+                                        )
+                                    },
+                                    onEditComment = { existing ->
+                                        activeCommentTarget = CommentDraftTarget(
+                                            filePath = existing.filePath,
+                                            lineIndex = existing.lineIndex,
+                                            lineNumber = existing.lineNumber,
+                                            lineKind = existing.lineKind,
+                                            codeLine = existing.codeLine,
+                                            editingCommentId = existing.id,
+                                            initialText = existing.comment,
+                                        )
+                                    },
+                                    onDeleteComment = { id ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        reviewComments.removeAll { it.id == id }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    // Inline / File-Level Review Comment Dialog
+    val draftTarget = activeCommentTarget
+    if (draftTarget != null) {
+        var commentText by remember(draftTarget) { mutableStateOf(draftTarget.initialText) }
+        val fileName = draftTarget.filePath.substringAfterLast('/')
+        val locationLabel = when {
+            draftTarget.lineNumber != null && draftTarget.lineKind == DiffLineKind.DEL -> "$fileName · 旧 L${draftTarget.lineNumber}"
+            draftTarget.lineNumber != null -> "$fileName · L${draftTarget.lineNumber}"
+            else -> "$fileName · 整文件批注"
+        }
+
+        AlertDialog(
+            onDismissRequest = { activeCommentTarget = null },
+            title = {
+                Text(
+                    text = if (draftTarget.editingCommentId != null) "编辑批注" else "添加审查批注",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = locationLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                        color = palette.accent,
+                    )
+                    if (!draftTarget.codeLine.isNullOrBlank()) {
+                        val barColor = when (draftTarget.lineKind) {
+                            DiffLineKind.ADD -> emeraldTint
+                            DiffLineKind.DEL -> coralTint
+                            else -> palette.accent
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.codeBackground)
+                                .border(0.5.dp, palette.border, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(18.dp)
+                                    .clip(CircleShape)
+                                    .background(barColor),
+                            )
+                            Text(
+                                text = draftTarget.codeLine.trim(),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = palette.codeText,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    // One-tap quick review presets
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        QUICK_REVIEW_PRESETS.forEach { preset ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.cardAlt)
+                                    .border(0.5.dp, palette.border, CircleShape)
+                                    .clickable {
+                                        commentText = if (commentText.isBlank()) preset else "${commentText.trimEnd()}；$preset"
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = preset,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.secondaryText,
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = commentText,
+                        onValueChange = { commentText = it },
+                        label = { Text("写下你的修改意见") },
+                        placeholder = { Text("例如：这里需要判空，避免返回 null 时崩溃") },
+                        minLines = 2,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = commentText.isNotBlank(),
+                    onClick = {
+                        val cleaned = commentText.trim()
+                        if (draftTarget.editingCommentId != null) {
+                            val idx = reviewComments.indexOfFirst { it.id == draftTarget.editingCommentId }
+                            if (idx >= 0) {
+                                reviewComments[idx] = reviewComments[idx].copy(comment = cleaned)
+                            }
+                        } else {
+                            reviewComments.add(
+                                DiffReviewComment(
+                                    id = UUID.randomUUID().toString(),
+                                    filePath = draftTarget.filePath,
+                                    lineIndex = draftTarget.lineIndex,
+                                    lineNumber = draftTarget.lineNumber,
+                                    lineKind = draftTarget.lineKind,
+                                    codeLine = draftTarget.codeLine,
+                                    comment = cleaned,
+                                ),
+                            )
+                        }
+                        activeCommentTarget = null
+                    },
+                ) {
+                    Text(if (draftTarget.editingCommentId != null) "保存修改" else "添加批注")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { activeCommentTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // Send Aggregated Review Comments to Agent Dialog
+    if (showSendReviewDialog) {
+        var extraNote by remember { mutableStateOf("") }
+        val previewPrompt = remember(reviewComments.toList(), extraNote) {
+            DiffReviewPromptBuilder.buildPrompt(reviewComments.toList(), extraNote)
+        }
+        AlertDialog(
+            onDismissRequest = { showSendReviewDialog = false },
+            title = {
+                Text(
+                    text = "回传 ${reviewComments.size} 条审查批注",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "以下结构化批注将直接发回当前会话，Agent 会按文件与行号逐项修复：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.codeBackground)
+                            .border(0.5.dp, palette.border, RoundedCornerShape(10.dp))
+                            .padding(10.dp),
+                    ) {
+                        Text(
+                            text = previewPrompt,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 17.sp,
+                            ),
+                            color = palette.codeText,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = extraNote,
+                        onValueChange = { extraNote = it },
+                        label = { Text("补充总评（可选）") },
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = previewPrompt.isNotBlank(),
+                    onClick = {
+                        showSendReviewDialog = false
+                        val count = reviewComments.size
+                        reviewComments.clear()
+                        store.sendOptimistic(threadId, previewPrompt, "auto", emptyList()) { err ->
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                        Toast.makeText(context, "已发送 $count 条代码审查批注给 Agent", Toast.LENGTH_SHORT).show()
+                        onBack()
+                    },
+                ) {
+                    Text("发送给 Agent")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSendReviewDialog = false }) { Text("继续审查") }
+            },
+        )
+    }
+
+    // Compact Commit Dialog
+    if (showCommitDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!committing) showCommitDialog = false },
+            title = { Text("暂存并提交 (${diffFiles.size} 个文件)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "当前变动：+$totalInsertions / -$totalDeletions",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                    OutlinedTextField(
+                        value = commitMessage,
+                        onValueChange = { commitMessage = it },
+                        label = { Text("提交说明（留空将自动生成）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !committing,
+                    onClick = {
+                        scope.launch {
+                            committing = true
+                            val creds = store.currentCreds() ?: run {
+                                committing = false
+                                return@launch
+                            }
+                            runCatching { store.api.commitGitChanges(creds, threadId, commitMessage) }
+                                .onSuccess { res ->
+                                    commitMessage = ""
+                                    showCommitDialog = false
+                                    Toast.makeText(context, "已提交 ${res.hash}", Toast.LENGTH_SHORT).show()
+                                    refresh()
+                                }
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "提交失败", Toast.LENGTH_SHORT).show()
+                                }
+                            committing = false
+                        }
+                    },
+                ) {
+                    Text(if (committing) "正在提交…" else "确认提交")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !committing, onClick = { showCommitDialog = false }) { Text("取消") }
+            },
+        )
     }
 
     if (showWorktreeDialog) {
@@ -257,7 +844,10 @@ fun GitScreen(
                         if (b.isEmpty()) return@Button
                         scope.launch {
                             creating = true
-                            val creds = store.currentCreds() ?: return@launch
+                            val creds = store.currentCreds() ?: run {
+                                creating = false
+                                return@launch
+                            }
                             runCatching { store.api.createWorktree(creds, threadId, b) }
                                 .onSuccess {
                                     showWorktreeDialog = false
@@ -283,113 +873,422 @@ fun GitScreen(
 }
 
 @Composable
-private fun DiffFileCard(file: GitDiffFile) {
-    var expanded by remember(file.path) { mutableStateOf(true) }
+private fun DiffFileCard(
+    file: GitDiffFile,
+    expanded: Boolean,
+    reviewed: Boolean,
+    comments: List<DiffReviewComment>,
+    onToggleExpand: () -> Unit,
+    onToggleReviewed: () -> Unit,
+    onAddFileComment: () -> Unit,
+    onTapDiffLine: (ParsedDiffLine) -> Unit,
+    onEditComment: (DiffReviewComment) -> Unit,
+    onDeleteComment: (String) -> Unit,
+) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(20.dp)
+    val dark = palette.canvas.luminance() < 0.18f
+    val shape = RoundedCornerShape(16.dp)
+
+    val emeraldTint = if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)
+    val coralTint = if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)
+    val skyTint = if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+    val amberTint = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val violetTint = if (dark) Color(0xFFB794F4) else Color(0xFF7C3AED)
+
+    val (statusLabel, statusTint) = when (file.status) {
+        "added" -> "新增" to emeraldTint
+        "deleted" -> "删除" to coralTint
+        "renamed" -> "重命名" to violetTint
+        "untracked" -> "未跟踪" to amberTint
+        else -> "修改" to skyTint
+    }
+
+    val fileName = remember(file.path) { file.path.substringAfterLast('/') }
+    val parentDir = remember(file.path) {
+        val idx = file.path.lastIndexOf('/')
+        if (idx > 0) file.path.substring(0, idx) else ""
+    }
+    val parsedLines = remember(file.patch) { UnifiedDiffParser.parse(file.patch) }
+    val lang = remember(file.path) { UnifiedDiffParser.guessLangFromPath(file.path) }
+    val highlightColors = rememberHighlightColors(palette)
+    val fileLevelComments = comments.filter { it.lineIndex == null }
+    val commentsByLineIdx = remember(comments) {
+        comments.filter { it.lineIndex != null }.groupBy { it.lineIndex!! }
+    }
+
+    val borderColor = when {
+        comments.isNotEmpty() -> violetTint.copy(alpha = if (dark) 0.45f else 0.35f)
+        reviewed -> emeraldTint.copy(alpha = if (dark) 0.30f else 0.25f)
+        else -> palette.border
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(palette.card),
+            .background(palette.card)
+            .border(0.75.dp, borderColor, shape),
     ) {
+        // File Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .clickable(onClick = onToggleExpand)
+                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(statusTint.copy(alpha = if (dark) 0.16f else 0.12f))
+                    .padding(horizontal = 6.dp, vertical = 2.5.dp),
+            ) {
                 Text(
-                    text = file.path,
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp),
+                    color = statusTint,
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = fileName,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
                     ),
+                    color = if (reviewed) palette.secondaryText else palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = when (file.status) {
-                            "added" -> "新增"
-                            "deleted" -> "删除"
-                            "renamed" -> "重命名"
-                            "untracked" -> "未跟踪"
-                            else -> "修改"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (parentDir.isNotEmpty()) {
+                        Text(
+                            text = parentDir,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = palette.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                     if (file.insertions > 0) {
                         Text(
                             text = "+${file.insertions}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF22C55E),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = emeraldTint,
                         )
                     }
                     if (file.deletions > 0) {
                         Text(
                             text = "-${file.deletions}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFEF4444),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = coralTint,
                         )
+                    }
+                    if (comments.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(violetTint.copy(alpha = if (dark) 0.20f else 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "${comments.size} 批注",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                color = violetTint,
+                            )
+                        }
                     }
                 }
             }
+
+            // File-level comment action
+            IconButton(onClick = onAddFileComment, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.AddComment,
+                    contentDescription = "添加文件批注",
+                    tint = if (fileLevelComments.isNotEmpty()) violetTint else palette.mutedText,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
+            // Reviewed checkmark toggle
+            IconButton(onClick = onToggleReviewed, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = if (reviewed) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = if (reviewed) "取消已审标记" else "标记为已审",
+                    tint = if (reviewed) emeraldTint else palette.mutedText,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
             Icon(
                 imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                 contentDescription = null,
+                tint = palette.mutedText,
+                modifier = Modifier.size(18.dp),
             )
         }
 
-        AnimatedVisibility(visible = expanded) {
-            val patchLines = remember(file.patch) {
-                file.patch.split('\n').filterNot { ln ->
-                    ln.startsWith("diff --git ") ||
-                        ln.startsWith("index ") ||
-                        ln.startsWith("--- ") ||
-                        ln.startsWith("+++ ")
-                }
-            }
+        // File-level comments
+        if (fileLevelComments.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(palette.codeBackground)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                for (line in patchLines) {
-                    val isAdd = line.startsWith("+") && !line.startsWith("+++")
-                    val isDel = line.startsWith("-") && !line.startsWith("---")
-                    val isHunk = line.startsWith("@@")
-                    val bg = when {
-                        isAdd -> Color(0xFF16A34A).copy(alpha = 0.16f)
-                        isDel -> Color(0xFFDC2626).copy(alpha = 0.16f)
-                        isHunk -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                        else -> Color.Transparent
-                    }
-                    val fg = when {
-                        isAdd -> Color(0xFF4ADE80)
-                        isDel -> Color(0xFFF87171)
-                        isHunk -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Text(
-                        text = line.ifEmpty { " " },
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 18.sp,
-                        ),
-                        color = fg,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(bg)
-                            .padding(horizontal = 10.dp),
+                fileLevelComments.forEach { c ->
+                    InlineReviewCommentBubble(
+                        comment = c,
+                        accentTint = violetTint,
+                        dark = dark,
+                        onEdit = { onEditComment(c) },
+                        onDelete = { onDeleteComment(c.id) },
                     )
                 }
             }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.codeBackground),
+            ) {
+                HorizontalDivider(color = palette.border, thickness = 0.5.dp)
+                if (parsedLines.isEmpty()) {
+                    Text(
+                        text = "（二进制文件或暂无文本差异）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                } else {
+                    val hScroll = rememberScrollState()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                    ) {
+                        for (line in parsedLines) {
+                            val lineComments = commentsByLineIdx[line.index].orEmpty()
+                            val hasComments = lineComments.isNotEmpty()
+                            val bg = when {
+                                hasComments -> violetTint.copy(alpha = if (dark) 0.16f else 0.10f)
+                                line.kind == DiffLineKind.ADD -> Color(0xFF16A34A).copy(alpha = if (dark) 0.16f else 0.11f)
+                                line.kind == DiffLineKind.DEL -> Color(0xFFDC2626).copy(alpha = if (dark) 0.16f else 0.10f)
+                                line.kind == DiffLineKind.HUNK -> palette.accent.copy(alpha = if (dark) 0.12f else 0.08f)
+                                else -> Color.Transparent
+                            }
+
+                            if (line.kind == DiffLineKind.HUNK) {
+                                Text(
+                                    text = line.content,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        lineHeight = 18.sp,
+                                    ),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(bg)
+                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                )
+                            } else {
+                                val prefixColor = when (line.kind) {
+                                    DiffLineKind.ADD -> emeraldTint
+                                    DiffLineKind.DEL -> coralTint
+                                    else -> palette.mutedText.copy(alpha = 0.5f)
+                                }
+                                val highlighted = remember(lang, line.content, highlightColors) {
+                                    if (lang.isNotEmpty() && line.content.isNotBlank()) {
+                                        highlightCode(lang, line.content, highlightColors)
+                                    } else {
+                                        null
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(bg)
+                                        .clickable { onTapDiffLine(line) }
+                                        .padding(vertical = 1.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    // Subtle left indicator bar on annotated lines
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(19.dp)
+                                            .background(if (hasComments) violetTint else Color.Transparent),
+                                    )
+                                    // Line number gutter (old / new, single-line fits 4-digit line numbers)
+                                    Text(
+                                        text = line.oldLine?.toString().orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            lineHeight = 19.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = palette.mutedText.copy(alpha = 0.55f),
+                                        textAlign = TextAlign.End,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .width(34.dp)
+                                            .padding(end = 4.dp),
+                                    )
+                                    Text(
+                                        text = line.newLine?.toString().orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            lineHeight = 19.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = palette.mutedText.copy(alpha = 0.72f),
+                                        textAlign = TextAlign.End,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .width(34.dp)
+                                            .padding(end = 5.dp),
+                                    )
+                                    // Diff prefix (+ / - / space)
+                                    Text(
+                                        text = line.prefix,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            lineHeight = 19.sp,
+                                        ),
+                                        color = prefixColor,
+                                        modifier = Modifier.width(12.dp),
+                                    )
+                                    // Syntax-highlighted code content (shared horizontal scroll across card)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(hScroll)
+                                            .padding(end = 10.dp),
+                                    ) {
+                                        Text(
+                                            text = highlighted ?: AnnotatedString(line.content.ifEmpty { " " }),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                lineHeight = 19.sp,
+                                            ),
+                                            color = when (line.kind) {
+                                                DiffLineKind.ADD -> if (highlighted != null) palette.codeText else emeraldTint
+                                                DiffLineKind.DEL -> if (highlighted != null) palette.codeText.copy(alpha = 0.85f) else coralTint
+                                                else -> palette.codeText.copy(alpha = 0.90f)
+                                            },
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+
+                                // Render inline review comments immediately underneath the annotated line
+                                if (hasComments) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        lineComments.forEach { c ->
+                                            InlineReviewCommentBubble(
+                                                comment = c,
+                                                accentTint = violetTint,
+                                                dark = dark,
+                                                onEdit = { onEditComment(c) },
+                                                onDelete = { onDeleteComment(c.id) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineReviewCommentBubble(
+    comment: DiffReviewComment,
+    accentTint: Color,
+    dark: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(10.dp)
+    val locTag = when {
+        comment.lineNumber != null && comment.lineKind == DiffLineKind.DEL -> "旧 L${comment.lineNumber}"
+        comment.lineNumber != null -> "L${comment.lineNumber}"
+        else -> "整文件"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(accentTint.copy(alpha = if (dark) 0.14f else 0.10f))
+            .border(0.75.dp, accentTint.copy(alpha = if (dark) 0.38f else 0.30f), shape)
+            .clickable(onClick = onEdit)
+            .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(5.dp))
+                .background(accentTint.copy(alpha = if (dark) 0.24f else 0.16f))
+                .padding(horizontal = 5.dp, vertical = 2.dp),
+        ) {
+            Text(
+                text = locTag,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = accentTint,
+            )
+        }
+        Text(
+            text = comment.comment,
+            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+            color = palette.foreground,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onEdit, modifier = Modifier.size(26.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = "编辑批注",
+                tint = palette.mutedText,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "删除批注",
+                tint = palette.mutedText,
+                modifier = Modifier.size(15.dp),
+            )
         }
     }
 }

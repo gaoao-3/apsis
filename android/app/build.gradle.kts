@@ -35,8 +35,8 @@ android {
         applicationId = "dev.keycode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 70
-        versionName = "0.9.30"
+        versionCode = 71
+        versionName = "0.9.31"
         vectorDrawables { useSupportLibrary = true }
         ndk {
             abiFilters += "arm64-v8a"
@@ -135,4 +135,5 @@ dependencies {
     implementation(libs.commonmark.ext.task.list.items)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    implementation(libs.androidsvg)
 }

@@ -154,6 +154,8 @@ import dev.keycode.app.ui.components.LocalLiquidBackdrop
 import dev.keycode.app.ui.components.MarkdownView
 import dev.keycode.app.ui.components.ModelPickerSheet
 import dev.keycode.app.ui.components.PiBrandBadge
+import dev.keycode.app.ui.components.NextStepExtractor
+import dev.keycode.app.ui.components.NextStepSuggestionStrip
 import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.ReconnectionBanner
 import dev.keycode.app.ui.components.ComposerExpandedDrawerHost
@@ -598,6 +600,25 @@ fun ChatScreen(
                     }
                 }
             } else {
+                val lastCompletedTurn = (timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn)
+                    ?.takeIf { !it.isStreaming && thread?.status != "running" && thread?.status != "waiting" }
+                val nextStepSuggestions = remember(
+                    lastCompletedTurn?.id,
+                    lastCompletedTurn?.finalAnswerText,
+                    lastCompletedTurn?.totalToolCalls,
+                    lastCompletedTurn?.failedToolCount,
+                ) {
+                    if (lastCompletedTurn == null) {
+                        emptyList()
+                    } else {
+                        NextStepExtractor.extractContextual(
+                            finalAnswerText = lastCompletedTurn.finalAnswerText,
+                            toolCalls = lastCompletedTurn.steps.flatMap { it.toolCalls },
+                            failedToolCount = lastCompletedTurn.failedToolCount,
+                        )
+                    }
+                }
+
                 LazyColumn(
                     state = listState,
                     modifier =
@@ -732,6 +753,27 @@ fun ChatScreen(
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
                                 )
                             }
+                        }
+                    }
+
+                    // 单手「下一步建议胶囊」：仅在最新一条是已完成的 AI 回合且当前空闲时出现
+                    if (lastCompletedTurn != null && nextStepSuggestions.isNotEmpty()) {
+                        item(key = "next-step-suggestions:${lastCompletedTurn.id}", contentType = "next_suggestions") {
+                            NextStepSuggestionStrip(
+                                suggestions = nextStepSuggestions,
+                                visible = true,
+                                onSendSuggestion = { prompt ->
+                                    stickToBottom = true
+                                    forceScrollTrigger = SystemClock.uptimeMillis()
+                                    store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
+                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onFillSuggestion = { prompt ->
+                                    inputText.value = prompt
+                                    Toast.makeText(context, "已填入输入框，可修改后发送", Toast.LENGTH_SHORT).show()
+                                },
+                            )
                         }
                     }
                 }

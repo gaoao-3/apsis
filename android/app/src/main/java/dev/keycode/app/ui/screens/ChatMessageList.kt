@@ -31,6 +31,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.PiBrandBadge
+import dev.keycode.app.ui.components.NextStepExtractor
 import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.formatCleanModelName
 import androidx.compose.animation.AnimatedVisibility
@@ -719,7 +720,7 @@ internal fun AssistantTurnItem(
                 if (turn.finalAnswerText.isNotBlank()) {
                     IconButton(
                         onClick = {
-                            clipboard.setText(AnnotatedString(turn.finalAnswerText))
+                            clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
                             Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.size(28.dp),
@@ -741,7 +742,7 @@ internal fun AssistantTurnItem(
             subtitle = "助手回复",
             selecting = selectableText,
             onCopyText = {
-                clipboard.setText(AnnotatedString(turn.finalAnswerText))
+                clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
                 Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
             },
             onSelectText = {

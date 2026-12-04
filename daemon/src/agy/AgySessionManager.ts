@@ -58,7 +58,11 @@ const VALID_THINKING_LEVELS = new Set<string>([
 const AGY_LONG_COMMAND_INSTRUCTIONS = `执行构建、测试、安装依赖等可能耗时较长的命令时：
 1. run_command 必须设置 WaitMsBeforeAsync=1800000、RunPersistent=false，不得使用 &、nohup 或主动转后台。
 2. 若工具仍将命令转为后台，必须持续读取输出并等待进程退出；未获得最终退出码和成功/失败结果前，不得结束回合，也不得仅回复“仍在运行”。
-3. 在 KeyCode 仓库验证 daemon 时，统一执行 daemon/scripts/test.sh，不要依赖沙盒默认的 node/npx 版本。`;
+3. 在 KeyCode 仓库验证 daemon 时，统一执行 daemon/scripts/test.sh，不要依赖沙盒默认的 node/npx 版本。
+
+客户端渲染与快捷交互约定（Apsis 移动端）：
+- 需要绘制流程图、架构图、时序图或矢量示意图时，优先使用 \`\`\`mermaid 或 \`\`\`svg 代码块（客户端会离线高清渲染，切勿用 ASCII 字符画）。
+- 仅在每轮最终回复的最末尾（所有代码块之外），可附带 1~2 行简短的 \`<!--apsis-next: 用户最可能输入的下一步短句-->\`，方便用户在手机端一键发送下一步指令。`;
 
 /** 会话级固定规则与跨引擎历史摘要一起注入 agy 的 systemPrompt.append。 */
 export function buildAgySystemPromptAppend(contextSeed: string | null): string {

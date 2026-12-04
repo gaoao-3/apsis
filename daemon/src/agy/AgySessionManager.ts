@@ -362,6 +362,14 @@ interface SessionSetupResult {
   };
   readonly modes?: { readonly currentModeId?: string; readonly availableModes?: readonly AcpMode[] };
   readonly configOptions?: readonly AcpConfigOption[];
+  readonly _meta?: {
+    readonly antigravity?: {
+      readonly tier?: {
+        readonly name?: string;
+        readonly id?: string;
+      };
+    };
+  };
 }
 
 /** ACP 不支持 steering，跑着时的消息先排队，当前回合完成后自动按序发出。 */
@@ -812,15 +820,18 @@ export class AgySessionManager {
           if (err) return resolve(this.getCachedModels());
           const rawParsed = String(stdout)
             .split("\n")
-            .map((line) => line.trim())
-            .filter((line) => line.includes("\t"))
             .map((line) => {
-              const parts = line.split("\t");
+              const lastSegment = line.includes("\r") ? (line.split("\r").pop() ?? "") : line;
+              return lastSegment.trim();
+            })
+            .filter((line) => /\t|\s{2,}/.test(line))
+            .map((line) => {
+              const parts = line.split(/\t+|\s{2,}/);
               const modelId = (parts[0] ?? "").trim();
               const name = (parts[1] ?? parts[0] ?? "").trim();
               return { modelId, name };
             })
-            .filter((model) => model.modelId.length > 0);
+            .filter((model) => model.modelId.length > 0 && !model.modelId.startsWith("Error:"));
           const normalized = normalizeAgyCliModels(rawParsed);
           for (const [modelId, levels] of normalized.thinkingLevelsByModel) {
             this.modelThinkingCache.set(modelId, levels);
@@ -829,7 +840,9 @@ export class AgySessionManager {
         },
       );
     });
-    this.modelCache = { at: Date.now(), models };
+    if (models.length > 0) {
+      this.modelCache = { at: Date.now(), models };
+    }
     return models;
   }
 
@@ -1090,6 +1103,10 @@ export class AgySessionManager {
     const current = fromConfig ?? result.models?.currentModelId;
     if (current) {
       managed.modelId = current;
+    }
+    const tier = result._meta?.antigravity?.tier;
+    if (managed.accountId && tier && (tier.name || tier.id)) {
+      this.quota.recordPlanTier(managed.accountId, tier.name ?? null, tier.id ?? null);
     }
     this.cacheModelThinkingLevels(managed.modelId, managed.configOptions);
   }

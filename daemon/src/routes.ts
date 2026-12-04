@@ -370,8 +370,9 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.get("/api/antigravity/quota", async (c) => {
     const accountId = c.req.query("accountId")?.trim();
-    const cachedOnly = c.req.query("cached") === "1";
+    // 默认仅读本地缓存（零后台扫号），仅在显式 ?force=1 或 ?refresh=1 时调用官方 agy -p /usage
     const force = c.req.query("force") === "1" || c.req.query("refresh") === "1";
+    const cachedOnly = !force || c.req.query("cached") === "1";
     if (accountId) {
       if (cachedOnly) {
         const account = ctx.engines.listAgyAccounts().find((item) => item.id === accountId);

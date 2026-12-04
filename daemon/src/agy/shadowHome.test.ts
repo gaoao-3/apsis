@@ -378,3 +378,32 @@ test("ensureHostSandboxPermissions 把同一套规则写进宿主全局 grant �
     cleanup();
   }
 });
+
+test("prepareShadowHome 写入 keyring 跳过时间戳以避免影子 HOME 5s 超时与串号", () => {
+  const { hostHome, shadowHome, cleanup } = makeTempPair();
+  try {
+    prepareShadowHome(shadowHome, { hostHome, seedSettings: false, sandboxPermissions: false });
+    const markerPath = path.join(
+      shadowHome,
+      ".gemini",
+      "antigravity-cli",
+      "cache",
+      "antigravity-keyring-unavailable",
+    );
+    assert.equal(fs.existsSync(markerPath), true);
+    const content = fs.readFileSync(markerPath, "utf8").trim();
+    assert.match(content, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    assert.ok(Number.isFinite(Date.parse(content)));
+
+    // 宿主 HOME 本身不写该标记
+    prepareShadowHome(hostHome, { hostHome, seedSettings: false, sandboxPermissions: false });
+    assert.equal(
+      fs.existsSync(
+        path.join(hostHome, ".gemini", "antigravity-cli", "cache", "antigravity-keyring-unavailable"),
+      ),
+      false,
+    );
+  } finally {
+    cleanup();
+  }
+});

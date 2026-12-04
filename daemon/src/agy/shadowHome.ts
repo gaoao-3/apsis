@@ -5,6 +5,8 @@ import path from "node:path";
 const DEFAULT_MAX_LOG_FILES = 60;
 const DEFAULT_MAX_CRASH_FILES = 20;
 const DEFAULT_PRUNE_INTERVAL_MS = 60 * 60_000;
+/** agy 的 composite_token_storage 在 1h 内见到该时间戳文件后会跳过 GNOME Keyring（避免 5s 阻塞和跨账号串号），直读影子 HOME 文件 token。 */
+const KEYRING_BYPASS_REFRESH_MS = 30 * 60_000;
 
 const lastPrunedAt = new Map<string, number>();
 
@@ -584,13 +586,42 @@ export function ensureHostSandboxPermissions(hostHome = resolveHostHome(process.
   return applySandboxAllowRules(hostHome, buildSandboxAllowRules(hostHome));
 }
 
+function ensureKeyringFileStorageMarker(shadowHome: string, hostHome: string): void {
+  if (!hostHome || path.resolve(hostHome) === path.resolve(shadowHome)) return;
+  const markerPath = path.join(
+    shadowHome,
+    ".gemini",
+    "antigravity-cli",
+    "cache",
+    "antigravity-keyring-unavailable",
+  );
+  try {
+    const stat = fs.lstatSync(markerPath);
+    if (stat.isSymbolicLink()) return;
+    if (stat.isFile() && Date.now() - stat.mtimeMs < KEYRING_BYPASS_REFRESH_MS) {
+      return;
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT") return;
+  }
+  try {
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    const stamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    fs.writeFileSync(markerPath, stamp, { mode: 0o600 });
+  } catch {
+    // 忽略标记写入失败，agy 会自行退回文件存储
+  }
+}
+
 /**
  * 幂等准备影子 HOME：
  * 1. 把不认环境变量的工具点文件（.android、.gitconfig、.ssh、.npm、.bun 等）按白名单软链到宿主。
  *    绝不软链整层 .gemini 或 .config，防止各账号 token / 会话状态串号。
  * 2. 首次初始化时若宿主有非空 `.gemini/antigravity-cli/settings.json`，复制一份作初始种子（不软链，避免账号互相覆写）。
  * 3. 幂等合并构建缓存挂载与依赖下载域名的沙盒权限，不删除账号已有规则。
- * 4. 裁剪 .gemini/antigravity-cli/log 与 crashes 下的历史残留，防止长期运行后文件数失控。
+ * 4. 刷新 `cache/antigravity-keyring-unavailable` 标记，让影子 HOME 下的 agy 直读文件 token，避免 GNOME Keyring 5s 超时或串号。
+ * 5. 裁剪 .gemini/antigravity-cli/log 与 crashes 下的历史残留，防止长期运行后文件数失控。
  */
 export function prepareShadowHome(
   shadowHome: string,
@@ -605,6 +636,7 @@ export function prepareShadowHome(
     hostHome,
     options.sandboxPermissions !== false,
   );
+  ensureKeyringFileStorageMarker(shadowHome, hostHome);
   const { prunedLogs, prunedCrashes } = pruneShadowLogs(shadowHome, options);
   return { linked, seededSettings, sandboxPermissionsAdded, prunedLogs, prunedCrashes };
 }

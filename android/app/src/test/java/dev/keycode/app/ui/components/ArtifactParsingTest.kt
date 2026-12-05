@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.components
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,5 +67,105 @@ class ArtifactParsingTest {
         assertEquals("art_aabbccdd", artBlocks[0].artifactId)
         assertEquals("art_11223344", artBlocks[1].artifactId)
         assertEquals("第二版设计稿", artBlocks[1].fallbackTitle)
+    }
+
+    @Test
+    fun stripsExistingViewportMetaSoDesktopToggleTakesEffect() {
+        val raw = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1.0">
+              <meta name="description" content="viewport showcase">
+              <META CONTENT="width=device-width" NAME='viewport' />
+            </head>
+            <body>Hi</body>
+            </html>
+        """.trimIndent()
+
+        val desktop = injectApsisArtifactShim(
+            rawHtml = raw,
+            isDark = true,
+            desktopViewport = true,
+            artifactId = "art_test_01",
+            version = 3,
+        )
+        assertEquals(1, Regex("""name="viewport"""", RegexOption.IGNORE_CASE).findAll(desktop).count())
+        assertFalse("old mobile viewport meta should be stripped", desktop.contains("width=device-width"))
+        assertTrue("desktop 1024px viewport meta should be injected", desktop.contains("width=1024"))
+        assertTrue("non-viewport meta must remain intact", desktop.contains("""name="description" content="viewport showcase""""))
+        assertTrue(desktop.contains("viewport:'desktop'"))
+        assertTrue(desktop.contains("var aid='art_test_01';"))
+        assertTrue(desktop.contains("var ver=3;"))
+    }
+
+    @Test
+    fun shimDoesNotCollideWithHeaderTagAndExposesExtendedBridge() {
+        val noHead = "<html><header class=\"top\">Nav</header><body>Main</body></html>"
+        val injected = injectApsisArtifactShim(
+            rawHtml = noHead,
+            isDark = false,
+            desktopViewport = false,
+            artifactId = "art_safe'bad",
+            version = 2,
+        )
+        val htmlEnd = injected.indexOf("<html>") + "<html>".length
+        val headerPos = injected.indexOf("<header")
+        val headStart = injected.indexOf("<head>")
+        assertTrue("synthesized <head> must precede <header>", headStart in htmlEnd until headerPos)
+        assertTrue(injected.contains("copyText:function"))
+        assertTrue(injected.contains("toast:function"))
+        assertTrue(injected.contains("haptic:function"))
+        assertTrue(injected.contains("openArtifact:function"))
+        assertTrue(injected.contains("downloadFile:function"))
+        assertTrue(injected.contains("setState:function"))
+        assertTrue(injected.contains("getState:function"))
+        assertTrue(injected.contains("window.matchMedia=function"))
+        assertTrue(injected.contains("closest('a[download]')"))
+        assertTrue(injected.contains("addEventListener('error'"))
+        assertTrue(injected.contains("addEventListener('unhandledrejection'"))
+        assertTrue("unsafe characters stripped from artifactId", injected.contains("var aid='art_safebad';"))
+    }
+
+    @Test
+    fun decodesPlainBase64AndUrlEncodedDownloadPayloads() {
+        val (csvBytes, csvMime) = decodeDownloadPayload("a,b\n1,2", "text/csv")
+        assertEquals("text/csv", csvMime)
+        assertEquals("a,b\n1,2", csvBytes.toString(Charsets.UTF_8))
+
+        // Base64 "hello" -> aGVsbG8=
+        val (b64Bytes, b64Mime) = decodeDownloadPayload("data:image/png;base64,aGVsbG8=", "")
+        assertEquals("image/png", b64Mime)
+        assertEquals("hello", b64Bytes.toString(Charsets.UTF_8))
+
+        val (urlBytes, urlMime) = decodeDownloadPayload("data:text/plain;charset=utf-8,hello%20apsis", "")
+        assertEquals("text/plain", urlMime)
+        assertEquals("hello apsis", urlBytes.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun rewritesPrefersColorSchemeOnlyInsideStyleBlocks() {
+        val raw = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <style>
+                @media (prefers-color-scheme: dark) { body { background: #000; } }
+                @media screen and (prefers-color-scheme: light) and (min-width: 780px) { .g { display: grid; } }
+              </style>
+            </head>
+            <body><p>Demo text: (prefers-color-scheme: dark)</p></body>
+            </html>
+        """.trimIndent()
+
+        val forcedLight = rewritePrefersColorSchemeCss(raw, isDark = false)
+        assertTrue(forcedLight.contains("@media (max-width: 0px) { body { background: #000; } }"))
+        assertTrue(forcedLight.contains("@media screen and (min-width: 0px) and (min-width: 780px)"))
+        assertTrue("body text must not be rewritten", forcedLight.contains("<p>Demo text: (prefers-color-scheme: dark)</p>"))
+
+        val forcedDark = rewritePrefersColorSchemeCss(raw, isDark = true)
+        assertTrue(forcedDark.contains("@media (min-width: 0px) { body { background: #000; } }"))
+        assertTrue(forcedDark.contains("@media screen and (max-width: 0px) and (min-width: 780px)"))
     }
 }

@@ -1,6 +1,8 @@
 package dev.keycode.app.ui.components
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
@@ -10,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.LruCache
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -35,8 +38,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +51,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Icon
@@ -231,6 +237,17 @@ private const val RUNTIME_SHIM_SCRIPT = """<script>
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(window.__kcMeasure);
     }
+  }
+  if (!window.apsis) {
+    var kb = window.KeyCodePreview;
+    var isDarkPref = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    window.apsis = {
+      theme: isDarkPref ? 'dark' : 'light',
+      viewport: 'mobile',
+      copyText: function(t) { try { return !!(kb && kb.copyText && t != null && kb.copyText(String(t))); } catch (_) { return false; } },
+      toast: function(m) { try { if (kb && kb.toast && m) kb.toast(String(m)); } catch (_) {} },
+      haptic: function(s) { try { if (kb && kb.haptic) kb.haptic(s ? String(s) : 'light'); } catch (_) {} }
+    };
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', attachObservers, { once: true });
@@ -754,15 +771,21 @@ fun HtmlPreviewBox(
     }
 
     if (showFullscreen) {
+        var fullscreenReloadNonce by remember { mutableIntStateOf(0) }
         Dialog(
             onDismissRequest = { showFullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
         ) {
             Column(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .background(palette.canvas),
+                        .background(palette.canvas)
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
             ) {
                 Row(
                     modifier =
@@ -794,7 +817,21 @@ fun HtmlPreviewBox(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                fullscreenReloadNonce++
+                            },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "重新加载页面",
+                                tint = palette.foreground,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 launchExternalBrowser(
@@ -828,6 +865,7 @@ fun HtmlPreviewBox(
                         autoSize = false,
                         backgroundColorArgb = cardBgArgb,
                         enableZoom = true,
+                        reloadNonce = fullscreenReloadNonce,
                     )
                 }
             }
@@ -870,8 +908,10 @@ private fun ChromiumWebViewContainer(
     defaultHeightDp: Int = 200,
     backgroundColorArgb: Int = android.graphics.Color.TRANSPARENT,
     enableZoom: Boolean = true,
+    reloadNonce: Int = 0,
 ) {
     val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
 
     var webViewRef by remember { mutableStateOf<KeyCodePreviewWebView?>(null) }
     val loadProgress = remember(cacheKey) { mutableIntStateOf(0) }
@@ -1024,8 +1064,29 @@ private fun ChromiumWebViewContainer(
                                 null
                             }
 
-                        if (slot.cacheKey != cacheKey) {
+                        slot.bridge.onCopyText = { text ->
+                            runCatching {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Apsis HTML", text))
+                                Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                                true
+                            }.getOrDefault(false)
+                        }
+                        slot.bridge.onToast = { msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                        slot.bridge.onHaptic = { style ->
+                            val constant = when (style) {
+                                "long", "heavy" -> HapticFeedbackConstants.LONG_PRESS
+                                "confirm", "medium" -> HapticFeedbackConstants.CONTEXT_CLICK
+                                else -> HapticFeedbackConstants.CLOCK_TICK
+                            }
+                            previewWv.performHapticFeedback(constant)
+                        }
+
+                        if (slot.cacheKey != cacheKey || slot.reloadNonce != reloadNonce) {
                             slot.cacheKey = cacheKey
+                            slot.reloadNonce = reloadNonce
                             pageLoaded.value = false
                             loadProgress.intValue = 5
                             previewWv.loadDataWithBaseURL("https://localhost/", runtimeHtml, "text/html", "utf-8", null)
@@ -1127,6 +1188,15 @@ private class PreviewBridge {
     @Volatile
     var onHeightPx: ((Int) -> Unit)? = null
 
+    @Volatile
+    var onCopyText: ((String) -> Boolean)? = null
+
+    @Volatile
+    var onToast: ((String) -> Unit)? = null
+
+    @Volatile
+    var onHaptic: ((String) -> Unit)? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @JavascriptInterface
@@ -1137,6 +1207,27 @@ private class PreviewBridge {
         if (cssPx <= 0 || onHeightPx == null) return
         mainHandler.post { onHeightPx?.invoke(cssPx) }
     }
+
+    @JavascriptInterface
+    fun copyText(text: String?): Boolean {
+        val clean = text ?: return false
+        mainHandler.post { onCopyText?.invoke(clean) }
+        return true
+    }
+
+    @JavascriptInterface
+    fun toast(message: String?) {
+        val clean = message?.trim().orEmpty().take(160)
+        if (clean.isNotEmpty()) {
+            mainHandler.post { onToast?.invoke(clean) }
+        }
+    }
+
+    @JavascriptInterface
+    fun haptic(style: String?) {
+        val clean = style?.trim().orEmpty().lowercase()
+        mainHandler.post { onHaptic?.invoke(clean) }
+    }
 }
 
 private class WebViewSlot(
@@ -1144,6 +1235,7 @@ private class WebViewSlot(
     val appContext: Context,
 ) {
     var cacheKey: HtmlCacheKey? = null
+    var reloadNonce: Int = -1
     var onPageFinished: ((WebView) -> Unit)? = null
     var onConsoleMessage: ((String) -> Unit)? = null
     var onProgress: ((Int) -> Unit)? = null
@@ -1264,10 +1356,14 @@ internal object EmbeddedWebWarmer {
         val slot = webView.tag as? WebViewSlot
         slot?.let {
             it.cacheKey = null
+            it.reloadNonce = -1
             it.onPageFinished = null
             it.onConsoleMessage = null
             it.onProgress = null
             it.bridge.onHeightPx = null
+            it.bridge.onCopyText = null
+            it.bridge.onToast = null
+            it.bridge.onHaptic = null
         }
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.loadUrl("about:blank")

@@ -26,7 +26,7 @@ export const APSIS_CLIENT_RENDER_INSTRUCTIONS = `客户端渲染、页面产物�
      - 查询：\`apsis-artifact list\` / \`apsis-artifact read art_xxx\`
      成功后在回复中用 \`[标题](apsis://artifact/art_xxx)\` 或独占一行的 \`<!--apsis-artifact: art_xxx-->\` 展示产物卡片即可，回复正文保持简洁。
   2. 若无须调用命令行，也可直接输出带元数据的代码块 \`\`\`apsis-artifact title="标题" kind="html" note="说明"\`\`\`，服务端会自动入库存档并转为交互卡片。
-  3. HTML 页面产物应做到移动端友好（自适应宽度、支持 \`prefers-color-scheme\` 深浅色、单文件自包含 CSS/JS，避免依赖外网 CDN）；可调用 \`window.apsis?.sendAction("短句")\` 将用户在页面中的选择发回会话。
+  3. HTML 页面产物应做到移动端友好（自适应宽度、支持 \`prefers-color-scheme\` 深浅色、单文件自包含 CSS/JS，避免依赖外网 CDN）；可调用 \`window.apsis\` 桥接能力：\`sendAction("短句")\`（将用户选择发回会话）、\`copyText(str)\`（复制文本到系统剪贴板）、\`toast(msg)\`（原生轻提示）、\`haptic("light"|"confirm")\`（触感反馈）、\`openArtifact("art_xxx")\`（跳转到另一产物并支持返回）、\`downloadFile(name, contentOrDataUrl, mimeType)\`（导出 CSV/JSON/PNG 等文件）及 \`getState/setState(k,v)\`（按产物隔离的本地状态持久化）。
 - 下一步快捷胶囊：仅在每轮最终回复最末尾（所有代码块之外），可附带 1~2 行简短的 \`<!--apsis-next: 用户最可能输入的下一步短句-->\`。`;
 
 interface ParsedFenceAttrs {

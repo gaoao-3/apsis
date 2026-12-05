@@ -1,23 +1,46 @@
 package dev.keycode.app.ui.components
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.HapticFeedbackConstants
+import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,11 +52,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -46,46 +72,72 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Web
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,6 +146,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -105,6 +158,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.keycode.app.data.ArtifactDetail
 import dev.keycode.app.data.ArtifactSummary
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -113,6 +169,9 @@ import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.FileOutputStream
+import java.net.URLDecoder
+import java.util.Base64
 import java.util.Locale
 
 data class ArtifactHostCallbacks(
@@ -305,9 +364,17 @@ fun ArtifactRefCard(
     }
 }
 
-private enum class ArtifactViewerTab { PREVIEW, SOURCE }
+private enum class ArtifactViewerTab { PREVIEW, SOURCE, CONSOLE }
 
-/** 全屏交互式页面产物查看器：支持多版本切换、版本恢复、手机/桌面视口切换、源码查看、导出分享与改稿直发。 */
+internal enum class ArtifactConsoleLevel { LOG, WARN, ERROR }
+
+internal data class ArtifactConsoleEntry(
+    val level: ArtifactConsoleLevel,
+    val message: String,
+    val line: Int = 0,
+)
+
+/** 全屏交互式页面产物查看器：支持多版本切换、版本恢复、手机/桌面视口切换、JS 控制台诊断、源码查看、导出分享与改稿直发。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArtifactViewerDialog(
@@ -315,6 +382,7 @@ fun ArtifactViewerDialog(
     fetchArtifact: suspend (id: String, version: Int?) -> Result<ArtifactDetail>,
     onRestoreVersion: suspend (id: String, version: Int) -> Result<ArtifactDetail>,
     onSendFeedback: ((String) -> Unit)? = null,
+    onOpenArtifact: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -323,7 +391,10 @@ fun ArtifactViewerDialog(
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val isDark = palette.canvas.luminance() < 0.18f
+    val appIsDark = palette.canvas.luminance() < 0.18f
+    val artifactHost = LocalArtifactHost.current
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
     val dialogReveal = remember { Animatable(0f) }
     var dismissing by remember { mutableStateOf(false) }
@@ -353,20 +424,71 @@ fun ArtifactViewerDialog(
         }
     }
 
-    var detail by remember(artifactId) { mutableStateOf<ArtifactDetail?>(null) }
-    var selectedVersion by remember(artifactId) { mutableStateOf<Int?>(null) }
-    var loading by remember(artifactId) { mutableStateOf(true) }
-    var loadError by remember(artifactId) { mutableStateOf<String?>(null) }
-    var activeTab by remember(artifactId) { mutableStateOf(ArtifactViewerTab.PREVIEW) }
-    var desktopViewport by remember(artifactId) { mutableStateOf(false) }
-    var showVersionSheet by remember(artifactId) { mutableStateOf(false) }
-    var feedbackText by remember(artifactId) { mutableStateOf("") }
-    var reloadNonce by remember(artifactId) { mutableIntStateOf(0) }
+    var currentArtifactId by remember(artifactId) { mutableStateOf(artifactId) }
+    val artifactBackStack = remember(artifactId) { mutableStateListOf<String>() }
 
-    LaunchedEffect(artifactId, selectedVersion, reloadNonce) {
+    fun navigateToArtifact(targetId: String) {
+        if (targetId.isBlank() || targetId == currentArtifactId) return
+        if (artifactBackStack.size >= 20) {
+            artifactBackStack.removeAt(0)
+        }
+        artifactBackStack.add(currentArtifactId)
+        currentArtifactId = targetId
+    }
+
+    fun popArtifactBackStack(): Boolean {
+        val prev = artifactBackStack.removeLastOrNull() ?: return false
+        currentArtifactId = prev
+        return true
+    }
+
+    var detail by remember(currentArtifactId) { mutableStateOf<ArtifactDetail?>(null) }
+    var selectedVersion by remember(currentArtifactId) { mutableStateOf<Int?>(null) }
+    var loading by remember(currentArtifactId) { mutableStateOf(true) }
+    var loadError by remember(currentArtifactId) { mutableStateOf<String?>(null) }
+    var activeTab by remember(currentArtifactId) { mutableStateOf(ArtifactViewerTab.PREVIEW) }
+    var desktopViewport by remember(currentArtifactId) { mutableStateOf(false) }
+    var previewDarkOverride by remember(currentArtifactId) { mutableStateOf<Boolean?>(null) }
+    var immersiveMode by remember(currentArtifactId) { mutableStateOf(false) }
+    var feedbackExpanded by remember(currentArtifactId) { mutableStateOf(false) }
+    var showVersionSheet by remember(currentArtifactId) { mutableStateOf(false) }
+    var showMoreMenu by remember(currentArtifactId) { mutableStateOf(false) }
+    var feedbackText by remember(currentArtifactId) { mutableStateOf("") }
+    var reloadNonce by remember(currentArtifactId) { mutableIntStateOf(0) }
+    var webReloadNonce by remember(currentArtifactId) { mutableIntStateOf(0) }
+    var webCanGoBack by remember(currentArtifactId) { mutableStateOf(false) }
+    var webGoBackTrigger by remember(currentArtifactId) { mutableStateOf<(() -> Unit)?>(null) }
+    var webScreenshotTrigger by remember(currentArtifactId) { mutableStateOf<(() -> Unit)?>(null) }
+    val consoleLogs = remember(currentArtifactId) { mutableStateListOf<ArtifactConsoleEntry>() }
+    val feedbackFocusRequester = remember { FocusRequester() }
+    val errorCount = consoleLogs.count { it.level == ArtifactConsoleLevel.ERROR }
+    val effectiveHtmlDark = previewDarkOverride ?: appIsDark
+    val liveSummary = artifactHost.artifactsById[currentArtifactId]
+    val newerVersionAvailable = detail != null && liveSummary != null && liveSummary.currentVersion > detail!!.currentVersion
+
+    LaunchedEffect(feedbackExpanded) {
+        if (feedbackExpanded) {
+            runCatching { feedbackFocusRequester.requestFocus() }
+        }
+    }
+
+    fun appendConsoleEntry(entry: ArtifactConsoleEntry) {
+        val last = consoleLogs.lastOrNull()
+        if (last != null && last.level == entry.level &&
+            (last.message == entry.message || last.message.contains(entry.message) || entry.message.contains(last.message))
+        ) {
+            return
+        }
+        if (consoleLogs.size >= 80) {
+            consoleLogs.removeAt(0)
+        }
+        consoleLogs.add(entry)
+    }
+
+    LaunchedEffect(currentArtifactId, selectedVersion, reloadNonce) {
         loading = true
         loadError = null
-        fetchArtifact(artifactId, selectedVersion)
+        fetchArtifact(currentArtifactId, selectedVersion)
             .onSuccess {
                 detail = it
                 loadError = null
@@ -378,7 +500,16 @@ fun ArtifactViewerDialog(
     }
 
     Dialog(
-        onDismissRequest = { dismissWithAnimation() },
+        onDismissRequest = {
+            when {
+                immersiveMode -> immersiveMode = false
+                feedbackExpanded -> feedbackExpanded = false
+                activeTab != ArtifactViewerTab.PREVIEW -> activeTab = ArtifactViewerTab.PREVIEW
+                detail?.kind == "html" && webCanGoBack -> webGoBackTrigger?.invoke()
+                popArtifactBackStack() -> Unit
+                else -> dismissWithAnimation()
+            }
+        },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
@@ -404,128 +535,396 @@ fun ArtifactViewerDialog(
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
-                // Top Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(palette.card)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                // Top Bar (collapsible in immersive fullscreen mode)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !immersiveMode,
+                    enter = expandVertically() + fadeIn(MotionTokens.ContentEnterFadeTween),
+                    exit = shrinkVertically() + fadeOut(MotionTokens.ContentExitFadeTween),
                 ) {
-                    IconButton(onClick = { dismissWithAnimation() }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                            tint = palette.foreground,
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = detail?.title ?: "页面产物",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val cur = detail
-                        if (cur != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(palette.accentSoft)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            showVersionSheet = true
-                                        }
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(palette.card)
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (artifactBackStack.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        popArtifactBackStack()
+                                    },
+                                    modifier = Modifier.size(38.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.History,
-                                        contentDescription = "版本历史",
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(11.dp),
-                                    )
-                                    Text(
-                                        text = if (cur.versions.size > 1) {
-                                            "v${cur.version} / 共${cur.versions.size}版"
-                                        } else {
-                                            "v${cur.version}"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = palette.accent,
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "返回上一个产物",
+                                        tint = palette.foreground,
                                     )
                                 }
+                            }
+
+                            IconButton(
+                                onClick = { dismissWithAnimation() },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    tint = palette.foreground,
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(
-                                    text = artifactKindLabel(cur.kind),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.mutedText,
+                                    text = detail?.title ?: "页面产物",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val cur = detail
+                                if (cur != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(palette.accentSoft)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    showVersionSheet = true
+                                                }
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.History,
+                                                contentDescription = "版本历史",
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(11.dp),
+                                            )
+                                            Text(
+                                                text = if (cur.versions.size > 1) {
+                                                    "v${cur.version} / 共${cur.versions.size}版"
+                                                } else {
+                                                    "v${cur.version}"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = palette.accent,
+                                            )
+                                        }
+                                        val modeHint = buildList {
+                                            if (cur.kind == "html" && desktopViewport) {
+                                                add("1024px")
+                                            } else {
+                                                add(artifactKindLabel(cur.kind))
+                                            }
+                                            if (cur.kind == "html" && previewDarkOverride != null) {
+                                                add(if (previewDarkOverride == true) "深色预览" else "浅色预览")
+                                            }
+                                        }.joinToString(" · ")
+                                        val highlightedHint = cur.kind == "html" && (desktopViewport || previewDarkOverride != null)
+                                        Text(
+                                            text = modeHint,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (highlightedHint) palette.accent else palette.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // HTML viewport toggle (Mobile vs Desktop 1024px)
+                            if (detail?.kind == "html" && activeTab == ArtifactViewerTab.PREVIEW) {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        desktopViewport = !desktopViewport
+                                    },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (desktopViewport) Icons.Rounded.Smartphone else Icons.Rounded.DesktopWindows,
+                                        contentDescription = if (desktopViewport) "切回手机视口" else "切换桌面视口",
+                                        tint = if (desktopViewport) palette.accent else palette.mutedText,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+
+                            // HTML JS Console / Diagnostics toggle (with error badge)
+                            if (detail?.kind == "html") {
+                                Box(contentAlignment = Alignment.Center) {
+                                    IconButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeTab = if (activeTab == ArtifactViewerTab.CONSOLE) {
+                                                ArtifactViewerTab.PREVIEW
+                                            } else {
+                                                ArtifactViewerTab.CONSOLE
+                                            }
+                                        },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Terminal,
+                                            contentDescription = "JS 控制台",
+                                            tint = when {
+                                                activeTab == ArtifactViewerTab.CONSOLE -> palette.accent
+                                                errorCount > 0 -> palette.danger
+                                                else -> palette.mutedText
+                                            },
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                    if (errorCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .offset(x = (-3).dp, y = 4.dp)
+                                                .clip(CircleShape)
+                                                .background(palette.danger)
+                                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = if (errorCount > 9) "9+" else "$errorCount",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 9.sp,
+                                                    lineHeight = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                ),
+                                                color = Color.White,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Preview / Source toggle
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeTab = if (activeTab == ArtifactViewerTab.SOURCE) {
+                                        ArtifactViewerTab.PREVIEW
+                                    } else {
+                                        ArtifactViewerTab.SOURCE
+                                    }
+                                },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (activeTab == ArtifactViewerTab.SOURCE) Icons.Rounded.Visibility else Icons.Rounded.Code,
+                                    contentDescription = if (activeTab == ArtifactViewerTab.SOURCE) "返回预览" else "查看源码",
+                                    tint = if (activeTab == ArtifactViewerTab.SOURCE) palette.accent else palette.foreground,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+
+                            // More actions menu (Immersive / Preview Theme / Reload / Open in Browser / Share / Version History)
+                            Box {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showMoreMenu = true
+                                    },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "更多操作",
+                                        tint = palette.foreground,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showMoreMenu,
+                                    onDismissRequest = { showMoreMenu = false },
+                                    containerColor = palette.card,
+                                ) {
+                                    val cur = detail
+                                    if (cur?.kind == "html") {
+                                        DropdownMenuItem(
+                                            text = { Text("沉浸全屏画布", color = palette.foreground) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Fullscreen,
+                                                    contentDescription = null,
+                                                    tint = palette.foreground,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                activeTab = ArtifactViewerTab.PREVIEW
+                                                feedbackExpanded = false
+                                                immersiveMode = true
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (effectiveHtmlDark) "切换浅色预览" else "切换深色预览",
+                                                    color = palette.foreground,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (effectiveHtmlDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                                    contentDescription = null,
+                                                    tint = palette.foreground,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                val target = !effectiveHtmlDark
+                                                previewDarkOverride = if (target == appIsDark) null else target
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("重新加载页面", color = palette.foreground) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Refresh,
+                                                    contentDescription = null,
+                                                    tint = palette.foreground,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                activeTab = ArtifactViewerTab.PREVIEW
+                                                webReloadNonce++
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("分享当前画面截图", color = palette.foreground) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Image,
+                                                    contentDescription = null,
+                                                    tint = palette.foreground,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                activeTab = ArtifactViewerTab.PREVIEW
+                                                webScreenshotTrigger?.invoke()
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("在外部浏览器打开", color = palette.foreground) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.OpenInBrowser,
+                                                    contentDescription = null,
+                                                    tint = palette.foreground,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                openArtifactInBrowser(context, cur)
+                                            },
+                                        )
+                                    }
+                                    if (cur != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("导出 / 分享文件", color = palette.foreground) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Share,
+                                                    contentDescription = null,
+                                                    tint = palette.foreground,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                shareArtifactFile(context, cur)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("版本历史 (${cur.versions.size})", color = palette.foreground) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.History,
+                                                    contentDescription = null,
+                                                    tint = palette.foreground,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                showVersionSheet = true
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
-                    }
-
-                    // HTML viewport toggle (Mobile vs Desktop 1024px)
-                    if (detail?.kind == "html" && activeTab == ArtifactViewerTab.PREVIEW) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                desktopViewport = !desktopViewport
-                            },
-                        ) {
-                            Icon(
-                                imageVector = if (desktopViewport) Icons.Rounded.Smartphone else Icons.Rounded.DesktopWindows,
-                                contentDescription = if (desktopViewport) "切回手机视口" else "切换桌面视口",
-                                tint = if (desktopViewport) palette.accent else palette.mutedText,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-
-                    // Preview / Source toggle
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            activeTab = if (activeTab == ArtifactViewerTab.PREVIEW) ArtifactViewerTab.SOURCE else ArtifactViewerTab.PREVIEW
-                        },
-                    ) {
-                        Icon(
-                            imageVector = if (activeTab == ArtifactViewerTab.PREVIEW) Icons.Rounded.Code else Icons.Rounded.Visibility,
-                            contentDescription = if (activeTab == ArtifactViewerTab.PREVIEW) "查看源码" else "返回预览",
-                            tint = if (activeTab == ArtifactViewerTab.SOURCE) palette.accent else palette.foreground,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-
-                    // Share / Export file
-                    IconButton(
-                        onClick = {
-                            val cur = detail ?: return@IconButton
-                            shareArtifactFile(context, cur)
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = "导出分享",
-                            tint = palette.foreground,
-                            modifier = Modifier.size(19.dp),
-                        )
+                        HorizontalDivider(thickness = 0.75.dp, color = palette.border)
                     }
                 }
 
-                HorizontalDivider(thickness = 0.75.dp, color = palette.border)
+                // Live SSE new-version banner when Agent updates this artifact while viewer is open
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = newerVersionAvailable && !immersiveMode,
+                    enter = expandVertically() + fadeIn(MotionTokens.ContentEnterFadeTween),
+                    exit = shrinkVertically() + fadeOut(MotionTokens.ContentExitFadeTween),
+                ) {
+                    val nextVer = liveSummary?.currentVersion ?: return@AnimatedVisibility
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(palette.accentSoft)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedVersion = null
+                                    reloadNonce++
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NewReleases,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "检测到助手已生成新版本 v$nextVer",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "立即更新",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.accent)
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                            )
+                        }
+                        HorizontalDivider(thickness = 0.75.dp, color = palette.accent.copy(alpha = 0.22f))
+                    }
+                }
 
                 // Main Content Area
                 Box(
@@ -534,178 +933,350 @@ fun ArtifactViewerDialog(
                         .fillMaxWidth(),
                 ) {
                     val cur = detail
-                    val contentStage = when {
-                        loading && cur == null -> "loading"
-                        loadError != null && cur == null -> "error"
-                        cur != null && activeTab == ArtifactViewerTab.SOURCE -> "source:${cur.version}"
-                        cur != null -> "preview:${cur.kind}:${cur.version}"
-                        else -> "empty"
-                    }
-                    AnimatedContent(
-                        targetState = contentStage,
-                        transitionSpec = {
-                            (
-                                fadeIn(MotionTokens.ContentEnterFadeTween) +
-                                    scaleIn(initialScale = 0.985f, animationSpec = MotionTokens.PageDepthSpring)
-                            ) togetherWith fadeOut(MotionTokens.ContentExitFadeTween)
-                        },
-                        label = "artifact-viewer-content",
-                    ) { stage ->
-                        when {
-                            stage == "loading" -> {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.4.dp)
-                                }
-                            }
+                    if (cur != null && cur.kind == "html") {
+                        // Keep WebView persistently mounted across Preview <-> Source <-> Console
+                        // so interactive DOM state, tabs, form inputs, and scroll offset are never lost.
+                        key(cur.id) {
+                            ArtifactHtmlWebView(
+                                artifactId = cur.id,
+                                title = cur.title,
+                                version = cur.version,
+                                html = cur.content,
+                                isDark = effectiveHtmlDark,
+                                desktopViewport = desktopViewport,
+                                reloadNonce = webReloadNonce,
+                                pausedByOverlay = activeTab != ArtifactViewerTab.PREVIEW,
+                                onBridgeAction = { actionText ->
+                                    if (onSendFeedback != null && actionText.isNotBlank()) {
+                                        dismissWithAnimation { onSendFeedback(actionText) }
+                                    }
+                                },
+                                onOpenArtifact = { targetId ->
+                                    navigateToArtifact(targetId)
+                                },
+                                onConsoleEntry = ::appendConsoleEntry,
+                                onClearConsole = { consoleLogs.clear() },
+                                onCanGoBackChanged = { canBack, goBackFn ->
+                                    webCanGoBack = canBack
+                                    webGoBackTrigger = goBackFn
+                                },
+                                onBindScreenshotAction = { fn ->
+                                    webScreenshotTrigger = fn
+                                },
+                            )
+                        }
+                        if (loading) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .align(Alignment.TopCenter),
+                                color = palette.accent,
+                                trackColor = Color.Transparent,
+                            )
+                        }
 
-                            stage == "error" -> {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Column(
-                                        modifier = Modifier.padding(24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text(
-                                            text = loadError ?: "加载失败",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = palette.danger,
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(palette.accentSoft)
-                                                .clickable { reloadNonce++ }
-                                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = activeTab == ArtifactViewerTab.SOURCE,
+                            enter = fadeIn(MotionTokens.ContentEnterFadeTween),
+                            exit = fadeOut(MotionTokens.ContentExitFadeTween),
+                        ) {
+                            ArtifactSourceView(
+                                kind = cur.kind,
+                                content = cur.content,
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(cur.content))
+                                    Toast.makeText(context, "已复制源码", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = activeTab == ArtifactViewerTab.CONSOLE,
+                            enter = fadeIn(MotionTokens.ContentEnterFadeTween),
+                            exit = fadeOut(MotionTokens.ContentExitFadeTween),
+                        ) {
+                            ArtifactConsoleView(
+                                entries = consoleLogs,
+                                onClear = { consoleLogs.clear() },
+                                onCopyAll = {
+                                    val text = consoleLogs.joinToString("\n") { formatConsoleLine(it) }
+                                    clipboard.setText(AnnotatedString(text))
+                                    Toast.makeText(context, "已复制控制台日志", Toast.LENGTH_SHORT).show()
+                                },
+                                onSendErrorsToAgent = if (onSendFeedback != null && errorCount > 0) {
+                                    {
+                                        val errLines = consoleLogs
+                                            .filter { it.level == ArtifactConsoleLevel.ERROR }
+                                            .takeLast(12)
+                                            .joinToString("\n") { formatConsoleLine(it) }
+                                        val prompt =
+                                            "页面产物「${cur.title}」（ID: ${cur.id}，v${cur.version}）运行时出现以下 JS 报错，请修复后用 apsis-artifact update ${cur.id} 更新：\n```\n$errLines\n```"
+                                        dismissWithAnimation { onSendFeedback(prompt) }
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                    } else {
+                        val contentStage = when {
+                            loading && cur == null -> "loading"
+                            loadError != null && cur == null -> "error"
+                            cur != null && activeTab == ArtifactViewerTab.SOURCE -> "source:${cur.version}"
+                            cur != null -> "preview:${cur.kind}:${cur.version}"
+                            else -> "empty"
+                        }
+                        AnimatedContent(
+                            targetState = contentStage,
+                            transitionSpec = {
+                                (
+                                    fadeIn(MotionTokens.ContentEnterFadeTween) +
+                                        scaleIn(initialScale = 0.985f, animationSpec = MotionTokens.PageDepthSpring)
+                                ) togetherWith fadeOut(MotionTokens.ContentExitFadeTween)
+                            },
+                            label = "artifact-viewer-content",
+                        ) { stage ->
+                            when {
+                                stage == "loading" -> {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(color = palette.accent, strokeWidth = 2.4.dp)
+                                    }
+                                }
+
+                                stage == "error" -> {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Column(
+                                            modifier = Modifier.padding(24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
                                             Text(
-                                                text = "重试",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = palette.accent,
+                                                text = loadError ?: "加载失败",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = palette.danger,
                                             )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(palette.accentSoft)
+                                                    .clickable { reloadNonce++ }
+                                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "重试",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = palette.accent,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                stage.startsWith("source:") && cur != null -> {
+                                    ArtifactSourceView(
+                                        kind = cur.kind,
+                                        content = cur.content,
+                                        onCopy = {
+                                            clipboard.setText(AnnotatedString(cur.content))
+                                            Toast.makeText(context, "已复制源码", Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                }
+
+                                cur != null -> {
+                                    when (cur.kind) {
+                                        "mermaid" -> Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(14.dp),
+                                        ) {
+                                            DiagramCard(kind = DiagramKind.MERMAID, source = cur.content)
+                                        }
+
+                                        "svg" -> Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(14.dp),
+                                        ) {
+                                            DiagramCard(kind = DiagramKind.SVG, source = cur.content)
+                                        }
+
+                                        else -> Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        ) {
+                                            MarkdownView(text = cur.content, selectable = true)
                                         }
                                     }
                                 }
                             }
+                        }
+                    }
 
-                            stage.startsWith("source:") && cur != null -> {
-                                ArtifactSourceView(
-                                    kind = cur.kind,
-                                    content = cur.content,
-                                    onCopy = {
-                                        clipboard.setText(AnnotatedString(cur.content))
-                                        Toast.makeText(context, "已复制源码", Toast.LENGTH_SHORT).show()
-                                    },
-                                )
-                            }
-
-                            cur != null -> {
-                                when (cur.kind) {
-                                    "html" -> ArtifactHtmlWebView(
-                                        html = cur.content,
-                                        isDark = isDark,
-                                        desktopViewport = desktopViewport,
-                                        onBridgeAction = { actionText ->
-                                            if (onSendFeedback != null && actionText.isNotBlank()) {
-                                                dismissWithAnimation { onSendFeedback(actionText) }
-                                            }
-                                        },
-                                    )
-
-                                    "mermaid" -> Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(14.dp),
-                                    ) {
-                                        DiagramCard(kind = DiagramKind.MERMAID, source = cur.content)
-                                    }
-
-                                    "svg" -> Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(14.dp),
-                                    ) {
-                                        DiagramCard(kind = DiagramKind.SVG, source = cur.content)
-                                    }
-
-                                    else -> Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    ) {
-                                        MarkdownView(text = cur.content, selectable = true)
-                                    }
+                    // Immersive exit pill (top-end)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = immersiveMode,
+                        enter = fadeIn(MotionTokens.ContentEnterFadeTween),
+                        exit = fadeOut(MotionTokens.ContentExitFadeTween),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.card.copy(alpha = 0.88f))
+                                .border(0.75.dp, palette.border, CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    immersiveMode = false
                                 }
-                            }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FullscreenExit,
+                                contentDescription = "退出沉浸全屏",
+                                tint = palette.foreground,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "退出沉浸",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.foreground,
+                            )
+                        }
+                    }
+
+                    // Compact floating "改稿" pill when feedback bar is collapsed (hides automatically when WebView keyboard is active)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = onSendFeedback != null && cur != null && !feedbackExpanded && !immersiveMode && !imeVisible && activeTab == ArtifactViewerTab.PREVIEW,
+                        enter = fadeIn(MotionTokens.ContentEnterFadeTween) + scaleIn(initialScale = 0.92f),
+                        exit = fadeOut(MotionTokens.ContentExitFadeTween),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.card.copy(alpha = 0.94f))
+                                .border(0.8.dp, palette.accent.copy(alpha = 0.35f), CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    feedbackExpanded = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "提修改意见",
+                                tint = palette.accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "改稿",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent,
+                            )
                         }
                     }
                 }
 
-                // Quick Revision / Feedback Bar (sends directly back to Agent session)
-                if (onSendFeedback != null && detail != null) {
-                    val cur = detail!!
-                    HorizontalDivider(thickness = 0.75.dp, color = palette.border)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(palette.card)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
+                // Quick Revision / Feedback Bar (expandable on demand so it never steals vertical space from WebView inputs)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = onSendFeedback != null && detail != null && feedbackExpanded && !immersiveMode,
+                    enter = expandVertically() + fadeIn(MotionTokens.ContentEnterFadeTween),
+                    exit = shrinkVertically() + fadeOut(MotionTokens.ContentExitFadeTween),
+                ) {
+                    val cur = detail ?: return@AnimatedVisibility
+                    Column {
+                        HorizontalDivider(thickness = 0.75.dp, color = palette.border)
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(palette.cardAlt)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(20.dp))
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                                .fillMaxWidth()
+                                .background(palette.card)
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            if (feedbackText.isEmpty()) {
-                                Text(
-                                    text = "对 v${cur.version} 提修改意见，直接发给助手迭代…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.mutedText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    feedbackExpanded = false
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "收起改稿栏",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
-                            BasicTextField(
-                                value = feedbackText,
-                                onValueChange = { feedbackText = it },
-                                textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
-                                cursorBrush = SolidColor(palette.accent),
-                                maxLines = 3,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
 
-                        val canSend = feedbackText.trim().isNotEmpty()
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(if (canSend) palette.accent else palette.cardAlt)
-                                .clickable(enabled = canSend) {
-                                    val body = feedbackText.trim()
-                                    if (body.isNotEmpty()) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        val prompt =
-                                            "针对页面产物「${cur.title}」（ID: ${cur.id}，当前查看 v${cur.version}）的修改意见：\n$body\n\n请用 apsis-artifact update ${cur.id} 迭代生成新版本。"
-                                        feedbackText = ""
-                                        dismissWithAnimation { onSendFeedback(prompt) }
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "发送修改意见",
-                                tint = if (canSend) Color.White else palette.mutedText,
-                                modifier = Modifier.size(17.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(palette.cardAlt)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                            ) {
+                                if (feedbackText.isEmpty()) {
+                                    Text(
+                                        text = "对 v${cur.version} 提修改意见，直接发给助手迭代…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = feedbackText,
+                                    onValueChange = { feedbackText = it },
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+                                    cursorBrush = SolidColor(palette.accent),
+                                    maxLines = 3,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(feedbackFocusRequester),
+                                )
+                            }
+
+                            val canSend = feedbackText.trim().isNotEmpty()
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(if (canSend) palette.accent else palette.cardAlt)
+                                    .clickable(enabled = canSend) {
+                                        val body = feedbackText.trim()
+                                        if (body.isNotEmpty() && onSendFeedback != null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val prompt =
+                                                "针对页面产物「${cur.title}」（ID: ${cur.id}，当前查看 v${cur.version}）的修改意见：\n$body\n\n请用 apsis-artifact update ${cur.id} 迭代生成新版本。"
+                                            feedbackText = ""
+                                            dismissWithAnimation { onSendFeedback(prompt) }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "发送修改意见",
+                                    tint = if (canSend) Color.White else palette.mutedText,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -863,21 +1434,92 @@ private fun ArtifactSourceView(
     onCopy: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
     val highlightColors = rememberHighlightColors(palette)
+    var softWrap by remember { mutableStateOf(false) }
     val lang = when (kind) {
         "markdown" -> "markdown"
         "mermaid" -> "mermaid"
         "svg" -> "xml"
         else -> "html"
     }
+    val lineCount = remember(content) { content.count { it == '\n' } + 1 }
+    val sizeLabel = remember(content) { formatArtifactSize(content.toByteArray(Charsets.UTF_8).size) }
     val highlighted = remember(lang, content, highlightColors) {
         if (content.length <= 40_000) highlightCode(lang, content, highlightColors) else null
     }
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.codeBackground),
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.card)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = if (sizeLabel.isNotEmpty()) "$lineCount 行 · $sizeLabel" else "$lineCount 行",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = if (softWrap) "已换行" else "自动换行",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (softWrap) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (softWrap) palette.accent else palette.mutedText,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (softWrap) palette.accentSoft else palette.cardAlt)
+                        .border(
+                            0.6.dp,
+                            if (softWrap) palette.accent.copy(alpha = 0.45f) else palette.border,
+                            CircleShape,
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            softWrap = !softWrap
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.cardAlt)
+                        .border(0.6.dp, palette.border, CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCopy()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "复制源码",
+                        tint = palette.foreground,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "复制",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = palette.foreground,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.75.dp, color = palette.border)
+
+        val hScroll = rememberScrollState()
         Text(
             text = highlighted ?: AnnotatedString(content),
             style = MaterialTheme.typography.bodySmall.copy(
@@ -885,56 +1527,450 @@ private fun ArtifactSourceView(
                 lineHeight = 19.sp,
             ),
             color = palette.codeText,
-            softWrap = false,
+            softWrap = softWrap,
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .horizontalScroll(rememberScrollState())
+                .then(if (softWrap) Modifier else Modifier.horizontalScroll(hScroll))
                 .padding(14.dp),
         )
+    }
+}
+
+private fun formatConsoleLine(entry: ArtifactConsoleEntry): String {
+    val prefix = when (entry.level) {
+        ArtifactConsoleLevel.ERROR -> "[ERROR]"
+        ArtifactConsoleLevel.WARN -> "[WARN]"
+        ArtifactConsoleLevel.LOG -> "[LOG]"
+    }
+    return if (entry.line > 0) "$prefix (L${entry.line}) ${entry.message}" else "$prefix ${entry.message}"
+}
+
+@Composable
+private fun ArtifactConsoleView(
+    entries: List<ArtifactConsoleEntry>,
+    onClear: () -> Unit,
+    onCopyAll: () -> Unit,
+    onSendErrorsToAgent: (() -> Unit)?,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val errorCount = entries.count { it.level == ArtifactConsoleLevel.ERROR }
+    var errorsOnly by remember { mutableStateOf(false) }
+    val visibleEntries = remember(entries.size, errorsOnly, errorCount) {
+        if (errorsOnly && errorCount > 0) {
+            entries.filter { it.level == ArtifactConsoleLevel.ERROR }
+        } else {
+            entries
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.codeBackground),
+    ) {
         Row(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(12.dp)
-                .clip(CircleShape)
-                .background(palette.card.copy(alpha = 0.92f))
-                .border(0.75.dp, palette.border, CircleShape)
-                .clickable(onClick = onCopy)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .fillMaxWidth()
+                .background(palette.card)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.ContentCopy,
-                contentDescription = "复制源码",
-                tint = palette.foreground,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = "复制",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = palette.foreground,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "JS 控制台",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.foreground,
+                )
+                if (errorCount > 0) {
+                    Text(
+                        text = "$errorCount 个错误",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.danger,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.danger.copy(alpha = 0.14f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (errorCount > 0 && entries.size > errorCount) {
+                    Text(
+                        text = if (errorsOnly) "看全部" else "仅看报错",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (errorsOnly) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (errorsOnly) palette.danger else palette.mutedText,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (errorsOnly) palette.danger.copy(alpha = 0.14f) else palette.cardAlt)
+                            .border(
+                                0.6.dp,
+                                if (errorsOnly) palette.danger.copy(alpha = 0.4f) else palette.border,
+                                CircleShape,
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                errorsOnly = !errorsOnly
+                            }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+                if (entries.isNotEmpty()) {
+                    Text(
+                        text = "复制",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = palette.foreground,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.cardAlt)
+                            .border(0.6.dp, palette.border, CircleShape)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onCopyAll()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "清空",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = palette.mutedText,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.cardAlt)
+                            .border(0.6.dp, palette.border, CircleShape)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onClear()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
         }
+        HorizontalDivider(thickness = 0.75.dp, color = palette.border)
+
+        if (onSendErrorsToAgent != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.danger.copy(alpha = 0.10f))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSendErrorsToAgent()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoFixHigh,
+                    contentDescription = null,
+                    tint = palette.danger,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "把这 $errorCount 条报错发给助手自动修复",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.danger,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = null,
+                    tint = palette.danger,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            HorizontalDivider(thickness = 0.75.dp, color = palette.danger.copy(alpha = 0.25f))
+        }
+
+        if (visibleEntries.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "暂无 JS 控制台输出或运行时报错",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(visibleEntries.size) { index ->
+                    val entry = visibleEntries[index]
+                    val accent = when (entry.level) {
+                        ArtifactConsoleLevel.ERROR -> palette.danger
+                        ArtifactConsoleLevel.WARN -> Color(0xFFF59E0B)
+                        ArtifactConsoleLevel.LOG -> palette.codeText
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                when (entry.level) {
+                                    ArtifactConsoleLevel.ERROR -> palette.danger.copy(alpha = 0.10f)
+                                    ArtifactConsoleLevel.WARN -> Color(0xFFF59E0B).copy(alpha = 0.10f)
+                                    ArtifactConsoleLevel.LOG -> Color.Transparent
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = formatConsoleLine(entry),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 17.sp,
+                            ),
+                            color = accent,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class ApsisArtifactJsBridge(
+    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+    @Volatile var onAction: (String) -> Unit = {},
+    @Volatile var onCopyText: (String) -> Boolean = { false },
+    @Volatile var onToast: (String) -> Unit = {},
+    @Volatile var onHaptic: (String) -> Unit = {},
+    @Volatile var onOpenArtifact: (String) -> Unit = {},
+    @Volatile var onDownloadFile: (String, String, String) -> Boolean = { _, _, _ -> false },
+    @Volatile var onRuntimeError: (String, Int) -> Unit = { _, _ -> },
+) {
+    @JavascriptInterface
+    fun sendAction(text: String?) {
+        val clean = text?.trim().orEmpty()
+        if (clean.isNotEmpty()) {
+            mainHandler.post { onAction(clean) }
+        }
+    }
+
+    @JavascriptInterface
+    fun copyText(text: String?): Boolean {
+        val clean = text ?: return false
+        mainHandler.post { onCopyText(clean) }
+        return true
+    }
+
+    @JavascriptInterface
+    fun toast(message: String?) {
+        val clean = message?.trim().orEmpty().take(160)
+        if (clean.isNotEmpty()) {
+            mainHandler.post { onToast(clean) }
+        }
+    }
+
+    @JavascriptInterface
+    fun haptic(style: String?) {
+        val clean = style?.trim().orEmpty().lowercase(Locale.ROOT)
+        mainHandler.post { onHaptic(clean) }
+    }
+
+    @JavascriptInterface
+    fun openArtifact(id: String?) {
+        val clean = id?.trim().orEmpty()
+        val parsed = parseArtifactSchemeId(clean) ?: clean.takeIf { it.startsWith("art_") }
+        if (!parsed.isNullOrBlank()) {
+            mainHandler.post { onOpenArtifact(parsed) }
+        }
+    }
+
+    @JavascriptInterface
+    fun downloadFile(filename: String?, content: String?, mimeType: String?): Boolean {
+        val name = filename?.trim().orEmpty().ifEmpty { "export.txt" }
+        val payload = content ?: return false
+        if (payload.length > 8 * 1024 * 1024) return false
+        val mime = mimeType?.trim().orEmpty().ifEmpty { "application/octet-stream" }
+        mainHandler.post { onDownloadFile(name, payload, mime) }
+        return true
+    }
+
+    @JavascriptInterface
+    fun reportError(message: String?, line: Int) {
+        val clean = message?.trim().orEmpty().take(500)
+        if (clean.isNotEmpty()) {
+            mainHandler.post { onRuntimeError(clean, line) }
+        }
+    }
+}
+
+private sealed interface PendingWebJsDialog {
+    fun cancelSafely()
+
+    data class Alert(val message: String, val result: JsResult) : PendingWebJsDialog {
+        override fun cancelSafely() = runCatching { result.cancel() }.let {}
+    }
+
+    data class Confirm(val message: String, val result: JsResult) : PendingWebJsDialog {
+        override fun cancelSafely() = runCatching { result.cancel() }.let {}
+    }
+
+    data class Prompt(
+        val message: String,
+        val defaultValue: String,
+        val result: JsPromptResult,
+    ) : PendingWebJsDialog {
+        override fun cancelSafely() = runCatching { result.cancel() }.let {}
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun ArtifactHtmlWebView(
+    artifactId: String,
+    title: String,
+    version: Int,
     html: String,
     isDark: Boolean,
     desktopViewport: Boolean,
+    reloadNonce: Int,
+    pausedByOverlay: Boolean,
     onBridgeAction: (String) -> Unit,
+    onOpenArtifact: (String) -> Unit,
+    onConsoleEntry: (ArtifactConsoleEntry) -> Unit,
+    onClearConsole: () -> Unit,
+    onCanGoBackChanged: (Boolean, (() -> Unit)?) -> Unit,
+    onBindScreenshotAction: ((() -> Unit)?) -> Unit,
 ) {
+    val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
-    val preparedHtml = remember(html, isDark, desktopViewport) {
-        injectApsisArtifactShim(html, isDark = isDark, desktopViewport = desktopViewport)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val latestBridgeAction by rememberUpdatedState(onBridgeAction)
+    val latestOpenArtifact by rememberUpdatedState(onOpenArtifact)
+    val latestConsoleEntry by rememberUpdatedState(onConsoleEntry)
+    val latestClearConsole by rememberUpdatedState(onClearConsole)
+    val latestCanGoBackChanged by rememberUpdatedState(onCanGoBackChanged)
+    val latestBindScreenshot by rememberUpdatedState(onBindScreenshotAction)
+    val latestTitle by rememberUpdatedState(title)
+    val latestVersion by rememberUpdatedState(version)
+
+    val safeArtifactSlug = remember(artifactId) {
+        artifactId.replace(Regex("[^a-zA-Z0-9_-]"), "").ifEmpty { "default" }
     }
+    val baseUrl = remember(safeArtifactSlug) { "https://apsis-artifact.local/$safeArtifactSlug/" }
+    val preparedHtml = remember(html, isDark, desktopViewport, artifactId, version) {
+        injectApsisArtifactShim(
+            rawHtml = html,
+            isDark = isDark,
+            desktopViewport = desktopViewport,
+            artifactId = artifactId,
+            version = version,
+        )
+    }
+    val loadKey = "$artifactId:v$version:d$desktopViewport:dark$isDark:r$reloadNonce:${preparedHtml.hashCode()}"
+    val bgColor = if (isDark) Color(0xFF0D1117) else Color.White
+    val bgArgb = if (isDark) AndroidColor.parseColor("#0D1117") else AndroidColor.WHITE
+
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var pageLoaded by remember { mutableStateOf(false) }
+    var lifecyclePaused by remember { mutableStateOf(false) }
+    var pendingJsDialog by remember { mutableStateOf<PendingWebJsDialog?>(null) }
+    var pendingFileChooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val bridge = remember { ApsisArtifactJsBridge() }
+
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { activityResult ->
+        val callback = pendingFileChooser
+        pendingFileChooser = null
+        if (callback == null) return@rememberLauncherForActivityResult
+        val uris = if (activityResult.resultCode == Activity.RESULT_OK) {
+            val data = activityResult.data
+            val clipData = data?.clipData
+            when {
+                clipData != null && clipData.itemCount > 0 ->
+                    Array(clipData.itemCount) { i -> clipData.getItemAt(i).uri }
+                data?.data != null -> arrayOf(data.data!!)
+                else -> WebChromeClient.FileChooserParams.parseResult(activityResult.resultCode, data)
+            }
+        } else {
+            null
+        }
+        runCatching { callback.onReceiveValue(uris) }
+    }
+
+    val webAlpha by animateFloatAsState(
+        targetValue = if (pageLoaded || loadProgress >= 90) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "artifact-web-reveal",
+    )
+
+    // Keep bridge callbacks fresh without recreating the WebView.
+    SideEffectBridgeBinder(
+        bridge = bridge,
+        webViewProvider = { webViewRef.value },
+        context = context,
+        onAction = { latestBridgeAction(it) },
+        onOpenArtifact = { latestOpenArtifact(it) },
+        onRuntimeError = { msg, line ->
+            latestConsoleEntry(ArtifactConsoleEntry(ArtifactConsoleLevel.ERROR, msg, line))
+        },
+    )
+
+    SideEffect {
+        val wv = webViewRef.value
+        latestBindScreenshot(
+            if (wv != null) {
+                { captureAndShareWebViewScreenshot(context, wv, latestTitle, latestVersion) }
+            } else {
+                null
+            },
+        )
+    }
+
+    // Pause WebView when either app goes to background or Source/Console overlay covers Preview.
+    LaunchedEffect(pausedByOverlay, lifecyclePaused, webViewRef.value) {
+        val wv = webViewRef.value ?: return@LaunchedEffect
+        if (pausedByOverlay || lifecyclePaused) {
+            wv.onPause()
+        } else {
+            wv.onResume()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> lifecyclePaused = true
+                Lifecycle.Event.ON_START -> lifecyclePaused = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
+            pendingJsDialog?.cancelSafely()
+            pendingJsDialog = null
+            runCatching { pendingFileChooser?.onReceiveValue(null) }
+            pendingFileChooser = null
+            latestBindScreenshot(null)
+            latestCanGoBackChanged(false, null)
             webViewRef.value?.apply {
                 stopLoading()
                 removeJavascriptInterface("ApsisArtifactBridge")
@@ -944,106 +1980,722 @@ private fun ArtifactHtmlWebView(
         }
     }
 
-    AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-                setBackgroundColor(if (isDark) AndroidColor.parseColor("#0D1117") else AndroidColor.WHITE)
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    databaseEnabled = false
-                    setSupportZoom(true)
-                    builtInZoomControls = true
-                    displayZoomControls = false
-                    useWideViewPort = desktopViewport
-                    loadWithOverviewMode = desktopViewport
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                }
-                addJavascriptInterface(
-                    object {
-                        @JavascriptInterface
-                        fun sendAction(text: String?) {
-                            val clean = text?.trim().orEmpty()
-                            if (clean.isNotEmpty()) {
-                                post { onBridgeAction(clean) }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor),
+    ) {
+        AndroidView(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(webAlpha),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    setLayerType(View.LAYER_TYPE_NONE, null)
+                    setBackgroundColor(bgArgb)
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        setSupportZoom(true)
+                        builtInZoomControls = true
+                        displayZoomControls = false
+                        // Always enable wide viewport so <meta name="viewport"> is honored in both Mobile & Desktop modes.
+                        useWideViewPort = true
+                        loadWithOverviewMode = desktopViewport
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        mediaPlaybackRequiresUserGesture = false
+                        offscreenPreRaster = false
+                    }
+                    addJavascriptInterface(bridge, "ApsisArtifactBridge")
+                    setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+                        val rawUrl = url.orEmpty()
+                        val guessedName = runCatching {
+                            URLUtil.guessFileName(rawUrl, contentDisposition, mimeType)
+                        }.getOrNull().orEmpty().ifEmpty { "artifact_export" }
+                        when {
+                            rawUrl.startsWith("data:", ignoreCase = true) -> {
+                                exportArtifactDownload(
+                                    context = context,
+                                    filename = guessedName,
+                                    content = rawUrl,
+                                    mimeType = mimeType.orEmpty(),
+                                )
+                            }
+
+                            rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(rawUrl)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        },
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(context, "无法打开下载链接", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
-                    },
-                    "ApsisArtifactBridge",
-                )
-                webChromeClient = WebChromeClient()
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                    ): Boolean {
-                        val url = request?.url?.toString().orEmpty()
-                        if (url.startsWith("https://apsis-artifact.local/") || url.startsWith("about:") || url.startsWith("data:")) {
-                            return false
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            loadProgress = newProgress.coerceIn(0, 100)
                         }
-                        if (url.startsWith("http://") || url.startsWith("https://")) {
-                            runCatching {
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW, request?.url))
-                            }.onFailure {
-                                Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+
+                        override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                            val msg = cm?.message()?.trim().orEmpty()
+                            if (msg.isNotEmpty()) {
+                                val level = when (cm?.messageLevel()) {
+                                    ConsoleMessage.MessageLevel.ERROR -> ArtifactConsoleLevel.ERROR
+                                    ConsoleMessage.MessageLevel.WARNING -> ArtifactConsoleLevel.WARN
+                                    else -> ArtifactConsoleLevel.LOG
+                                }
+                                latestConsoleEntry(ArtifactConsoleEntry(level, msg, cm?.lineNumber() ?: 0))
                             }
                             return true
                         }
-                        return true
+
+                        override fun onJsAlert(
+                            view: WebView?,
+                            url: String?,
+                            message: String?,
+                            result: JsResult?,
+                        ): Boolean {
+                            if (result == null) return false
+                            pendingJsDialog?.cancelSafely()
+                            pendingJsDialog = PendingWebJsDialog.Alert(message.orEmpty(), result)
+                            return true
+                        }
+
+                        override fun onJsConfirm(
+                            view: WebView?,
+                            url: String?,
+                            message: String?,
+                            result: JsResult?,
+                        ): Boolean {
+                            if (result == null) return false
+                            pendingJsDialog?.cancelSafely()
+                            pendingJsDialog = PendingWebJsDialog.Confirm(message.orEmpty(), result)
+                            return true
+                        }
+
+                        override fun onJsPrompt(
+                            view: WebView?,
+                            url: String?,
+                            message: String?,
+                            defaultValue: String?,
+                            result: JsPromptResult?,
+                        ): Boolean {
+                            if (result == null) return false
+                            pendingJsDialog?.cancelSafely()
+                            pendingJsDialog = PendingWebJsDialog.Prompt(
+                                message = message.orEmpty(),
+                                defaultValue = defaultValue.orEmpty(),
+                                result = result,
+                            )
+                            return true
+                        }
+
+                        override fun onShowFileChooser(
+                            webView: WebView?,
+                            filePathCallback: ValueCallback<Array<Uri>>?,
+                            fileChooserParams: FileChooserParams?,
+                        ): Boolean {
+                            if (filePathCallback == null) return false
+                            runCatching { pendingFileChooser?.onReceiveValue(null) }
+                            pendingFileChooser = filePathCallback
+                            val intent = runCatching { fileChooserParams?.createIntent() }.getOrNull()
+                                ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                    type = "*/*"
+                                }
+                            return runCatching {
+                                fileChooserLauncher.launch(intent)
+                                true
+                            }.getOrElse {
+                                pendingFileChooser = null
+                                runCatching { filePathCallback.onReceiveValue(null) }
+                                Toast.makeText(context, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+                                false
+                            }
+                        }
                     }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): Boolean {
+                            val uri = request?.url ?: return false
+                            val url = uri.toString()
+                            parseArtifactSchemeId(url)?.let { targetId ->
+                                latestOpenArtifact(targetId)
+                                return true
+                            }
+                            if (url.startsWith("https://apsis-artifact.local/") ||
+                                url.startsWith("about:") ||
+                                url.startsWith("data:")
+                            ) {
+                                return false
+                            }
+                            if (url.startsWith("http://") ||
+                                url.startsWith("https://") ||
+                                url.startsWith("mailto:") ||
+                                url.startsWith("tel:")
+                            ) {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(Intent.ACTION_VIEW, uri).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        },
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+                                }
+                                return true
+                            }
+                            return true
+                        }
+
+                        override fun doUpdateVisitedHistory(
+                            view: WebView?,
+                            url: String?,
+                            isReload: Boolean,
+                        ) {
+                            val wv = view ?: return
+                            latestCanGoBackChanged(wv.canGoBack()) {
+                                if (wv.canGoBack()) wv.goBack()
+                            }
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (view == null || url == "about:blank") return
+                            pageLoaded = true
+                            loadProgress = 100
+                            latestCanGoBackChanged(view.canGoBack()) {
+                                if (view.canGoBack()) view.goBack()
+                            }
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?,
+                        ) {
+                            val failedUrl = request?.url?.toString().orEmpty()
+                            if (failedUrl.isNotEmpty() && !failedUrl.startsWith("https://apsis-artifact.local/")) {
+                                val desc = error?.description?.toString().orEmpty().ifEmpty { "加载失败" }
+                                latestConsoleEntry(
+                                    ArtifactConsoleEntry(
+                                        level = ArtifactConsoleLevel.WARN,
+                                        message = "外部资源加载失败 ($desc): $failedUrl",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    latestClearConsole()
+                    loadProgress = 10
+                    pageLoaded = false
+                    loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "utf-8", null)
+                    tag = loadKey
+                    webViewRef.value = this
                 }
-                loadDataWithBaseURL("https://apsis-artifact.local/", preparedHtml, "text/html", "utf-8", null)
-                tag = preparedHtml
-                webViewRef.value = this
+            },
+            update = { wv ->
+                wv.setBackgroundColor(bgArgb)
+                wv.settings.useWideViewPort = true
+                wv.settings.loadWithOverviewMode = desktopViewport
+                if (wv.tag != loadKey) {
+                    wv.tag = loadKey
+                    latestClearConsole()
+                    loadProgress = 10
+                    pageLoaded = false
+                    wv.stopLoading()
+                    wv.setInitialScale(0)
+                    wv.scrollTo(0, 0)
+                    wv.clearHistory()
+                    latestCanGoBackChanged(false, null)
+                    wv.loadDataWithBaseURL(baseUrl, preparedHtml, "text/html", "utf-8", null)
+                }
+            },
+        )
+
+        if (!pageLoaded && loadProgress in 1..99) {
+            LinearProgressIndicator(
+                progress = { loadProgress / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .align(Alignment.TopCenter),
+                color = palette.accent,
+                trackColor = Color.Transparent,
+            )
+        }
+    }
+
+    pendingJsDialog?.let { dlg ->
+        when (dlg) {
+            is PendingWebJsDialog.Alert -> {
+                AlertDialog(
+                    onDismissRequest = {
+                        dlg.result.confirm()
+                        pendingJsDialog = null
+                    },
+                    containerColor = palette.card,
+                    title = {
+                        Text(
+                            text = "页面提示",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = dlg.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.foreground.copy(alpha = 0.88f),
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                dlg.result.confirm()
+                                pendingJsDialog = null
+                            },
+                        ) {
+                            Text("知道了", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                )
             }
-        },
-        update = { wv ->
-            wv.settings.useWideViewPort = desktopViewport
-            wv.settings.loadWithOverviewMode = desktopViewport
-            if (wv.tag != preparedHtml) {
-                wv.tag = preparedHtml
-                wv.loadDataWithBaseURL("https://apsis-artifact.local/", preparedHtml, "text/html", "utf-8", null)
+
+            is PendingWebJsDialog.Confirm -> {
+                AlertDialog(
+                    onDismissRequest = {
+                        dlg.result.cancel()
+                        pendingJsDialog = null
+                    },
+                    containerColor = palette.card,
+                    title = {
+                        Text(
+                            text = "确认操作",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = dlg.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.foreground.copy(alpha = 0.88f),
+                        )
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                dlg.result.cancel()
+                                pendingJsDialog = null
+                            },
+                        ) {
+                            Text("取消", color = palette.mutedText)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                dlg.result.confirm()
+                                pendingJsDialog = null
+                            },
+                        ) {
+                            Text("确定", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                )
             }
-        },
-    )
+
+            is PendingWebJsDialog.Prompt -> {
+                var promptInput by remember(dlg) { mutableStateOf(dlg.defaultValue) }
+                AlertDialog(
+                    onDismissRequest = {
+                        dlg.result.cancel()
+                        pendingJsDialog = null
+                    },
+                    containerColor = palette.card,
+                    title = {
+                        Text(
+                            text = "页面输入",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (dlg.message.isNotEmpty()) {
+                                Text(
+                                    text = dlg.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.foreground.copy(alpha = 0.88f),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.cardAlt)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                            ) {
+                                BasicTextField(
+                                    value = promptInput,
+                                    onValueChange = { promptInput = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.foreground),
+                                    cursorBrush = SolidColor(palette.accent),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                dlg.result.cancel()
+                                pendingJsDialog = null
+                            },
+                        ) {
+                            Text("取消", color = palette.mutedText)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                dlg.result.confirm(promptInput)
+                                pendingJsDialog = null
+                            },
+                        ) {
+                            Text("确定", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+private fun captureAndShareWebViewScreenshot(
+    context: Context,
+    webView: WebView,
+    title: String,
+    version: Int,
+) {
+    val w = webView.width
+    val h = webView.height
+    if (w <= 0 || h <= 0) {
+        Toast.makeText(context, "页面尚未绘制完成", Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        webView.draw(canvas)
+        val dir = File(context.cacheDir, "shared_artifacts").apply { mkdirs() }
+        val safeName = title
+            .replace(Regex("""[^\w\u4e00-\u9fa5-]+"""), "_")
+            .trim('_')
+            .ifEmpty { "artifact" }
+            .take(40)
+        val file = File(dir, "${safeName}_v${version}_preview.png")
+        FileOutputStream(file).use { out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+        }
+        bmp.recycle()
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "$title (v$version)")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, "分享页面截图").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    }.onFailure { err ->
+        Toast.makeText(context, "截图分享失败: ${err.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+private fun SideEffectBridgeBinder(
+    bridge: ApsisArtifactJsBridge,
+    webViewProvider: () -> WebView?,
+    context: Context,
+    onAction: (String) -> Unit,
+    onOpenArtifact: (String) -> Unit,
+    onRuntimeError: (String, Int) -> Unit,
+) {
+    SideEffect {
+        bridge.onAction = onAction
+        bridge.onOpenArtifact = onOpenArtifact
+        bridge.onRuntimeError = onRuntimeError
+        bridge.onCopyText = { text ->
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Apsis Artifact", text))
+                Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                true
+            }.getOrDefault(false)
+        }
+        bridge.onToast = { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+        bridge.onHaptic = { style ->
+            val wv = webViewProvider()
+            val constant = when (style) {
+                "long", "heavy" -> HapticFeedbackConstants.LONG_PRESS
+                "confirm", "medium" -> HapticFeedbackConstants.CONTEXT_CLICK
+                else -> HapticFeedbackConstants.CLOCK_TICK
+            }
+            wv?.performHapticFeedback(constant)
+        }
+        bridge.onDownloadFile = { filename, content, mimeType ->
+            exportArtifactDownload(context, filename, content, mimeType)
+        }
+    }
+}
+
+private val VIEWPORT_META_TAG_REGEX = Regex(
+    """<meta\b[^>]*\bname\s*=\s*(?:"viewport"|'viewport'|viewport\b)[^>]*>""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+)
+
+internal fun stripViewportMetaTags(html: String): String =
+    VIEWPORT_META_TAG_REGEX.replace(html, "")
+
+internal fun findHtmlOpenTagEnd(html: String, tagName: String): Int {
+    val needle = "<$tagName"
+    var searchFrom = 0
+    while (searchFrom < html.length) {
+        val idx = html.indexOf(needle, startIndex = searchFrom, ignoreCase = true)
+        if (idx < 0) return -1
+        val afterName = idx + needle.length
+        if (afterName < html.length) {
+            val next = html[afterName]
+            if (next != '>' && next != '/' && !next.isWhitespace()) {
+                searchFrom = afterName
+                continue
+            }
+        }
+        var quote = '\u0000'
+        var pos = afterName
+        while (pos < html.length) {
+            val ch = html[pos]
+            if (quote != '\u0000') {
+                if (ch == quote) quote = '\u0000'
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch
+            } else if (ch == '>') {
+                return pos + 1
+            }
+            pos++
+        }
+        return -1
+    }
+    return -1
+}
+
+private val STYLE_BLOCK_REGEX = Regex(
+    """(<style\b[^>]*>)([\s\S]*?)(</style>)""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val PREFERS_COLOR_SCHEME_MEDIA_REGEX = Regex(
+    """\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)""",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Rewrites `@media (prefers-color-scheme: dark|light)` conditions inside `<style>` blocks
+ * so the viewer's effective light/dark theme (including user preview overrides and in-app
+ * theme settings that differ from Android OS night mode) applies reliably to any HTML page.
+ */
+internal fun rewritePrefersColorSchemeCss(html: String, isDark: Boolean): String {
+    if (!html.contains("prefers-color-scheme", ignoreCase = true)) return html
+    return STYLE_BLOCK_REGEX.replace(html) { styleMatch ->
+        val openTag = styleMatch.groupValues[1]
+        val cssBody = styleMatch.groupValues[2]
+        val closeTag = styleMatch.groupValues[3]
+        if (!cssBody.contains("prefers-color-scheme", ignoreCase = true)) {
+            styleMatch.value
+        } else {
+            val rewritten = PREFERS_COLOR_SCHEME_MEDIA_REGEX.replace(cssBody) { mq ->
+                val targetIsDark = mq.groupValues[1].equals("dark", ignoreCase = true)
+                if (targetIsDark == isDark) "(min-width: 0px)" else "(max-width: 0px)"
+            }
+            openTag + rewritten + closeTag
+        }
+    }
 }
 
 internal fun injectApsisArtifactShim(
     rawHtml: String,
     isDark: Boolean,
     desktopViewport: Boolean,
+    artifactId: String = "",
+    version: Int = 1,
 ): String {
     val themeName = if (isDark) "dark" else "light"
+    val viewportName = if (desktopViewport) "desktop" else "mobile"
+    val safeId = artifactId.replace(Regex("[^a-zA-Z0-9_-]"), "")
     val viewportContent = if (desktopViewport) {
-        "width=1024, initial-scale=0.38, maximum-scale=3.0, user-scalable=yes"
+        "width=1024, initial-scale=0.38, minimum-scale=0.25, maximum-scale=3.0, user-scalable=yes"
     } else {
-        "width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes"
+        "width=device-width, initial-scale=1.0, maximum-scale=4.0, user-scalable=yes"
     }
     val shim = buildString {
         append("<meta name=\"viewport\" content=\"$viewportContent\" />")
         append("<meta name=\"color-scheme\" content=\"$themeName\" />")
-        append("<script>(function(){window.apsis={theme:'$themeName',sendAction:function(t){try{if(window.ApsisArtifactBridge&&t){window.ApsisArtifactBridge.sendAction(String(t));}}catch(_){}}};})();</script>")
+        append("<script>(function(){")
+        append("var b=window.ApsisArtifactBridge;")
+        append("var aid='$safeId';")
+        append("var ver=$version;")
+        append("var dark=${if (isDark) "true" else "false"};")
+        append("var pfx='apsis_state_'+(aid||'default')+'_';")
+        append("try{document.documentElement.dataset.apsisTheme='$themeName';document.documentElement.style.colorScheme='$themeName';}catch(_){}")
+        append("try{var origMM=window.matchMedia?window.matchMedia.bind(window):null;if(origMM){window.matchMedia=function(q){var s=String(q||'');var m=origMM(s);if(/prefers-color-scheme\\s*:\\s*dark/i.test(s)||/prefers-color-scheme\\s*:\\s*light/i.test(s)){var wantDark=/prefers-color-scheme\\s*:\\s*dark/i.test(s);var hit=wantDark?dark:!dark;return {matches:hit,media:s,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false;}};}return m;};}}catch(_){}")
+        append("window.apsis={theme:'$themeName',viewport:'$viewportName',artifactId:aid,version:ver,")
+        append("sendAction:function(t){try{if(b&&t){b.sendAction(String(t));}}catch(_){}},")
+        append("copyText:function(t){try{return !!(b&&t!=null&&b.copyText(String(t)));}catch(_){return false;}},")
+        append("toast:function(m){try{if(b&&m){b.toast(String(m));}}catch(_){}},")
+        append("haptic:function(s){try{if(b){b.haptic(s?String(s):'light');}}catch(_){}},")
+        append("openArtifact:function(id){try{if(b&&id){b.openArtifact(String(id));}}catch(_){}},")
+        append("downloadFile:function(n,c,m){try{return !!(b&&n&&c!=null&&b.downloadFile(String(n),String(c),m?String(m):'text/plain'));}catch(_){return false;}},")
+        append("setState:function(k,v){try{localStorage.setItem(pfx+String(k),JSON.stringify(v));return true;}catch(_){return false;}},")
+        append("getState:function(k,d){try{var r=localStorage.getItem(pfx+String(k));return r==null?d:JSON.parse(r);}catch(_){return d;}}")
+        append("};")
+        append("document.addEventListener('click',function(ev){try{var el=ev.target&&ev.target.closest?ev.target.closest('a[download]'):null;if(!el)return;var href=el.getAttribute('href')||'';var name=el.getAttribute('download')||'download';if(/^data:/i.test(href)){ev.preventDefault();window.apsis.downloadFile(name,href,'');}else if(/^blob:/i.test(href)){ev.preventDefault();fetch(href).then(function(r){return r.blob();}).then(function(bl){var fr=new FileReader();fr.onload=function(){window.apsis.downloadFile(name,String(fr.result||''),bl.type||'');};fr.readAsDataURL(bl);}).catch(function(){});}}catch(_){}},true);")
+        append("window.addEventListener('error',function(e){try{if(b){var m=(e&&e.message)?e.message:'Script error';b.reportError(String(m),(e&&e.lineno)|0);}}catch(_){}});")
+        append("window.addEventListener('unhandledrejection',function(e){try{if(b){var r=e&&e.reason;var m=r?(r.message||String(r)):'Unhandled rejection';b.reportError('UnhandledRejection: '+m,0);}}catch(_){}});")
+        append("})();</script>")
     }
-    val trimmed = rawHtml.trim()
-    val hasDoc = trimmed.contains("<html", ignoreCase = true) || trimmed.contains("<!doctype", ignoreCase = true)
+    val cleaned = rewritePrefersColorSchemeCss(stripViewportMetaTags(rawHtml.trim()), isDark = isDark)
+    val hasDoc = cleaned.contains("<html", ignoreCase = true) || cleaned.contains("<!doctype", ignoreCase = true)
     if (!hasDoc) {
         val bg = if (isDark) "#0D1117" else "#FFFFFF"
         val fg = if (isDark) "#E6EDF3" else "#1F2328"
-        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\" />$shim<style>body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:$bg;color:$fg;}</style></head><body>$trimmed</body></html>"
+        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\" />$shim<style>body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:$bg;color:$fg;}</style></head><body>$cleaned</body></html>"
     }
-    val headRegex = Regex("<head[^>]*>", RegexOption.IGNORE_CASE)
-    val match = headRegex.find(trimmed)
-    return if (match != null) {
-        trimmed.substring(0, match.range.last + 1) + shim + trimmed.substring(match.range.last + 1)
+    val headEnd = findHtmlOpenTagEnd(cleaned, "head")
+    if (headEnd > 0) {
+        return cleaned.substring(0, headEnd) + shim + cleaned.substring(headEnd)
+    }
+    val htmlEnd = findHtmlOpenTagEnd(cleaned, "html")
+    if (htmlEnd > 0) {
+        return cleaned.substring(0, htmlEnd) + "<head>$shim</head>" + cleaned.substring(htmlEnd)
+    }
+    return shim + cleaned
+}
+
+private fun inferExtensionForMime(mime: String): String = when (mime.lowercase(Locale.ROOT).substringBefore(';').trim()) {
+    "text/csv" -> "csv"
+    "application/json" -> "json"
+    "image/png" -> "png"
+    "image/jpeg" -> "jpg"
+    "image/webp" -> "webp"
+    "image/svg+xml" -> "svg"
+    "text/html" -> "html"
+    "text/markdown" -> "md"
+    "application/pdf" -> "pdf"
+    else -> "txt"
+}
+
+internal fun decodeDownloadPayload(
+    content: String,
+    fallbackMime: String,
+): Pair<ByteArray, String> {
+    if (content.startsWith("data:", ignoreCase = true)) {
+        val commaIdx = content.indexOf(',')
+        if (commaIdx > 5) {
+            val header = content.substring(5, commaIdx)
+            val body = content.substring(commaIdx + 1)
+            val isBase64 = header.endsWith(";base64", ignoreCase = true)
+            val mime = header.substringBefore(';').trim().ifEmpty { fallbackMime.ifEmpty { "application/octet-stream" } }
+            val bytes = if (isBase64) {
+                Base64.getMimeDecoder().decode(body)
+            } else {
+                URLDecoder.decode(body, "UTF-8").toByteArray(Charsets.UTF_8)
+            }
+            return bytes to mime
+        }
+    }
+    val mime = fallbackMime.ifEmpty { "text/plain" }
+    return content.toByteArray(Charsets.UTF_8) to mime
+}
+
+private fun exportArtifactDownload(
+    context: Context,
+    filename: String,
+    content: String,
+    mimeType: String,
+): Boolean = runCatching {
+    val (bytes, resolvedMime) = decodeDownloadPayload(content, mimeType)
+    val sanitizedBase = filename
+        .substringAfterLast('/')
+        .substringAfterLast('\\')
+        .replace(Regex("""[^\w.\u4e00-\u9fa5-]+"""), "_")
+        .trim('.', '_')
+        .ifEmpty { "artifact_export" }
+        .take(64)
+    val finalName = if (sanitizedBase.contains('.')) {
+        sanitizedBase
     } else {
-        shim + trimmed
+        "$sanitizedBase.${inferExtensionForMime(resolvedMime)}"
+    }
+    val dir = File(context.cacheDir, "shared_artifacts").apply { mkdirs() }
+    val file = File(dir, finalName)
+    file.writeBytes(bytes)
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = resolvedMime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, finalName)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(
+        Intent.createChooser(shareIntent, "导出文件：$finalName").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        },
+    )
+    true
+}.onFailure { err ->
+    Toast.makeText(context, "导出失败: ${err.message}", Toast.LENGTH_SHORT).show()
+}.getOrDefault(false)
+
+private fun openArtifactInBrowser(context: Context, detail: ArtifactDetail) {
+    runCatching {
+        val dir = File(context.cacheDir, "shared_artifacts").apply { mkdirs() }
+        val file = File(dir, "${detail.id}_v${detail.version}.html")
+        file.writeText(detail.content, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "text/html")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "在外部浏览器中打开").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }.onFailure { err ->
+        Toast.makeText(context, "无法唤起浏览器: ${err.message}", Toast.LENGTH_SHORT).show()
     }
 }
 

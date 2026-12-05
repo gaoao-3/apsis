@@ -1713,10 +1713,9 @@ private fun GeminiWelcomeCanvas(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
             BottomDockRoundedMask(
-                height = 156.dp,
+                height = 164.dp,
                 color = palette.canvas,
                 dark = dark,
-                cornerRadius = 32.dp,
                 modifier =
                     Modifier
                         .align(Alignment.BottomCenter)

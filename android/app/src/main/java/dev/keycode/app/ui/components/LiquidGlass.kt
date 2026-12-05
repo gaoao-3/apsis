@@ -28,7 +28,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
@@ -580,10 +579,10 @@ fun TopChromeEdgeMask(
 }
 
 /**
- * 底部 Dock 圆角渐进遮罩：
- * - 上缘以大圆角拱形与渐进羽化柔和过渡，避免生硬横切与穿透胶囊的线条；
- * - 覆盖输入框两侧、28dp 底角楔形空隙与底部手势导航栏区域至 100% 画布实色，
- *   彻底杜绝滚动文字从输入框圆角缝隙或底部手势条下方漏出，同时保留输入框玻璃本体折射。
+ * 底部 Dock 单层柔和 S 曲线渐进羽化遮罩（方案 A）：
+ * - 全程 C¹ 连续垂直渐变，彻底消除旧版圆角拱门阶跃断层线与内外圆角错位；
+ * - 上缘 0→36% 柔和渐隐、输入框主体后方保留适度通透以呈现液态玻璃实时折射；
+ * - 底角缝隙与手势导航栏区域平滑过渡至 100% 画布实色，滚动文字绝不漏出。
  */
 @Composable
 fun BottomDockRoundedMask(
@@ -593,50 +592,31 @@ fun BottomDockRoundedMask(
     cornerRadius: Dp = 32.dp,
     modifier: Modifier = Modifier,
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredDark = dark
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredRadius = cornerRadius
     Box(
         modifier =
             modifier
                 .fillMaxWidth()
                 .height(height)
                 .drawWithCache {
-                    val r = cornerRadius.toPx().coerceAtMost(size.height * 0.45f)
-                    val upperFeather =
+                    val smoothFeather =
                         Brush.verticalGradient(
                             colorStops =
                                 arrayOf(
                                     0.00f to Color.Transparent,
-                                    0.28f to color.copy(alpha = 0.20f),
-                                    0.58f to color.copy(alpha = 0.68f),
-                                    0.82f to color.copy(alpha = 0.96f),
+                                    0.18f to color.copy(alpha = 0.06f),
+                                    0.36f to color.copy(alpha = 0.22f),
+                                    0.54f to color.copy(alpha = 0.48f),
+                                    0.72f to color.copy(alpha = 0.78f),
+                                    0.86f to color.copy(alpha = 0.96f),
                                     1.00f to color,
                                 ),
-                        )
-                    val dockStartY = (size.height * 0.22f).coerceAtMost(28.dp.toPx())
-                    val dockPath =
-                        Path().apply {
-                            moveTo(0f, size.height)
-                            lineTo(0f, dockStartY + r)
-                            quadraticTo(0f, dockStartY, r, dockStartY)
-                            lineTo(size.width - r, dockStartY)
-                            quadraticTo(size.width, dockStartY, size.width, dockStartY + r)
-                            lineTo(size.width, size.height)
-                            close()
-                        }
-                    val dockFill =
-                        Brush.verticalGradient(
-                            colorStops =
-                                arrayOf(
-                                    0.00f to color.copy(alpha = if (dark) 0.58f else 0.64f),
-                                    0.36f to color.copy(alpha = 0.94f),
-                                    0.62f to color,
-                                    1.00f to color,
-                                ),
-                            startY = dockStartY,
-                            endY = size.height,
                         )
                     onDrawBehind {
-                        drawRect(brush = upperFeather)
-                        drawPath(path = dockPath, brush = dockFill)
+                        drawRect(brush = smoothFeather)
                     }
                 },
     )

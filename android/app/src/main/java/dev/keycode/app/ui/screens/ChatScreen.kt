@@ -926,12 +926,11 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
-            // 底部圆角 Dock 渐进遮罩（封住输入框圆角缝隙与底部手势栏，同时保留玻璃本体折射）
+            // 底部单层柔和 S 曲线羽化遮罩（封住底角缝隙与底部手势栏，同时保留玻璃本体折射）
             BottomDockRoundedMask(
-                height = bottomBarHeightDp + dockMaskBottomInset + 16.dp,
+                height = bottomBarHeightDp + dockMaskBottomInset + 28.dp,
                 color = palette.canvas,
                 dark = chromeDark,
-                cornerRadius = 32.dp,
                 modifier =
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -1649,6 +1648,7 @@ fun ChatScreen(
                     Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                 }
             },
+            onOpenArtifact = { targetId -> openArtifactId = targetId },
             onDismiss = { openArtifactId = null },
         )
     }

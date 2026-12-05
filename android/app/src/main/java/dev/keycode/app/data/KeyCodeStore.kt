@@ -203,15 +203,17 @@ class KeyCodeStore(private val appContext: Context) {
         syncKeepAliveService()
     }
 
-    /** App 进入后台：记录时间并暂停前台心跳，避免休眠期无意义唤醒射频。 */
+    /** App 进入后台：记录时间、暂停前台心跳，并立刻同步流体云，确保切到桌面/其他应用瞬间上岛。 */
     fun onAppBackground() {
         lastBackgroundAtMs = SystemClock.elapsedRealtime()
         pingJob?.cancel()
         pingJob = null
+        syncKeepAliveService()
     }
 
     /**
      * App 回到前台：
+     * - 立刻同步流体云（若当前正停留在运行中会话则 0ms 收起状态栏胶囊）；
      * - 清理 Android Doze / 切网后残留的半开死连接，避免首包卡在 60s 超时上；
      * - 若离开较久或连接已断开，立刻跳过退避重新选路并重连，同时自动补拉当前停留的会话详情。
      */
@@ -220,6 +222,7 @@ class KeyCodeStore(private val appContext: Context) {
         val awayMs = if (lastBackgroundAtMs > 0L) (now - lastBackgroundAtMs).coerceAtLeast(0L) else 0L
         lastBackgroundAtMs = 0L
         startPingLoop()
+        syncKeepAliveService()
 
         val creds = activeCredentials ?: _state.value.preferences.credentials ?: return
         activeCredentials = creds
@@ -380,6 +383,16 @@ class KeyCodeStore(private val appContext: Context) {
                 !st.fcmToken.isNullOrBlank() &&
                 (st.pushStatus?.configured == true && st.pushStatus.hasCurrentDeviceToken)
 
+        val shouldRun = KeepAlivePolicy.shouldRun(
+            mode = pref.keepAliveMode,
+            hasCredentials = pref.credentials != null,
+            backgroundNotificationsEnabled = pref.backgroundNotificationsEnabled,
+            hasNotificationPermission = keepAlivePermissionGranted,
+            hasRegisteredFcm = hasRegisteredFcm,
+            activeRuns = activeRuns,
+            withinIdleGrace = withinIdleGrace,
+        )
+        val willPromoteLiveIsland = shouldRun && AgentKeepAliveService.willPromoteLiveIslandOnNextSync()
         fluidCloud.sync(
             enabled = pref.credentials != null && pref.backgroundNotificationsEnabled,
             liveUpdatesEnabled = pref.liveUpdatesEnabled,
@@ -391,15 +404,9 @@ class KeyCodeStore(private val appContext: Context) {
             notifyOnComplete = pref.notifyOnComplete,
             notifyOnError = pref.notifyOnError,
             notifyOnApproval = pref.notifyOnApproval,
-        )
-        val shouldRun = KeepAlivePolicy.shouldRun(
-            mode = pref.keepAliveMode,
-            hasCredentials = pref.credentials != null,
-            backgroundNotificationsEnabled = pref.backgroundNotificationsEnabled,
-            hasNotificationPermission = keepAlivePermissionGranted,
-            hasRegisteredFcm = hasRegisteredFcm,
-            activeRuns = activeRuns,
-            withinIdleGrace = withinIdleGrace,
+            // 结果通知由 NotificationHelper.postAgentAlert 统一承接，流体云完成/异常即收起，避免同消息双弹
+            emitTerminalSnapshots = false,
+            skipDirectNotifyIfForegroundWillPromote = willPromoteLiveIsland,
         )
         AgentKeepAliveService.sync(appContext, shouldRun, activeRuns)
         syncHomeScreenWidgets(st)
@@ -873,6 +880,7 @@ class KeyCodeStore(private val appContext: Context) {
                         runCatching { KeyCodeJson.instance.decodeFromJsonElement(LiveStreamState.serializer(), liveEl) }.getOrNull()
                     }
                 scope.launch {
+                    val liveChanged = fluidCloud.updateLiveStream(threadId, live)
                     _state.update { st ->
                         val cur = st.activeThreadDetail
                         val nextThreads =
@@ -891,6 +899,9 @@ class KeyCodeStore(private val appContext: Context) {
                                 cur
                             }
                         st.copy(threads = nextThreads, activeThreadDetail = nextDetail)
+                    }
+                    if (liveChanged || updatedThread != null) {
+                        syncKeepAliveService()
                     }
                 }
             }
@@ -1296,6 +1307,7 @@ class KeyCodeStore(private val appContext: Context) {
                     runCatching { KeyCodeJson.instance.decodeFromJsonElement(LiveStreamState.serializer(), liveEl) }.getOrNull()
                 }
                 scope.launch {
+                    val liveChanged = fluidCloud.updateLiveStream(tid, live)
                     _state.update { st ->
                         val cur = st.activeThreadDetail
                         if (cur?.thread?.id == tid) {
@@ -1303,6 +1315,9 @@ class KeyCodeStore(private val appContext: Context) {
                         } else {
                             st
                         }
+                    }
+                    if (liveChanged) {
+                        syncKeepAliveService()
                     }
                 }
             }
@@ -1313,11 +1328,14 @@ class KeyCodeStore(private val appContext: Context) {
                 val msg = runCatching { KeyCodeJson.instance.decodeFromJsonElement(ThreadMessage.serializer(), msgEl) }.getOrNull() ?: return
                 scope.launch {
                     reconcileOptimisticMessages(tid, msg)
-                    fluidCloud.updateDigest(tid) { prev ->
-                        when (msg.role) {
-                            "user" -> prev.copy(latestPrompt = FluidCloudMarkdown.cleanPrompt(msg.text))
-                            "assistant" -> prev.copy(latestReply = FluidCloudMarkdown.stripMarkdownSummary(msg.text))
-                            else -> prev
+                    if (msg.role == "user") {
+                        fluidCloud.startNewTurn(tid, msg.text)
+                    } else {
+                        fluidCloud.updateDigest(tid) { prev ->
+                            when (msg.role) {
+                                "assistant" -> prev.copy(latestReply = FluidCloudMarkdown.stripMarkdownSummary(msg.text))
+                                else -> prev
+                            }
                         }
                     }
                     _state.update { st ->
@@ -1437,6 +1455,7 @@ class KeyCodeStore(private val appContext: Context) {
                 todoItems = detail.todos,
             )
         }
+        fluidCloud.updateLiveStream(threadId, detail.liveStream)
         val previous = _state.value.activeThreadDetail?.takeIf { it.thread.id == threadId }
         val pending =
             previous?.messages?.filter { m ->
@@ -1515,6 +1534,7 @@ class KeyCodeStore(private val appContext: Context) {
         subscribedThreadId = threadId
         NotificationHelper.visibleThreadId = threadId
         NotificationHelper.cancelThreadAlert(appContext, threadId)
+        syncKeepAliveService()
 
         val creds = awaitCredentialsForOpen()
         awaitTsnetIfNeeded(creds)
@@ -1574,6 +1594,7 @@ class KeyCodeStore(private val appContext: Context) {
         _state.update {
             if (it.activeThreadDetail?.thread?.id == threadId) it.copy(activeThreadDetail = null) else it
         }
+        syncKeepAliveService()
     }
 
     /**

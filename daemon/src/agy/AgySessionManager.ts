@@ -11,6 +11,7 @@ import type {
   LiveStreamState,
   ThreadMessage,
   ThinkingLevel,
+  TodoItem,
   ToolCallRecord,
 } from "../types.ts";
 import { AgyAcpProcess } from "./AgyAcpProcess.ts";
@@ -1695,18 +1696,14 @@ export class AgySessionManager {
       // ACP 的 plan 条目直接映射成 Todo 卡片。
       const entries = (update.entries as readonly { content?: string; status?: string }[]) ?? [];
       if (entries.length > 0) {
-        const todos = entries.map((entry, index) => ({
+        const todos: TodoItem[] = entries.map((entry, index) => ({
           id: index + 1,
           subject: entry.content ?? "",
-          description: "",
+          description: entry.status === "failed" ? "执行失败" : entry.status === "skipped" ? "已跳过" : "",
           activeForm: entry.content ?? "",
           status: planStatus(entry.status),
         }));
-        this.db.setTodos(managed.threadId, todos);
-        this.bus.broadcastThread(managed.threadId, {
-          type: "todos.updated",
-          payload: { threadId: managed.threadId, todos },
-        });
+        this.applyAgyTodos(managed.threadId, todos);
       }
     }
   }
@@ -2109,9 +2106,10 @@ export class AgySessionManager {
     }
     const startedAt = turn.toolStartedAt.get(toolCallId) ?? Date.now();
     const argsJson = existing?.argsJson ?? JSON.stringify(call.rawInput ?? {}).slice(0, TOOL_ARGS_LIMIT);
+    const toolName = existing?.toolName ?? call.name ?? call.kind ?? "tool";
     turn.toolCalls.set(toolCallId, {
       toolCallId,
-      toolName: existing?.toolName ?? call.name ?? call.kind ?? "tool",
+      toolName,
       argsSummary: existing?.argsSummary ?? summarizeArgs(call.rawInput),
       argsJson,
       status,
@@ -2124,6 +2122,13 @@ export class AgySessionManager {
       // 沙盒被绕过是既成事实，后续 update 帧不再重复携带 rawInput 也要保持标记。
       bypassedSandbox: extractBypassSandbox(call.rawInput) || (existing?.bypassedSandbox ?? false),
     });
+    // Antigravity 内置的 update_steps 工具通过 rawInput.steps 上报步骤清单，直接投影成 Todo 卡片与流体云分段进度。
+    if (isAgyStepsToolName(toolName)) {
+      const stepsTodos = extractAgyStepsTodos(call.rawInput);
+      if (stepsTodos !== null) {
+        this.applyAgyTodos(managed.threadId, stepsTodos);
+      }
+    }
     // 沙盒被突破必须留下痕迹：日志给运维，bypassedSandbox 给界面标红。
     if (turn.toolCalls.get(toolCallId)?.bypassedSandbox && !existing?.bypassedSandbox) {
       const summary = turn.toolCalls.get(toolCallId)?.argsSummary ?? "";
@@ -2133,6 +2138,15 @@ export class AgySessionManager {
     }
     // 新工具出现或状态终结时立刻推一帧，避免卡片出现/结束延迟；中间输出走 50ms 合并节流。
     return !existing || existing.status !== status;
+  }
+
+  private applyAgyTodos(threadId: string, todos: readonly TodoItem[]): void {
+    this.db.setTodos(threadId, todos);
+    this.bus.broadcastThread(threadId, {
+      type: "todos.updated",
+      payload: { threadId, todos },
+    });
+    this.broadcastShellSnapshot();
   }
 
   private scheduleStreamFlush(managed: ManagedAgySession): void {
@@ -2330,9 +2344,61 @@ function boundToolText(text: string | null, limit = TOOL_TEXT_LIMIT): string | n
 }
 
 function planStatus(value: string | undefined): "pending" | "in_progress" | "completed" {
-  if (value === "completed") return "completed";
-  if (value === "in_progress") return "in_progress";
+  const norm = value?.trim().toLowerCase();
+  if (norm === "completed" || norm === "done" || norm === "skipped") return "completed";
+  if (norm === "in_progress" || norm === "running") return "in_progress";
   return "pending";
+}
+
+function isAgyStepsToolName(toolName: string): boolean {
+  const norm = toolName.trim().toLowerCase();
+  return norm === "update_steps" || norm.endsWith(":update_steps") || norm.endsWith("/update_steps");
+}
+
+/**
+ * 将 Antigravity 的 `update_steps` 工具入参（`{ steps: [{ title, status }] }`）投影为共享 TodoItem 列表。
+ * 非步骤入参返回 null，避免误清空已有 Todo。
+ */
+export function extractAgyStepsTodos(rawInput: unknown): TodoItem[] | null {
+  if (!rawInput || typeof rawInput !== "object") return null;
+  const record = rawInput as Record<string, unknown>;
+  if (!Array.isArray(record.steps)) return null;
+  const todos: TodoItem[] = [];
+  for (const raw of record.steps) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Record<string, unknown>;
+    const rawTitle =
+      (typeof item.title === "string" && item.title) ||
+      (typeof item.subject === "string" && item.subject) ||
+      (typeof item.content === "string" && item.content) ||
+      "";
+    const subject = rawTitle.trim();
+    if (!subject) continue;
+    const rawStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : undefined;
+    const description =
+      rawStatus === "failed" ? "执行失败" : rawStatus === "skipped" ? "已跳过" : "";
+    todos.push({
+      id: todos.length + 1,
+      subject,
+      description,
+      activeForm: subject,
+      status: planStatus(rawStatus),
+    });
+  }
+  return todos;
+}
+
+function summarizeStepsArgs(steps: readonly TodoItem[]): string {
+  if (steps.length === 0) return "清空步骤列表";
+  const doneCount = steps.filter((s) => s.status === "completed").length;
+  const active = steps.find((s) => s.status === "in_progress");
+  if (active) {
+    return `${doneCount}/${steps.length} · ${active.subject}`.slice(0, 160);
+  }
+  if (doneCount === steps.length) {
+    return `${doneCount}/${steps.length} 全部完成`;
+  }
+  return `共 ${steps.length} 步 · ${steps[0]!.subject}`.slice(0, 160);
 }
 
 function toolStatus(value: string | undefined): ToolCallRecord["status"] {
@@ -2349,6 +2415,8 @@ function chunkText(content: unknown): string {
 
 function summarizeArgs(rawInput: unknown): string {
   if (!rawInput || typeof rawInput !== "object") return "";
+  const steps = extractAgyStepsTodos(rawInput);
+  if (steps !== null) return summarizeStepsArgs(steps);
   const record = rawInput as Record<string, unknown>;
   const preferred =
     record.path ?? record.AbsolutePath ?? record.file_path ??

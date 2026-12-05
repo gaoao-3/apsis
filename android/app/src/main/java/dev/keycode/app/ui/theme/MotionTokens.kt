@@ -1,5 +1,6 @@
 package dev.keycode.app.ui.theme
 
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -89,6 +90,18 @@ object MotionTokens {
         stiffness = 420f,
     )
 
+    /** 全屏弹窗 / 产物查看器 / 灯箱入场弹簧：轻盈上浮绽放、零多余回弹。 */
+    val DialogEnterSpring = spring<Float>(
+        dampingRatio = 0.88f,
+        stiffness = 430f,
+    )
+
+    /** 全屏灯箱双击缩放与复位的跟手弹簧。 */
+    val LightboxZoomSpring = spring<Float>(
+        dampingRatio = 0.84f,
+        stiffness = 420f,
+    )
+
     val NavigationTween = tween<Float>(
         durationMillis = 240,
         easing = FastOutSlowInEasing,
@@ -99,7 +112,22 @@ object MotionTokens {
         easing = LinearOutSlowInEasing,
     )
 
-    val ExitFadeTween = tween<Float>(durationMillis = 120)
+    val ExitFadeTween = tween<Float>(
+        durationMillis = 120,
+        easing = FastOutLinearInEasing,
+    )
+
+    /** 内容态切换（加载→内容 / 预览↔源码 / 欢迎↔对话）的柔和淡入曲线。 */
+    val ContentEnterFadeTween = tween<Float>(
+        durationMillis = 180,
+        easing = LinearOutSlowInEasing,
+    )
+
+    /** 内容态切换的利落淡出曲线。 */
+    val ContentExitFadeTween = tween<Float>(
+        durationMillis = 130,
+        easing = FastOutLinearInEasing,
+    )
 
     const val PageDurationMs = 240
     const val FadeDurationMs = 150

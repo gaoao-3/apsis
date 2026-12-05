@@ -14,6 +14,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,6 +56,7 @@ import dev.keycode.app.ui.screens.WorktreesScreen
 import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
 import dev.keycode.app.ui.theme.KeyCodeTheme
 import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -171,7 +178,20 @@ class MainActivity : ComponentActivity() {
             ) {
                 LiquidGlassBackdrop {
                     val creds = state.preferences.credentials
-                    if (creds == null) {
+                    AnimatedContent(
+                        targetState = creds != null,
+                        transitionSpec = {
+                            (
+                                fadeIn(MotionTokens.ContentEnterFadeTween) +
+                                    scaleIn(initialScale = 0.98f, animationSpec = MotionTokens.PageDepthSpring)
+                            ) togetherWith (
+                                fadeOut(MotionTokens.ContentExitFadeTween) +
+                                    scaleOut(targetScale = 0.98f, animationSpec = MotionTokens.PageDepthSpring)
+                            )
+                        },
+                        label = "auth-shell-transition",
+                    ) { isPaired ->
+                    if (!isPaired) {
                         val parsed = deepLink?.let { store.parsePairingInput(it) }
                         PairingScreen(
                             store = store,
@@ -264,6 +284,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+                    }
                     }
                     AppUpdateDialog(controller = store.appUpdater)
                 }

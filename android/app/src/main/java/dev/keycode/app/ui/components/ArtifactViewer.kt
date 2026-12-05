@@ -11,6 +11,14 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,6 +88,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -99,6 +108,9 @@ import androidx.core.content.FileProvider
 import dev.keycode.app.data.ArtifactDetail
 import dev.keycode.app.data.ArtifactSummary
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -306,11 +318,40 @@ fun ArtifactViewerDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val scheduler = LocalMotionScheduler.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val isDark = palette.canvas.luminance() < 0.18f
+
+    val dialogReveal = remember { Animatable(0f) }
+    var dismissing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        scheduler.pulseAutoAnimation(
+            level = MotionPriority.CRITICAL,
+            durationNanos = 300_000_000L,
+        )
+        dialogReveal.animateTo(1f, animationSpec = MotionTokens.DialogEnterSpring)
+    }
+
+    fun dismissWithAnimation(afterDismiss: (() -> Unit)? = null) {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            scheduler.pulseAutoAnimation(
+                level = MotionPriority.INTERACTIVE,
+                durationNanos = 180_000_000L,
+            )
+            dialogReveal.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 140, easing = FastOutLinearInEasing),
+            )
+            afterDismiss?.invoke()
+            onDismiss()
+        }
+    }
 
     var detail by remember(artifactId) { mutableStateOf<ArtifactDetail?>(null) }
     var selectedVersion by remember(artifactId) { mutableStateOf<Int?>(null) }
@@ -337,14 +378,23 @@ fun ArtifactViewerDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { dismissWithAnimation() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         ),
     ) {
         Surface(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = dialogReveal.value.coerceIn(0f, 1f)
+                    alpha = p
+                    translationY = (1f - p) * 24.dp.toPx()
+                    val s = 0.96f + 0.04f * p
+                    scaleX = s
+                    scaleY = s
+                },
             color = palette.canvas,
         ) {
             Column(
@@ -363,7 +413,7 @@ fun ArtifactViewerDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = { dismissWithAnimation() }) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "关闭",
@@ -484,92 +534,109 @@ fun ArtifactViewerDialog(
                         .fillMaxWidth(),
                 ) {
                     val cur = detail
-                    when {
-                        loading && cur == null -> {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = palette.accent, strokeWidth = 2.4.dp)
-                            }
-                        }
-
-                        loadError != null && cur == null -> {
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = loadError ?: "加载失败",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.danger,
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(palette.accentSoft)
-                                        .clickable { reloadNonce++ }
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                                ) {
-                                    Text(
-                                        text = "重试",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = palette.accent,
-                                    )
+                    val contentStage = when {
+                        loading && cur == null -> "loading"
+                        loadError != null && cur == null -> "error"
+                        cur != null && activeTab == ArtifactViewerTab.SOURCE -> "source:${cur.version}"
+                        cur != null -> "preview:${cur.kind}:${cur.version}"
+                        else -> "empty"
+                    }
+                    AnimatedContent(
+                        targetState = contentStage,
+                        transitionSpec = {
+                            (
+                                fadeIn(MotionTokens.ContentEnterFadeTween) +
+                                    scaleIn(initialScale = 0.985f, animationSpec = MotionTokens.PageDepthSpring)
+                            ) togetherWith fadeOut(MotionTokens.ContentExitFadeTween)
+                        },
+                        label = "artifact-viewer-content",
+                    ) { stage ->
+                        when {
+                            stage == "loading" -> {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.4.dp)
                                 }
                             }
-                        }
 
-                        cur != null && activeTab == ArtifactViewerTab.SOURCE -> {
-                            ArtifactSourceView(
-                                kind = cur.kind,
-                                content = cur.content,
-                                onCopy = {
-                                    clipboard.setText(AnnotatedString(cur.content))
-                                    Toast.makeText(context, "已复制源码", Toast.LENGTH_SHORT).show()
-                                },
-                            )
-                        }
-
-                        cur != null -> {
-                            when (cur.kind) {
-                                "html" -> ArtifactHtmlWebView(
-                                    html = cur.content,
-                                    isDark = isDark,
-                                    desktopViewport = desktopViewport,
-                                    onBridgeAction = { actionText ->
-                                        if (onSendFeedback != null && actionText.isNotBlank()) {
-                                            onSendFeedback(actionText)
-                                            onDismiss()
+                            stage == "error" -> {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(
+                                        modifier = Modifier.padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = loadError ?: "加载失败",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = palette.danger,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(palette.accentSoft)
+                                                .clickable { reloadNonce++ }
+                                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        ) {
+                                            Text(
+                                                text = "重试",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = palette.accent,
+                                            )
                                         }
+                                    }
+                                }
+                            }
+
+                            stage.startsWith("source:") && cur != null -> {
+                                ArtifactSourceView(
+                                    kind = cur.kind,
+                                    content = cur.content,
+                                    onCopy = {
+                                        clipboard.setText(AnnotatedString(cur.content))
+                                        Toast.makeText(context, "已复制源码", Toast.LENGTH_SHORT).show()
                                     },
                                 )
+                            }
 
-                                "mermaid" -> Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(14.dp),
-                                ) {
-                                    DiagramCard(kind = DiagramKind.MERMAID, source = cur.content)
-                                }
+                            cur != null -> {
+                                when (cur.kind) {
+                                    "html" -> ArtifactHtmlWebView(
+                                        html = cur.content,
+                                        isDark = isDark,
+                                        desktopViewport = desktopViewport,
+                                        onBridgeAction = { actionText ->
+                                            if (onSendFeedback != null && actionText.isNotBlank()) {
+                                                dismissWithAnimation { onSendFeedback(actionText) }
+                                            }
+                                        },
+                                    )
 
-                                "svg" -> Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(14.dp),
-                                ) {
-                                    DiagramCard(kind = DiagramKind.SVG, source = cur.content)
-                                }
+                                    "mermaid" -> Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(14.dp),
+                                    ) {
+                                        DiagramCard(kind = DiagramKind.MERMAID, source = cur.content)
+                                    }
 
-                                else -> Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                ) {
-                                    MarkdownView(text = cur.content, selectable = true)
+                                    "svg" -> Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(14.dp),
+                                    ) {
+                                        DiagramCard(kind = DiagramKind.SVG, source = cur.content)
+                                    }
+
+                                    else -> Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    ) {
+                                        MarkdownView(text = cur.content, selectable = true)
+                                    }
                                 }
                             }
                         }
@@ -628,8 +695,7 @@ fun ArtifactViewerDialog(
                                         val prompt =
                                             "针对页面产物「${cur.title}」（ID: ${cur.id}，当前查看 v${cur.version}）的修改意见：\n$body\n\n请用 apsis-artifact update ${cur.id} 迭代生成新版本。"
                                         feedbackText = ""
-                                        onSendFeedback(prompt)
-                                        onDismiss()
+                                        dismissWithAnimation { onSendFeedback(prompt) }
                                     }
                                 },
                             contentAlignment = Alignment.Center,
@@ -650,6 +716,7 @@ fun ArtifactViewerDialog(
     if (showVersionSheet && detail != null) {
         val cur = detail!!
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetReveal = rememberSheetReveal(sheetState)
         ModalBottomSheet(
             onDismissRequest = { showVersionSheet = false },
             sheetState = sheetState,
@@ -658,6 +725,7 @@ fun ArtifactViewerDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .sheetReveal(sheetReveal)
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1040,6 +1108,7 @@ fun ArtifactLibrarySheet(
     val haptic = LocalHapticFeedback.current
     val isDark = palette.canvas.luminance() < 0.18f
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetReveal = rememberSheetReveal(sheetState)
 
     var searchQuery by remember { mutableStateOf("") }
     var kindFilter by remember { mutableStateOf("all") }
@@ -1068,6 +1137,7 @@ fun ArtifactLibrarySheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1226,6 +1296,7 @@ fun ArtifactLibrarySheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItem(placementSpec = MotionTokens.PlacementSpring)
                                 .clip(RoundedCornerShape(13.dp))
                                 .background(palette.cardAlt)
                                 .border(0.75.dp, palette.border, RoundedCornerShape(13.dp))

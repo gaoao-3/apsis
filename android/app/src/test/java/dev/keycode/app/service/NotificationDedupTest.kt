@@ -28,6 +28,23 @@ class NotificationDedupTest {
     }
 
     @Test
+    fun suppressesSameContentFingerprintAcrossLongerWindowForDelayedFcmOrMissedCatchUp() {
+        val fp = "看看这个项目|已完成卸载"
+        assertFalse(NotificationHelper.shouldSuppressDuplicate("thr-1", "completed", nowMs = 1_000L, fingerprint = fp))
+        // 30 秒后经断网补拉或延迟 FCM 再次到达同一内容 -> 仍被拦截
+        assertTrue(NotificationHelper.shouldSuppressDuplicate("thr-1", "completed", nowMs = 31_000L, fingerprint = fp))
+        // 同一会话 30 秒后产生新一轮不同回复 -> 正常放行
+        assertFalse(
+            NotificationHelper.shouldSuppressDuplicate(
+                "thr-1",
+                "completed",
+                nowMs = 32_000L,
+                fingerprint = "看看这个项目|第二轮新结果",
+            ),
+        )
+    }
+
+    @Test
     fun neverSuppressesTestPush() {
         assertFalse(NotificationHelper.shouldSuppressDuplicate("fcm-test", "test", nowMs = 1_000L))
         assertFalse(NotificationHelper.shouldSuppressDuplicate("fcm-test", "test", nowMs = 1_100L))

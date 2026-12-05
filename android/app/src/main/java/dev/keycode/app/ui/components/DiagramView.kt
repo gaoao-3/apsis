@@ -19,8 +19,14 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -69,7 +75,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -94,6 +99,9 @@ import androidx.compose.ui.window.DialogProperties
 import dev.keycode.app.R
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -639,7 +647,8 @@ fun DiagramCard(
             .fillMaxWidth()
             .clip(shape)
             .background(palette.card)
-            .border(0.75.dp, palette.border, shape),
+            .border(0.75.dp, palette.border, shape)
+            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
     ) {
         // Editorial header bar
         Row(
@@ -775,9 +784,23 @@ fun DiagramCard(
         }
 
         // Body: Diagram Canvas OR Highlighted Source
-        if (activeTab == DiagramTab.PREVIEW && renderError == null) {
-            val diagram = rendered
-            if (loading || diagram == null) {
+        val bodyStage = when {
+            activeTab == DiagramTab.SOURCE -> "source"
+            renderError != null -> "error"
+            loading || rendered == null -> "loading"
+            else -> "ready"
+        }
+        AnimatedContent(
+            targetState = bodyStage,
+            transitionSpec = {
+                (
+                    fadeIn(MotionTokens.ContentEnterFadeTween) +
+                        scaleIn(initialScale = 0.985f, animationSpec = MotionTokens.PageDepthSpring)
+                ) togetherWith fadeOut(MotionTokens.ContentExitFadeTween)
+            },
+            label = "diagram-card-body",
+        ) { stage ->
+            if (stage == "loading") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -808,7 +831,8 @@ fun DiagramCard(
                         )
                     }
                 }
-            } else {
+            } else if (stage == "ready" && rendered != null) {
+                val diagram = rendered!!
                 val rawAspect = diagram.cssWidth.toFloat() / diagram.cssHeight.coerceAtLeast(1).toFloat()
                 if (rawAspect > 3.0f) {
                     val targetHeightDp = 128.dp
@@ -868,39 +892,39 @@ fun DiagramCard(
                         )
                     }
                 }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.codeBackground)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (renderError != null && activeTab == DiagramTab.PREVIEW) {
-                    Text(
-                        text = "图表语法暂无法渲染：$renderError",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.danger,
-                    )
-                }
-                val highlightColors = rememberHighlightColors(palette)
-                val lang = if (kind == DiagramKind.MERMAID) "mermaid" else "xml"
-                val highlighted = remember(lang, source, highlightColors) {
-                    highlightCode(lang, source, highlightColors)
-                }
-                Text(
-                    text = highlighted ?: AnnotatedString(source),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 19.sp,
-                    ),
-                    color = palette.codeText,
-                    softWrap = false,
+            } else {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                )
+                        .background(palette.codeBackground)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (renderError != null && activeTab == DiagramTab.PREVIEW) {
+                        Text(
+                            text = "图表语法暂无法渲染：$renderError",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.danger,
+                        )
+                    }
+                    val highlightColors = rememberHighlightColors(palette)
+                    val lang = if (kind == DiagramKind.MERMAID) "mermaid" else "xml"
+                    val highlighted = remember(lang, source, highlightColors) {
+                        highlightCode(lang, source, highlightColors)
+                    }
+                    Text(
+                        text = highlighted ?: AnnotatedString(source),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 19.sp,
+                        ),
+                        color = palette.codeText,
+                        softWrap = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    )
+                }
             }
         }
     }
@@ -1003,6 +1027,7 @@ private fun DiagramFullscreenLightbox(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scheduler = LocalMotionScheduler.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var darkCanvas by remember { mutableStateOf(initialDarkBackdrop) }
@@ -1010,10 +1035,37 @@ private fun DiagramFullscreenLightbox(
     var isHiResReady by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var savedRecently by remember { mutableStateOf(false) }
-    var scale by remember { mutableStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val scaleAnim = remember { Animatable(1f) }
+    val offsetXAnim = remember { Animatable(0f) }
+    val offsetYAnim = remember { Animatable(0f) }
+    val lightboxReveal = remember { Animatable(0f) }
+    var dismissing by remember { mutableStateOf(false) }
 
-    // 打开全屏或切换深浅画布时，自动异步按 3200px 矢量高清重绘（放大到 500% 依然锐利）
+    LaunchedEffect(Unit) {
+        scheduler.pulseAutoAnimation(
+            level = MotionPriority.CRITICAL,
+            durationNanos = 280_000_000L,
+        )
+        lightboxReveal.animateTo(1f, animationSpec = MotionTokens.DialogEnterSpring)
+    }
+
+    fun dismissWithAnimation() {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            scheduler.pulseAutoAnimation(
+                level = MotionPriority.INTERACTIVE,
+                durationNanos = 160_000_000L,
+            )
+            lightboxReveal.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 130, easing = FastOutLinearInEasing),
+            )
+            onDismiss()
+        }
+    }
+
+    // 打开全屏或切换深浅画布时，自动异步按 3600px 矢量高清重绘（放大到 500% 依然锐利）
     LaunchedEffect(kind, source, darkCanvas) {
         isHiResReady = false
         val hiRes = DiagramRenderer.render(
@@ -1031,39 +1083,58 @@ private fun DiagramFullscreenLightbox(
         }
     }
 
-    val bg = if (darkCanvas) Color(0xFF0E1015) else Color(0xFFF8FAFC)
-    val fg = if (darkCanvas) Color(0xFFF1F5F9) else Color(0xFF0F172A)
+    val bg by animateColorAsState(
+        targetValue = if (darkCanvas) Color(0xFF0E1015) else Color(0xFFF8FAFC),
+        animationSpec = tween(durationMillis = 220),
+        label = "lightbox-bg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (darkCanvas) Color(0xFFF1F5F9) else Color(0xFF0F172A),
+        animationSpec = tween(durationMillis = 220),
+        label = "lightbox-fg",
+    )
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { dismissWithAnimation() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    alpha = lightboxReveal.value.coerceIn(0f, 1f)
+                }
                 .background(bg)
                 .pointerInput(activeDiagram) {
                     detectTransformGestures { _, pan, zoom, _ ->
-                        val next = (scale * zoom).coerceIn(1f, 5f)
-                        scale = next
-                        offset = if (next <= 1.02f) {
-                            Offset.Zero
-                        } else {
-                            Offset(
-                                x = (offset.x + pan.x).coerceIn(-1600f, 1600f),
-                                y = (offset.y + pan.y).coerceIn(-1600f, 1600f),
-                            )
+                        val next = (scaleAnim.value * zoom).coerceIn(1f, 5f)
+                        scope.launch {
+                            scaleAnim.snapTo(next)
+                            if (next <= 1.02f) {
+                                offsetXAnim.snapTo(0f)
+                                offsetYAnim.snapTo(0f)
+                            } else {
+                                offsetXAnim.snapTo((offsetXAnim.value + pan.x).coerceIn(-1600f, 1600f))
+                                offsetYAnim.snapTo((offsetYAnim.value + pan.y).coerceIn(-1600f, 1600f))
+                            }
                         }
                     }
                 }
                 .pointerInput(activeDiagram) {
                     detectTapGestures(
                         onDoubleTap = {
-                            if (scale > 1.25f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.5f
+                            scope.launch {
+                                scheduler.pulseAutoAnimation(
+                                    level = MotionPriority.INTERACTIVE,
+                                    durationNanos = 260_000_000L,
+                                )
+                                if (scaleAnim.value > 1.25f) {
+                                    launch { scaleAnim.animateTo(1f, MotionTokens.LightboxZoomSpring) }
+                                    launch { offsetXAnim.animateTo(0f, MotionTokens.LightboxZoomSpring) }
+                                    launch { offsetYAnim.animateTo(0f, MotionTokens.LightboxZoomSpring) }
+                                } else {
+                                    scaleAnim.animateTo(2.5f, MotionTokens.LightboxZoomSpring)
+                                }
                             }
                         },
                     )
@@ -1077,10 +1148,13 @@ private fun DiagramFullscreenLightbox(
                     .fillMaxSize()
                     .padding(horizontal = 16.dp, vertical = 72.dp)
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y
+                        val reveal = lightboxReveal.value.coerceIn(0f, 1f)
+                        val revealScale = 0.92f + 0.08f * reveal
+                        val s = scaleAnim.value * revealScale
+                        scaleX = s
+                        scaleY = s
+                        translationX = offsetXAnim.value
+                        translationY = offsetYAnim.value + (1f - reveal) * 14.dp.toPx()
                     },
             )
 
@@ -1099,7 +1173,7 @@ private fun DiagramFullscreenLightbox(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "$title · ${(scale * 100).toInt()}%",
+                        text = "$title · ${(scaleAnim.value * 100).toInt()}%",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = fg,
                         maxLines = 1,
@@ -1174,7 +1248,7 @@ private fun DiagramFullscreenLightbox(
                     ) {
                         KcIcon(resId = R.drawable.ic_kc_copy, size = 18.dp, tint = fg)
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = { dismissWithAnimation() }) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "关闭",

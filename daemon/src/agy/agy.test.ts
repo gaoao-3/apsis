@@ -12,6 +12,7 @@ import {
   classifyAgyPermissionRisk,
   AgySessionManager,
   describeToolContent,
+  extractAgyStepsTodos,
   extractAgyTaskMetadata,
   extractBypassSandbox,
   getFallbackAgyModes,
@@ -773,4 +774,115 @@ test("classifyAgyPermissionRisk 识别突破沙箱、高危命令与安全只读
   });
   assert.equal(safe.riskLevel, "safe");
   assert.equal(safe.bypassedSandbox, false);
+});
+
+test("extractAgyStepsTodos 正确映射 done/in_progress/pending/skipped/failed 并过滤非步骤参数", () => {
+  assert.equal(extractAgyStepsTodos(null), null);
+  assert.equal(extractAgyStepsTodos({ Path: "a.ts" }), null);
+  assert.deepEqual(extractAgyStepsTodos({ steps: [] }), []);
+
+  const todos = extractAgyStepsTodos({
+    steps: [
+      { title: "阅读源码", status: "done" },
+      { title: "接入兼容", status: "in_progress" },
+      { title: "可选跳过项", status: "skipped" },
+      { title: "失败项", status: "failed" },
+      { title: "运行验证", status: "pending" },
+    ],
+  });
+  assert.deepEqual(todos, [
+    { id: 1, subject: "阅读源码", description: "", activeForm: "阅读源码", status: "completed" },
+    { id: 2, subject: "接入兼容", description: "", activeForm: "接入兼容", status: "in_progress" },
+    { id: 3, subject: "可选跳过项", description: "已跳过", activeForm: "可选跳过项", status: "completed" },
+    { id: 4, subject: "失败项", description: "执行失败", activeForm: "失败项", status: "pending" },
+    { id: 5, subject: "运行验证", description: "", activeForm: "运行验证", status: "pending" },
+  ]);
+});
+
+test("agy update_steps 工具调用同步落库 Todo、广播 todos.updated 与 shell.snapshot 并美化工具摘要", () => {
+  const { manager, db, events, cleanup } = makeTestManager();
+  try {
+    const thread = db.createThread({
+      projectId: null,
+      title: "steps test",
+      cwd: "/tmp/keycode",
+      engine: "agy",
+    });
+
+    const fakeManaged = {
+      threadId: thread.id,
+      cwd: "/tmp/keycode",
+      accountId: "acc1",
+      proc: { isClosed: false },
+      sessionId: "sess-1",
+      modelId: "gemini-4-neon",
+      currentModeId: "auto",
+      configOptions: [],
+      modes: [],
+      pendingPermissions: new Map(),
+      activeTurn: {
+        messageId: "msg-1",
+        text: "",
+        thinking: "",
+        toolCalls: new Map(),
+        toolStartedAt: new Map(),
+        usage: null,
+        contextUsed: 0,
+        contextWindow: 0,
+        promptFinished: false,
+        promptUsage: null,
+      },
+      queue: [],
+      streamFlushTimer: null,
+      lastActivityAt: Date.now(),
+      settledExternally: false,
+    };
+    (manager as unknown as { sessions: Map<string, unknown> }).sessions.set(thread.id, fakeManaged);
+
+    (manager as unknown as { onNotification: (m: unknown, method: string, params: unknown) => void }).onNotification(
+      fakeManaged,
+      "session/update",
+      {
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-steps-1",
+          name: "update_steps",
+          status: "completed",
+          rawInput: {
+            steps: [
+              { title: "排查现状", status: "done" },
+              { title: "实现兼容", status: "in_progress" },
+              { title: "运行测试", status: "pending" },
+            ],
+          },
+        },
+      },
+    );
+
+    const savedTodos = db.getTodos(thread.id);
+    assert.equal(savedTodos.length, 3);
+    assert.equal(savedTodos[0]?.status, "completed");
+    assert.equal(savedTodos[1]?.status, "in_progress");
+    assert.equal(savedTodos[2]?.status, "pending");
+
+    const todoEvent = events.find((e) => e.scope === "thread" && e.threadId === thread.id && e.event.type === "todos.updated");
+    assert.ok(todoEvent, "应广播 todos.updated 事件");
+
+    const snapshotEvent = [...events].reverse().find((e) => e.scope === "all" && e.event.type === "shell.snapshot");
+    assert.ok(snapshotEvent, "应同步广播 shell.snapshot 更新流体云与主页 todoSummary");
+    const threads = (
+      snapshotEvent.event.payload as {
+        threads: Array<{ id: string; todoSummary: { total: number; completed: number; activeSubject: string | null } }>;
+      }
+    ).threads;
+    const summary = threads.find((t) => t.id === thread.id);
+    assert.equal(summary?.todoSummary.total, 3);
+    assert.equal(summary?.todoSummary.completed, 1);
+    assert.equal(summary?.todoSummary.activeSubject, "实现兼容");
+
+    const toolCall = fakeManaged.activeTurn.toolCalls.get("call-steps-1") as { argsSummary?: string } | undefined;
+    assert.equal(toolCall?.argsSummary, "1/3 · 实现兼容");
+  } finally {
+    cleanup();
+  }
 });

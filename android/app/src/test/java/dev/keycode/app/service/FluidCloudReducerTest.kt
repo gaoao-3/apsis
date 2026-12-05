@@ -1,9 +1,11 @@
 package dev.keycode.app.service
 
+import dev.keycode.app.data.LiveStreamState
 import dev.keycode.app.data.PendingUiRequest
 import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.data.TodoItem
 import dev.keycode.app.data.TodoSummary
+import dev.keycode.app.data.ToolCallRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -123,5 +125,99 @@ class FluidCloudReducerTest {
         assertNotNull(snap)
         assertNull(snap!!.progressTotal)
         assertTrue(snap.todoItems.isEmpty())
+    }
+
+    @Test
+    fun `suppresses done and error terminal cards when emitTerminalSnapshots is false`() {
+        val reducer = FluidCloudReducer()
+        val runningSnap = reducer.reduce(
+            threads = listOf(thread(status = "running")),
+            hostname = "hina-SER",
+            emitTerminalSnapshots = false,
+            nowMs = 1_000L,
+        )
+        assertNotNull(runningSnap)
+        assertEquals(FluidCloudReducer.Kind.RUNNING, runningSnap!!.kind)
+
+        // 任务完成后流体云直接退场，避免与 NotificationHelper 的完成通知双弹
+        val afterDone = reducer.reduce(
+            threads = listOf(thread(status = "idle", latestAssistantPreview = "已修复")),
+            hostname = "hina-SER",
+            emitTerminalSnapshots = false,
+            nowMs = 3_000L,
+        )
+        assertNull(afterDone)
+    }
+
+    @Test
+    fun `analyzes live tool calls thinking and replying phases for fluid cloud`() {
+        val toolLive = LiveStreamState(
+            toolCalls = listOf(
+                ToolCallRecord(toolCallId = "1", toolName = "read_file", argsSummary = "/repo/FluidCloudLiveUpdates.kt", status = "done"),
+                ToolCallRecord(toolCallId = "2", toolName = "edit_file", argsSummary = "/repo/android/FluidCloudLiveUpdates.kt", status = "running"),
+            ),
+        )
+        val toolSummary = FluidCloudLiveAnalyzer.analyze(toolLive)
+        assertEquals(FluidLivePhase.TOOL, toolSummary.phase)
+        assertEquals("改代码", toolSummary.chip)
+        assertEquals("编辑 · FluidCloudLiveUpdates.kt", toolSummary.actionText)
+        assertEquals(2, toolSummary.toolTotal)
+        assertEquals(1, toolSummary.toolCompleted)
+
+        val reducer = FluidCloudReducer()
+        val digest = FluidThreadDigest(
+            livePhase = toolSummary.phase,
+            liveChip = toolSummary.chip,
+            liveActionText = toolSummary.actionText,
+            liveToolTotal = toolSummary.toolTotal,
+            liveToolCompleted = toolSummary.toolCompleted,
+        )
+        val snap = reducer.reduce(
+            threads = listOf(thread(status = "running")),
+            hostname = "hina-SER",
+            digestsById = mapOf("t1" to digest),
+            nowMs = 5_000L,
+        )
+        assertNotNull(snap)
+        assertEquals("改代码", snap!!.shortChip)
+        assertTrue(snap.subtitle.contains("编辑 · FluidCloudLiveUpdates.kt"))
+        assertEquals(FluidLivePhase.TOOL, snap.livePhase)
+        assertEquals(1, snap.liveToolCompleted)
+        assertEquals(2, snap.liveToolTotal)
+
+        val thinkSummary = FluidCloudLiveAnalyzer.analyze(
+            LiveStreamState(thinking = "第一行\n分析通知事件日志与双入队问题"),
+        )
+        assertEquals(FluidLivePhase.THINKING, thinkSummary.phase)
+        assertEquals("思考中", thinkSummary.chip)
+        assertTrue(thinkSummary.actionText!!.contains("分析通知事件日志"))
+
+        val replySummary = FluidCloudLiveAnalyzer.analyze(
+            LiveStreamState(text = "**已完成流体云优化**"),
+        )
+        assertEquals(FluidLivePhase.REPLYING, replySummary.phase)
+        assertEquals("回复中", replySummary.chip)
+        assertEquals("已完成流体云优化", replySummary.replyPreview)
+    }
+
+    @Test
+    fun `waiting snapshot includes approval command details in subtitle`() {
+        val reducer = FluidCloudReducer()
+        val req = PendingUiRequest(
+            id = "req-2",
+            threadId = "t1",
+            method = "confirm",
+            title = "执行宿主机命令",
+            message = "adb install -r app-release.apk",
+        )
+        val snap = reducer.reduce(
+            threads = listOf(thread(status = "waiting", pendingRequest = req)),
+            hostname = "hina-SER",
+            nowMs = 2_000L,
+        )
+        assertNotNull(snap)
+        assertEquals(FluidCloudReducer.Kind.WAITING, snap!!.kind)
+        assertTrue(snap.subtitle.contains("执行宿主机命令"))
+        assertTrue(snap.subtitle.contains("adb install -r app-release.apk"))
     }
 }

@@ -64,21 +64,43 @@ object NotificationHelper {
     var visibleThreadId: String? = null
 
     private const val DEDUP_WINDOW_MS = 8_000L
+    private const val CONTENT_DEDUP_WINDOW_MS = 120_000L
     private val dedupLock = Any()
     private val recentAlerts = LinkedHashMap<String, Long>(32, 0.75f, true)
+    private val recentAlertFingerprints = LinkedHashMap<String, Long>(64, 0.75f, true)
 
-    /** 防止 WebSocket 在线提醒与 FCM 离线推送在同一事件上重复弹窗。 */
+    /**
+     * 防止 WebSocket 在线提醒、FCM 离线推送与断网补拉（/api/push/missed）在同一事件上重复弹窗：
+     * - 同 (threadId, kind) 在 8 秒短窗内直接拦截；
+     * - 若携带非空正文/requestId，同一内容指纹在 120 秒长窗内去重，彻底规避手机/宿主机时钟偏差或 FCM 延迟导致的二次弹窗。
+     */
     internal fun shouldSuppressDuplicate(
         threadId: String,
         kind: String,
         nowMs: Long = System.currentTimeMillis(),
+        fingerprint: String? = null,
     ): Boolean {
         if (kind == "test") return false
         val key = "$threadId|$kind"
+        val fpKey = fingerprint?.trim()?.takeIf { it.isNotEmpty() }?.let { "$key|${it.hashCode()}" }
         synchronized(dedupLock) {
             val prev = recentAlerts[key]
             if (prev != null && nowMs - prev in 0..DEDUP_WINDOW_MS) {
                 return true
+            }
+            if (fpKey != null) {
+                val prevFp = recentAlertFingerprints[fpKey]
+                if (prevFp != null && nowMs - prevFp in 0..CONTENT_DEDUP_WINDOW_MS) {
+                    return true
+                }
+                recentAlertFingerprints[fpKey] = nowMs
+                if (recentAlertFingerprints.size > 128) {
+                    val it = recentAlertFingerprints.entries.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    }
+                }
             }
             recentAlerts[key] = nowMs
             if (recentAlerts.size > 64) {
@@ -93,7 +115,10 @@ object NotificationHelper {
     }
 
     internal fun clearDedupForTest() {
-        synchronized(dedupLock) { recentAlerts.clear() }
+        synchronized(dedupLock) {
+            recentAlerts.clear()
+            recentAlertFingerprints.clear()
+        }
     }
 
     internal fun channelIdForKind(kind: String): String = when (kind) {
@@ -319,7 +344,9 @@ object NotificationHelper {
         if (alert.kind == "completed" && !notifyOnComplete) return
         if (alert.kind == "failed" && !notifyOnError) return
         if (alert.kind == "needs-input" && !notifyOnApproval) return
-        if (shouldSuppressDuplicate(alert.threadId, alert.kind)) return
+        val dedupFingerprint = alert.requestId?.takeIf { it.isNotBlank() }
+            ?: "${alert.title}|${alert.body.take(120)}"
+        if (shouldSuppressDuplicate(alert.threadId, alert.kind, fingerprint = dedupFingerprint)) return
 
         ensureChannels(context)
         val channelId = channelIdForKind(alert.kind)

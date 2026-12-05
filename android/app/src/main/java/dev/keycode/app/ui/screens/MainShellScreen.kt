@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -215,6 +216,35 @@ fun MainShellScreen(
         scope.launch { drawerState.close() }
     }
 
+    // 切换不同会话（Chat -> Chat）时用零重组 Draw 阶段轻盈淡入+微浮，避免双 ChatScreen 并存掉帧
+    val threadSwitchReveal = remember { Animatable(1f) }
+    var lastRenderedThreadId by remember { mutableStateOf<String?>(null) }
+    var lastNonNullThreadId by remember { mutableStateOf(activeThreadId) }
+    if (activeThreadId != null) {
+        lastNonNullThreadId = activeThreadId
+    }
+    LaunchedEffect(activeThreadId) {
+        val next = activeThreadId
+        val prev = lastRenderedThreadId
+        lastRenderedThreadId = next
+        if (next != null && prev != null && next != prev) {
+            motionScheduler.pulseAutoAnimation(
+                level = MotionPriority.CRITICAL,
+                durationNanos = 240_000_000L,
+            )
+            threadSwitchReveal.snapTo(0f)
+            threadSwitchReveal.animateTo(1f, animationSpec = MotionTokens.PageDepthSpring)
+        } else if ((next != null) != (prev != null)) {
+            motionScheduler.pulseAutoAnimation(
+                level = MotionPriority.CRITICAL,
+                durationNanos = 260_000_000L,
+            )
+            threadSwitchReveal.snapTo(1f)
+        } else {
+            threadSwitchReveal.snapTo(1f)
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         scrimColor = Color.Black.copy(alpha = if (dark) 0.56f else 0.28f),
@@ -271,35 +301,76 @@ fun MainShellScreen(
                 .background(palette.canvas),
         ) {
             val currentTid = activeThreadId
-            if (currentTid != null) {
-                ChatScreen(
-                    store = store,
-                    threadId = currentTid,
-                    onBack = { scope.launch { drawerState.open() } },
-                    onOpenFiles = onOpenWorkspace,
-                    onOpenGit = onOpenGit,
-                    isDrawerRoot = true,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    attentionCount = attentionCount,
-                )
-            } else {
-                GeminiWelcomeCanvas(
-                    store = store,
-                    projects = state.projects,
-                    threads = state.threads,
-                    connectionState = state.connectionState,
-                    connectionError = state.connectionError,
-                    latencyMs = state.latencyMs,
-                    attentionCount = attentionCount + runningCount,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onOpenHost = onOpenHost,
-                    onOpenNewThreadSheet = { pid ->
-                        newThreadPresetProjectId = pid
-                        showNewThreadSheet = true
-                    },
-                    onOpenExistingThread = { tid -> activeThreadId = tid },
-                    onCreatedAndSent = { tid -> activeThreadId = tid },
-                )
+            AnimatedContent(
+                targetState = currentTid != null,
+                transitionSpec = {
+                    val enteringChat = targetState
+                    if (enteringChat) {
+                        (
+                            fadeIn(MotionTokens.ContentEnterFadeTween) +
+                                scaleIn(initialScale = 0.985f, animationSpec = MotionTokens.PageDepthSpring)
+                        ) togetherWith (
+                            fadeOut(MotionTokens.ContentExitFadeTween) +
+                                scaleOut(targetScale = 0.97f, animationSpec = MotionTokens.PageDepthSpring)
+                        )
+                    } else {
+                        (
+                            fadeIn(MotionTokens.ContentEnterFadeTween) +
+                                scaleIn(initialScale = 0.97f, animationSpec = MotionTokens.PageDepthSpring)
+                        ) togetherWith (
+                            fadeOut(MotionTokens.ContentExitFadeTween) +
+                                scaleOut(targetScale = 0.985f, animationSpec = MotionTokens.PageDepthSpring)
+                        )
+                    }
+                },
+                label = "shell-welcome-chat-transition",
+            ) { inChat ->
+                val activeTid = activeThreadId ?: lastNonNullThreadId
+                if (inChat && activeTid != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = threadSwitchReveal.value.coerceIn(0f, 1f)
+                                if (p < 0.999f) {
+                                    alpha = 0.65f + 0.35f * p
+                                    translationY = (1f - p) * 8.dp.toPx()
+                                    val s = 0.992f + 0.008f * p
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            },
+                    ) {
+                        ChatScreen(
+                            store = store,
+                            threadId = activeTid,
+                            onBack = { scope.launch { drawerState.open() } },
+                            onOpenFiles = onOpenWorkspace,
+                            onOpenGit = onOpenGit,
+                            isDrawerRoot = true,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            attentionCount = attentionCount,
+                        )
+                    }
+                } else {
+                    GeminiWelcomeCanvas(
+                        store = store,
+                        projects = state.projects,
+                        threads = state.threads,
+                        connectionState = state.connectionState,
+                        connectionError = state.connectionError,
+                        latencyMs = state.latencyMs,
+                        attentionCount = attentionCount + runningCount,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenHost = onOpenHost,
+                        onOpenNewThreadSheet = { pid ->
+                            newThreadPresetProjectId = pid
+                            showNewThreadSheet = true
+                        },
+                        onOpenExistingThread = { tid -> activeThreadId = tid },
+                        onCreatedAndSent = { tid -> activeThreadId = tid },
+                    )
+                }
             }
         }
     }

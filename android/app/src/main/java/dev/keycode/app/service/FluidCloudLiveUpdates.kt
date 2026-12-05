@@ -11,8 +11,10 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import dev.keycode.app.MainActivity
 import dev.keycode.app.R
+import dev.keycode.app.data.LiveStreamState
 import dev.keycode.app.data.PendingUiRequest
 import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.data.TodoItem
@@ -20,12 +22,168 @@ import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
+/** 流体云实时执行阶段（来源于当前会话的 liveStream 工具调用 / 思考 / 流式文本）。 */
+enum class FluidLivePhase {
+    IDLE,
+    THINKING,
+    TOOL,
+    REPLYING,
+}
+
 /** 单个会话在流体云 / 实况通知里的摘要上下文（由 KeyCodeStore 异步填充）。 */
 data class FluidThreadDigest(
     val latestPrompt: String? = null,
     val latestReply: String? = null,
     val todoItems: List<TodoItem> = emptyList(),
+    val livePhase: FluidLivePhase = FluidLivePhase.IDLE,
+    val liveChip: String? = null,
+    val liveActionText: String? = null,
+    val liveToolTotal: Int = 0,
+    val liveToolCompleted: Int = 0,
+    val liveThinkingPreview: String? = null,
 )
+
+/** 从 LiveStreamState 提炼简洁、人类可读的流体云实时动作与胶囊短标签。 */
+internal object FluidCloudLiveAnalyzer {
+    data class LiveSummary(
+        val phase: FluidLivePhase,
+        val chip: String?,
+        val actionText: String?,
+        val toolTotal: Int,
+        val toolCompleted: Int,
+        val thinkingPreview: String?,
+        val replyPreview: String?,
+    )
+
+    fun analyze(live: LiveStreamState?): LiveSummary {
+        if (live == null) {
+            return LiveSummary(
+                phase = FluidLivePhase.IDLE,
+                chip = null,
+                actionText = null,
+                toolTotal = 0,
+                toolCompleted = 0,
+                thinkingPreview = null,
+                replyPreview = null,
+            )
+        }
+        val tools = live.toolCalls
+        val total = tools.size
+        val completed = tools.count { it.status != "running" }
+        val activeTool = tools.lastOrNull { it.status == "running" }
+        val replyPreview = FluidCloudMarkdown.stripMarkdownSummary(live.text, maxChars = 96)
+        val thinkingPreview = extractLatestThinkingLine(live.thinking)
+
+        if (activeTool != null) {
+            val (chip, verb) = classifyTool(activeTool.toolName, activeTool.argsSummary, activeTool.taskKind, activeTool.taskLabel)
+            val detail = activeTool.taskLabel?.takeIf { it.isNotBlank() }
+                ?: simplifyToolArgs(activeTool.toolName, activeTool.argsSummary)
+            val action = if (!detail.isNullOrBlank()) "$verb · $detail" else verb
+            return LiveSummary(
+                phase = FluidLivePhase.TOOL,
+                chip = chip,
+                actionText = action,
+                toolTotal = total,
+                toolCompleted = completed,
+                thinkingPreview = thinkingPreview,
+                replyPreview = replyPreview,
+            )
+        }
+
+        if (!replyPreview.isNullOrBlank()) {
+            return LiveSummary(
+                phase = FluidLivePhase.REPLYING,
+                chip = "回复中",
+                actionText = null,
+                toolTotal = total,
+                toolCompleted = completed,
+                thinkingPreview = thinkingPreview,
+                replyPreview = replyPreview,
+            )
+        }
+
+        if (!thinkingPreview.isNullOrBlank()) {
+            return LiveSummary(
+                phase = FluidLivePhase.THINKING,
+                chip = "思考中",
+                actionText = "思考 · $thinkingPreview",
+                toolTotal = total,
+                toolCompleted = completed,
+                thinkingPreview = thinkingPreview,
+                replyPreview = null,
+            )
+        }
+
+        return LiveSummary(
+            phase = FluidLivePhase.IDLE,
+            chip = null,
+            actionText = null,
+            toolTotal = total,
+            toolCompleted = completed,
+            thinkingPreview = null,
+            replyPreview = null,
+        )
+    }
+
+    internal fun classifyTool(
+        toolName: String,
+        argsSummary: String,
+        taskKind: String?,
+        taskLabel: String?,
+    ): Pair<String, String> {
+        if (!taskKind.isNullOrBlank()) {
+            return if (taskKind == "subagent") "子代理" to "子代理" else "后台中" to "后台任务"
+        }
+        val name = toolName.trim().lowercase(Locale.US)
+        val args = argsSummary.lowercase(Locale.US)
+        return when {
+            name.contains("run_command") || name == "bash" || name == "shell" || name.contains("exec") -> {
+                when {
+                    args.contains("test") || args.contains("pytest") || args.contains("vitest") || args.contains("junit") ->
+                        "测试中" to "测试"
+                    args.contains("gradlew") || args.contains("build") || args.contains("compile") || args.contains("assemble") ->
+                        "构建中" to "构建"
+                    args.contains("adb ") -> "真机中" to "真机"
+                    args.contains("git ") -> "Git中" to "Git"
+                    else -> "跑命令" to "命令"
+                }
+            }
+            name.contains("edit") || name.contains("patch") || name.contains("replace") -> "改代码" to "编辑"
+            name.contains("write") || name.contains("create") -> "写文件" to "写入"
+            name.contains("read") || name.contains("view") -> "读代码" to "阅读"
+            name.contains("grep") || name.contains("find") || name.contains("search_web") ->
+                if (name.contains("web")) "查资料" to "搜索" else "查代码" to "检索"
+            name.contains("subagent") -> "子代理" to "子代理"
+            name.contains("mcp") || name.contains("ctx_") -> "查记忆" to "记忆"
+            name.contains("update_steps") || name.contains("todo") -> "规划中" to "更新计划"
+            !taskLabel.isNullOrBlank() -> "执行中" to taskLabel.take(6)
+            else -> "执行中" to toolName.substringAfterLast(':').take(12).ifBlank { "工具" }
+        }
+    }
+
+    private fun simplifyToolArgs(toolName: String, argsSummary: String): String? {
+        val clean = argsSummary.replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return null
+        val name = toolName.lowercase(Locale.US)
+        if (name.contains("read") || name.contains("edit") || name.contains("write")) {
+            // 优先提取文件名而非冗长绝对路径，流体云小卡片里更清爽
+            val token = clean.split(' ').firstOrNull { it.contains('/') } ?: clean
+            val base = token.substringAfterLast('/').trim('"', '\'', ',', ')')
+            if (base.isNotEmpty() && base.length <= 36) return base
+        }
+        return if (clean.length > 44) clean.take(43).trimEnd() + "…" else clean
+    }
+
+    private fun extractLatestThinkingLine(thinking: String): String? {
+        if (thinking.isBlank()) return null
+        val lastLine = thinking
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .lastOrNull() ?: return null
+        return FluidCloudMarkdown.stripMarkdownSummary(lastLine, maxChars = 48)
+    }
+}
 
 object FluidCloudMarkdown {
     private val FENCE_REGEX = Regex("```[\\s\\S]*?```")
@@ -129,6 +287,9 @@ internal class FluidCloudReducer {
         val lastReplyEcho: String? = null,
         val pendingRequest: PendingUiRequest? = null,
         val concurrentThreads: List<ConcurrentThreadSlice> = emptyList(),
+        val livePhase: FluidLivePhase = FluidLivePhase.IDLE,
+        val liveToolCompleted: Int = 0,
+        val liveToolTotal: Int = 0,
     ) {
         val isMultiSession: Boolean get() = concurrentThreads.size > 1
     }
@@ -144,6 +305,7 @@ internal class FluidCloudReducer {
     private val activeStartedAtById = mutableMapOf<String, Long>()
     private val incompletePlanSeenInTurn = mutableSetOf<String>()
     private val completedPlanAlreadyShown = mutableMapOf<String, String>()
+    private var hasInitializedOnce = false
     private var stickyLeadId: String? = null
     private var recentEvent: RecentEvent? = null
     private var dismissedAtMs: Long = 0L
@@ -158,6 +320,7 @@ internal class FluidCloudReducer {
         activeStartedAtById.clear()
         incompletePlanSeenInTurn.clear()
         completedPlanAlreadyShown.clear()
+        hasInitializedOnce = false
         stickyLeadId = null
         recentEvent = null
     }
@@ -200,6 +363,7 @@ internal class FluidCloudReducer {
         notifyOnComplete: Boolean = true,
         notifyOnError: Boolean = true,
         notifyOnApproval: Boolean = true,
+        emitTerminalSnapshots: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
     ): Snapshot? {
         val eligible = threads.filter { it.archivedAt == null }
@@ -232,13 +396,19 @@ internal class FluidCloudReducer {
 
             if (isWaiting || isRunning) {
                 currentActive.add(t.id)
-                activeStartedAtById.putIfAbsent(t.id, parseIsoMillis(t.updatedAt) ?: nowMs)
+                // 新进入运行态的回合用当前时刻作为精确计时起点；仅冷启动时发现早已在跑的任务才回退 updatedAt
+                val defaultStart = if (!hasInitializedOnce) {
+                    parseIsoMillis(t.updatedAt)?.takeIf { it <= nowMs && nowMs - it < 6 * 3600_000L } ?: nowMs
+                } else {
+                    nowMs
+                }
+                activeStartedAtById.putIfAbsent(t.id, defaultStart)
             } else if (previouslyActiveIds.contains(t.id)) {
                 activeStartedAtById.remove(t.id)
                 val hadIncomplete = incompletePlanSeenInTurn.remove(t.id)
                 if (sig != null && allDone) completedPlanAlreadyShown[t.id] = sig
                 val isErr = t.status == "error" || !t.lastError.isNullOrBlank()
-                val allowed = if (isErr) notifyOnError else notifyOnComplete
+                val allowed = emitTerminalSnapshots && (if (isErr) notifyOnError else notifyOnComplete)
                 if (allowed && t.id != suppressedThreadId) {
                     recentEvent = RecentEvent(
                         thread = t,
@@ -249,9 +419,13 @@ internal class FluidCloudReducer {
                 }
             }
         }
+        hasInitializedOnce = true
         previouslyActiveIds.clear()
         previouslyActiveIds.addAll(currentActive)
 
+        if (!emitTerminalSnapshots) {
+            recentEvent = null
+        }
         recentEvent?.let { ev ->
             val keepMs = if (ev.isError) ERROR_KEEP_MS else DONE_KEEP_MS
             if (ev.thread.id == suppressedThreadId || nowMs - ev.observedAtMs > keepMs) {
@@ -351,8 +525,14 @@ internal class FluidCloudReducer {
             val sub = if (totalActive > 1) {
                 formatMultiSubtitle(slices, totalActive)
             } else {
-                lead.pendingRequest?.title?.takeIf { it.isNotBlank() }
-                    ?: "$hostLabel · 等待你确认授权"
+                val reqTitle = lead.pendingRequest?.title?.takeIf { it.isNotBlank() }
+                val reqMsg = lead.pendingRequest?.message?.takeIf { it.isNotBlank() }
+                when {
+                    reqTitle != null && reqMsg != null -> "$reqTitle · ${reqMsg.take(48)}"
+                    reqTitle != null -> reqTitle
+                    reqMsg != null -> reqMsg.take(64)
+                    else -> "$hostLabel · 等待你确认授权"
+                }
             }
             return Snapshot(
                 kind = Kind.WAITING,
@@ -391,9 +571,12 @@ internal class FluidCloudReducer {
             val engineLabel = displayEngine(lead.engine)
             val title = lead.title.ifBlank { "运行中会话" }
             val slices = if (running.size > 1) buildSlices(emptyList(), running, lead.id) else emptyList()
+            val liveAction = digest?.liveActionText?.takeIf { it.isNotBlank() }
+            val liveChip = digest?.liveChip?.takeIf { it.isNotBlank() }
             val chip = when {
                 running.size > 1 -> "${running.size}运行中"
                 doneCount != null && totalCount != null -> "$doneCount/$totalCount 运行"
+                liveChip != null -> liveChip
                 else -> inferRunningShortChip(activeStep, digest?.latestReply ?: lead.latestAssistantPreview)
             }.take(7)
             val finalTitle = if (running.size > 1) "${running.size} 个任务运行中" else "$engineLabel · $title"
@@ -402,6 +585,9 @@ internal class FluidCloudReducer {
                 formatMultiSubtitle(slices, running.size)
             } else {
                 when {
+                    !liveAction.isNullOrBlank() && doneCount != null && totalCount != null ->
+                        "Todo $doneCount/$totalCount · ▸ $liveAction"
+                    !liveAction.isNullOrBlank() -> "▸ $liveAction"
                     !activeStep.isNullOrBlank() && doneCount != null && totalCount != null ->
                         "Todo $doneCount/$totalCount · ▸ $activeStep"
                     !activeStep.isNullOrBlank() -> "▸ $activeStep"
@@ -426,12 +612,15 @@ internal class FluidCloudReducer {
                 waitingCount = 0,
                 progressDone = doneCount,
                 progressTotal = totalCount,
-                currentStepText = activeStep,
+                currentStepText = liveAction ?: activeStep,
                 todoItems = visibleTodos,
                 userPrompt = digest?.latestPrompt,
                 replySummary = liveReply,
                 lastReplyEcho = lastRepliesById[lead.id],
                 concurrentThreads = slices,
+                livePhase = digest?.livePhase ?: FluidLivePhase.IDLE,
+                liveToolCompleted = digest?.liveToolCompleted ?: 0,
+                liveToolTotal = digest?.liveToolTotal ?: 0,
             )
         }
 
@@ -530,11 +719,28 @@ class FluidCloudLiveUpdates(private val context: Context) {
         private const val COLOR_PENDING = 0xFFCBD5E1.toInt()
         private const val COLOR_WAITING = 0xFFF59E0B.toInt()
         private const val COLOR_ERROR = 0xFFEF4444.toInt()
+        private const val STREAM_NOTIFY_THROTTLE_MS = 1_200L
     }
 
     private data class RenderKey(
         val snapshot: FluidCloudReducer.Snapshot,
         val showDetails: Boolean,
+    )
+
+    /** 结构性状态键：只要发生变化就 0ms 立即刷岛；仅正文流小幅刷新则走 1.2s 节流防系统频控。 */
+    private data class StructuralKey(
+        val kind: FluidCloudReducer.Kind,
+        val threadId: String?,
+        val activeCount: Int,
+        val waitingCount: Int,
+        val shortChip: String,
+        val progressDone: Int?,
+        val progressTotal: Int?,
+        val livePhase: FluidLivePhase,
+        val liveToolCompleted: Int,
+        val liveToolTotal: Int,
+        val showDetails: Boolean,
+        val pendingRequestId: String?,
     )
 
     private val nm: NotificationManager? = context.getSystemService(NotificationManager::class.java)
@@ -547,6 +753,8 @@ class FluidCloudLiveUpdates(private val context: Context) {
     @Volatile
     private var lastPostedIsOngoing: Boolean = false
     private var lastRenderKey: RenderKey? = null
+    private var lastStructuralKey: StructuralKey? = null
+    private var lastNotifyElapsedMs: Long = 0L
 
     fun currentForegroundNotificationPair(): Pair<Int, Notification>? {
         if (!lastPostedIsOngoing) return null
@@ -602,6 +810,41 @@ class FluidCloudLiveUpdates(private val context: Context) {
         }
     }
 
+    /** 将流式工具调用 / 思考 / 文本增量写入流体云上下文，返回是否有实质变化。 */
+    fun updateLiveStream(threadId: String, live: LiveStreamState?): Boolean {
+        val summary = FluidCloudLiveAnalyzer.analyze(live)
+        val prev = digestsById[threadId] ?: FluidThreadDigest()
+        val next = prev.copy(
+            latestReply = summary.replyPreview ?: if (live == null) prev.latestReply else null,
+            livePhase = summary.phase,
+            liveChip = summary.chip,
+            liveActionText = summary.actionText,
+            liveToolTotal = summary.toolTotal,
+            liveToolCompleted = summary.toolCompleted,
+            liveThinkingPreview = summary.thinkingPreview,
+        )
+        if (next == prev) return false
+        digestsById[threadId] = next
+        return true
+    }
+
+    /** 新回合开始时清空上一轮残留的回复摘要与快捷回复回显，避免流体云串场。 */
+    fun startNewTurn(threadId: String, userPrompt: String? = null) {
+        lastRepliesById.remove(threadId)
+        updateDigest(threadId) { prev ->
+            prev.copy(
+                latestPrompt = FluidCloudMarkdown.cleanPrompt(userPrompt) ?: prev.latestPrompt,
+                latestReply = null,
+                livePhase = FluidLivePhase.IDLE,
+                liveChip = null,
+                liveActionText = null,
+                liveToolTotal = 0,
+                liveToolCompleted = 0,
+                liveThinkingPreview = null,
+            )
+        }
+    }
+
     fun recordQuickReply(threadId: String, text: String) {
         lastRepliesById[threadId] = text
     }
@@ -615,6 +858,8 @@ class FluidCloudLiveUpdates(private val context: Context) {
     @Synchronized
     fun cancel() {
         lastRenderKey = null
+        lastStructuralKey = null
+        lastNotifyElapsedMs = 0L
         lastPostedNotification = null
         lastPostedIsOngoing = false
         AgentKeepAliveService.detachIfUsing(LIVE_ISLAND_NOTIFICATION_ID)
@@ -633,6 +878,8 @@ class FluidCloudLiveUpdates(private val context: Context) {
         notifyOnComplete: Boolean = true,
         notifyOnError: Boolean = true,
         notifyOnApproval: Boolean = true,
+        emitTerminalSnapshots: Boolean = false,
+        skipDirectNotifyIfForegroundWillPromote: Boolean = false,
     ) {
         if (!enabled || !liveUpdatesEnabled || !hasPermission) {
             cancel()
@@ -647,6 +894,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
             notifyOnComplete = notifyOnComplete,
             notifyOnError = notifyOnError,
             notifyOnApproval = notifyOnApproval,
+            emitTerminalSnapshots = emitTerminalSnapshots,
         )
         if (snapshot == null || snapshot.kind == FluidCloudReducer.Kind.IDLE) {
             cancel()
@@ -655,14 +903,40 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val renderKey = RenderKey(snapshot, showDetails)
         if (lastRenderKey == renderKey) return
 
+        val structuralKey = StructuralKey(
+            kind = snapshot.kind,
+            threadId = snapshot.threadId,
+            activeCount = snapshot.activeCount,
+            waitingCount = snapshot.waitingCount,
+            shortChip = snapshot.shortChip,
+            progressDone = snapshot.progressDone,
+            progressTotal = snapshot.progressTotal,
+            livePhase = snapshot.livePhase,
+            liveToolCompleted = snapshot.liveToolCompleted,
+            liveToolTotal = snapshot.liveToolTotal,
+            showDetails = showDetails,
+            pendingRequestId = snapshot.pendingRequest?.id,
+        )
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val isStructuralChange = structuralKey != lastStructuralKey
+        if (!isStructuralChange && lastNotifyElapsedMs > 0L && nowElapsed - lastNotifyElapsedMs < STREAM_NOTIFY_THROTTLE_MS) {
+            return
+        }
+
         ensureChannel()
         val notification = buildNotification(snapshot, showDetails)
         val isOngoing = snapshot.kind == FluidCloudReducer.Kind.RUNNING || snapshot.kind == FluidCloudReducer.Kind.WAITING
         lastRenderKey = renderKey
+        lastStructuralKey = structuralKey
+        lastNotifyElapsedMs = nowElapsed
         lastPostedNotification = notification
         lastPostedIsOngoing = isOngoing
         if (!isOngoing) {
             AgentKeepAliveService.detachIfUsing(LIVE_ISLAND_NOTIFICATION_ID)
+        }
+        // 当保活服务紧接着就要用 startForeground(19268) 接管时跳过本次直发，消除 15ms 内重复 enqueue 导致的胶囊闪烁
+        if (isOngoing && skipDirectNotifyIfForegroundWillPromote) {
+            return
         }
         runCatching { nm?.notify(LIVE_ISLAND_NOTIFICATION_ID, notification) }
     }
@@ -956,10 +1230,51 @@ class FluidCloudLiveUpdates(private val context: Context) {
                 ),
             )
             style.setProgress(pct)
+        } else if (snap.kind == FluidCloudReducer.Kind.WAITING) {
+            style.setStyledByProgress(false)
+            style.addProgressSegment(Notification.ProgressStyle.Segment(75).setColor(COLOR_WAITING))
+            style.addProgressSegment(Notification.ProgressStyle.Segment(25).setColor(COLOR_PENDING))
+            style.setProgress(75)
+        } else if (snap.livePhase != FluidLivePhase.IDLE || snap.liveToolTotal > 0) {
+            // 无 Todo 时按真实执行阶段（思考 -> 工具推进 -> 流式回复）合成确定性彩色分段进度条，告别单调无限转圈
+            style.setStyledByProgress(false)
+            val pct = computePhaseProgress(snap.livePhase, snap.liveToolCompleted, snap.liveToolTotal)
+            val doneSeg = when (snap.livePhase) {
+                FluidLivePhase.REPLYING -> 72
+                FluidLivePhase.TOOL -> ((snap.liveToolCompleted.toFloat() / (snap.liveToolTotal + 1).coerceAtLeast(2)) * 75f).toInt().coerceIn(0, 72)
+                else -> 0
+            }
+            val activeSeg = (pct - doneSeg).coerceAtLeast(12).coerceAtMost(100 - doneSeg)
+            val remainSeg = (100 - doneSeg - activeSeg).coerceAtLeast(0)
+            if (doneSeg > 0) {
+                style.addProgressSegment(Notification.ProgressStyle.Segment(doneSeg).setColor(COLOR_COMPLETED))
+            }
+            if (activeSeg > 0) {
+                style.addProgressSegment(Notification.ProgressStyle.Segment(activeSeg).setColor(COLOR_RUNNING))
+            }
+            if (remainSeg > 0) {
+                style.addProgressSegment(Notification.ProgressStyle.Segment(remainSeg).setColor(COLOR_PENDING))
+            }
+            style.setProgress(pct)
         } else {
             style.setProgressIndeterminate(true)
         }
         return style
+    }
+
+    internal fun computePhaseProgress(
+        phase: FluidLivePhase,
+        toolCompleted: Int,
+        toolTotal: Int,
+    ): Int = when (phase) {
+        FluidLivePhase.REPLYING -> 88
+        FluidLivePhase.TOOL -> {
+            val denom = (toolTotal + 1).coerceAtLeast(2).toFloat()
+            val ratio = (toolCompleted + 0.5f) / denom
+            (25 + (ratio * 55f).toInt()).coerceIn(28, 82)
+        }
+        FluidLivePhase.THINKING -> if (toolCompleted > 0) 64 else 18
+        FluidLivePhase.IDLE -> if (toolTotal > 0) 45 else 15
     }
 
     private fun buildDetailBigText(snap: FluidCloudReducer.Snapshot): String = buildString {

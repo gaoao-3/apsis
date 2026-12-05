@@ -199,6 +199,13 @@ class AgentKeepAliveService : Service() {
 
         fun isServiceRunning(): Boolean = isRunning
 
+        /**
+         * 判断下一次 [sync] 调用是否会通过 `startForeground(LIVE_ISLAND_NOTIFICATION_ID, ...)` 直接发布流体云通知，
+         * 用于让 [FluidCloudLiveUpdates.sync] 跳过前置的 `nm.notify(19268)`，消除 15ms 内双入队导致的胶囊闪烁。
+         */
+        fun willPromoteLiveIslandOnNextSync(): Boolean =
+            isRunning && activeInstance != null && attachedNotificationId != FluidCloudLiveUpdates.LIVE_ISLAND_NOTIFICATION_ID
+
         fun detachIfUsing(notificationId: Int) {
             if (attachedNotificationId != notificationId) return
             attachedNotificationId = FOREGROUND_ID

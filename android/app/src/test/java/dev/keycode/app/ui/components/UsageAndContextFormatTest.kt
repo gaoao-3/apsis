@@ -4,6 +4,8 @@ import dev.keycode.app.data.AgyAccountQuota
 import dev.keycode.app.data.AgyQuotaBucket
 import dev.keycode.app.data.AgyQuotaGroup
 import dev.keycode.app.data.ContextStats
+import dev.keycode.app.ui.screens.splitTokenDisplay
+import dev.keycode.app.ui.screens.splitUsdDisplay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -95,5 +97,16 @@ class UsageAndContextFormatTest {
         assertEquals(0.66, minAgyQuotaFraction(quota)!!, 0.0001)
         assertEquals("Ultra · Gemini 66%(周) · Claude/GPT 87%(周)", summarizeAgyAccountQuota(quota))
         assertNull(minAgyQuotaFraction(null))
+    }
+
+    @Test
+    fun splitsUsdAndTokenDisplayForUsageHero() {
+        assertEquals("31" to ".42", splitUsdDisplay(31.42))
+        assertEquals("0" to ".0045", splitUsdDisplay(0.0045))
+        assertEquals("0" to ".00", splitUsdDisplay(0.0))
+        assertEquals("18.60" to "M", splitTokenDisplay(18_600_000L))
+        assertEquals("1.25" to "B", splitTokenDisplay(1_250_000_000L))
+        assertEquals("42.5" to "K", splitTokenDisplay(42_500L))
+        assertEquals("800" to "", splitTokenDisplay(800L))
     }
 }

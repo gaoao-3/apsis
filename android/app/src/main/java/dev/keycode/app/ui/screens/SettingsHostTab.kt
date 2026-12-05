@@ -97,6 +97,7 @@ import kotlinx.coroutines.launch
 fun HostRootScreen(
     store: KeyCodeStore,
     onOpenThread: (String) -> Unit,
+    onOpenUsage: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
 ) {
     val state by store.state.collectAsState()
@@ -136,7 +137,9 @@ fun HostRootScreen(
             HostTab(
                 state = state,
                 store = store,
-                onOpenUsage = { showUsageSheet = true },
+                onOpenUsage = {
+                    if (onOpenUsage != null) onOpenUsage() else showUsageSheet = true
+                },
                 onDisconnectClick = { showDisconnectDialog = true },
                 scrollState = scrollState,
             )

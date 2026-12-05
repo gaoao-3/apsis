@@ -51,6 +51,7 @@ import dev.keycode.app.ui.screens.MainShellScreen
 import dev.keycode.app.ui.screens.PairingScreen
 import dev.keycode.app.ui.screens.SettingsScreen
 import dev.keycode.app.ui.screens.SettingsSubPageScreen
+import dev.keycode.app.ui.screens.UsageScreen
 import dev.keycode.app.ui.screens.WorkspaceFilesScreen
 import dev.keycode.app.ui.screens.WorktreesScreen
 import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
@@ -208,15 +209,27 @@ class MainActivity : ComponentActivity() {
                                     onOpenWorkspace = { tid -> navController.navigate("files/$tid") },
                                     onOpenGit = { tid -> navController.navigate("git/$tid") },
                                     onOpenHost = { navController.navigate("host") },
+                                    onOpenUsage = { navController.navigate("usage") },
                                     onOpenSettings = { navController.navigate("settings") },
                                     onOpenSettingsSubPage = { section -> navController.navigate("settings/$section") },
                                     onNavigateToWorktrees = { navController.navigate("worktrees") },
+                                )
+                            }
+                            composable("usage") {
+                                UsageScreen(
+                                    store = store,
+                                    onOpenThread = { tid ->
+                                        navController.popBackStack()
+                                        navController.navigate("chat/$tid")
+                                    },
+                                    onBack = { navController.popBackStack() },
                                 )
                             }
                             composable("host") {
                                 HostRootScreen(
                                     store = store,
                                     onOpenThread = { tid -> navController.navigate("chat/$tid") },
+                                    onOpenUsage = { navController.navigate("usage") },
                                     onBack = { navController.popBackStack() },
                                 )
                             }

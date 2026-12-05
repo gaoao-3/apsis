@@ -162,6 +162,7 @@ fun MainShellScreen(
     onOpenWorkspace: (String) -> Unit,
     onOpenGit: (String) -> Unit,
     onOpenHost: () -> Unit,
+    onOpenUsage: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenSettingsSubPage: (String) -> Unit,
     onNavigateToWorktrees: () -> Unit,
@@ -178,7 +179,6 @@ fun MainShellScreen(
     var showNewThreadSheet by remember { mutableStateOf(false) }
     var newThreadPresetProjectId by remember { mutableStateOf<String?>(null) }
     var showAddProjectSheet by remember { mutableStateOf(false) }
-    var showUsageSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
 
     // 抽屉滑动动画期间拉高 120Hz 帧率预算并暂停 lens 折射，保持锁帧跟手
@@ -282,7 +282,7 @@ fun MainShellScreen(
                 },
                 onOpenUsage = {
                     scope.launch { drawerState.close() }
-                    showUsageSheet = true
+                    onOpenUsage()
                 },
                 onOpenBrowser = {
                     scope.launch { drawerState.close() }
@@ -398,29 +398,6 @@ fun MainShellScreen(
                 showAddProjectSheet = false
                 Toast.makeText(context, "已添加项目：${it.name}", Toast.LENGTH_SHORT).show()
             },
-        )
-    }
-
-    if (showUsageSheet) {
-        UsageQuerySheet(
-            threads = state.threads,
-            archivedThreads = state.archivedThreads,
-            activeContextStats = state.activeThreadDetail?.contextStats,
-            hostname = state.hostname.ifBlank { "开发主机" },
-            latencyMs = state.latencyMs,
-            onOpenThread = { tid ->
-                showUsageSheet = false
-                activeThreadId = tid
-            },
-            onRefresh = { scope.launch { store.refreshBootstrap() } },
-            onSelectDays = { days -> store.fetchUsageStats(days) },
-            usageStats = state.usageStats,
-            agyAccounts = state.agyAccounts,
-            agyQuotaRefreshingAll = state.agyQuotaRefreshingAll,
-            agyQuotaRefreshingIds = state.agyQuotaRefreshingIds,
-            onRefreshAgyQuotasAll = { scope.launch { store.loadAgyQuotas(force = true) } },
-            onRefreshAgyQuotaAccount = { id -> scope.launch { store.loadAgyQuotas(accountId = id, force = true) } },
-            onDismiss = { showUsageSheet = false },
         )
     }
 

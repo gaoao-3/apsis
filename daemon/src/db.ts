@@ -22,6 +22,7 @@ import type {
   TodoItem,
   ToolCallRecord,
 } from "./types.ts";
+import { computeMessageCostBreakdown, resolveModelPricing } from "./modelPricing.ts";
 import { resolveEffectiveContextWindow } from "./modelWindow.ts";
 
 export interface DeviceRecord {
@@ -892,22 +893,37 @@ export class KeyCodeDatabase {
       created_at: string;
     }>;
 
-    const dailyMap = new Map<
-      string,
-      { input: number; cached: number; cacheWrite: number; thinking: number; output: number; cost: number }
-    >();
-    const providerMap = new Map<
-      string,
-      { input: number; cached: number; cacheWrite: number; thinking: number; output: number; cost: number }
-    >();
-    const modelMap = new Map<
-      string,
-      { provider: string; input: number; cached: number; cacheWrite: number; thinking: number; output: number; cost: number }
-    >();
-    const threadMap = new Map<
-      string,
-      { title: string; input: number; cached: number; cacheWrite: number; thinking: number; output: number; cost: number }
-    >();
+    type UsageBucket = {
+      input: number;
+      cached: number;
+      cacheWrite: number;
+      thinking: number;
+      output: number;
+      cost: number;
+      inputCost: number;
+      cacheReadCost: number;
+      cacheWriteCost: number;
+      outputCost: number;
+      cacheSavedCost: number;
+    };
+    const emptyBucket = (): UsageBucket => ({
+      input: 0,
+      cached: 0,
+      cacheWrite: 0,
+      thinking: 0,
+      output: 0,
+      cost: 0,
+      inputCost: 0,
+      cacheReadCost: 0,
+      cacheWriteCost: 0,
+      outputCost: 0,
+      cacheSavedCost: 0,
+    });
+
+    const dailyMap = new Map<string, UsageBucket>();
+    const providerMap = new Map<string, UsageBucket & { isSubscription: boolean }>();
+    const modelMap = new Map<string, UsageBucket & { provider: string }>();
+    const threadMap = new Map<string, UsageBucket & { title: string; modelId: string }>();
 
     let totalInput = 0;
     let totalCached = 0;
@@ -915,6 +931,15 @@ export class KeyCodeDatabase {
     let totalThinking = 0;
     let totalOutput = 0;
     let totalCost = 0;
+    let apiPaidCostUsd = 0;
+    let subscriptionCostUsd = 0;
+    let cacheSavedUsd = 0;
+    let totalInputCostUsd = 0;
+    let totalCacheReadCostUsd = 0;
+    let totalCacheWriteCostUsd = 0;
+    let totalOutputCostUsd = 0;
+
+    const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
 
     for (const r of rows) {
       const u = JSON.parse(r.usage_json) as {
@@ -931,7 +956,20 @@ export class KeyCodeDatabase {
       const cacheWrite = u.cacheWriteTokens ?? 0;
       const thinking = u.thinkingTokens ?? 0;
       const output = u.outputTokens ?? 0;
-      const cost = u.costUsd ?? 0;
+      const reportedCost = u.costUsd ?? 0;
+
+      const cb = computeMessageCostBreakdown({
+        modelId: r.model_id,
+        provider: r.provider,
+        engine: r.engine,
+        inputTokens: input,
+        cachedTokens: cached,
+        cacheWriteTokens: cacheWrite,
+        outputTokens: output,
+        reportedCostUsd: reportedCost,
+      });
+
+      const cost = cb.effectiveCostUsd;
 
       totalInput += input;
       totalCached += cached;
@@ -939,60 +977,49 @@ export class KeyCodeDatabase {
       totalThinking += thinking;
       totalOutput += output;
       totalCost += cost;
+      apiPaidCostUsd += cb.apiPaidCostUsd;
+      subscriptionCostUsd += cb.subscriptionCostUsd;
+      cacheSavedUsd += cb.cacheSavedUsd;
+      totalInputCostUsd += cb.inputCostUsd;
+      totalCacheReadCostUsd += cb.cacheReadCostUsd;
+      totalCacheWriteCostUsd += cb.cacheWriteCostUsd;
+      totalOutputCostUsd += cb.outputCostUsd;
+
+      const addTo = (b: UsageBucket) => {
+        b.input += input;
+        b.cached += cached;
+        b.cacheWrite += cacheWrite;
+        b.thinking += thinking;
+        b.output += output;
+        b.cost += cost;
+        b.inputCost += cb.inputCostUsd;
+        b.cacheReadCost += cb.cacheReadCostUsd;
+        b.cacheWriteCost += cb.cacheWriteCostUsd;
+        b.outputCost += cb.outputCostUsd;
+        b.cacheSavedCost += cb.cacheSavedUsd;
+      };
 
       const dateKey = r.created_at.slice(0, 10);
-      const daily = dailyMap.get(dateKey) ?? { input: 0, cached: 0, cacheWrite: 0, thinking: 0, output: 0, cost: 0 };
-      daily.input += input;
-      daily.cached += cached;
-      daily.cacheWrite += cacheWrite;
-      daily.thinking += thinking;
-      daily.output += output;
-      daily.cost += cost;
+      const daily = dailyMap.get(dateKey) ?? emptyBucket();
+      addTo(daily);
       dailyMap.set(dateKey, daily);
 
       const provKey = (r.provider || r.engine || "pi").toLowerCase();
-      const prov = providerMap.get(provKey) ?? { input: 0, cached: 0, cacheWrite: 0, thinking: 0, output: 0, cost: 0 };
-      prov.input += input;
-      prov.cached += cached;
-      prov.cacheWrite += cacheWrite;
-      prov.thinking += thinking;
-      prov.output += output;
-      prov.cost += cost;
+      const prov = providerMap.get(provKey) ?? { ...emptyBucket(), isSubscription: cb.isSubscription };
+      addTo(prov);
       providerMap.set(provKey, prov);
 
       const modelKey = (r.model_id || `${provKey}/default`).trim();
-      const mod = modelMap.get(modelKey) ?? {
-        provider: provKey,
-        input: 0,
-        cached: 0,
-        cacheWrite: 0,
-        thinking: 0,
-        output: 0,
-        cost: 0,
-      };
-      mod.input += input;
-      mod.cached += cached;
-      mod.cacheWrite += cacheWrite;
-      mod.thinking += thinking;
-      mod.output += output;
-      mod.cost += cost;
+      const mod = modelMap.get(modelKey) ?? { ...emptyBucket(), provider: provKey };
+      addTo(mod);
       modelMap.set(modelKey, mod);
 
       const thr = threadMap.get(r.thread_id) ?? {
+        ...emptyBucket(),
         title: r.title || "未命名会话",
-        input: 0,
-        cached: 0,
-        cacheWrite: 0,
-        thinking: 0,
-        output: 0,
-        cost: 0,
+        modelId: modelKey,
       };
-      thr.input += input;
-      thr.cached += cached;
-      thr.cacheWrite += cacheWrite;
-      thr.thinking += thinking;
-      thr.output += output;
-      thr.cost += cost;
+      addTo(thr);
       threadMap.set(r.thread_id, thr);
     }
 
@@ -1011,7 +1038,12 @@ export class KeyCodeDatabase {
         cacheWrite: v.cacheWrite,
         thinking: v.thinking,
         output: v.output,
-        cost: Math.round(v.cost * 10000) / 10000,
+        cost: round4(v.cost),
+        inputCost: round4(v.inputCost),
+        cacheReadCost: round4(v.cacheReadCost),
+        cacheWriteCost: round4(v.cacheWriteCost),
+        outputCost: round4(v.outputCost),
+        cacheSavedCost: round4(v.cacheSavedCost),
         total: v.input + v.cached + v.cacheWrite + v.output,
       }));
 
@@ -1023,7 +1055,9 @@ export class KeyCodeDatabase {
           totalTokens: tot,
           cachedTokens: v.cached,
           cacheHitRate: v.input + v.cached > 0 ? Math.round((v.cached / (v.input + v.cached)) * 1000) / 10 : 0,
-          costUsd: Math.round(v.cost * 10000) / 10000,
+          costUsd: round4(v.cost),
+          cacheSavedUsd: round4(v.cacheSavedCost),
+          isSubscription: v.isSubscription,
           percentage: totalProcessed > 0 ? (tot / totalProcessed) * 100 : 0,
         };
       })
@@ -1032,6 +1066,7 @@ export class KeyCodeDatabase {
     const models = Array.from(modelMap.entries())
       .map(([modelId, v]) => {
         const tot = v.input + v.cached + v.cacheWrite + v.output;
+        const pricing = resolveModelPricing(modelId);
         return {
           modelId,
           provider: v.provider,
@@ -1039,7 +1074,17 @@ export class KeyCodeDatabase {
           inputTokens: v.input,
           cachedTokens: v.cached,
           cacheHitRate: v.input + v.cached > 0 ? Math.round((v.cached / (v.input + v.cached)) * 1000) / 10 : 0,
-          costUsd: Math.round(v.cost * 10000) / 10000,
+          costUsd: round4(v.cost),
+          inputCostUsd: round4(v.inputCost),
+          cacheReadCostUsd: round4(v.cacheReadCost),
+          cacheWriteCostUsd: round4(v.cacheWriteCost),
+          outputCostUsd: round4(v.outputCost),
+          cacheSavedUsd: round4(v.cacheSavedCost),
+          inputPerMillion: pricing?.inputPerMillion ?? 0,
+          cacheReadPerMillion: pricing?.cacheReadPerMillion ?? 0,
+          cacheWritePerMillion: pricing?.cacheWritePerMillion ?? 0,
+          outputPerMillion: pricing?.outputPerMillion ?? 0,
+          pricingKnown: pricing !== null,
           percentage: totalProcessed > 0 ? (tot / totalProcessed) * 100 : 0,
         };
       })
@@ -1049,9 +1094,11 @@ export class KeyCodeDatabase {
       .map(([id, v]) => ({
         id,
         title: v.title,
+        modelId: v.modelId,
         totalTokens: v.input + v.cached + v.cacheWrite + v.output,
         cachedTokens: v.cached,
-        costUsd: Math.round(v.cost * 10000) / 10000,
+        costUsd: round4(v.cost),
+        cacheSavedUsd: round4(v.cacheSavedCost),
       }))
       .sort((a, b) => b.totalTokens - a.totalTokens);
 
@@ -1067,7 +1114,14 @@ export class KeyCodeDatabase {
       totalResponse,
       totalOutput,
       totalProcessed,
-      totalCostUsd: Math.round(totalCost * 10000) / 10000,
+      totalCostUsd: round4(totalCost),
+      apiPaidCostUsd: round4(apiPaidCostUsd),
+      subscriptionCostUsd: round4(subscriptionCostUsd),
+      cacheSavedUsd: round4(cacheSavedUsd),
+      totalInputCostUsd: round4(totalInputCostUsd),
+      totalCacheReadCostUsd: round4(totalCacheReadCostUsd),
+      totalCacheWriteCostUsd: round4(totalCacheWriteCostUsd),
+      totalOutputCostUsd: round4(totalOutputCostUsd),
       overallCacheHitRate: Math.round(overallCacheHitRate * 10) / 10,
       activeDays,
       avgDailyTokens,

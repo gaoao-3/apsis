@@ -22,6 +22,11 @@ data class UsageDailyStat(
     val thinking: Long = 0,
     val output: Long = 0,
     val cost: Double = 0.0,
+    val inputCost: Double = 0.0,
+    val cacheReadCost: Double = 0.0,
+    val cacheWriteCost: Double = 0.0,
+    val outputCost: Double = 0.0,
+    val cacheSavedCost: Double = 0.0,
     val total: Long = 0,
 )
 
@@ -32,6 +37,8 @@ data class UsageProviderStat(
     val cachedTokens: Long = 0,
     val cacheHitRate: Double = 0.0,
     val costUsd: Double = 0.0,
+    val cacheSavedUsd: Double = 0.0,
+    val isSubscription: Boolean = false,
     val percentage: Double = 0.0,
 )
 
@@ -44,6 +51,16 @@ data class UsageModelStat(
     val cachedTokens: Long = 0,
     val cacheHitRate: Double = 0.0,
     val costUsd: Double = 0.0,
+    val inputCostUsd: Double = 0.0,
+    val cacheReadCostUsd: Double = 0.0,
+    val cacheWriteCostUsd: Double = 0.0,
+    val outputCostUsd: Double = 0.0,
+    val cacheSavedUsd: Double = 0.0,
+    val inputPerMillion: Double = 0.0,
+    val cacheReadPerMillion: Double = 0.0,
+    val cacheWritePerMillion: Double = 0.0,
+    val outputPerMillion: Double = 0.0,
+    val pricingKnown: Boolean = false,
     val percentage: Double = 0.0,
 )
 
@@ -51,9 +68,11 @@ data class UsageModelStat(
 data class UsageThreadStat(
     val id: String = "",
     val title: String = "",
+    val modelId: String = "",
     val totalTokens: Long = 0,
     val cachedTokens: Long = 0,
     val costUsd: Double = 0.0,
+    val cacheSavedUsd: Double = 0.0,
 )
 
 @Serializable
@@ -67,6 +86,13 @@ data class UsageResponse(
     val totalOutput: Long = 0,
     val totalProcessed: Long = 0,
     val totalCostUsd: Double = 0.0,
+    val apiPaidCostUsd: Double = 0.0,
+    val subscriptionCostUsd: Double = 0.0,
+    val cacheSavedUsd: Double = 0.0,
+    val totalInputCostUsd: Double = 0.0,
+    val totalCacheReadCostUsd: Double = 0.0,
+    val totalCacheWriteCostUsd: Double = 0.0,
+    val totalOutputCostUsd: Double = 0.0,
     val overallCacheHitRate: Double = 0.0,
     val activeDays: Int = 0,
     val avgDailyTokens: Long = 0,

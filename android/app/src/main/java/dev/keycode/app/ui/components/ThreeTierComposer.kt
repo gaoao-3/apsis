@@ -82,6 +82,8 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -195,6 +197,9 @@ fun ThreeTierComposer(
     canCompact: Boolean = true,
     enterBehavior: String = "send",
     voiceConfig: VoiceConfig = VoiceConfig(),
+    stashedDraftCount: Int = 0,
+    onStashCurrentDraft: (() -> Unit)? = null,
+    onOpenStashSheet: (() -> Unit)? = null,
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
     val text by textState
@@ -679,6 +684,133 @@ fun ThreeTierComposer(
                                     if (!text.startsWith("/")) onTextChange("/$text")
                                     showSlashMenu = true
                                 },
+                            )
+                            if (onStashCurrentDraft != null && text.isNotBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("暂存当前草稿") },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onStashCurrentDraft()
+                                    },
+                                )
+                            }
+                            if (onOpenStashSheet != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (stashedDraftCount > 0) {
+                                                "草稿箱与发送历史 ($stashedDraftCount)"
+                                            } else {
+                                                "草稿箱与发送历史"
+                                            },
+                                        )
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onOpenStashSheet()
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    // 暂存当前草稿 / 草稿箱快捷胶囊（参考 t3code ComposerStashMenu）
+                    if (onStashCurrentDraft != null && text.isNotBlank()) {
+                        val stashHaptic = LocalHapticFeedback.current
+                        Row(
+                            modifier = Modifier
+                                .springPress(0.95f)
+                                .then(
+                                    if (isRetro) {
+                                        Modifier.retroHardBox(
+                                            cornerRadius = 5.dp,
+                                            backgroundColor = retro.card,
+                                            borderColor = retro.border,
+                                            shadowColor = retro.hardShadow,
+                                            borderWidth = 1.5.dp,
+                                            shadowOffsetX = 1.5.dp,
+                                            shadowOffsetY = 2.dp,
+                                            topBevelColor = retro.topBevel,
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.cardAlt.copy(alpha = 0.78f))
+                                            .border(0.6.dp, palette.separator.copy(alpha = 0.45f), CircleShape)
+                                    },
+                                )
+                                .clickable {
+                                    stashHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onStashCurrentDraft()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BookmarkAdd,
+                                contentDescription = "暂存草稿",
+                                tint = palette.accent,
+                                modifier = Modifier.size(13.5.dp),
+                            )
+                            Text(
+                                text = "暂存",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
+                                    fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                ),
+                                color = palette.foreground,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    if (onOpenStashSheet != null && stashedDraftCount > 0) {
+                        val stashSheetHaptic = LocalHapticFeedback.current
+                        Row(
+                            modifier = Modifier
+                                .springPress(0.95f)
+                                .then(
+                                    if (isRetro) {
+                                        Modifier.retroHardBox(
+                                            cornerRadius = 5.dp,
+                                            backgroundColor = retro.lcdBg,
+                                            borderColor = retro.border,
+                                            shadowColor = retro.hardShadow,
+                                            borderWidth = 1.5.dp,
+                                            shadowOffsetX = 1.5.dp,
+                                            shadowOffsetY = 2.dp,
+                                            topBevelColor = retro.topBevel,
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.13f))
+                                            .border(0.75.dp, palette.accent.copy(alpha = 0.34f), CircleShape)
+                                    },
+                                )
+                                .clickable {
+                                    stashSheetHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenStashSheet()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bookmarks,
+                                contentDescription = "草稿箱",
+                                tint = if (isRetro) retro.lcdInk else palette.accent,
+                                modifier = Modifier.size(13.5.dp),
+                            )
+                            Text(
+                                text = "草稿·$stashedDraftCount",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                ),
+                                color = if (isRetro) retro.lcdInk else palette.accent,
+                                maxLines = 1,
                             )
                         }
                     }

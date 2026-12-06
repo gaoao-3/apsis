@@ -56,6 +56,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.overscroll
 import androidx.compose.foundation.rememberOverscrollEffect
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -127,6 +128,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -154,10 +157,21 @@ import dev.keycode.app.ui.components.AgyQuotaSheet
 import dev.keycode.app.ui.components.ArtifactHostCallbacks
 import dev.keycode.app.ui.components.ArtifactLibrarySheet
 import dev.keycode.app.ui.components.ArtifactViewerDialog
+import dev.keycode.app.ui.components.AssistantQuotePickerSheet
+import dev.keycode.app.ui.components.HostFileLinkTarget
 import dev.keycode.app.ui.components.LocalArtifactHost
+import dev.keycode.app.ui.components.PromptStashSheet
+import dev.keycode.app.ui.components.PromptStashStore
+import dev.keycode.app.ui.components.WorkspaceFileQuickPreviewDialog
+import dev.keycode.app.ui.components.parseHostFileLink
 import dev.keycode.app.ui.components.ComposerFloatingCapsulesBar
 import dev.keycode.app.ui.components.ContextDetailsSheet
 import dev.keycode.app.ui.components.EngineSwitchSheet
+import dev.keycode.app.ui.components.PreviewBrowserDialog
+import dev.keycode.app.ui.components.PreviewBrowserDisplayMode
+import dev.keycode.app.ui.components.PreviewMiniPlayerOverlay
+import dev.keycode.app.ui.components.extractLocalPreviewUrls
+import dev.keycode.app.ui.components.rememberPreviewBrowserSession
 import dev.keycode.app.ui.components.ConversationScrollbar
 import dev.keycode.app.ui.components.GlassActionButton
 import dev.keycode.app.ui.components.KcIcon
@@ -240,9 +254,19 @@ fun ChatScreen(
     var showModelPicker by remember { mutableStateOf(false) }
     var showAgyQuotaSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
+    val browserSession = rememberPreviewBrowserSession(
+        threadId = threadId,
+        daemonBaseUrlProvider = { store.currentCreds()?.baseUrl },
+        accessTokenProvider = { store.currentCreds()?.accessToken },
+    )
     var openArtifactId by remember { mutableStateOf<String?>(null) }
     var showArtifactLibrary by remember { mutableStateOf(false) }
     var artifactsLoading by remember { mutableStateOf(false) }
+    var quickPreviewFile by remember { mutableStateOf<HostFileLinkTarget?>(null) }
+    var quoteSourceMarkdown by remember { mutableStateOf<String?>(null) }
+    var showPromptStashSheet by remember { mutableStateOf(false) }
+    var stashedDrafts by remember { mutableStateOf(PromptStashStore.loadStashed(context)) }
+    var sentHistory by remember { mutableStateOf(PromptStashStore.loadHistory(context)) }
     var loadingError by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember(threadId) { mutableIntStateOf(0) }
     val activeBaseUrl = state.preferences.credentials?.baseUrl
@@ -672,7 +696,71 @@ fun ChatScreen(
         )
     }
 
-    CompositionLocalProvider(LocalArtifactHost provides artifactHost) {
+    val systemUriHandler = LocalUriHandler.current
+    val inAppUriHandler = remember(systemUriHandler, browserSession, workspaceCwd) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                val trimmed = uri.trim()
+                val fileTarget = parseHostFileLink(trimmed, workspaceCwd)
+                if (fileTarget != null) {
+                    quickPreviewFile = fileTarget
+                } else if (trimmed.startsWith("http://", ignoreCase = true) ||
+                    trimmed.startsWith("https://", ignoreCase = true)
+                ) {
+                    browserSession.openUrl(trimmed, PreviewBrowserDisplayMode.FULLSCREEN)
+                } else {
+                    systemUriHandler.openUri(trimmed)
+                }
+            }
+        }
+    }
+
+    // 参考 t3code agentOpenedPreviews：首次进入历史会话时只记录已有链接不打扰；
+    // 回合运行中或新消息出现新的本机 localhost:xxxx 服务链接时，自动弹出可拖拽悬浮小窗（PiP）。
+    val seenAutoPreviewUrls = remember(threadId) { LinkedHashSet<String>() }
+    var seededAutoPreviewUrls by remember(threadId) { mutableStateOf(false) }
+    LaunchedEffect(threadId, detail?.messages?.size, liveStream?.text, liveStream?.toolCalls) {
+        val allMsgs = detail?.messages ?: return@LaunchedEffect
+        val liveTexts = buildList {
+            liveStream?.text?.let { add(it) }
+            liveStream?.toolCalls?.forEach { tc ->
+                tc.resultText?.let { add(it) }
+            }
+        }
+        if (!seededAutoPreviewUrls) {
+            allMsgs.forEach { m ->
+                extractLocalPreviewUrls(m.text).forEach { seenAutoPreviewUrls.add(it) }
+                m.toolCalls.forEach { tc ->
+                    tc.resultText?.let { extractLocalPreviewUrls(it).forEach { u -> seenAutoPreviewUrls.add(u) } }
+                }
+            }
+            liveTexts.forEach { t -> extractLocalPreviewUrls(t).forEach { seenAutoPreviewUrls.add(it) } }
+            seededAutoPreviewUrls = true
+            return@LaunchedEffect
+        }
+        val candidateTexts = buildList {
+            allMsgs.lastOrNull { it.role == "assistant" }?.let { last ->
+                add(last.text)
+                last.toolCalls.forEach { tc -> tc.resultText?.let { add(it) } }
+            }
+            addAll(liveTexts)
+        }
+        val freshUrl = candidateTexts
+            .asSequence()
+            .flatMap { extractLocalPreviewUrls(it).asSequence() }
+            .firstOrNull { it !in seenAutoPreviewUrls }
+        if (freshUrl != null) {
+            seenAutoPreviewUrls.add(freshUrl)
+            if (browserSession.displayMode == PreviewBrowserDisplayMode.HIDDEN) {
+                browserSession.openUrl(freshUrl, PreviewBrowserDisplayMode.MINI_PIP)
+            }
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalArtifactHost provides artifactHost,
+        LocalUriHandler provides inAppUriHandler,
+    ) {
     Box(
         modifier =
             Modifier
@@ -904,6 +992,10 @@ fun ChatScreen(
                                     driver = currentDriver,
                                     onRunCode = runCodeOnHost,
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                                    workspaceRoot = workspaceCwd,
+                                    onOpenFilePreview = { target -> quickPreviewFile = target },
+                                    onOpenGitDiff = { onOpenGit(threadId) },
+                                    onQuoteText = { md -> quoteSourceMarkdown = md },
                                 )
                             }
                         }
@@ -1257,6 +1349,7 @@ fun ChatScreen(
                                         Modifier.liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                                     },
                                 )
+                                .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = if (isRetroIsland) 3.dp else 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1395,9 +1488,9 @@ fun ChatScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onOpenGit(threadId)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 KcIcon(resId = R.drawable.ic_kc_git_branch, size = 13.5.dp, tint = palette.secondaryText)
                                 Text(
@@ -1410,6 +1503,89 @@ fun ChatScreen(
                                     color = palette.foreground.copy(alpha = 0.92f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
+                                    .height(14.dp)
+                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
+                            )
+
+                            // 终端 QuickBash
+                            Row(
+                                modifier = Modifier
+                                    .springPress(0.94f)
+                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showBashSheet = true
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                KcIcon(resId = R.drawable.ic_px_terminal, size = 13.5.dp, tint = palette.secondaryText)
+                                Text(
+                                    text = "终端",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                    color = palette.foreground.copy(alpha = 0.92f),
+                                    maxLines = 1,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
+                                    .height(14.dp)
+                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
+                            )
+
+                            // 内置浏览器工作台（参考 t3code，小窗保活时高亮提示）
+                            val isMiniPipActive = browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP
+                            Row(
+                                modifier = Modifier
+                                    .springPress(0.94f)
+                                    .then(
+                                        if (isRetroIsland && isMiniPipActive) {
+                                            Modifier.retroLcdScreen(
+                                                dark = dark,
+                                                cornerRadius = 4.dp,
+                                                borderWidth = 1.25.dp,
+                                            )
+                                        } else {
+                                            Modifier.clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
+                                        },
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (isMiniPipActive) {
+                                            browserSession.expandToFullscreen()
+                                        } else {
+                                            browserSession.openStartPage()
+                                        }
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                KcIcon(
+                                    resId = R.drawable.ic_kc_globe,
+                                    size = 13.5.dp,
+                                    tint = if (isMiniPipActive) (if (isRetroIsland) retroIsland.lcdInk else palette.success) else palette.secondaryText,
+                                )
+                                Text(
+                                    text = if (isMiniPipActive) "小窗中" else "浏览器",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                    color = if (isMiniPipActive && isRetroIsland) retroIsland.lcdInk else palette.foreground.copy(alpha = 0.92f),
+                                    maxLines = 1,
                                 )
                             }
                         }
@@ -1694,6 +1870,9 @@ fun ChatScreen(
 
                         inputText.value = ""
                         pendingAttachments.clear()
+                        if (outgoing.isNotBlank() && !outgoing.startsWith("/")) {
+                            sentHistory = PromptStashStore.recordHistory(context, outgoing)
+                        }
                         val shouldQueueLocally =
                             (thread?.status == "running" || thread?.status == "waiting") &&
                                 (mode == "follow_up" || (supportsHarnessModes && mode != "steer"))
@@ -1732,10 +1911,27 @@ fun ChatScreen(
                     },
                     enterBehavior = state.preferences.composerEnterBehavior,
                     voiceConfig = state.preferences.toVoiceConfig(),
+                    stashedDraftCount = stashedDrafts.size,
+                    onStashCurrentDraft = {
+                        val current = inputText.value.trim()
+                        if (current.isNotEmpty()) {
+                            stashedDrafts = PromptStashStore.stashDraft(context, current)
+                            inputText.value = ""
+                            Toast.makeText(context, "草稿已暂存（共 ${stashedDrafts.size} 条）", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onOpenStashSheet = {
+                        stashedDrafts = PromptStashStore.loadStashed(context)
+                        sentHistory = PromptStashStore.loadHistory(context)
+                        showPromptStashSheet = true
+                    },
                 )
                 }
             }
         }
+
+        // t3code 同款可拖拽画中画悬浮预览小窗（与全屏内置浏览器共享同一个活 WebView）
+        PreviewMiniPlayerOverlay(session = browserSession)
     }
 
 
@@ -1913,10 +2109,46 @@ fun ChatScreen(
     }
     if (showBashSheet) {
         QuickBashSheet(
+            workspaceLabel = thread?.worktreePath ?: thread?.cwd.orEmpty(),
             onDismiss = { showBashSheet = false },
             onRun = { cmd ->
                 val creds = store.currentCreds() ?: error("未连接")
                 store.api.runBash(creds, threadId, cmd)
+            },
+            onSendToAgent = { snippet ->
+                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
+            },
+            onOpenUrl = { url ->
+                browserSession.openUrl(url, PreviewBrowserDisplayMode.MINI_PIP)
+            },
+        )
+    }
+
+    if (browserSession.displayMode == PreviewBrowserDisplayMode.FULLSCREEN) {
+        val creds = store.currentCreds()
+        PreviewBrowserDialog(
+            session = browserSession,
+            daemonBaseUrl = creds?.baseUrl,
+            accessToken = creds?.accessToken,
+            onFetchLocalServers = {
+                val activeCreds = store.currentCreds() ?: return@PreviewBrowserDialog emptyList()
+                store.api.fetchPreviewPorts(activeCreds)
+            },
+            onSendToAgent = { snippet ->
+                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
+            },
+            onAttachScreenshot = { fileName, base64Png, pageUrl ->
+                val activeCreds = store.currentCreds()
+                    ?: return@PreviewBrowserDialog Result.failure(IllegalStateException("尚未连接主机"))
+                runCatching {
+                    val uploaded = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        store.api.uploadAttachment(activeCreds, fileName, "image/png", base64Png)
+                    }
+                    pendingAttachments.add(uploaded)
+                    if (inputText.value.isBlank()) {
+                        inputText.value = "请查看这张浏览器截图（$pageUrl）："
+                    }
+                }
             },
         )
     }
@@ -1960,6 +2192,54 @@ fun ChatScreen(
                 }
             },
             onDismiss = { showArtifactLibrary = false },
+        )
+    }
+
+    quickPreviewFile?.let { target ->
+        WorkspaceFileQuickPreviewDialog(
+            target = target,
+            onReadFile = { relPath ->
+                val creds = store.currentCreds() ?: error("尚未连接主机")
+                store.api.readFilePreview(creds, threadId, relPath)
+            },
+            onQuoteCodeToAgent = { snippet ->
+                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
+            },
+            onDismiss = { quickPreviewFile = null },
+        )
+    }
+
+    if (showPromptStashSheet) {
+        PromptStashSheet(
+            stashedDrafts = stashedDrafts,
+            sentHistory = sentHistory,
+            onPickItem = { item, fromStash ->
+                val current = inputText.value.trim()
+                if (current.isNotEmpty() && current != item.text) {
+                    stashedDrafts = PromptStashStore.stashDraft(context, current)
+                }
+                if (fromStash) {
+                    stashedDrafts = PromptStashStore.removeStashed(context, item.id)
+                }
+                inputText.value = item.text
+            },
+            onDeleteStash = { id ->
+                stashedDrafts = PromptStashStore.removeStashed(context, id)
+            },
+            onClearHistory = {
+                sentHistory = PromptStashStore.clearHistory(context)
+            },
+            onDismiss = { showPromptStashSheet = false },
+        )
+    }
+
+    quoteSourceMarkdown?.let { md ->
+        AssistantQuotePickerSheet(
+            sourceMarkdown = md,
+            onConfirmQuote = { cited ->
+                inputText.value = if (inputText.value.isBlank()) cited else "$cited${inputText.value}"
+            },
+            onDismiss = { quoteSourceMarkdown = null },
         )
     }
     }

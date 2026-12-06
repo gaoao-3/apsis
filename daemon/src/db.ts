@@ -1343,10 +1343,62 @@ export class KeyCodeDatabase {
 
   getUsageAggregation(rangeDays: number = 30, scope: UsageScope = "all") {
     const normalizedScope: UsageScope = scope === "apsis" ? "apsis" : "all";
-    const cutoff = new Date(Date.now() - rangeDays * 24 * 60 * 60 * 1000).toISOString();
+    const clampedDays = Math.max(1, Math.min(90, Math.trunc(rangeDays) || 30));
+    const isHourly = clampedDays === 1;
+    const pad2 = (n: number): string => String(n).padStart(2, "0");
+    const formatLocalDate = (d: Date): string =>
+      `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const formatLocalHour = (d: Date): string =>
+      `${formatLocalDate(d)} ${pad2(d.getHours())}:00`;
+
+    const now = new Date();
+    const bucketKeys: string[] = [];
+    let cutoffDate: Date;
+    if (isHourly) {
+      const endHour = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), 0, 0, 0);
+      cutoffDate = new Date(endHour.getTime() - 23 * 60 * 60 * 1000);
+      for (let i = 0; i < 24; i += 1) {
+        bucketKeys.push(formatLocalHour(new Date(cutoffDate.getTime() + i * 60 * 60 * 1000)));
+      }
+    } else {
+      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      cutoffDate = new Date(todayStart.getFullYear(), todayStart.getMonth(), todayStart.getDate() - (clampedDays - 1), 0, 0, 0, 0);
+      for (let i = 0; i < clampedDays; i += 1) {
+        const d = new Date(cutoffDate.getFullYear(), cutoffDate.getMonth(), cutoffDate.getDate() + i, 0, 0, 0, 0);
+        bucketKeys.push(formatLocalDate(d));
+      }
+    }
+    const cutoff = cutoffDate.toISOString();
+
     const scopeWhere =
       normalizedScope === "apsis"
-        ? "l.source = 'apsis'"
+        ? `(
+            (
+              l.source = 'agy_log'
+              AND l.agy_session_id IS NOT NULL
+              AND (
+                EXISTS (
+                  SELECT 1 FROM threads t_own
+                  WHERE t_own.agy_session_id IS NOT NULL AND LOWER(t_own.agy_session_id) = l.agy_session_id
+                )
+                OR EXISTS (
+                  SELECT 1 FROM usage_ledger a_own
+                  WHERE a_own.source = 'apsis' AND a_own.agy_session_id IS NOT NULL AND LOWER(a_own.agy_session_id) = l.agy_session_id
+                )
+              )
+            )
+            OR (
+              l.source = 'apsis'
+              AND (
+                l.agy_session_id IS NULL
+                OR TRIM(l.agy_session_id) = ''
+                OR NOT EXISTS (
+                  SELECT 1 FROM usage_ledger g
+                  WHERE g.source = 'agy_log' AND g.agy_session_id = LOWER(l.agy_session_id)
+                )
+              )
+            )
+          )`
         : `(
             l.source = 'agy_log'
             OR l.agy_session_id IS NULL
@@ -1436,6 +1488,10 @@ export class KeyCodeDatabase {
     });
 
     const dailyMap = new Map<string, UsageBucket>();
+    for (const key of bucketKeys) {
+      dailyMap.set(key, emptyBucket());
+    }
+    const activeLocalDates = new Set<string>();
     const providerMap = new Map<string, UsageBucket & { isSubscription: boolean }>();
     const modelMap = new Map<
       string,
@@ -1551,10 +1607,18 @@ export class KeyCodeDatabase {
         b.cacheSavedCost += rowSaved;
       };
 
-      const dateKey = r.created_at.slice(0, 10);
+      const createdDate = new Date(r.created_at);
+      const validCreated = Number.isFinite(createdDate.getTime());
+      const localDateKey = validCreated ? formatLocalDate(createdDate) : r.created_at.slice(0, 10);
+      const dateKey = isHourly
+        ? (validCreated ? formatLocalHour(createdDate) : `${localDateKey} 00:00`)
+        : localDateKey;
       const daily = dailyMap.get(dateKey) ?? emptyBucket();
       addTo(daily);
       dailyMap.set(dateKey, daily);
+      if (input + cached + cacheWrite + output > 0) {
+        activeLocalDates.add(localDateKey);
+      }
 
       const provKey = (r.provider || r.engine || "pi").toLowerCase();
       const prov = providerMap.get(provKey) ?? { ...emptyBucket(), isSubscription };
@@ -1674,12 +1738,13 @@ export class KeyCodeDatabase {
       }))
       .sort((a, b) => b.totalTokens - a.totalTokens);
 
-    const activeDays = daily.filter((d) => d.total > 0).length;
+    const activeDays = activeLocalDates.size;
     const avgDailyTokens = activeDays > 0 ? Math.round(totalProcessed / activeDays) : 0;
     const syncStats = this.getUsageSyncStats();
 
     return {
-      rangeDays,
+      rangeDays: clampedDays,
+      bucketUnit: isHourly ? ("hour" as const) : ("day" as const),
       scope: normalizedScope,
       syncedLogFiles: syncStats.syncedLogFiles,
       syncedLogSteps: syncStats.syncedLogSteps,

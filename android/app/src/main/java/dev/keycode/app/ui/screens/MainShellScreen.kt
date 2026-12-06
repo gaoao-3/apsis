@@ -2175,7 +2175,21 @@ private fun GeminiWelcomeCanvas(
                     ?.minOrNull()
                     ?.let { (it * 100.0).coerceIn(0.0, 100.0).toInt() }
             }
-            val usageCost30d = state.usageStats?.totalCostUsd ?: 0.0
+            val homeUsage = state.homeUsageStats30d
+                ?: state.usageStats?.takeIf { it.rangeDays == 30 }
+                ?: state.usageStats
+            val usageCost30d = homeUsage?.totalCostUsd ?: 0.0
+            val homeUsageRangeTag = when (homeUsage?.rangeDays) {
+                1 -> "24h"
+                7 -> "7天"
+                90 -> "90天"
+                else -> "30天"
+            }
+            val homeUsageKindLabel = when {
+                homeUsage != null && homeUsage.apiPaidCostUsd > 0.0 && homeUsage.subscriptionCostUsd <= 0.0 -> "${homeUsageRangeTag}实付"
+                homeUsage != null && homeUsage.apiPaidCostUsd > 0.0 -> "${homeUsageRangeTag}消耗"
+                else -> "${homeUsageRangeTag}等价"
+            }
             val hostLabel = state.hostname.ifBlank { state.preferences.credentials?.hostname ?: "开发主机" }
             val hostOnline = connectionState == ConnectionState.CONNECTED
             Row(
@@ -2253,7 +2267,7 @@ private fun GeminiWelcomeCanvas(
                             if (minQuotaPct != null) append("余量 ${minQuotaPct}%")
                             if (usageCost30d > 0.0) {
                                 if (isNotEmpty()) append(" · ")
-                                append("30天实耗")
+                                append(homeUsageKindLabel)
                             }
                             if (isEmpty()) append("真实费用与配额")
                         },

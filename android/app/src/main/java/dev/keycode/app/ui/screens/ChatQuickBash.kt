@@ -1,229 +1,754 @@
 package dev.keycode.app.ui.screens
 
 import android.widget.Toast
-import android.app.Activity
-import android.view.WindowManager
-import dev.keycode.app.ui.components.rememberSheetReveal
-import dev.keycode.app.ui.components.sheetReveal
-import dev.keycode.app.ui.components.ReconnectionBanner
-import dev.keycode.app.ui.components.ChatScrollingBus
-import dev.keycode.app.ui.components.ConversationScrollbar
-import dev.keycode.app.ui.components.isConversationAtBottom
-import dev.keycode.app.ui.components.scrollToConversationBottom
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.sp
-import dev.keycode.app.ui.components.PiBrandBadge
-import dev.keycode.app.ui.components.formatCleanModelName
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlin.math.min
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.graphics.graphicsLayer
-import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Difference
-import androidx.compose.material.icons.rounded.Error
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.Button
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.keycode.app.data.AttachmentRef
-import dev.keycode.app.data.KeyCodeStore
-import dev.keycode.app.data.PendingUiRequest
-import dev.keycode.app.data.ThreadMessage
-import dev.keycode.app.data.ToolCallRecord
-import dev.keycode.app.data.ToolDisplayMode
-import dev.keycode.app.ui.components.ContextDetailsSheet
-import dev.keycode.app.ui.components.MarkdownView
-import dev.keycode.app.ui.components.ThreeTierComposer
-import dev.keycode.app.ui.components.TodoListCard
-import dev.keycode.app.ui.components.KeyCodeHeader
-import dev.keycode.app.ui.theme.LocalKeyCodePalette
-import dev.keycode.app.ui.components.GlassActionButton
-import dev.keycode.app.ui.components.LocalLiquidBackdrop
-import androidx.compose.runtime.CompositionLocalProvider
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
+import dev.keycode.app.data.BashResponse
+import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.KcIcon
+import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.extractLocalPreviewUrls
+import dev.keycode.app.ui.components.parseAnsiToAnnotatedString
+import dev.keycode.app.ui.components.rememberSheetReveal
+import dev.keycode.app.ui.components.retroGridCanvas
+import dev.keycode.app.ui.components.retroHardBox
+import dev.keycode.app.ui.components.retroInputWell
+import dev.keycode.app.ui.components.retroLcdScreen
+import dev.keycode.app.ui.components.retroLcdTokens
+import dev.keycode.app.ui.components.sheetReveal
+import dev.keycode.app.ui.components.stripAnsiCodes
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imeNestedScroll
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
-import kotlinx.coroutines.delay
-import android.os.SystemClock
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.conflate
-import java.util.Locale
+
+private data class QuickBashEntry(
+    val id: Long,
+    val command: String,
+    val output: String,
+    val exitCode: Int,
+    val durationMs: Long?,
+)
+
+private val QUICK_PRESETS = listOf(
+    "git status -sb" to "git -c color.status=always status -sb",
+    "git log" to "git log -n 8 --oneline --decorate --color=always",
+    "ls -la" to "ls -la --color=always",
+    "pwd" to "pwd",
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun QuickBashSheet(
+    workspaceLabel: String = "",
     onDismiss: () -> Unit,
-    onRun: suspend (String) -> dev.keycode.app.data.BashResponse,
+    onRun: suspend (String) -> BashResponse,
+    onSendToAgent: ((String) -> Unit)? = null,
+    onOpenUrl: ((String) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
+
     var cmd by remember { mutableStateOf("") }
-    var output by remember { mutableStateOf<String?>(null) }
-    var exitCode by remember { mutableStateOf<Int?>(null) }
     var running by remember { mutableStateOf(false) }
+    var runningCommand by remember { mutableStateOf<String?>(null) }
+    var fullScreen by remember { mutableStateOf(false) }
+    var wrapLines by remember { mutableStateOf(false) }
+    var activeCwd by remember { mutableStateOf(workspaceLabel) }
+    val entries = remember { mutableStateListOf<QuickBashEntry>() }
+    val history = remember { mutableStateListOf<String>() }
+    val listState = rememberLazyListState()
+
+    fun executeCommand(rawCmd: String) {
+        val trimmed = rawCmd.trim()
+        if (trimmed.isEmpty() || running) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        history.remove(trimmed)
+        history.add(0, trimmed)
+        if (history.size > 12) history.removeAt(history.lastIndex)
+        cmd = ""
+        running = true
+        runningCommand = trimmed
+        scope.launch {
+            val started = System.currentTimeMillis()
+            runCatching { onRun(trimmed) }
+                .onSuccess { res ->
+                    if (!res.cwd.isNullOrBlank()) {
+                        activeCwd = res.cwd
+                    }
+                    entries.add(
+                        QuickBashEntry(
+                            id = System.nanoTime(),
+                            command = trimmed,
+                            output = res.output.ifBlank { "(无输出)" },
+                            exitCode = res.exitCode,
+                            durationMs = res.durationMs ?: (System.currentTimeMillis() - started),
+                        ),
+                    )
+                }
+                .onFailure { err ->
+                    entries.add(
+                        QuickBashEntry(
+                            id = System.nanoTime(),
+                            command = trimmed,
+                            output = "\u001B[31m${err.message ?: "执行失败"}\u001B[0m",
+                            exitCode = -1,
+                            durationMs = System.currentTimeMillis() - started,
+                        ),
+                    )
+                }
+            running = false
+            runningCommand = null
+        }
+    }
+
+    LaunchedEffect(entries.size, running) {
+        val target = entries.size + (if (running) 1 else 0)
+        if (target > 0) {
+            listState.animateScrollToItem((target - 1).coerceAtLeast(0))
+        }
+    }
+
+    // 终端内部统一使用高对比度暗屏（磷光黑绿）以确保 ANSI 16/256/RGB 彩色清晰
+    val termBg = if (isRetro) Color(0xFF0E130E) else Color(0xFF111418)
+    val termFg = if (isRetro) Color(0xFFDDF3D7) else Color(0xFFE6EDF3)
+    val termPrompt = if (isRetro) retro.sendYellow else Color(0xFFF5B400)
+    val termOkBg = Color(0xFF1A3A20)
+    val termOkFg = Color(0xFF82F27A)
+    val termErrBg = Color(0xFF3E1919)
+    val termErrFg = Color(0xFFFF8A80)
 
     val sheetReveal = rememberSheetReveal(sheetState)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = if (isRetro) retro.canvas else palette.chrome,
+        shape = RoundedCornerShape(topStart = if (isRetro) 10.dp else 22.dp, topEnd = if (isRetro) 10.dp else 22.dp),
+        dragHandle = null,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (fullScreen) Modifier.fillMaxHeight(0.95f) else Modifier.heightIn(min = 430.dp, max = 640.dp))
+                .then(if (isRetro) Modifier.retroGridCanvas(dark = dark) else Modifier)
                 .sheetReveal(sheetReveal)
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("快捷终端命令", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-            OutlinedTextField(
-                value = cmd,
-                onValueChange = { cmd = it },
-                placeholder = { Text("例如 git status 或 pnpm test") },
-                singleLine = true,
+            // Top Console Header
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                onClick = {
-                    val trimmed = cmd.trim()
-                    if (trimmed.isEmpty()) return@Button
-                    scope.launch {
-                        running = true
-                        runCatching { onRun(trimmed) }
-                            .onSuccess {
-                                output = it.output.ifBlank { "(无输出)" }
-                                exitCode = it.exitCode
-                            }
-                            .onFailure {
-                                output = it.message ?: "执行失败"
-                                exitCode = -1
-                            }
-                        running = false
-                    }
-                },
-                enabled = !running && cmd.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(if (running) "正在执行…" else "在当前工作区执行")
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .then(
+                            if (isRetro) Modifier.retroLcdScreen(dark = dark, cornerRadius = 5.dp, borderWidth = 1.5.dp)
+                            else Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.accentSoft),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KcIcon(
+                        resId = R.drawable.ic_px_terminal,
+                        size = 16.dp,
+                        tint = if (isRetro) retro.lcdInk else palette.accent,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "QUICK TERMINAL · ANSI",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = codeFont,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = palette.foreground,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = activeCwd.ifBlank { "当前工作区" }.let { p ->
+                            if (p.length > 34) "…${p.takeLast(33)}" else p
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = codeFont,
+                            fontSize = 10.5.sp,
+                        ),
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                @Composable
+                fun ConsoleKey(
+                    label: String? = null,
+                    iconRes: Int? = null,
+                    active: Boolean = false,
+                    onClick: () -> Unit,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (isRetro) {
+                                    Modifier.retroHardBox(
+                                        cornerRadius = 5.dp,
+                                        backgroundColor = if (active) retro.lcdBg else retro.card,
+                                        borderColor = retro.border,
+                                        shadowColor = retro.hardShadow,
+                                        borderWidth = 1.5.dp,
+                                        shadowOffsetX = 1.5.dp,
+                                        shadowOffsetY = 1.5.dp,
+                                    )
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (active) palette.accentSoft else palette.card)
+                                        .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
+                                },
+                            )
+                            .clickable(onClick = onClick)
+                            .padding(horizontal = if (label != null) 8.dp else 7.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (iconRes != null) {
+                            KcIcon(
+                                resId = iconRes,
+                                size = 14.dp,
+                                tint = if (active && isRetro) retro.lcdInk else palette.foreground,
+                            )
+                        } else if (label != null) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = codeFont,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp,
+                                ),
+                                color = if (active && isRetro) retro.lcdInk else palette.foreground,
+                            )
+                        }
+                    }
+                }
+
+                ConsoleKey(label = if (wrapLines) "折行" else "横滚", active = wrapLines) {
+                    wrapLines = !wrapLines
+                }
+                ConsoleKey(iconRes = R.drawable.ic_px_fullscreen, active = fullScreen) {
+                    fullScreen = !fullScreen
+                }
+                if (entries.isNotEmpty()) {
+                    ConsoleKey(iconRes = R.drawable.ic_px_trash) {
+                        entries.clear()
+                    }
+                }
             }
-            if (output != null) {
-                Text(
-                    text = "退出码: $exitCode",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (exitCode == 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
+
+            // ANSI Phosphor Terminal Screen
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .then(
+                        if (isRetro) {
+                            Modifier.retroHardBox(
+                                cornerRadius = 7.dp,
+                                backgroundColor = termBg,
+                                borderColor = retro.border,
+                                shadowColor = retro.hardShadow,
+                                borderWidth = 1.75.dp,
+                                shadowOffsetX = 2.dp,
+                                shadowOffsetY = 2.5.dp,
+                            )
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(termBg)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
+                        },
+                    ),
+            ) {
+                if (entries.isEmpty() && !running) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = buildString {
+                                appendLine("┌─────────────────────────────┐")
+                                appendLine("│  APSIS PIXEL TERMINAL v1.0  │")
+                                appendLine("│  ANSI 256/RGB · 2:1 MONO    │")
+                                append("└─────────────────────────────┘")
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = codeFont,
+                                lineHeight = 17.sp,
+                                fontSize = 11.5.sp,
+                            ),
+                            color = Color(0xFF82F27A),
+                        )
+                        Text(
+                            text = "点下方快捷命令立即运行，或在底部输入任意 Bash 命令；支持 ANSI 彩色、2:1 框线与像素连字。",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = codeFont,
+                                lineHeight = 16.sp,
+                            ),
+                            color = Color(0xFF8EA18A),
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        itemsIndexed(entries, key = { _, e -> e.id }) { idx, entry ->
+                            val parsedOutput = remember(entry.id, entry.output) {
+                                parseAnsiToAnnotatedString(
+                                    raw = entry.output,
+                                    dark = true,
+                                    defaultForeground = termFg,
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (idx > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(1.dp)
+                                            .background(Color(0xFF263125)),
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                }
+                                // Command prompt + status bar
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "$",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontFamily = codeFont,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = termPrompt,
+                                    )
+                                    Text(
+                                        text = entry.command,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontFamily = codeFont,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "calt, liga",
+                                        ),
+                                        color = Color.White,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    // Exit code badge
+                                    val ok = entry.exitCode == 0
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(if (ok) termOkBg else termErrBg)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = if (ok) "OK" else "E:${entry.exitCode}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = codeFont,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 10.sp,
+                                            ),
+                                            color = if (ok) termOkFg else termErrFg,
+                                        )
+                                    }
+                                    entry.durationMs?.let { ms ->
+                                        Text(
+                                            text = if (ms >= 1000) "${ms / 1000}.${(ms % 1000) / 100}s" else "${ms}ms",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = codeFont,
+                                                fontSize = 10.sp,
+                                            ),
+                                            color = Color(0xFF7D917A),
+                                        )
+                                    }
+                                }
+
+                                // ANSI output body
+                                val bodyMod = if (wrapLines) {
+                                    Modifier.fillMaxWidth()
+                                } else {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                }
+                                Box(modifier = bodyMod) {
+                                    Text(
+                                        text = parsedOutput,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = codeFont,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                            fontFeatureSettings = "calt, liga",
+                                        ),
+                                        color = termFg,
+                                        softWrap = wrapLines,
+                                    )
+                                }
+
+                                // Per-command quick action footer
+                                val detectedUrls = remember(entry.id) {
+                                    extractLocalPreviewUrls(stripAnsiCodes(entry.output))
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (onOpenUrl != null) {
+                                        detectedUrls.take(2).forEach { localUrl ->
+                                            val shortPort = localUrl.removePrefix("http://").removePrefix("https://").trimEnd('/')
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(Color(0xFF1A3420))
+                                                    .border(1.dp, Color(0xFF5FE664), RoundedCornerShape(4.dp))
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onOpenUrl(localUrl)
+                                                        onDismiss()
+                                                    }
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                KcIcon(resId = R.drawable.ic_px_web, size = 11.dp, tint = Color(0xFF82F27A))
+                                                Text(
+                                                    text = "预览 $shortPort ›",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = codeFont,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 10.5.sp,
+                                                    ),
+                                                    color = Color(0xFF82F27A),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color(0xFF1C241C))
+                                            .border(1.dp, Color(0xFF334232), RoundedCornerShape(4.dp))
+                                            .clickable {
+                                                clipboard.setText(AnnotatedString(stripAnsiCodes(entry.output)))
+                                                Toast.makeText(context, "已复制终端输出", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        KcIcon(resId = R.drawable.ic_px_copy, size = 11.dp, tint = Color(0xFFA7BAA4))
+                                        Text(
+                                            text = "复制",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                                            color = Color(0xFFA7BAA4),
+                                        )
+                                    }
+                                    if (onSendToAgent != null) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(0xFF282616))
+                                                .border(1.dp, termPrompt.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                                .clickable {
+                                                    val plain = stripAnsiCodes(entry.output).take(2400)
+                                                    val snippet = "我在终端执行了 `${entry.command}`（退出码 ${entry.exitCode}），输出如下：\n```\n$plain\n```\n"
+                                                    onSendToAgent(snippet)
+                                                    onDismiss()
+                                                }
+                                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            KcIcon(resId = R.drawable.ic_px_send, size = 11.dp, tint = termPrompt)
+                                            Text(
+                                                text = "发给 Agent",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                                color = termPrompt,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (running && runningCommand != null) {
+                            item(key = "running_indicator") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(top = 4.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 2.dp,
+                                        color = termPrompt,
+                                    )
+                                    Text(
+                                        text = "$ $runningCommand …",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                                        color = termPrompt,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Preset + Recent History Capsules
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                QUICK_PRESETS.forEach { (label, actualCmd) ->
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (isRetro) {
+                                    Modifier.retroHardBox(
+                                        cornerRadius = 5.dp,
+                                        backgroundColor = retro.card,
+                                        borderColor = retro.border,
+                                        shadowColor = retro.hardShadow,
+                                        borderWidth = 1.25.dp,
+                                        shadowOffsetX = 1.dp,
+                                        shadowOffsetY = 1.5.dp,
+                                    )
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.card)
+                                        .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
+                                },
+                            )
+                            .clickable(enabled = !running) { executeCommand(actualCmd) }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = codeFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                            ),
+                            color = if (isRetro) retro.lcdInk else palette.accent,
+                        )
+                    }
+                }
+                history.filterNot { h -> QUICK_PRESETS.any { it.second == h } }.take(4).forEach { histCmd ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(palette.cardAlt)
+                            .border(1.dp, palette.border, RoundedCornerShape(5.dp))
+                            .clickable { cmd = histCmd }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = histCmd.take(22),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                            color = palette.secondaryText,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            // Bottom Command Input Dock
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (isRetro) Modifier.retroInputWell(dark = dark, cornerRadius = 5.dp)
+                            else Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.card)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp)),
+                        )
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = output!!,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
-                        modifier = Modifier.padding(10.dp),
+                        text = "$",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = codeFont,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = if (isRetro) retro.sendYellow else palette.accent,
                     )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (cmd.isEmpty()) {
+                            Text(
+                                text = "输入 Bash 命令（如 rg / git / test）…",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont),
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = cmd,
+                            onValueChange = { cmd = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                color = palette.foreground,
+                                fontFamily = codeFont,
+                                fontFeatureSettings = "calt, liga",
+                            ),
+                            cursorBrush = SolidColor(palette.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { executeCommand(cmd) }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                val canRun = !running && cmd.isNotBlank()
+                Box(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .then(
+                            if (isRetro) {
+                                Modifier.retroHardBox(
+                                    cornerRadius = 5.dp,
+                                    backgroundColor = if (canRun) retro.sendYellow else retro.card,
+                                    borderColor = if (canRun) retro.hardShadow else retro.border,
+                                    shadowColor = retro.hardShadow,
+                                    borderWidth = 1.5.dp,
+                                    shadowOffsetX = 1.5.dp,
+                                    shadowOffsetY = 2.dp,
+                                    topBevelColor = if (canRun) retro.sendYellowHighlight else retro.topBevel,
+                                )
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (canRun) palette.accent else palette.cardAlt)
+                            },
+                        )
+                        .clickable(enabled = canRun) { executeCommand(cmd) }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (running) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = if (isRetro) retro.foreground else palette.foreground,
+                        )
+                    } else {
+                        Text(
+                            text = "执行",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = codeFont,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = when {
+                                isRetro && canRun -> retro.sendYellowInk
+                                isRetro -> retro.mutedText
+                                canRun -> palette.onAccent
+                                else -> palette.mutedText
+                            },
+                        )
+                    }
                 }
             }
         }

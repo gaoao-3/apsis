@@ -67,6 +67,7 @@ data class KeyCodeUiState(
     val agyAccountBusyIds: Set<String> = emptySet(),
     val agyQuotaRefreshingAll: Boolean = false,
     val agyQuotaRefreshingIds: Set<String> = emptySet(),
+    val agyQuotaRefreshIntervalMinutes: Int = 30,
     val channels: List<AgentChannel> = emptyList(),
     val piProviders: List<PiModelProviderSummary> = emptyList(),
     val harnessModels: Map<String, List<ModelDescriptor>> = emptyMap(),
@@ -75,7 +76,10 @@ data class KeyCodeUiState(
     val showArchived: Boolean = false,
     val hostStatus: HostStatusResponse? = null,
     val usageStats: UsageResponse? = null,
+    val homeUsageStats30d: UsageResponse? = null,
+    val usageDays: Int = 30,
     val usageScope: String = "all",
+    val usageLoading: Boolean = false,
     /** FCM 离线推送状态与本机设备令牌。 */
     val fcmConfiguredInApp: Boolean = false,
     val fcmToken: String? = null,
@@ -131,6 +135,7 @@ class KeyCodeStore(private val appContext: Context) {
     private var idleGraceJob: Job? = null
     private var pingJob: Job? = null
     private var backgroundMetaJob: Job? = null
+    private var usageFetchJob: Job? = null
     @Volatile private var lastBackgroundAtMs: Long = 0L
     /** 最近访问过的会话详情内存缓存（LRU 上限 10 条），切回会话或从后台恢复时 0ms 秒开再后台刷新。 */
     private val detailCacheLock = Any()
@@ -468,13 +473,15 @@ class KeyCodeStore(private val appContext: Context) {
                     )
                 }
             }
-            if (isEmpty() && st.usageStats != null) {
-                val u = st.usageStats
+            val widgetUsage = st.homeUsageStats30d ?: st.usageStats
+            if (isEmpty() && widgetUsage != null) {
+                val u = widgetUsage
                 val totalM = u.totalProcessed / 1_000_000.0
+                val hitPct = String.format(java.util.Locale.US, "%.0f%%", u.overallCacheHitRate.coerceIn(0.0, 100.0))
                 add(
                     WidgetQuotaEntry(
-                        name = "近 ${u.rangeDays} 天用量",
-                        detail = "缓存命中 ${(u.overallCacheHitRate * 100).toInt()}%",
+                        name = if (u.rangeDays == 1) "近 24h 用量" else "近 ${u.rangeDays} 天用量",
+                        detail = "缓存命中 $hitPct",
                         percentText = String.format(java.util.Locale.US, "%.1fM", totalM),
                     ),
                 )
@@ -632,6 +639,7 @@ class KeyCodeStore(private val appContext: Context) {
                     agyAccounts = data.agyAccounts,
                     disabledAgyAccounts = data.disabledAgyAccounts,
                     defaultAgyAccountId = data.defaultAgyAccountId,
+                    agyQuotaRefreshIntervalMinutes = data.agyQuotaRefreshIntervalMinutes,
                     channels = data.channels,
                     piProviders = data.piProviders,
                     harnessModels = data.harnessModels.mapValues { (driver, list) ->
@@ -655,12 +663,22 @@ class KeyCodeStore(private val appContext: Context) {
             backgroundMetaJob?.cancel()
             backgroundMetaJob = scope.launch(Dispatchers.IO) {
                 val hostStatus = runCatching { api.getHostStatus(creds) }.getOrNull()
-                val usageStats = runCatching { api.getUsage(creds, 30, _state.value.usageScope) }.getOrNull()
-                if (activeCredentials == creds && (hostStatus != null || usageStats != null)) {
+                val currentScope = _state.value.usageScope
+                val currentDays = _state.value.usageDays
+                val home30d = runCatching { api.getUsage(creds, 30, currentScope) }.getOrNull()
+                val activeUsage = if (currentDays == 30) {
+                    home30d
+                } else {
+                    runCatching { api.getUsage(creds, currentDays, currentScope) }.getOrNull()
+                }
+                if (activeCredentials == creds && (hostStatus != null || home30d != null || activeUsage != null)) {
                     _state.update {
+                        val scopeMatched = it.usageScope == currentScope
+                        val daysMatched = it.usageDays == currentDays
                         it.copy(
                             hostStatus = hostStatus ?: it.hostStatus,
-                            usageStats = usageStats ?: it.usageStats,
+                            homeUsageStats30d = if (scopeMatched) (home30d ?: it.homeUsageStats30d) else it.homeUsageStats30d,
+                            usageStats = if (scopeMatched && daysMatched) (activeUsage ?: it.usageStats) else it.usageStats,
                         )
                     }
                 }
@@ -723,15 +741,25 @@ class KeyCodeStore(private val appContext: Context) {
         usageScope: String = _state.value.usageScope,
         forceSync: Boolean = false,
     ) {
+        val clampedDays = days.coerceIn(1, 90)
         val normalizedScope = if (usageScope == "apsis") "apsis" else "all"
-        _state.update { it.copy(usageScope = normalizedScope) }
-        val creds = activeCredentials ?: return
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                val stats = api.getUsage(creds, days, normalizedScope, forceSync)
-                if (_state.value.usageScope == normalizedScope) {
-                    _state.update { it.copy(usageStats = stats) }
-                }
+        val creds = activeCredentials
+        if (creds == null) {
+            _state.update { it.copy(usageDays = clampedDays, usageScope = normalizedScope, usageLoading = false) }
+            return
+        }
+        _state.update { it.copy(usageDays = clampedDays, usageScope = normalizedScope, usageLoading = true) }
+        usageFetchJob?.cancel()
+        usageFetchJob = scope.launch(Dispatchers.IO) {
+            val stats = runCatching { api.getUsage(creds, clampedDays, normalizedScope, forceSync) }.getOrNull()
+            val home30d = if (clampedDays == 30) stats else null
+            _state.update { cur ->
+                val isCurrentRequest = cur.usageDays == clampedDays && cur.usageScope == normalizedScope
+                cur.copy(
+                    usageStats = if (isCurrentRequest && stats != null) stats else cur.usageStats,
+                    homeUsageStats30d = if (cur.usageScope == normalizedScope && home30d != null) home30d else cur.homeUsageStats30d,
+                    usageLoading = if (isCurrentRequest) false else cur.usageLoading,
+                )
             }
         }
     }
@@ -741,15 +769,25 @@ class KeyCodeStore(private val appContext: Context) {
         usageScope: String = _state.value.usageScope,
         forceSync: Boolean = true,
     ) {
+        val clampedDays = days.coerceIn(1, 90)
         val normalizedScope = if (usageScope == "apsis") "apsis" else "all"
-        _state.update { it.copy(usageScope = normalizedScope) }
         val creds = activeCredentials ?: return
+        usageFetchJob?.cancel()
+        _state.update { it.copy(usageDays = clampedDays, usageScope = normalizedScope, usageLoading = true) }
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
-                val stats = api.getUsage(creds, days, normalizedScope, forceSync)
-                if (_state.value.usageScope == normalizedScope) {
-                    _state.update { it.copy(usageStats = stats) }
-                }
+            val stats = runCatching { api.getUsage(creds, clampedDays, normalizedScope, forceSync) }.getOrNull()
+            val home30d = if (clampedDays == 30) {
+                stats
+            } else {
+                runCatching { api.getUsage(creds, 30, normalizedScope, false) }.getOrNull()
+            }
+            _state.update { cur ->
+                val isCurrentRequest = cur.usageDays == clampedDays && cur.usageScope == normalizedScope
+                cur.copy(
+                    usageStats = if (isCurrentRequest && stats != null) stats else cur.usageStats,
+                    homeUsageStats30d = if (cur.usageScope == normalizedScope && home30d != null) home30d else cur.homeUsageStats30d,
+                    usageLoading = if (isCurrentRequest) false else cur.usageLoading,
+                )
             }
         }
     }
@@ -1937,6 +1975,7 @@ class KeyCodeStore(private val appContext: Context) {
                         cur.copy(
                             agyAccounts = res.accounts,
                             defaultAgyAccountId = res.accounts.firstOrNull { it.isDefault }?.id ?: cur.defaultAgyAccountId,
+                            agyQuotaRefreshIntervalMinutes = res.refreshIntervalMinutes ?: cur.agyQuotaRefreshIntervalMinutes,
                         )
                     }
                 } else {
@@ -1944,12 +1983,13 @@ class KeyCodeStore(private val appContext: Context) {
                         res.quota?.let { put(it.accountId, it) }
                         res.quotas.forEach { put(it.accountId, it) }
                     }
-                    if (patchById.isNotEmpty()) {
+                    if (patchById.isNotEmpty() || res.refreshIntervalMinutes != null) {
                         _state.update { cur ->
                             cur.copy(
                                 agyAccounts = cur.agyAccounts.map { acc ->
                                     patchById[acc.id]?.let { acc.copy(quota = it) } ?: acc
                                 },
+                                agyQuotaRefreshIntervalMinutes = res.refreshIntervalMinutes ?: cur.agyQuotaRefreshIntervalMinutes,
                             )
                         }
                     }
@@ -1967,12 +2007,29 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
+    suspend fun updateAgyQuotaRefreshInterval(minutes: Int): Result<Int> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        val normalized = if (minutes <= 0) 0 else minutes.coerceIn(5, 720)
+        val previous = _state.value.agyQuotaRefreshIntervalMinutes
+        _state.update { it.copy(agyQuotaRefreshIntervalMinutes = normalized) }
+        return runCatching {
+            val res = api.updateAgyQuotaSettings(creds, normalized)
+            applyAgyAccountInventory(res)
+            res.refreshIntervalMinutes ?: res.quotaRefreshIntervalMinutes ?: normalized
+        }.onFailure {
+            _state.update { cur -> cur.copy(agyQuotaRefreshIntervalMinutes = previous) }
+        }
+    }
+
     private fun applyAgyAccountInventory(res: AgyAccountsResponse) {
         _state.update { cur ->
             cur.copy(
                 agyAccounts = res.accounts,
                 disabledAgyAccounts = res.disabledAccounts,
                 defaultAgyAccountId = res.defaultAccountId,
+                agyQuotaRefreshIntervalMinutes = res.quotaRefreshIntervalMinutes
+                    ?: res.refreshIntervalMinutes
+                    ?: cur.agyQuotaRefreshIntervalMinutes,
                 channels = res.channels ?: cur.channels,
             )
         }

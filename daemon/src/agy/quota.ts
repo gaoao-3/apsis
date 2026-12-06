@@ -46,10 +46,21 @@ export interface AgyRuntimeSpec {
   readonly env: Readonly<Record<string, string>>;
 }
 
-/** 30 分钟本地缓存，避免频繁触达官方后端。 */
-const QUOTA_TTL_MS = 30 * 60_000;
+/** 默认 30 分钟本地缓存与自动刷新周期，支持自由设置（0=手动，5~720 分钟）。 */
+export const DEFAULT_QUOTA_REFRESH_MINUTES = 30;
+export const MIN_QUOTA_REFRESH_MINUTES = 5;
+export const MAX_QUOTA_REFRESH_MINUTES = 720;
+const QUOTA_TTL_MS = DEFAULT_QUOTA_REFRESH_MINUTES * 60_000;
 const AGY_USAGE_TIMEOUT_MS = 60_000;
 const EPOCH_SENTINEL_CUTOFF_MS = 86_400_000;
+
+export function normalizeQuotaRefreshIntervalMinutes(raw: unknown): number {
+  const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(n)) return DEFAULT_QUOTA_REFRESH_MINUTES;
+  const rounded = Math.round(n);
+  if (rounded <= 0) return 0;
+  return Math.max(MIN_QUOTA_REFRESH_MINUTES, Math.min(MAX_QUOTA_REFRESH_MINUTES, rounded));
+}
 
 const WINDOW_DURATION_MS: Readonly<Record<string, number>> = {
   "5h": 5 * 60 * 60_000,
@@ -224,19 +235,50 @@ export interface AgyQuotaServiceOptions {
  */
 export class AgyQuotaService {
   private readonly cacheFile: string;
+  private readonly settingsFile: string;
   private readonly resolveRuntime: () => AgyRuntimeSpec;
   private readonly runUsageImpl: (homePath: string, runtime: AgyRuntimeSpec) => Promise<string>;
   private readonly nowImpl: () => number;
-  private readonly ttlMs: number;
+  private readonly fixedTtlMs: number | null;
+  private refreshIntervalMinutes: number | null = null;
   private cache: QuotaCacheMap | null = null;
   private readonly inFlight = new Map<string, Promise<AgyAccountQuota>>();
 
   constructor(options: AgyQuotaServiceOptions) {
     this.cacheFile = path.join(options.dataDir, "agy-quota-cache.json");
+    this.settingsFile = path.join(options.dataDir, "agy-quota-settings.json");
     this.resolveRuntime = options.resolveRuntime;
     this.runUsageImpl = options.runUsageImpl ?? defaultRunUsageViaAgy;
     this.nowImpl = options.nowImpl ?? (() => Date.now());
-    this.ttlMs = options.ttlMs ?? QUOTA_TTL_MS;
+    this.fixedTtlMs = options.ttlMs ?? null;
+  }
+
+  getRefreshIntervalMinutes(): number {
+    if (this.refreshIntervalMinutes !== null) return this.refreshIntervalMinutes;
+    this.refreshIntervalMinutes = loadQuotaSettingsFile(this.settingsFile);
+    return this.refreshIntervalMinutes;
+  }
+
+  setRefreshIntervalMinutes(minutes: number): number {
+    const normalized = normalizeQuotaRefreshIntervalMinutes(minutes);
+    this.refreshIntervalMinutes = normalized;
+    try {
+      const tmp = `${this.settingsFile}.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ refreshIntervalMinutes: normalized, updatedAt: new Date(this.nowImpl()).toISOString() }, null, 2),
+      );
+      fs.renameSync(tmp, this.settingsFile);
+    } catch {
+      // ignore persistence error
+    }
+    return normalized;
+  }
+
+  private getEffectiveTtlMs(): number {
+    if (this.fixedTtlMs !== null) return this.fixedTtlMs;
+    const mins = this.getRefreshIntervalMinutes();
+    return mins > 0 ? mins * 60_000 : QUOTA_TTL_MS;
   }
 
   getCached(accountId: string): AgyAccountQuota | null {
@@ -291,7 +333,7 @@ export class AgyQuotaService {
       existing &&
       !existing.error &&
       existing.groups.length > 0 &&
-      this.nowImpl() - Date.parse(existing.checkedAt) < this.ttlMs
+      this.nowImpl() - Date.parse(existing.checkedAt) < this.getEffectiveTtlMs()
     ) {
       return existing;
     }
@@ -387,6 +429,15 @@ export class AgyQuotaService {
     } catch {
       // 缓存写盘失败不影响当次响应
     }
+  }
+}
+
+function loadQuotaSettingsFile(file: string): number {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { refreshIntervalMinutes?: unknown };
+    return normalizeQuotaRefreshIntervalMinutes(raw?.refreshIntervalMinutes);
+  } catch {
+    return DEFAULT_QUOTA_REFRESH_MINUTES;
   }
 }
 

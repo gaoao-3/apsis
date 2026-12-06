@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataObject
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -46,6 +47,7 @@ fun MessageActionSheet(
     onDismiss: () -> Unit,
     onSelectText: (() -> Unit)? = null,
     onCopyCode: (() -> Unit)? = null,
+    onQuoteText: (() -> Unit)? = null,
     selecting: Boolean = false,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -82,6 +84,17 @@ fun MessageActionSheet(
                     onDismiss()
                 },
             )
+            if (onQuoteText != null) {
+                ActionRow(
+                    icon = Icons.Rounded.FormatQuote,
+                    label = "引用追问",
+                    hint = "点选段落插入引用块继续追问",
+                    onClick = {
+                        onQuoteText()
+                        onDismiss()
+                    },
+                )
+            }
             if (onSelectText != null) {
                 ActionRow(
                     icon = Icons.Rounded.TextFields,

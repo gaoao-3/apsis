@@ -80,6 +80,7 @@ data class UsageThreadStat(
 @Serializable
 data class UsageResponse(
     val rangeDays: Int = 30,
+    val bucketUnit: String = "day",
     val scope: String = "all",
     val syncedLogFiles: Int = 0,
     val syncedLogSteps: Int = 0,
@@ -270,6 +271,7 @@ data class BootstrapResponse(
     val agyAccounts: List<AgyAccountInfo> = emptyList(),
     val disabledAgyAccounts: List<AgyAccountInfo> = emptyList(),
     val defaultAgyAccountId: String? = null,
+    val agyQuotaRefreshIntervalMinutes: Int = 30,
     val channels: List<AgentChannel> = emptyList(),
     val piProviders: List<PiModelProviderSummary> = emptyList(),
     val harnessModels: Map<String, List<AgyModelInfo>> = emptyMap(),
@@ -320,6 +322,7 @@ data class AgyQuotaResponse(
     val quota: AgyAccountQuota? = null,
     val quotas: List<AgyAccountQuota> = emptyList(),
     val accounts: List<AgyAccountInfo> = emptyList(),
+    val refreshIntervalMinutes: Int? = null,
 )
 
 @Immutable
@@ -347,6 +350,8 @@ data class AgyAccountsResponse(
     val accounts: List<AgyAccountInfo> = emptyList(),
     val disabledAccounts: List<AgyAccountInfo> = emptyList(),
     val defaultAccountId: String? = null,
+    val quotaRefreshIntervalMinutes: Int? = null,
+    val refreshIntervalMinutes: Int? = null,
     val channels: List<AgentChannel>? = null,
 )
 
@@ -705,6 +710,24 @@ data class FilePreviewResponse(
 )
 
 @Serializable
+data class CodeSearchMatch(
+    val relativePath: String,
+    val line: Int = 1,
+    val column: Int = 1,
+    val lineText: String = "",
+    val matchText: String = "",
+)
+
+@Serializable
+data class CodeSearchResponse(
+    val query: String = "",
+    val matches: List<CodeSearchMatch> = emptyList(),
+    val truncated: Boolean = false,
+    val engine: String = "node",
+    val durationMs: Long = 0,
+)
+
+@Serializable
 data class GitFileChange(
     val path: String,
     val status: String,
@@ -756,6 +779,27 @@ data class GitCommitResponse(
 data class BashResponse(
     val output: String = "",
     val exitCode: Int = 0,
+    val cwd: String? = null,
+    val durationMs: Long? = null,
+)
+
+@Immutable
+@Serializable
+data class DiscoveredLocalServer(
+    val port: Int,
+    val url: String = "",
+    val processName: String = "",
+    val pid: Int? = null,
+    val cwd: String? = null,
+    val projectName: String? = null,
+    val title: String? = null,
+    val statusCode: Int = 200,
+    val contentType: String? = null,
+)
+
+@Serializable
+data class PreviewPortsResponse(
+    val servers: List<DiscoveredLocalServer> = emptyList(),
 )
 
 @Serializable

@@ -409,6 +409,25 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AgyQuotaResponse.serializer(), raw)
     }
 
+    suspend fun updateAgyQuotaSettings(
+        creds: ConnectionCredentials,
+        refreshIntervalMinutes: Int,
+    ): AgyAccountsResponse {
+        val body =
+            buildJsonObject {
+                put("refreshIntervalMinutes", JsonPrimitive(refreshIntervalMinutes))
+            }
+        val raw =
+            requestRaw(
+                creds.baseUrl,
+                creds.accessToken,
+                "PUT",
+                "/api/antigravity/quota/settings",
+                body.toString(),
+            )
+        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
+    }
+
     suspend fun fetchAgyModels(
         creds: ConnectionCredentials,
         force: Boolean = false,
@@ -583,6 +602,11 @@ class KeyCodeApi {
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/bash", body.toString())
     }
 
+    suspend fun fetchPreviewPorts(creds: ConnectionCredentials): List<DiscoveredLocalServer> {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/preview/ports")
+        return KeyCodeJson.instance.decodeFromString(PreviewPortsResponse.serializer(), raw).servers
+    }
+
     suspend fun getGitStatus(
         creds: ConnectionCredentials,
         threadId: String,
@@ -645,10 +669,27 @@ class KeyCodeApi {
         threadId: String,
         query: String,
     ): List<String> {
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/files/search?q=${enc(query)}")
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/files/search?q=${enc(query)}&limit=60")
         val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
         val arr = obj["files"] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { it.jsonPrimitive.contentOrNull }
+    }
+
+    suspend fun searchWorkspaceContent(
+        creds: ConnectionCredentials,
+        threadId: String,
+        query: String,
+        caseSensitive: Boolean = false,
+        regex: Boolean = false,
+        limit: Int = 80,
+    ): CodeSearchResponse {
+        val qs = buildString {
+            append("?q=").append(enc(query))
+            if (caseSensitive) append("&caseSensitive=1")
+            if (regex) append("&regex=1")
+            append("&limit=").append(limit)
+        }
+        return request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/files/grep$qs")
     }
 
     suspend fun uploadAttachment(

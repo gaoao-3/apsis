@@ -259,6 +259,114 @@ test("AgyLogSyncService 增量同步 .db 与 transcript 回退，并在 scope=al
     assert.equal(extThread.external, true);
     assert.equal(extThread.source, "agy_log");
     assert.equal(extThread.title, "终端 Kettu 会话");
+
+    // 验证 7 天返回 7 个连续本地自然日、24h 返回 24 个连续本地小时桶
+    const weekStats = db.getUsageAggregation(7, "all");
+    assert.equal(weekStats.bucketUnit, "day");
+    assert.equal(weekStats.daily.length, 7);
+    const dayStats = db.getUsageAggregation(1, "all");
+    assert.equal(dayStats.bucketUnit, "hour");
+    assert.equal(dayStats.daily.length, 24);
+    assert.ok(dayStats.daily.every((b) => /^\d{4}-\d{2}-\d{2} \d{2}:00$/.test(b.date)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scope=apsis 优先采用 Apsis 会话对应的 agy_log 完整步级用量，不漏算中间工具步且排除外部会话", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-usage-apsis-scope-"));
+  try {
+    const db = new KeyCodeDatabase(path.join(dir, "keycode.sqlite"));
+    const apsisSid = "22222222-3333-4444-5555-666666666666";
+    const extSid = "77777777-8888-9999-aaaa-bbbbbbbbbbbb";
+    const nowIso = new Date().toISOString();
+
+    const tAgy = db.createThread({
+      projectId: null,
+      title: "多步工具调用会话",
+      cwd: dir,
+      engine: "agy",
+      provider: "agy",
+      modelId: "gemini-4-neon",
+    });
+    db.updateThread(tAgy.id, { agySessionId: apsisSid });
+
+    // Apsis 消息表只落了最后 1 步（$4.65）
+    db.appendMessage({
+      id: "apsis-last-step-only",
+      threadId: tAgy.id,
+      role: "assistant",
+      text: "done",
+      thinking: "",
+      toolCalls: [],
+      attachments: [],
+      createdAt: nowIso,
+      usage: {
+        inputTokens: 1_000_000,
+        cachedTokens: 1_000_000,
+        cacheWriteTokens: 0,
+        outputTokens: 100_000,
+        costUsd: 0,
+      },
+    });
+
+    // agy_log 同步到了该 Apsis 会话的 2 步（共 $9.30）+ 外部会话 1 步（$4.65）
+    db.upsertAgyLogUsageBatch(
+      [
+        {
+          messageId: `agylog:${apsisSid}:1`,
+          agySessionId: apsisSid,
+          threadTitle: "多步工具调用会话",
+          agyAccount: null,
+          modelId: "gemini-4-neon",
+          inputTokens: 1_000_000,
+          cachedTokens: 1_000_000,
+          cacheWriteTokens: 0,
+          thinkingTokens: 0,
+          responseTokens: 100_000,
+          outputTokens: 100_000,
+          createdAt: nowIso,
+        },
+        {
+          messageId: `agylog:${apsisSid}:2`,
+          agySessionId: apsisSid,
+          threadTitle: "多步工具调用会话",
+          agyAccount: null,
+          modelId: "gemini-4-neon",
+          inputTokens: 1_000_000,
+          cachedTokens: 1_000_000,
+          cacheWriteTokens: 0,
+          thinkingTokens: 0,
+          responseTokens: 100_000,
+          outputTokens: 100_000,
+          createdAt: nowIso,
+        },
+        {
+          messageId: `agylog:${extSid}:1`,
+          agySessionId: extSid,
+          threadTitle: "外部 CLI 会话",
+          agyAccount: null,
+          modelId: "gemini-4-neon",
+          inputTokens: 1_000_000,
+          cachedTokens: 1_000_000,
+          cacheWriteTokens: 0,
+          thinkingTokens: 0,
+          responseTokens: 100_000,
+          outputTokens: 100_000,
+          createdAt: nowIso,
+        },
+      ],
+      { filePath: "/tmp/test.db", source: "agy_log", size: 100, mtimeNs: "1" },
+    );
+
+    const apsisOnly = db.getUsageAggregation(7, "apsis");
+    assert.ok(Math.abs(apsisOnly.totalCostUsd - 9.3) < 1e-3, `expected 9.30, got ${apsisOnly.totalCostUsd}`);
+    assert.equal(apsisOnly.threads.length, 1);
+    assert.equal(apsisOnly.threads[0]!.id, tAgy.id);
+
+    const allScope = db.getUsageAggregation(7, "all");
+    assert.ok(Math.abs(allScope.totalCostUsd - 13.95) < 1e-3, `expected 13.95, got ${allScope.totalCostUsd}`);
+    assert.equal(allScope.threads.length, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

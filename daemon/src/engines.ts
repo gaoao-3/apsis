@@ -241,6 +241,18 @@ export class EngineRouter {
     return this.agy.queryAllQuotas(force);
   }
 
+  getAgyQuotaRefreshIntervalMinutes(): number {
+    return this.agy.getQuotaRefreshIntervalMinutes();
+  }
+
+  setAgyQuotaRefreshIntervalMinutes(minutes: number): number {
+    return this.agy.setQuotaRefreshIntervalMinutes(minutes);
+  }
+
+  startAgyQuotaAutoRefresh(): void {
+    this.agy.startQuotaAutoRefresh();
+  }
+
   getLiveStream(threadId: string): LiveStreamState | null {
     const engine = this.engineFor(threadId);
     if (engine === "agy") return this.agy.getLiveStream(threadId);
@@ -399,19 +411,42 @@ export class EngineRouter {
   async runBashCommand(
     threadId: string,
     command: string,
-  ): Promise<{ readonly output: string; readonly exitCode: number }> {
-    const engine = this.engineFor(threadId);
-    if (engine === "pi") {
-      return this.pi.runBashCommand(threadId, command);
-    }
-    const { execFile } = await import("node:child_process");
+  ): Promise<{ readonly output: string; readonly exitCode: number; readonly cwd?: string; readonly durationMs?: number }> {
+    const started = Date.now();
     const summary = this.db.getThreadSummary(threadId);
     const cwd = summary?.worktreePath ?? summary?.cwd ?? process.cwd();
+    const engine = this.engineFor(threadId);
+    if (engine === "pi") {
+      const res = await this.pi.runBashCommand(threadId, command);
+      return { ...res, cwd, durationMs: Date.now() - started };
+    }
+    const { execFile } = await import("node:child_process");
     return new Promise((resolve) => {
-      execFile("bash", ["-lc", command], { cwd, timeout: 120_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-        const code = typeof (err as { code?: number } | null)?.code === "number" ? (err as { code: number }).code : err ? 1 : 0;
-        resolve({ output: `${stdout}${stderr}`.trim(), exitCode: code });
-      });
+      execFile(
+        "bash",
+        ["-lc", command],
+        {
+          cwd,
+          timeout: 120_000,
+          maxBuffer: 4 * 1024 * 1024,
+          env: {
+            ...process.env,
+            TERM: "xterm-256color",
+            COLORTERM: "truecolor",
+            FORCE_COLOR: "1",
+            CLICOLOR_FORCE: "1",
+          },
+        },
+        (err, stdout, stderr) => {
+          const code = typeof (err as { code?: number } | null)?.code === "number" ? (err as { code: number }).code : err ? 1 : 0;
+          resolve({
+            output: `${stdout}${stderr}`.replace(/\s+$/, ""),
+            exitCode: code,
+            cwd,
+            durationMs: Date.now() - started,
+          });
+        },
+      );
     });
   }
 

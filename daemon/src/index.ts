@@ -180,6 +180,8 @@ function main(): void {
       void pi.warmCatalog(os.homedir());
       // 后台增量同步本机 Antigravity（CLI/IDE/多账号）会话日志至 usage_ledger
       agyLogSync.startBackground();
+      // 按用户配置的周期（默认 30 分钟，可自由调整/关闭）串行自动刷新 Antigravity 账号额度
+      engines.startAgyQuotaAutoRefresh();
     },
   );
 

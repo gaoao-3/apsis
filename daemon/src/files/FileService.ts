@@ -1,8 +1,25 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AttachmentRef } from "../types.ts";
+
+export interface CodeSearchMatch {
+  readonly relativePath: string;
+  readonly line: number;
+  readonly column: number;
+  readonly lineText: string;
+  readonly matchText: string;
+}
+
+export interface CodeSearchResult {
+  readonly query: string;
+  readonly matches: readonly CodeSearchMatch[];
+  readonly truncated: boolean;
+  readonly engine: "rg" | "node";
+  readonly durationMs: number;
+}
 
 export interface FileEntry {
   readonly name: string;
@@ -136,13 +153,13 @@ export function readWorkspaceFilePreview(root: string, relPath: string): FilePre
   };
 }
 
-export function searchWorkspaceFiles(root: string, query: string, limit = 30): string[] {
+export function searchWorkspaceFiles(root: string, query: string, limit = 50): string[] {
   const needle = query.trim().toLowerCase();
   const resolvedRoot = path.resolve(root);
   const matches: string[] = [];
 
   const walk = (dir: string, depth: number) => {
-    if (depth > 6 || matches.length >= limit * 4) return;
+    if (depth > 12 || matches.length >= limit * 4) return;
     let dirents: fs.Dirent[];
     try {
       dirents = fs.readdirSync(dir, { withFileTypes: true });
@@ -166,6 +183,244 @@ export function searchWorkspaceFiles(root: string, query: string, limit = 30): s
 
   walk(resolvedRoot, 0);
   return matches.slice(0, limit);
+}
+
+export interface CodeSearchOptions {
+  readonly caseSensitive?: boolean;
+  readonly regex?: boolean;
+  readonly limit?: number;
+  /** 仅用于测试强制走纯 Node 回退路径。 */
+  readonly forceNodeFallback?: boolean;
+}
+
+export async function searchWorkspaceContent(
+  root: string,
+  query: string,
+  options: CodeSearchOptions = {},
+): Promise<CodeSearchResult> {
+  const started = Date.now();
+  const trimmed = query.trim();
+  const limit = Math.max(1, Math.min(options.limit ?? 80, 200));
+  if (!trimmed) {
+    return { query: "", matches: [], truncated: false, engine: "node", durationMs: 0 };
+  }
+
+  const resolvedRoot = path.resolve(root);
+  if (!options.forceNodeFallback) {
+    const rgRes = await tryRipgrepSearch(resolvedRoot, trimmed, {
+      caseSensitive: options.caseSensitive ?? false,
+      regex: options.regex ?? false,
+      limit,
+    });
+    if (rgRes) {
+      return {
+        query: trimmed,
+        matches: rgRes.matches,
+        truncated: rgRes.truncated,
+        engine: "rg",
+        durationMs: Date.now() - started,
+      };
+    }
+  }
+
+  const nodeRes = nodeFallbackSearch(resolvedRoot, trimmed, {
+    caseSensitive: options.caseSensitive ?? false,
+    regex: options.regex ?? false,
+    limit,
+  });
+  return {
+    query: trimmed,
+    matches: nodeRes.matches,
+    truncated: nodeRes.truncated,
+    engine: "node",
+    durationMs: Date.now() - started,
+  };
+}
+
+function tryRipgrepSearch(
+  resolvedRoot: string,
+  query: string,
+  opts: { readonly caseSensitive: boolean; readonly regex: boolean; readonly limit: number },
+): Promise<{ readonly matches: CodeSearchMatch[]; readonly truncated: boolean } | null> {
+  const args = [
+    "--json",
+    "--max-count",
+    "12",
+    "--max-columns",
+    "240",
+    "--max-columns-preview",
+    "--max-filesize",
+    "512K",
+  ];
+  for (const dir of IGNORED_DIRS) {
+    args.push("--glob", `!${dir}/**`);
+  }
+  args.push(opts.caseSensitive ? "--case-sensitive" : "--ignore-case");
+  if (!opts.regex) {
+    args.push("--fixed-strings");
+  }
+  args.push("--", query, ".");
+
+  return new Promise((resolve) => {
+    execFile(
+      "rg",
+      args,
+      { cwd: resolvedRoot, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout) => {
+        const code = (err as { code?: string | number } | null)?.code;
+        if (code === "ENOENT") {
+          resolve(null);
+          return;
+        }
+        // rg exit code 1 means "no matches", 0 means "matches found"; >=2 means invalid regex or error
+        if (err && code !== 1) {
+          resolve(null);
+          return;
+        }
+        const matches: CodeSearchMatch[] = [];
+        let truncated = false;
+        for (const rawLine of stdout.split("\n")) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          let parsed: {
+            type?: string;
+            data?: {
+              path?: { text?: string };
+              lines?: { text?: string };
+              line_number?: number;
+              submatches?: Array<{ match?: { text?: string }; start?: number }>;
+            };
+          };
+          try {
+            parsed = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (parsed.type !== "match" || !parsed.data) continue;
+          const relPath = (parsed.data.path?.text ?? "").replace(/^\.\//, "");
+          const lineNum = parsed.data.line_number ?? 1;
+          const lineText = (parsed.data.lines?.text ?? "").replace(/\r?\n$/, "");
+          const first = parsed.data.submatches?.[0];
+          const matchText = first?.match?.text ?? query;
+          const column = (first?.start ?? 0) + 1;
+          if (!relPath) continue;
+          if (matches.length >= opts.limit) {
+            truncated = true;
+            break;
+          }
+          matches.push({
+            relativePath: relPath,
+            line: lineNum,
+            column,
+            lineText: lineText.slice(0, 240),
+            matchText,
+          });
+        }
+        resolve({ matches, truncated });
+      },
+    );
+  });
+}
+
+function nodeFallbackSearch(
+  resolvedRoot: string,
+  query: string,
+  opts: { readonly caseSensitive: boolean; readonly regex: boolean; readonly limit: number },
+): { readonly matches: CodeSearchMatch[]; readonly truncated: boolean } {
+  const MAX_FILE_BYTES = 512 * 1024;
+  const MAX_FILES_SCANNED = 2500;
+  const MAX_PER_FILE = 12;
+
+  let regex: RegExp | null = null;
+  if (opts.regex) {
+    try {
+      regex = new RegExp(query, opts.caseSensitive ? "" : "i");
+    } catch {
+      return { matches: [], truncated: false };
+    }
+  }
+  const needle = opts.caseSensitive ? query : query.toLowerCase();
+
+  const matches: CodeSearchMatch[] = [];
+  let truncated = false;
+  let scannedFiles = 0;
+
+  const walk = (dir: string, depth: number) => {
+    if (depth > 12 || truncated || scannedFiles >= MAX_FILES_SCANNED) return;
+    let dirents: fs.Dirent[];
+    try {
+      dirents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    dirents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const d of dirents) {
+      if (truncated || scannedFiles >= MAX_FILES_SCANNED) return;
+      if (IGNORED_DIRS.has(d.name)) continue;
+      const full = path.join(dir, d.name);
+      if (d.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (d.isFile()) {
+        scannedFiles++;
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(full);
+        } catch {
+          continue;
+        }
+        if (stat.size <= 0 || stat.size > MAX_FILE_BYTES) continue;
+        let buf: Buffer;
+        try {
+          buf = fs.readFileSync(full);
+        } catch {
+          continue;
+        }
+        const sample = buf.subarray(0, Math.min(2048, buf.length));
+        if (sample.includes(0)) continue;
+        const text = buf.toString("utf8");
+        const lines = text.split(/\r?\n/);
+        const rel = path.relative(resolvedRoot, full);
+        let fileHits = 0;
+        for (let i = 0; i < lines.length; i++) {
+          const lineText = lines[i] ?? "";
+          let col = -1;
+          let matchText = "";
+          if (regex) {
+            const m = regex.exec(lineText);
+            if (m) {
+              col = m.index;
+              matchText = m[0];
+            }
+          } else {
+            const hay = opts.caseSensitive ? lineText : lineText.toLowerCase();
+            const idx = hay.indexOf(needle);
+            if (idx >= 0) {
+              col = idx;
+              matchText = lineText.slice(idx, idx + query.length);
+            }
+          }
+          if (col >= 0) {
+            if (matches.length >= opts.limit) {
+              truncated = true;
+              return;
+            }
+            matches.push({
+              relativePath: rel,
+              line: i + 1,
+              column: col + 1,
+              lineText: lineText.slice(0, 240),
+              matchText,
+            });
+            fileHits++;
+            if (fileHits >= MAX_PER_FILE) break;
+          }
+        }
+      }
+    }
+  };
+
+  walk(resolvedRoot, 0);
+  return { matches, truncated };
 }
 
 export function saveUploadedAttachment(input: {

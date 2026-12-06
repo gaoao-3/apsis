@@ -14,6 +14,7 @@ import {
   listWorkspaceDirectory,
   readWorkspaceFilePreview,
   saveUploadedAttachment,
+  searchWorkspaceContent,
   searchWorkspaceFiles,
 } from "./files/FileService.ts";
 import {
@@ -33,6 +34,12 @@ import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
 import type { FcmPushService } from "./fcm.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
+import {
+  discoverLocalWebServers,
+  extractPreviewCookieToken,
+  extractPreviewRefererPort,
+  proxyLoopbackRequest,
+} from "./preview/previewService.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
 import type {
   ChannelConfig,
@@ -92,6 +99,7 @@ function buildAgyAccountsPayload(ctx: AppContext) {
     accounts: inventory.enabled.map(toAgyAccountJson),
     disabledAccounts: inventory.disabled.map(toAgyAccountJson),
     defaultAccountId: inventory.defaultAccountId,
+    quotaRefreshIntervalMinutes: ctx.engines.getAgyQuotaRefreshIntervalMinutes(),
   };
 }
 
@@ -212,11 +220,36 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
+  app.use("*", async (c, next) => {
+    const p = c.req.path;
+    if (p === "/health" || p === "/ws" || p.startsWith("/api/")) {
+      await next();
+      return;
+    }
+    const refPort = extractPreviewRefererPort(c.req.header("referer"));
+    if (refPort !== null) {
+      const cookieToken = extractPreviewCookieToken(c.req.header("cookie"));
+      if (cookieToken && ctx.db.findDeviceByTokenHash(sha256(cookieToken))) {
+        const rawUrl = new URL(c.req.url);
+        const qs = rawUrl.searchParams.toString();
+        return proxyLoopbackRequest(c.req.raw, refPort, qs ? `${rawUrl.pathname}?${qs}` : rawUrl.pathname, {
+          selfPort: ctx.config.port,
+          authToken: null,
+        });
+      }
+    }
+    await next();
+  });
+
   // Auth middleware for all remaining /api/* routes
   app.use("/api/*", async (c, next) => {
+    const previewCookieToken = c.req.path.startsWith("/api/preview/proxy/")
+      ? extractPreviewCookieToken(c.req.header("cookie"))
+      : null;
     const token =
       extractBearerToken(c.req.header("authorization")) ??
       c.req.query("token")?.trim() ??
+      previewCookieToken ??
       null;
     if (!token) {
       return c.json({ error: "未提供认证令牌" }, 401);
@@ -266,6 +299,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       agyAccounts: agyInventory.accounts,
       disabledAgyAccounts: agyInventory.disabledAccounts,
       defaultAgyAccountId: agyInventory.defaultAccountId,
+      agyQuotaRefreshIntervalMinutes: agyInventory.quotaRefreshIntervalMinutes,
       channels: ctx.channels.listChannels(),
       piProviders: ctx.providers.listProviders(),
       harnessModels: ctx.engines.listHarnessModels(),
@@ -412,6 +446,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json({
       quotas,
       accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+      refreshIntervalMinutes: ctx.engines.getAgyQuotaRefreshIntervalMinutes(),
     });
   });
 
@@ -425,12 +460,28 @@ export function createApiRouter(ctx: AppContext): Hono {
         quota,
         quotas: [quota],
         accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+        refreshIntervalMinutes: ctx.engines.getAgyQuotaRefreshIntervalMinutes(),
       });
     }
     const quotas = await ctx.engines.queryAllAgyQuotas(true);
     return c.json({
       quotas,
       accounts: ctx.engines.listAgyAccounts().map(toAgyAccountJson),
+      refreshIntervalMinutes: ctx.engines.getAgyQuotaRefreshIntervalMinutes(),
+    });
+  });
+
+  app.put("/api/antigravity/quota/settings", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { refreshIntervalMinutes?: unknown };
+    const updatedMinutes = ctx.engines.setAgyQuotaRefreshIntervalMinutes(
+      typeof body.refreshIntervalMinutes === "number"
+        ? body.refreshIntervalMinutes
+        : Number(body.refreshIntervalMinutes),
+    );
+    const snapshot = broadcastAgyAccountsUpdated(ctx);
+    return c.json({
+      refreshIntervalMinutes: updatedMinutes,
+      ...snapshot,
     });
   });
 
@@ -688,18 +739,21 @@ export function createApiRouter(ctx: AppContext): Hono {
     const scope: UsageScope = scopeRaw === "apsis" ? "apsis" : "all";
     const forceSync = c.req.query("sync") === "1" || c.req.query("sync") === "true";
 
-    if (scope === "all" && ctx.agyLogSync) {
+    if (ctx.agyLogSync) {
+      const st = ctx.agyLogSync.getStatus();
+      const staleMs = st.lastSyncAt ? Date.now() - Date.parse(st.lastSyncAt) : Number.POSITIVE_INFINITY;
       if (forceSync) {
         // 增量同步通常 <100ms；首次全量扫千余库时设 4s 上限，避免阻塞客户端刷新
         await Promise.race([
           ctx.agyLogSync.syncIncremental().catch(() => null),
           new Promise((resolve) => setTimeout(resolve, 4_000)),
         ]);
-      } else {
-        const st = ctx.agyLogSync.getStatus();
-        if (!st.lastSyncAt && !st.syncing) {
-          void ctx.agyLogSync.syncIncremental().catch(() => null);
-        }
+      } else if (!st.lastSyncAt || staleMs > 15_000) {
+        // 超过 15 秒未同步时顺手做一次轻量增量同步（最多等 1.2s），让刚结束的对话步级用量立刻上账
+        await Promise.race([
+          ctx.agyLogSync.syncIncremental().catch(() => null),
+          new Promise((resolve) => setTimeout(resolve, 1_200)),
+        ]);
       }
     }
 
@@ -728,6 +782,49 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json({
       status,
       syncStats: ctx.db.getUsageSyncStats(),
+    });
+  });
+
+  // --- Built-in Preview Browser: Host Port Discovery & Loopback Proxy ---
+
+  app.get("/api/preview/ports", async (c) => {
+    const servers = await discoverLocalWebServers({ selfPort: ctx.config.port });
+    return c.json({ servers });
+  });
+
+  app.all("/api/preview/proxy/:port", async (c) => {
+    const port = Number.parseInt(c.req.param("port"), 10);
+    const rawUrl = new URL(c.req.url);
+    rawUrl.searchParams.delete("token");
+    const qs = rawUrl.searchParams.toString();
+    const authToken =
+      extractBearerToken(c.req.header("authorization")) ??
+      c.req.query("token")?.trim() ??
+      extractPreviewCookieToken(c.req.header("cookie")) ??
+      null;
+    return proxyLoopbackRequest(c.req.raw, port, qs ? `/?${qs}` : "/", {
+      selfPort: ctx.config.port,
+      authToken,
+    });
+  });
+
+  app.all("/api/preview/proxy/:port/*", async (c) => {
+    const port = Number.parseInt(c.req.param("port"), 10);
+    const rawUrl = new URL(c.req.url);
+    const prefix = `/api/preview/proxy/${c.req.param("port")}`;
+    const restPath = rawUrl.pathname.startsWith(prefix)
+      ? rawUrl.pathname.slice(prefix.length) || "/"
+      : "/";
+    rawUrl.searchParams.delete("token");
+    const qs = rawUrl.searchParams.toString();
+    const authToken =
+      extractBearerToken(c.req.header("authorization")) ??
+      c.req.query("token")?.trim() ??
+      extractPreviewCookieToken(c.req.header("cookie")) ??
+      null;
+    return proxyLoopbackRequest(c.req.raw, port, qs ? `${restPath}?${qs}` : restPath, {
+      selfPort: ctx.config.port,
+      authToken,
     });
   });
 
@@ -1382,7 +1479,24 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!thread) return c.json({ error: "会话不存在" }, 404);
     const root = thread.worktreePath || thread.cwd;
     const q = c.req.query("q") ?? "";
-    return c.json({ files: searchWorkspaceFiles(root, q, 30) });
+    const limit = Number(c.req.query("limit") ?? "50");
+    return c.json({ files: searchWorkspaceFiles(root, q, Number.isFinite(limit) ? limit : 50) });
+  });
+
+  app.get("/api/threads/:id/files/grep", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const root = thread.worktreePath || thread.cwd;
+    const q = c.req.query("q") ?? "";
+    const caseSensitive = c.req.query("caseSensitive") === "1" || c.req.query("caseSensitive") === "true";
+    const regex = c.req.query("regex") === "1" || c.req.query("regex") === "true";
+    const limit = Number(c.req.query("limit") ?? "80");
+    const result = await searchWorkspaceContent(root, q, {
+      caseSensitive,
+      regex,
+      limit: Number.isFinite(limit) ? limit : 80,
+    });
+    return c.json(result);
   });
 
   app.post("/api/attachments", async (c) => {

@@ -4,6 +4,10 @@ import dev.keycode.app.data.AgyAccountQuota
 import dev.keycode.app.data.AgyQuotaBucket
 import dev.keycode.app.data.AgyQuotaGroup
 import dev.keycode.app.data.ContextStats
+import dev.keycode.app.data.UsageDailyStat
+import dev.keycode.app.ui.screens.buildUsageChartSeries
+import dev.keycode.app.ui.screens.formatQuotaRefreshIntervalLabel
+import dev.keycode.app.ui.screens.formatUsageBucketLabel
 import dev.keycode.app.ui.screens.splitTokenDisplay
 import dev.keycode.app.ui.screens.splitUsdDisplay
 import org.junit.Assert.assertEquals
@@ -148,5 +152,49 @@ class UsageAndContextFormatTest {
         assertEquals("18.5K", formatTelemetryTokens(18_500))
         assertEquals("1.2M", formatTelemetryTokens(1_200_000))
         assertEquals("640", formatTelemetryTokens(640))
+    }
+
+    @Test
+    fun usageDaysRoundTripAnd90DayChartAggregatesWithoutTruncation() {
+        assertEquals("24h", usageDaysToRangeKey(1))
+        assertEquals("7d", usageDaysToRangeKey(7))
+        assertEquals("30d", usageDaysToRangeKey(30))
+        assertEquals("90d", usageDaysToRangeKey(90))
+
+        // 24h hourly series stays 24 bars with span=1
+        val hourly = (0 until 24).map { h ->
+            UsageDailyStat(
+                date = String.format("2026-12-07 %02d:00", h),
+                cost = 1.0,
+                total = 1_000L,
+            )
+        }
+        val (hourlyBars, hourlySpan) = buildUsageChartSeries(hourly)
+        assertEquals(24, hourlyBars.size)
+        assertEquals(1, hourlySpan)
+        assertEquals("05:00", formatUsageBucketLabel("2026-12-07 05:00", isHourly = true, compactAxis = true))
+        assertEquals("12-07 05:00", formatUsageBucketLabel("2026-12-07 05:00", isHourly = true, compactAxis = false))
+
+        // 90d series aggregates into 30 three-day buckets covering full cost (zero truncation!)
+        val ninetyDays = (1..90).map { idx ->
+            UsageDailyStat(
+                date = String.format("2026-10-%02d", ((idx - 1) % 30) + 1),
+                cost = 2.0,
+                total = 5_000L,
+            )
+        }
+        val (aggBars, aggSpan) = buildUsageChartSeries(ninetyDays)
+        assertEquals(30, aggBars.size)
+        assertEquals(3, aggSpan)
+        assertEquals(180.0, aggBars.sumOf { it.cost }, 0.001)
+        assertEquals(450_000L, aggBars.sumOf { it.total })
+        assertEquals("10-01", formatUsageBucketLabel("2026-10-01~2026-10-03", isHourly = false, compactAxis = true))
+        assertEquals("10-01~10-03", formatUsageBucketLabel("2026-10-01~2026-10-03", isHourly = false, compactAxis = false))
+
+        assertEquals("仅手动刷新", formatQuotaRefreshIntervalLabel(0))
+        assertEquals("每 30 分钟自动同步", formatQuotaRefreshIntervalLabel(30))
+        assertEquals("每 1 小时自动同步", formatQuotaRefreshIntervalLabel(60))
+        assertEquals("每 2 小时自动同步", formatQuotaRefreshIntervalLabel(120))
+        assertEquals("每 45 分钟自动同步", formatQuotaRefreshIntervalLabel(45))
     }
 }

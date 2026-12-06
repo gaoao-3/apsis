@@ -707,6 +707,10 @@ export class AgySessionManager {
   private readonly health: AgyAccountHealthStore;
   private readonly meta: AgyAccountMetaStore;
   private readonly quota: AgyQuotaService;
+  private quotaRefreshTimer: NodeJS.Timeout | null = null;
+  private quotaInitialTimer: NodeJS.Timeout | null = null;
+  private quotaAutoRefreshStarted = false;
+  private quotaAutoRefreshRunning = false;
   private modelCache: { at: number; models: readonly AgyModel[] } | null = null;
   private readonly modelThinkingCache = new Map<string, readonly ThinkingLevel[]>();
   private readonly config: DaemonConfig;
@@ -946,6 +950,104 @@ export class AgySessionManager {
   async queryAllQuotas(force = false): Promise<readonly AgyAccountQuota[]> {
     const accounts = listAgyAccounts(this.config.agyAccountsDir);
     return this.quota.queryAll(accounts, force);
+  }
+
+  getQuotaRefreshIntervalMinutes(): number {
+    return this.quota.getRefreshIntervalMinutes();
+  }
+
+  setQuotaRefreshIntervalMinutes(minutes: number): number {
+    const normalized = this.quota.setRefreshIntervalMinutes(minutes);
+    if (this.quotaAutoRefreshStarted) {
+      this.rescheduleQuotaAutoRefresh(normalized > 0);
+    }
+    return normalized;
+  }
+
+  startQuotaAutoRefresh(): void {
+    this.quotaAutoRefreshStarted = true;
+    this.rescheduleQuotaAutoRefresh(true);
+  }
+
+  stopQuotaAutoRefresh(): void {
+    this.quotaAutoRefreshStarted = false;
+    if (this.quotaInitialTimer) {
+      clearTimeout(this.quotaInitialTimer);
+      this.quotaInitialTimer = null;
+    }
+    if (this.quotaRefreshTimer) {
+      clearInterval(this.quotaRefreshTimer);
+      this.quotaRefreshTimer = null;
+    }
+  }
+
+  private rescheduleQuotaAutoRefresh(checkSoon: boolean): void {
+    if (this.quotaInitialTimer) {
+      clearTimeout(this.quotaInitialTimer);
+      this.quotaInitialTimer = null;
+    }
+    if (this.quotaRefreshTimer) {
+      clearInterval(this.quotaRefreshTimer);
+      this.quotaRefreshTimer = null;
+    }
+    const intervalMinutes = this.quota.getRefreshIntervalMinutes();
+    if (intervalMinutes <= 0) return;
+
+    const intervalMs = intervalMinutes * 60_000;
+    if (checkSoon) {
+      this.quotaInitialTimer = setTimeout(() => {
+        this.quotaInitialTimer = null;
+        void this.runAutoQuotaRefresh();
+      }, 15_000);
+      this.quotaInitialTimer.unref();
+    }
+    this.quotaRefreshTimer = setInterval(() => {
+      void this.runAutoQuotaRefresh();
+    }, intervalMs);
+    this.quotaRefreshTimer.unref();
+  }
+
+  private async runAutoQuotaRefresh(): Promise<void> {
+    if (this.quotaAutoRefreshRunning) return;
+    if (this.quota.getRefreshIntervalMinutes() <= 0) return;
+    const eligible = this.listAccounts().filter((acc) => acc.health?.status !== "disabled");
+    if (eligible.length === 0) return;
+
+    this.quotaAutoRefreshRunning = true;
+    try {
+      const prevChecked = new Map(eligible.map((acc) => [acc.id, acc.quota?.checkedAt ?? ""]));
+      const updated = await this.quota.queryAll(eligible, false);
+      const changed = updated.some((q) => (prevChecked.get(q.accountId) ?? "") !== q.checkedAt);
+      if (changed) {
+        const inventory = this.listAccountInventory();
+        const toJson = (account: ManagedAgyAccount) => ({
+          id: account.id,
+          email: account.email,
+          tokenUpdatedAt: account.tokenUpdatedAt,
+          enabled: account.enabled,
+          isDefault: account.isDefault ?? false,
+          label: account.label ?? null,
+          disabledAt: account.disabledAt ?? null,
+          healthStatus: account.health?.status ?? "unknown",
+          healthError: account.health?.error ?? null,
+          healthCheckedAt: account.health?.checkedAt ?? null,
+          quota: account.quota ?? null,
+        });
+        this.bus.broadcastAll({
+          type: "agy.accounts.updated",
+          payload: {
+            accounts: inventory.enabled.map(toJson),
+            disabledAccounts: inventory.disabled.map(toJson),
+            defaultAccountId: inventory.defaultAccountId,
+            quotaRefreshIntervalMinutes: this.quota.getRefreshIntervalMinutes(),
+          },
+        });
+      }
+    } catch (err) {
+      console.warn("[AgyQuota] 自动刷新额度失败:", err instanceof Error ? err.message : String(err));
+    } finally {
+      this.quotaAutoRefreshRunning = false;
+    }
   }
 
   isAvailable(): boolean {
@@ -1900,6 +2002,7 @@ export class AgySessionManager {
 
   shutdown(): void {
     clearInterval(this.reaper);
+    this.stopQuotaAutoRefresh();
     for (const threadId of [...this.sessions.keys()]) this.disposeSession(threadId);
   }
 

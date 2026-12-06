@@ -100,6 +100,7 @@ import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
@@ -147,9 +148,12 @@ import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.ui.components.ContextDetailsSheet
+import dev.keycode.app.ui.components.HostFileLinkTarget
 import dev.keycode.app.ui.components.MarkdownView
 import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.TodoListCard
+import dev.keycode.app.ui.components.TurnChangedFilesStrip
+import dev.keycode.app.ui.components.extractTurnChangedFiles
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.KeyCodePalette
@@ -601,6 +605,10 @@ internal fun AssistantTurnItem(
     driver: String = "pi",
     onRunCode: ((String, String) -> Unit)? = null,
     onOpenSubagent: ((String) -> Unit)? = null,
+    workspaceRoot: String? = null,
+    onOpenFilePreview: ((HostFileLinkTarget) -> Unit)? = null,
+    onOpenGitDiff: (() -> Unit)? = null,
+    onQuoteText: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -621,6 +629,10 @@ internal fun AssistantTurnItem(
         } else {
             turn.finalAnswerText
         }
+
+    val changedFiles = remember(turn.steps, workspaceRoot) {
+        extractTurnChangedFiles(turn.steps.flatMap { it.toolCalls }, workspaceRoot)
+    }
 
     Column(
         modifier =
@@ -712,6 +724,15 @@ internal fun AssistantTurnItem(
             }
         }
 
+        // 本轮变更文件条（参考 t3code ChangedFilesTree）：仅在整轮完成后展示
+        if (!turn.isStreaming && changedFiles.isNotEmpty() && onOpenFilePreview != null) {
+            TurnChangedFilesStrip(
+                files = changedFiles,
+                onOpenFile = onOpenFilePreview,
+                onOpenGitDiff = onOpenGitDiff,
+            )
+        }
+
         // 回合唯一聚合底栏：只在整轮完成后展示一次，避免每步重复统计与复制按钮
         if (!turn.isStreaming && (turn.aggregatedUsage != null || turn.finalAnswerText.isNotBlank())) {
             Row(
@@ -758,19 +779,37 @@ internal fun AssistantTurnItem(
                 } ?: Spacer(Modifier.width(1.dp))
 
                 if (turn.finalAnswerText.isNotBlank()) {
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
-                            Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(28.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        KcIcon(
-                            resId = R.drawable.ic_kc_copy,
-                            contentDescription = "复制回复",
-                            tint = palette.mutedText,
-                            size = 15.dp,
-                        )
+                        if (onQuoteText != null) {
+                            IconButton(
+                                onClick = { onQuoteText(turn.finalAnswerText) },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FormatQuote,
+                                    contentDescription = "引用追问",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
+                                Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            KcIcon(
+                                resId = R.drawable.ic_kc_copy,
+                                contentDescription = "复制回复",
+                                tint = palette.mutedText,
+                                size = 15.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -802,6 +841,9 @@ internal fun AssistantTurnItem(
                     clipboard.setText(AnnotatedString(code))
                     Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
                 }
+            },
+            onQuoteText = onQuoteText?.let { cb ->
+                { cb(turn.finalAnswerText) }
             },
             onDismiss = { showActions = false },
         )

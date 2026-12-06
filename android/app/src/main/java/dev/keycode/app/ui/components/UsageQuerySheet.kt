@@ -77,6 +77,14 @@ internal fun usageRangeKeyToDays(rangeKey: String): Int =
         else -> 30
     }
 
+internal fun usageDaysToRangeKey(days: Int): String =
+    when (days) {
+        1 -> "24h"
+        7 -> "7d"
+        90 -> "90d"
+        else -> "30d"
+    }
+
 internal fun formatProviderDisplayName(rawName: String): String =
     when (rawName.trim().lowercase()) {
         "agy", "antigravity" -> "Antigravity"
@@ -153,7 +161,9 @@ fun UsageQuerySheet(
             },
         )
     }
-    var selectedTimeRange by remember { mutableStateOf("30d") }
+    var selectedTimeRange by remember(usageStats?.rangeDays) {
+        mutableStateOf(usageDaysToRangeKey(usageStats?.rangeDays ?: 30))
+    }
     var selectedGroupBy by remember { mutableStateOf("model") } // "model" | "channel" | "thread"
 
     val orderedAgyAccounts =
@@ -187,7 +197,9 @@ fun UsageQuerySheet(
         }
     }
 
-    val dailyStats = usageStats?.daily.orEmpty().takeLast(30)
+    val dailyStats = remember(usageStats) {
+        dev.keycode.app.ui.screens.buildUsageChartSeries(usageStats?.daily.orEmpty()).first
+    }
     val peakDailyValue = remember(dailyStats, selectedMetricTab) {
         if (selectedMetricTab == "cost") {
             dailyStats.maxOfOrNull { it.cost } ?: 0.0

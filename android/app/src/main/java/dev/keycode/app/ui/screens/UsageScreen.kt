@@ -40,11 +40,16 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -100,6 +105,7 @@ import dev.keycode.app.ui.components.formatQuotaWindowLabel
 import dev.keycode.app.ui.components.minAgyQuotaFraction
 import dev.keycode.app.ui.components.quotaLevelColor
 import dev.keycode.app.ui.components.summarizeAgyAccountQuota
+import dev.keycode.app.ui.components.usageDaysToRangeKey
 import dev.keycode.app.ui.components.usageRangeKeyToDays
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -111,6 +117,8 @@ import kotlin.math.roundToInt
 
 private val UsageAccentViolet = Color(0xFF8B5CF6)
 private val UsageAccentCyan = Color(0xFF06B6D4)
+private val UsageDarkInputBlue = Color(0xFF38BDF8)
+private val UsageDarkCacheWriteViolet = Color(0xFFA78BFA)
 private val UsageAmberDeep = Color(0xFFEA580C)
 
 private enum class UsageMainTab { OVERVIEW, QUOTA }
@@ -143,10 +151,11 @@ fun UsageScreen(
 
     var activeTab by remember { mutableStateOf(UsageMainTab.OVERVIEW) }
     var metricMode by remember { mutableStateOf(UsageMetricMode.COST) }
-    var selectedRangeKey by remember { mutableStateOf("30d") }
+    val selectedRangeKey = usageDaysToRangeKey(state.usageDays)
     var groupBy by remember { mutableStateOf(UsageGroupBy.MODEL) }
     var refreshingOverview by remember { mutableStateOf(false) }
     val usageScope = state.usageScope
+    val usageLoading = state.usageLoading
 
     val allThreads = remember(state.threads, state.archivedThreads) { state.threads + state.archivedThreads }
     val threadsById = remember(allThreads) { allThreads.associateBy { it.id } }
@@ -161,18 +170,23 @@ fun UsageScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (state.usageStats == null) {
-            store.fetchUsageStats(usageRangeKeyToDays(selectedRangeKey), usageScope)
-        }
+        store.fetchUsageStats(state.usageDays, usageScope)
         if (state.agyAccounts.isNotEmpty() && state.agyAccounts.all { it.quota == null }) {
             store.loadAgyQuotas(force = false)
         }
     }
 
     val usageStats = state.usageStats
-    val dailyStats = remember(usageStats) { usageStats?.daily.orEmpty().takeLast(30) }
-    var selectedBarIndex by remember(dailyStats.size, selectedRangeKey) {
-        mutableIntStateOf((dailyStats.lastIndex).coerceAtLeast(0))
+    val (dailyStats, bucketSpanDays) = remember(usageStats) {
+        buildUsageChartSeries(usageStats?.daily.orEmpty())
+    }
+    val isHourlySeries = usageStats?.bucketUnit == "hour" ||
+        (usageStats?.rangeDays == 1 && dailyStats.any { it.date.contains(":") })
+    var selectedBarIndex by remember(dailyStats, usageStats?.rangeDays, usageStats?.scope) {
+        val lastActive = dailyStats.indexOfLast { it.total > 0L || it.cost > 0.0 }
+        mutableIntStateOf(
+            if (lastActive >= 0) lastActive else (dailyStats.lastIndex).coerceAtLeast(0),
+        )
     }
 
     val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
@@ -319,10 +333,12 @@ fun UsageScreen(
                         val isAllScope = usageScope != "apsis"
                         val syncedFiles = usageStats?.syncedLogFiles ?: 0
                         val logSyncing = usageStats?.logSyncing == true
+                        val isBusySync = usageLoading || logSyncing
                         val hostLine = buildString {
                             append(state.hostname.ifBlank { "开发主机" })
                             if (activeTab == UsageMainTab.OVERVIEW) {
                                 when {
+                                    usageLoading -> append(" · 正在刷新统计…")
                                     !isAllScope -> append(" · 仅统计 Apsis 会话")
                                     logSyncing -> append(" · 正在同步本机 agy…")
                                     syncedFiles > 0 -> append(" · 已同步 $syncedFiles 个 agy 会话")
@@ -336,7 +352,7 @@ fun UsageScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            if (activeTab == UsageMainTab.OVERVIEW && isAllScope && logSyncing) {
+                            if (activeTab == UsageMainTab.OVERVIEW && isBusySync) {
                                 CircularProgressIndicator(
                                     strokeWidth = 1.5.dp,
                                     color = palette.accent,
@@ -361,7 +377,7 @@ fun UsageScreen(
                     }
                 }
 
-                val isSpinning = if (activeTab == UsageMainTab.QUOTA) state.agyQuotaRefreshingAll else refreshingOverview
+                val isSpinning = if (activeTab == UsageMainTab.QUOTA) state.agyQuotaRefreshingAll else (refreshingOverview || usageLoading)
                 Box(
                     modifier = Modifier
                         .size(36.dp)
@@ -394,11 +410,10 @@ fun UsageScreen(
                                 scope.launch {
                                     refreshingOverview = true
                                     store.refreshUsageStats(
-                                        days = usageRangeKeyToDays(selectedRangeKey),
+                                        days = state.usageDays,
                                         usageScope = usageScope,
-                                        forceSync = usageScope == "all",
+                                        forceSync = true,
                                     )
-                                    store.refreshBootstrap()
                                     refreshingOverview = false
                                 }
                             }
@@ -519,7 +534,6 @@ fun UsageScreen(
                                             )
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                selectedRangeKey = key
                                                 store.fetchUsageStats(usageRangeKeyToDays(key), usageScope)
                                             }
                                             .padding(horizontal = if (isRetro) 8.dp else 10.dp, vertical = 5.dp),
@@ -624,6 +638,8 @@ fun UsageScreen(
                         UsageHeroChartCard(
                             usageStats = usageStats,
                             dailyStats = dailyStats,
+                            isHourly = isHourlySeries,
+                            bucketSpanDays = bucketSpanDays,
                             selectedBarIndex = selectedBarIndex,
                             onSelectBar = { idx ->
                                 if (idx != selectedBarIndex) {
@@ -677,12 +693,17 @@ fun UsageScreen(
                             accounts = orderedAgyAccounts,
                             refreshingAll = state.agyQuotaRefreshingAll,
                             refreshingIds = state.agyQuotaRefreshingIds,
+                            refreshIntervalMinutes = state.agyQuotaRefreshIntervalMinutes,
                             cardBg = cardBg,
                             cardBorder = cardBorder,
                             palette = palette,
                             onRefreshAccount = { id ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 scope.launch { store.loadAgyQuotas(accountId = id, force = true) }
+                            },
+                            onUpdateRefreshInterval = { minutes ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.updateAgyQuotaRefreshInterval(minutes) }
                             },
                         )
                     }
@@ -903,6 +924,8 @@ private fun DefaultAccountQuotaStrip(
 private fun UsageHeroChartCard(
     usageStats: UsageResponse?,
     dailyStats: List<UsageDailyStat>,
+    isHourly: Boolean,
+    bucketSpanDays: Int,
     selectedBarIndex: Int,
     onSelectBar: (Int) -> Unit,
     metricMode: UsageMetricMode,
@@ -938,6 +961,11 @@ private fun UsageHeroChartCard(
     val isRetroHero = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val darkHero = palette.canvas.luminance() < 0.18f
     val retroHero = retroLcdTokens(darkHero)
+    val chartCacheReadColor = palette.success
+    val chartInputColor = if (darkHero) UsageDarkInputBlue else palette.accent
+    val chartCacheWriteColor = if (darkHero) UsageDarkCacheWriteViolet else UsageAccentCyan
+    val chartOutputColor = palette.warning
+    val chartThinkingColor = if (darkHero) UsageDarkCacheWriteViolet else UsageAccentViolet
 
     Column(
         modifier = Modifier
@@ -1081,7 +1109,7 @@ private fun UsageHeroChartCard(
 
         // Interactive Selected-Day Readout Bar
         if (selectedDay != null && peakDaily > 0.0) {
-            val shortDate = formatShortDayLabel(selectedDay.date)
+            val shortDate = formatUsageBucketLabel(selectedDay.date, isHourly = isHourly, compactAxis = false)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1101,17 +1129,25 @@ private fun UsageHeroChartCard(
                     color = if (isCost) palette.warning else palette.accent,
                 )
                 val detailText = if (isCost) {
-                    buildString {
-                        append("实耗 ${formatUsageUsd(selectedDay.cost)}")
-                        if (selectedDay.outputCost > 0.0) append(" · 输出 ${formatUsageUsd(selectedDay.outputCost)}")
-                        if (selectedDay.cacheSavedCost > 0.0) append(" · 省 ${formatUsageUsd(selectedDay.cacheSavedCost)}")
+                    if (selectedDay.cost <= 0.0) {
+                        "无消耗"
+                    } else {
+                        buildString {
+                            append("消耗 ${formatUsageUsd(selectedDay.cost)}")
+                            if (selectedDay.outputCost > 0.0) append(" · 输出 ${formatUsageUsd(selectedDay.outputCost)}")
+                            if (selectedDay.cacheSavedCost > 0.0) append(" · 省 ${formatUsageUsd(selectedDay.cacheSavedCost)}")
+                        }
                     }
                 } else {
-                    val denom = selectedDay.input + selectedDay.cached
-                    val dayCachePct = if (denom > 0L) (selectedDay.cached * 100.0 / denom) else 0.0
-                    buildString {
-                        append("总量 ${formatUsageTokens(selectedDay.total)}")
-                        if (denom > 0L) append(String.format(Locale.US, " · 缓存 %.0f%%", dayCachePct))
+                    if (selectedDay.total <= 0L) {
+                        "无消耗"
+                    } else {
+                        val denom = selectedDay.input + selectedDay.cached
+                        val dayCachePct = if (denom > 0L) (selectedDay.cached * 100.0 / denom) else 0.0
+                        buildString {
+                            append("总量 ${formatUsageTokens(selectedDay.total)}")
+                            if (denom > 0L) append(String.format(Locale.US, " · 缓存 %.0f%%", dayCachePct))
+                        }
                     }
                 }
                 Text(
@@ -1197,12 +1233,21 @@ private fun UsageHeroChartCard(
 
                         dailyStats.forEachIndexed { i, day ->
                             val value = if (isCost) day.cost else day.total.toDouble()
-                            if (value <= 0.0) return@forEachIndexed
                             val isSelected = i == safeSelectedIdx
-                            val alpha = if (isSelected) 1f else 0.44f
+                            val x = i * slotW + (slotW - barW) / 2f
+                            if (value <= 0.0) {
+                                if (isSelected) {
+                                    drawCircle(
+                                        color = avgColor,
+                                        radius = 2.6.dp.toPx(),
+                                        center = Offset(x + barW / 2f, size.height - 4.dp.toPx()),
+                                    )
+                                }
+                                return@forEachIndexed
+                            }
+                            val alpha = if (isSelected) 1f else if (darkHero) 0.56f else 0.44f
                             val ratio = (value / peakDaily).toFloat().coerceIn(0.08f, 1f)
                             val totalH = (usableH * ratio).coerceAtLeast(6.dp.toPx())
-                            val x = i * slotW + (slotW - barW) / 2f
                             val topY = size.height - totalH
 
                             if (isSelected) {
@@ -1214,11 +1259,12 @@ private fun UsageHeroChartCard(
                             }
 
                             val corner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                            val segGap = 1.dp.toPx()
                             if (isCost) {
                                 val denom = (day.inputCost + day.cacheReadCost + day.cacheWriteCost + day.outputCost).coerceAtLeast(0.0001)
                                 if (day.inputCost + day.cacheReadCost + day.cacheWriteCost + day.outputCost <= 0.0) {
                                     drawRoundRect(
-                                        color = palette.warning.copy(alpha = alpha),
+                                        color = chartOutputColor.copy(alpha = alpha),
                                         topLeft = Offset(x, topY),
                                         size = Size(barW, totalH),
                                         cornerRadius = corner,
@@ -1230,15 +1276,17 @@ private fun UsageHeroChartCard(
                                     var y = size.height
                                     if (cacheH > 0.5f) {
                                         y -= cacheH
-                                        drawRoundRect(palette.success.copy(alpha = alpha), Offset(x, y), Size(barW, cacheH), corner)
+                                        val drawH = (cacheH - if (inH > 0.5f || outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                        drawRoundRect(chartCacheReadColor.copy(alpha = alpha), Offset(x, y + (cacheH - drawH)), Size(barW, drawH), corner)
                                     }
                                     if (inH > 0.5f) {
                                         y -= inH
-                                        drawRoundRect(palette.accent.copy(alpha = alpha), Offset(x, y), Size(barW, inH), corner)
+                                        val drawH = (inH - if (outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                        drawRoundRect(chartInputColor.copy(alpha = alpha), Offset(x, y + (inH - drawH)), Size(barW, drawH), corner)
                                     }
                                     if (outH > 0.5f) {
                                         y -= outH
-                                        drawRoundRect(palette.warning.copy(alpha = alpha), Offset(x, y), Size(barW, outH), corner)
+                                        drawRoundRect(chartOutputColor.copy(alpha = alpha), Offset(x, y), Size(barW, outH), corner)
                                     }
                                 }
                             } else {
@@ -1250,26 +1298,34 @@ private fun UsageHeroChartCard(
                                 var y = size.height
                                 if (caH > 0.5f) {
                                     y -= caH
-                                    drawRoundRect(palette.success.copy(alpha = alpha), Offset(x, y), Size(barW, caH), corner)
+                                    val drawH = (caH - if (inH > 0.5f || thH > 0.5f || outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                    drawRoundRect(chartCacheReadColor.copy(alpha = alpha), Offset(x, y + (caH - drawH)), Size(barW, drawH), corner)
                                 }
                                 if (inH > 0.5f) {
                                     y -= inH
-                                    drawRoundRect(palette.accent.copy(alpha = alpha), Offset(x, y), Size(barW, inH), corner)
+                                    val drawH = (inH - if (thH > 0.5f || outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                    drawRoundRect(chartInputColor.copy(alpha = alpha), Offset(x, y + (inH - drawH)), Size(barW, drawH), corner)
                                 }
                                 if (thH > 0.5f) {
                                     y -= thH
-                                    drawRoundRect(UsageAccentViolet.copy(alpha = alpha), Offset(x, y), Size(barW, thH), corner)
+                                    val drawH = (thH - if (outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                    drawRoundRect(chartThinkingColor.copy(alpha = alpha), Offset(x, y + (thH - drawH)), Size(barW, drawH), corner)
                                 }
                                 if (outH > 0.5f) {
                                     y -= outH
-                                    drawRoundRect(palette.warning.copy(alpha = alpha), Offset(x, y), Size(barW, outH), corner)
+                                    drawRoundRect(chartOutputColor.copy(alpha = alpha), Offset(x, y), Size(barW, outH), corner)
                                 }
                             }
                         }
                     }
 
                     if (avgDaily > 0.0) {
-                        val avgLabel = if (isCost) "日均 ${formatUsageUsd(avgDaily)}" else "日均 ${formatUsageTokens(avgDaily.toLong())}"
+                        val avgPrefix = when {
+                            isHourly -> "时均"
+                            bucketSpanDays > 1 -> "${bucketSpanDays}日均"
+                            else -> "日均"
+                        }
+                        val avgLabel = if (isCost) "$avgPrefix ${formatUsageUsd(avgDaily)}" else "$avgPrefix ${formatUsageTokens(avgDaily.toLong())}"
                         Text(
                             text = avgLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -1288,11 +1344,11 @@ private fun UsageHeroChartCard(
                 }
 
                 // X-axis labels aligned directly under bars for compact series, or start / mid / end for dense series
-                if (dailyStats.size <= 5) {
+                if (dailyStats.size <= 7) {
                     Row(modifier = Modifier.fillMaxWidth()) {
                         dailyStats.forEachIndexed { idx, day ->
                             Text(
-                                text = formatShortDayLabel(day.date),
+                                text = formatUsageBucketLabel(day.date, isHourly = isHourly, compactAxis = true),
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                     fontSize = 10.sp,
@@ -1311,17 +1367,17 @@ private fun UsageHeroChartCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = formatShortDayLabel(dailyStats.firstOrNull()?.date ?: selectedRangeKey),
+                            text = formatUsageBucketLabel(dailyStats.firstOrNull()?.date ?: selectedRangeKey, isHourly = isHourly, compactAxis = true),
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
                             color = palette.mutedText,
                         )
                         Text(
-                            text = formatShortDayLabel(dailyStats[dailyStats.size / 2].date),
+                            text = formatUsageBucketLabel(dailyStats[dailyStats.size / 2].date, isHourly = isHourly, compactAxis = true),
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
                             color = palette.mutedText,
                         )
                         Text(
-                            text = formatShortDayLabel(dailyStats.last().date),
+                            text = formatUsageBucketLabel(dailyStats.last().date, isHourly = isHourly, compactAxis = true),
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
                             color = palette.mutedText,
                         )
@@ -1340,19 +1396,19 @@ private fun UsageHeroChartCard(
             if (cSum > 0.0) {
                 CompositionRibbon(
                     parts = listOf(
-                        cOut.toFloat() to palette.warning,
-                        cIn.toFloat() to palette.accent,
-                        cCa.toFloat() to palette.success,
-                        cCw.toFloat() to UsageAccentCyan,
+                        cOut.toFloat() to chartOutputColor,
+                        cIn.toFloat() to chartInputColor,
+                        cCa.toFloat() to chartCacheReadColor,
+                        cCw.toFloat() to chartCacheWriteColor,
                     ),
                     trackColor = palette.cardAlt,
                 )
                 LegendTwoByTwo(
                     items = listOf(
-                        Triple("输出与思考", formatUsageUsd(cOut), palette.warning),
-                        Triple("新输入费", formatUsageUsd(cIn), palette.accent),
-                        Triple("缓存读费", formatUsageUsd(cCa), palette.success),
-                        Triple("缓存写费", formatUsageUsd(cCw), UsageAccentCyan),
+                        Triple("输出与思考", formatUsageUsd(cOut), chartOutputColor),
+                        Triple("新输入费", formatUsageUsd(cIn), chartInputColor),
+                        Triple("缓存读费", formatUsageUsd(cCa), chartCacheReadColor),
+                        Triple("缓存写费", formatUsageUsd(cCw), chartCacheWriteColor),
                     ),
                     palette = palette,
                 )
@@ -1366,19 +1422,19 @@ private fun UsageHeroChartCard(
             if (tSum > 0L) {
                 CompositionRibbon(
                     parts = listOf(
-                        tCa.toFloat() to palette.success,
-                        tIn.toFloat() to palette.accent,
-                        tTh.toFloat() to UsageAccentViolet,
-                        tOut.toFloat() to palette.warning,
+                        tCa.toFloat() to chartCacheReadColor,
+                        tIn.toFloat() to chartInputColor,
+                        tTh.toFloat() to chartThinkingColor,
+                        tOut.toFloat() to chartOutputColor,
                     ),
                     trackColor = palette.cardAlt,
                 )
                 LegendTwoByTwo(
                     items = listOf(
-                        Triple("缓存读", formatUsageTokens(tCa), palette.success),
-                        Triple("新输入", formatUsageTokens(tIn), palette.accent),
-                        Triple("思考", formatUsageTokens(tTh), UsageAccentViolet),
-                        Triple("输出", formatUsageTokens(tOut), palette.warning),
+                        Triple("缓存读", formatUsageTokens(tCa), chartCacheReadColor),
+                        Triple("新输入", formatUsageTokens(tIn), chartInputColor),
+                        Triple("思考", formatUsageTokens(tTh), chartThinkingColor),
+                        Triple("输出", formatUsageTokens(tOut), chartOutputColor),
                     ),
                     palette = palette,
                 )
@@ -1577,8 +1633,9 @@ private fun UsageBreakdownCard(
         when (groupBy) {
             UsageGroupBy.MODEL -> {
                 val list = usageStats?.models.orEmpty()
+                    .filter { it.totalTokens > 0L || it.costUsd > 0.0 }
                     .let { models ->
-                        if (isCost) models.sortedByDescending { it.costUsd }
+                        if (isCost) models.sortedWith(compareByDescending<dev.keycode.app.data.UsageModelStat> { it.costUsd }.thenByDescending { it.totalTokens })
                         else models.sortedByDescending { it.totalTokens }
                     }
                 list.take(8).mapIndexed { idx, m ->
@@ -1954,11 +2011,17 @@ private fun UsageQuotaTabContent(
     accounts: List<AgyAccountInfo>,
     refreshingAll: Boolean,
     refreshingIds: Set<String>,
+    refreshIntervalMinutes: Int,
     cardBg: Color,
     cardBorder: Color,
     palette: KeyCodePalette,
     onRefreshAccount: (String) -> Unit,
+    onUpdateRefreshInterval: (Int) -> Unit,
 ) {
+    var showCustomIntervalDialog by remember { mutableStateOf(false) }
+    var customMinutesDraft by remember(refreshIntervalMinutes) {
+        mutableStateOf(if (refreshIntervalMinutes > 0) refreshIntervalMinutes.toString() else "30")
+    }
     if (accounts.isEmpty()) {
         Box(
             modifier = Modifier
@@ -2028,7 +2091,7 @@ private fun UsageQuotaTabContent(
                     color = if (isRetroQuota) retroQuota.lcdInkMuted else palette.mutedText,
                 )
                 Text(
-                    text = "${enabledAccounts.size} 个可用账号 · 点击右上角串行同步",
+                    text = "${enabledAccounts.size} 个可用账号 · ${formatQuotaRefreshIntervalLabel(refreshIntervalMinutes)}",
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold,
                         fontFamily = if (isRetroQuota) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
@@ -2129,6 +2192,173 @@ private fun UsageQuotaTabContent(
                 }
             }
         }
+        // Auto-Refresh Interval Control Strip (default 30 min, customizable 5~720 min or off)
+        val presets = listOf(0 to "关闭", 15 to "15分", 30 to "30分", 60 to "1时", 120 to "2时")
+        val isCustomActive = refreshIntervalMinutes > 0 && presets.none { it.first == refreshIntervalMinutes }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "自动刷新频率",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = if (isRetroQuota) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                    ),
+                    color = if (isRetroQuota) retroQuota.lcdInkMuted else palette.mutedText,
+                )
+                Text(
+                    text = if (refreshIntervalMinutes > 0) "宿主后台串行同步" else "点击右上角手动同步",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontFamily = if (isRetroQuota) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                    ),
+                    color = if (isRetroQuota) retroQuota.lcdInkMuted else palette.mutedText,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                presets.forEach { (mins, label) ->
+                    val selected = refreshIntervalMinutes == mins
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(if (isRetroQuota) 4.dp else 99.dp))
+                            .background(
+                                when {
+                                    isRetroQuota && selected -> retroQuota.lcdInk
+                                    isRetroQuota -> if (darkQuota) Color.Black.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.34f)
+                                    selected -> palette.accent
+                                    else -> palette.card.copy(alpha = 0.85f)
+                                },
+                            )
+                            .border(
+                                if (isRetroQuota) 1.25.dp else 0.6.dp,
+                                if (isRetroQuota) retroQuota.lcdInk.copy(alpha = if (selected) 1f else 0.6f) else if (selected) palette.accent else cardBorder,
+                                RoundedCornerShape(if (isRetroQuota) 4.dp else 99.dp),
+                            )
+                            .clickable { onUpdateRefreshInterval(mins) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                            ),
+                            color = when {
+                                isRetroQuota && selected -> retroQuota.lcdBg
+                                isRetroQuota -> retroQuota.lcdInk
+                                selected -> Color.White
+                                else -> palette.foreground
+                            },
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(if (isRetroQuota) 4.dp else 99.dp))
+                        .background(
+                            when {
+                                isRetroQuota && isCustomActive -> retroQuota.lcdInk
+                                isRetroQuota -> if (darkQuota) Color.Black.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.34f)
+                                isCustomActive -> palette.accent
+                                else -> palette.card.copy(alpha = 0.85f)
+                            },
+                        )
+                        .border(
+                            if (isRetroQuota) 1.25.dp else 0.6.dp,
+                            if (isRetroQuota) retroQuota.lcdInk.copy(alpha = if (isCustomActive) 1f else 0.6f) else if (isCustomActive) palette.accent else cardBorder,
+                            RoundedCornerShape(if (isRetroQuota) 4.dp else 99.dp),
+                        )
+                        .clickable {
+                            customMinutesDraft = if (refreshIntervalMinutes > 0) refreshIntervalMinutes.toString() else "30"
+                            showCustomIntervalDialog = true
+                        }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = if (isCustomActive) "自定义 ${refreshIntervalMinutes}分" else "自定义…",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isCustomActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        ),
+                        color = when {
+                            isRetroQuota && isCustomActive -> retroQuota.lcdBg
+                            isRetroQuota -> retroQuota.lcdInk
+                            isCustomActive -> Color.White
+                            else -> palette.foreground
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCustomIntervalDialog) {
+        val parsedMinutes = customMinutesDraft.trim().toIntOrNull()
+        val isValid = parsedMinutes != null && (parsedMinutes == 0 || parsedMinutes in 5..720)
+        AlertDialog(
+            onDismissRequest = { showCustomIntervalDialog = false },
+            title = {
+                Text(
+                    text = "自定义额度刷新间隔",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "设置宿主机后台串行同步账号额度的周期（5 ~ 720 分钟，填 0 表示关闭自动刷新）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                    )
+                    OutlinedTextField(
+                        value = customMinutesDraft,
+                        onValueChange = { next ->
+                            if (next.length <= 4 && next.all { it.isDigit() }) {
+                                customMinutesDraft = next
+                            }
+                        },
+                        singleLine = true,
+                        label = { Text("刷新间隔（分钟）") },
+                        placeholder = { Text("例如 30 / 45 / 90") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        isError = customMinutesDraft.isNotEmpty() && !isValid,
+                        supportingText = {
+                            Text(
+                                text = if (customMinutesDraft.isNotEmpty() && !isValid) {
+                                    "请输入 0 或 5 ~ 720 之间的整数"
+                                } else {
+                                    "默认 30 分钟 · 仅刷活跃账号且严格串行"
+                                },
+                            )
+                        },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = isValid,
+                    onClick = {
+                        parsedMinutes?.let { onUpdateRefreshInterval(it) }
+                        showCustomIntervalDialog = false
+                    },
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomIntervalDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     // Refined Account Cards (no nested grey boxes)
@@ -2731,6 +2961,54 @@ private fun formatUsageTokens(count: Long): String {
 private fun fmtRate(rate: Double): String =
     if (rate == rate.toLong().toDouble()) "${rate.toLong()}"
     else String.format(Locale.US, "%.2f", rate).trimEnd('0').trimEnd('.')
+
+internal fun buildUsageChartSeries(raw: List<UsageDailyStat>): Pair<List<UsageDailyStat>, Int> {
+    if (raw.size <= 35) return raw to 1
+    val span = 3
+    val aggregated = raw.chunked(span).map { chunk ->
+        val first = chunk.first()
+        val last = chunk.last()
+        val dateLabel = if (chunk.size > 1) "${first.date}~${last.date}" else first.date
+        UsageDailyStat(
+            date = dateLabel,
+            input = chunk.sumOf { it.input },
+            cached = chunk.sumOf { it.cached },
+            cacheWrite = chunk.sumOf { it.cacheWrite },
+            thinking = chunk.sumOf { it.thinking },
+            output = chunk.sumOf { it.output },
+            cost = chunk.sumOf { it.cost },
+            inputCost = chunk.sumOf { it.inputCost },
+            cacheReadCost = chunk.sumOf { it.cacheReadCost },
+            cacheWriteCost = chunk.sumOf { it.cacheWriteCost },
+            outputCost = chunk.sumOf { it.outputCost },
+            cacheSavedCost = chunk.sumOf { it.cacheSavedCost },
+            total = chunk.sumOf { it.total },
+        )
+    }
+    return aggregated to span
+}
+
+internal fun formatUsageBucketLabel(raw: String, isHourly: Boolean, compactAxis: Boolean): String {
+    if (raw.contains("~")) {
+        val parts = raw.split("~", limit = 2)
+        val start = formatShortDayLabel(parts[0])
+        val end = formatShortDayLabel(parts.getOrElse(1) { parts[0] })
+        return if (compactAxis || start == end) start else "$start~$end"
+    }
+    if (isHourly || (raw.length >= 16 && raw[10] == ' ')) {
+        val datePart = formatShortDayLabel(raw.take(10))
+        val timePart = raw.substring(11, raw.length.coerceAtMost(16))
+        return if (compactAxis) timePart else "$datePart $timePart"
+    }
+    return formatShortDayLabel(raw)
+}
+
+internal fun formatQuotaRefreshIntervalLabel(minutes: Int): String =
+    when {
+        minutes <= 0 -> "仅手动刷新"
+        minutes % 60 == 0 -> "每 ${minutes / 60} 小时自动同步"
+        else -> "每 $minutes 分钟自动同步"
+    }
 
 private fun formatShortDayLabel(raw: String): String {
     if (raw.length < 8) return raw

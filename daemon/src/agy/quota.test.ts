@@ -5,7 +5,12 @@ import path from "node:path";
 import test from "node:test";
 
 import type { AgyAccount } from "./accounts.ts";
-import { AgyQuotaService, parseAgyUsageOutput } from "./quota.ts";
+import {
+  AgyQuotaService,
+  DEFAULT_QUOTA_REFRESH_MINUTES,
+  normalizeQuotaRefreshIntervalMinutes,
+  parseAgyUsageOutput,
+} from "./quota.ts";
 
 function makeTempDir(): { readonly dir: string; readonly cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "keycode-agy-quota-"));
@@ -164,6 +169,56 @@ test("AgyQuotaService.queryAll 严格串行执行，避免多账号同 IP 并发
     assert.equal(results.length, 2);
     assert.equal(maxActive, 1);
     assert.deepEqual(order, ["acct-1", "acct-2"]);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test("AgyQuotaService 支持默认 30 分钟与自由设置刷新间隔、落盘持久化及动态 TTL", async () => {
+  assert.equal(DEFAULT_QUOTA_REFRESH_MINUTES, 30);
+  assert.equal(normalizeQuotaRefreshIntervalMinutes(0), 0);
+  assert.equal(normalizeQuotaRefreshIntervalMinutes(-5), 0);
+  assert.equal(normalizeQuotaRefreshIntervalMinutes(2), 5);
+  assert.equal(normalizeQuotaRefreshIntervalMinutes(45), 45);
+  assert.equal(normalizeQuotaRefreshIntervalMinutes(9999), 720);
+  assert.equal(normalizeQuotaRefreshIntervalMinutes("bad"), 30);
+
+  const tmp = makeTempDir();
+  try {
+    const account = makeAccount(tmp.dir, "acct-ttl", "ttl@example.com");
+    let now = Date.parse("2026-12-07T00:00:00Z");
+    let calls = 0;
+
+    const service = new AgyQuotaService({
+      dataDir: tmp.dir,
+      resolveRuntime: () => ({ binPath: "agy", env: {} }),
+      nowImpl: () => now,
+      runUsageImpl: async () => {
+        calls += 1;
+        return "Gemini Models\tFive Hour Limit Remaining\t90%\t1970-01-01T00:00:00Z";
+      },
+    });
+
+    assert.equal(service.getRefreshIntervalMinutes(), 30);
+    await service.queryAccount(account, false);
+    assert.equal(calls, 1);
+
+    // 10 分钟后按默认 30 分钟 TTL 命中缓存
+    now += 10 * 60_000;
+    await service.queryAccount(account, false);
+    assert.equal(calls, 1);
+
+    // 改为 5 分钟后，10 分钟前的缓存立即失效并重新刷新
+    assert.equal(service.setRefreshIntervalMinutes(5), 5);
+    await service.queryAccount(account, false);
+    assert.equal(calls, 2);
+
+    // 重启后恢复持久化的 5 分钟设置
+    const reloaded = new AgyQuotaService({
+      dataDir: tmp.dir,
+      resolveRuntime: () => ({ binPath: "agy", env: {} }),
+    });
+    assert.equal(reloaded.getRefreshIntervalMinutes(), 5);
   } finally {
     tmp.cleanup();
   }

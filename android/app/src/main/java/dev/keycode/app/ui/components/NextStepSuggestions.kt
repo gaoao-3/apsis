@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.ToolCallRecord
+import androidx.compose.ui.text.font.FontFamily
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 enum class NextStepIconKind {
@@ -269,6 +271,8 @@ fun NextStepSuggestionStrip(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
 
     AnimatedVisibility(
         visible = visible && suggestions.isNotEmpty(),
@@ -294,7 +298,10 @@ fun NextStepSuggestionStrip(
                 )
                 Text(
                     text = "下一步建议 · 点击直发 · 长按填入",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                    ),
                     color = palette.mutedText,
                 )
             }
@@ -302,7 +309,8 @@ fun NextStepSuggestionStrip(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = if (isRetro) 3.dp else 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -318,22 +326,38 @@ fun NextStepSuggestionStrip(
                     Row(
                         modifier = Modifier
                             .springPress(0.95f)
-                            .clip(shape)
-                            .background(
-                                if (chip.isFromModel) {
-                                    palette.accent.copy(alpha = if (dark) 0.14f else 0.09f)
+                            .then(
+                                if (isRetro) {
+                                    Modifier.retroHardBox(
+                                        cornerRadius = 6.dp,
+                                        backgroundColor = if (chip.isFromModel) retro.lcdBg else retro.card,
+                                        borderColor = retro.border,
+                                        shadowColor = retro.hardShadow,
+                                        borderWidth = 1.5.dp,
+                                        shadowOffsetX = 2.dp,
+                                        shadowOffsetY = 2.dp,
+                                        topBevelColor = retro.topBevel,
+                                    )
                                 } else {
-                                    palette.card
+                                    Modifier
+                                        .clip(shape)
+                                        .background(
+                                            if (chip.isFromModel) {
+                                                palette.accent.copy(alpha = if (dark) 0.14f else 0.09f)
+                                            } else {
+                                                palette.card
+                                            },
+                                        )
+                                        .border(
+                                            width = 0.75.dp,
+                                            color = if (chip.isFromModel) {
+                                                palette.accent.copy(alpha = if (dark) 0.34f else 0.26f)
+                                            } else {
+                                                palette.border
+                                            },
+                                            shape = shape,
+                                        )
                                 },
-                            )
-                            .border(
-                                width = 0.75.dp,
-                                color = if (chip.isFromModel) {
-                                    palette.accent.copy(alpha = if (dark) 0.34f else 0.26f)
-                                } else {
-                                    palette.border
-                                },
-                                shape = shape,
                             )
                             .combinedClickable(
                                 onClick = {
@@ -352,32 +376,39 @@ fun NextStepSuggestionStrip(
                         Box(
                             modifier = Modifier
                                 .size(22.dp)
-                                .clip(CircleShape)
-                                .background(chipTint.copy(alpha = if (dark) 0.18f else 0.12f)),
+                                .clip(if (isRetro) RoundedCornerShape(4.dp) else CircleShape)
+                                .background(
+                                    if (isRetro) retro.lcdInk.copy(alpha = 0.12f)
+                                    else chipTint.copy(alpha = if (dark) 0.18f else 0.12f),
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
+                            val resolvedTint = if (isRetro && chip.isFromModel) retro.lcdInk else chipTint
                             when (chip.iconKind) {
-                                NextStepIconKind.GIT -> KcIcon(resId = R.drawable.ic_tree_git, size = 12.dp, tint = chipTint)
-                                NextStepIconKind.TEST -> KcIcon(resId = R.drawable.ic_tree_terminal, size = 12.dp, tint = chipTint)
-                                NextStepIconKind.MODEL_HINT -> KcIcon(resId = R.drawable.ic_tree_thinking, size = 12.dp, tint = chipTint)
+                                NextStepIconKind.GIT -> KcIcon(resId = R.drawable.ic_tree_git, size = 12.dp, tint = resolvedTint)
+                                NextStepIconKind.TEST -> KcIcon(resId = R.drawable.ic_tree_terminal, size = 12.dp, tint = resolvedTint)
+                                NextStepIconKind.MODEL_HINT -> KcIcon(resId = R.drawable.ic_tree_thinking, size = 12.dp, tint = resolvedTint)
                                 NextStepIconKind.CONFIRM -> Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
-                                    tint = chipTint,
+                                    tint = resolvedTint,
                                     modifier = Modifier.size(13.dp),
                                 )
                                 NextStepIconKind.FOLLOW_UP -> Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                     contentDescription = null,
-                                    tint = chipTint,
+                                    tint = resolvedTint,
                                     modifier = Modifier.size(13.dp),
                                 )
                             }
                         }
                         Text(
                             text = chip.label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = palette.foreground,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isRetro) FontWeight.Bold else FontWeight.Medium,
+                                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                            ),
+                            color = if (isRetro && chip.isFromModel) retro.lcdInk else palette.foreground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

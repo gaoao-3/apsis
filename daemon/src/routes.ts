@@ -268,6 +268,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       defaultAgyAccountId: agyInventory.defaultAccountId,
       channels: ctx.channels.listChannels(),
       piProviders: ctx.providers.listProviders(),
+      harnessModels: ctx.engines.listHarnessModels(),
     });
   });
 
@@ -450,8 +451,9 @@ export function createApiRouter(ctx: AppContext): Hono {
       driver?: ChannelDriverId;
       config?: ChannelConfig | null;
     };
-    if (body.driver !== "pi" && body.driver !== "agy") {
-      return c.json({ error: "driver 只能是 pi 或 agy" }, 400);
+    const validDrivers = new Set<ChannelDriverId>(["pi", "agy", "claude", "codex"]);
+    if (!body.driver || !validDrivers.has(body.driver)) {
+      return c.json({ error: "driver 只能是 pi / agy / claude / codex" }, 400);
     }
     const probe = await ctx.channels.probeDraft(body.driver, body.config ?? null);
     return c.json({ probe });
@@ -467,8 +469,13 @@ export function createApiRouter(ctx: AppContext): Hono {
       isDefault?: boolean;
       config?: ChannelConfig;
     };
-    if (body.driver !== "pi" && body.driver !== "agy") {
-      return c.json({ error: "driver 只能是 pi 或 agy" }, 400);
+    if (
+      body.driver !== "pi" &&
+      body.driver !== "agy" &&
+      body.driver !== "claude" &&
+      body.driver !== "codex"
+    ) {
+      return c.json({ error: "driver 只能是 pi / agy / claude / codex" }, 400);
     }
     try {
       const channel = ctx.channels.createChannel({
@@ -769,7 +776,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       provider?: string | null;
       modelId?: string | null;
       thinkingLevel?: ThinkingLevel;
-      engine?: "pi" | "agy";
+      engine?: ChannelDriverId;
       channelId?: string | null;
       agyAccount?: string | null;
     };
@@ -783,7 +790,12 @@ export function createApiRouter(ctx: AppContext): Hono {
       if (!resolvedChannel.enabled) {
         return c.json({ error: `渠道已停用: ${resolvedChannel.name}` }, 400);
       }
-    } else if (body.engine === "pi" || body.engine === "agy") {
+    } else if (
+      body.engine === "pi" ||
+      body.engine === "agy" ||
+      body.engine === "claude" ||
+      body.engine === "codex"
+    ) {
       resolvedChannel = ctx.channels.resolveChannel(null, body.engine);
     } else {
       resolvedChannel = ctx.channels.getDefaultChannel();
@@ -848,8 +860,14 @@ export function createApiRouter(ctx: AppContext): Hono {
       engine,
       channelId: resolvedChannel.id,
       agyAccount: resolvedAgyAccount,
-      agyMode: engine === "agy" ? (resolvedChannel.config.defaultMode ?? null) : null,
-      agyPermission: engine === "agy" ? (resolvedChannel.config.defaultPermission ?? null) : null,
+      agyMode:
+        engine === "agy" || engine === "claude" || engine === "codex"
+          ? (resolvedChannel.config.defaultMode ?? null)
+          : null,
+      agyPermission:
+        engine === "agy" || engine === "claude" || engine === "codex"
+          ? (resolvedChannel.config.defaultPermission ?? null)
+          : null,
     });
 
     ctx.wsHub.broadcastAll({
@@ -1192,9 +1210,15 @@ export function createApiRouter(ctx: AppContext): Hono {
       carryHistory?: boolean;
     };
     const channelId = body.channelId?.trim() || null;
-    const engine = body.engine === "pi" || body.engine === "agy" ? body.engine : undefined;
+    const engine: ChannelDriverId | undefined =
+      body.engine === "pi" ||
+      body.engine === "agy" ||
+      body.engine === "claude" ||
+      body.engine === "codex"
+        ? body.engine
+        : undefined;
     if (!channelId && !engine) {
-      return c.json({ error: "请提供 channelId 或有效的 engine (pi/agy)" }, 400);
+      return c.json({ error: "请提供 channelId 或有效的 engine (pi/agy/claude/codex)" }, 400);
     }
     try {
       const thread = await ctx.engines.switchEngine(id, {

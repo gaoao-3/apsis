@@ -17,7 +17,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -26,18 +28,21 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.data.ThemePreset
+import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.applyRetroLcdPalette
 
-private fun buildKeyCodeTypography(fontFamily: FontFamily) = Typography(
-    titleLarge = TextStyle(fontFamily = fontFamily, fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontFamily = fontFamily, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
-    titleSmall = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-    bodyLarge = TextStyle(fontFamily = fontFamily, fontSize = 15.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
-    labelLarge = TextStyle(fontFamily = fontFamily, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
-    labelMedium = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontFamily = fontFamily, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
-    headlineSmall = TextStyle(fontFamily = fontFamily, fontSize = 23.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
+private fun buildKeyCodeTypography(fontFamily: FontFamily, weightOffset: Int = 0) = Typography(
+    titleLarge = TextStyle(fontFamily = fontFamily, fontSize = 20.sp, lineHeight = 27.sp, fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset)),
+    titleMedium = TextStyle(fontFamily = fontFamily, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset)),
+    titleSmall = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
+    bodyLarge = TextStyle(fontFamily = fontFamily, fontSize = 15.sp, lineHeight = 23.sp, fontWeight = shiftFontWeight(FontWeight.Normal, weightOffset)),
+    bodyMedium = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = shiftFontWeight(FontWeight.Normal, weightOffset)),
+    bodySmall = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = shiftFontWeight(FontWeight.Normal, weightOffset)),
+    labelLarge = TextStyle(fontFamily = fontFamily, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
+    labelMedium = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
+    labelSmall = TextStyle(fontFamily = fontFamily, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
+    headlineSmall = TextStyle(fontFamily = fontFamily, fontSize = 23.sp, lineHeight = 30.sp, fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset)),
 )
 
 private val KeyCodeShapes = Shapes(
@@ -52,6 +57,7 @@ private val KeyCodeShapes = Shapes(
 fun KeyCodeTheme(
     themeMode: ThemeMode,
     themePreset: ThemePreset = ThemePreset.T3_CODE,
+    uiMaterialStyle: UiMaterialStyle = UiMaterialStyle.RETRO_LCD,
     dynamicColors: Boolean,
     themeOptions: KeyCodeThemeOptions = KeyCodeThemeOptions.Default,
     fontConfig: KeyCodeFontConfig = KeyCodeFontConfig(),
@@ -76,8 +82,14 @@ fun KeyCodeTheme(
     } else {
         staticPalette(themePreset, isDark, customAccentArgb = themeOptions.customAccentArgb)
     }
-    val palette = applyThemeCustomization(basePalette, themeOptions, isDark)
-    val scheme = if (dynamicScheme != null && !themeOptions.hasAdvancedOverrides) {
+    val customizedPalette = applyThemeCustomization(basePalette, themeOptions, isDark)
+    val palette =
+        if (uiMaterialStyle == UiMaterialStyle.RETRO_LCD) {
+            applyRetroLcdPalette(customizedPalette, isDark)
+        } else {
+            customizedPalette
+        }
+    val scheme = if (dynamicScheme != null && !themeOptions.hasAdvancedOverrides && uiMaterialStyle != UiMaterialStyle.RETRO_LCD) {
         dynamicScheme
     } else if (isDark) {
         darkColorScheme(
@@ -145,19 +157,35 @@ fun KeyCodeTheme(
         }
     }
 
-    val uiFontFamily = androidx.compose.runtime.remember(fontConfig) {
-        KeyCodeFontManager.resolveUiFontFamily(fontConfig)
+    val uiFontFamily = androidx.compose.runtime.remember(fontConfig, context) {
+        KeyCodeFontManager.resolveUiFontFamily(fontConfig, context)
     }
-    val codeFontFamily = androidx.compose.runtime.remember(fontConfig) {
-        KeyCodeFontManager.resolveCodeFontFamily(fontConfig)
+    val codeFontFamily = androidx.compose.runtime.remember(fontConfig, context) {
+        KeyCodeFontManager.resolveCodeFontFamily(fontConfig, context)
     }
-    val typography = androidx.compose.runtime.remember(uiFontFamily) {
-        buildKeyCodeTypography(uiFontFamily)
+    val typography = androidx.compose.runtime.remember(uiFontFamily, fontConfig.fontWeightOffset) {
+        buildKeyCodeTypography(uiFontFamily, fontConfig.fontWeightOffset)
+    }
+
+    val baseDensity = LocalDensity.current
+    val effectiveScale = fontConfig.fontSizeScale.coerceIn(0.85f, 1.20f)
+    val scaledDensity = androidx.compose.runtime.remember(baseDensity, effectiveScale) {
+        if (kotlin.math.abs(effectiveScale - 1.0f) < 0.001f) {
+            baseDensity
+        } else {
+            Density(
+                density = baseDensity.density,
+                fontScale = baseDensity.fontScale * effectiveScale,
+            )
+        }
     }
 
     CompositionLocalProvider(
+        LocalDensity provides scaledDensity,
         LocalKeyCodePalette provides palette,
         LocalCodeFontFamily provides codeFontFamily,
+        LocalFontWeightOffset provides fontConfig.fontWeightOffset,
+        LocalUiMaterialStyle provides uiMaterialStyle,
     ) {
         MaterialTheme(
             colorScheme = scheme,

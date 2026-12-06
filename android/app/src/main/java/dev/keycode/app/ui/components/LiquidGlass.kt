@@ -55,6 +55,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.KeyCodePalette
 import androidx.compose.runtime.CompositionLocalProvider
@@ -134,7 +135,7 @@ fun Modifier.liquidGlass(
             shadow = {
                 Shadow(
                     radius = shadowElevation * 2,
-                    color = Color.Black.copy(alpha = if (dark) 0.30f else 0.10f),
+                    color = Color.Black.copy(alpha = if (dark) 0.30f else 0.075f),
                 )
             },
             onDrawSurface = {
@@ -194,8 +195,15 @@ fun Modifier.liquidGlass(
 /**
  * 沉静极简画布背景（Kettu 风格，无霓虹氛围光晕）。
  */
-fun Modifier.ambientCanvas(palette: KeyCodePalette): Modifier =
-    this.background(palette.canvas)
+@Composable
+fun Modifier.ambientCanvas(palette: KeyCodePalette): Modifier {
+    val style = LocalUiMaterialStyle.current
+    return if (style == UiMaterialStyle.RETRO_LCD) {
+        this.retroGridCanvas(dark = palette.canvas.luminance() < 0.18f)
+    } else {
+        this.background(palette.canvas)
+    }
+}
 
 /**
  * 极简克制的顶栏/底栏底色：未滚动时与画布无缝衔接，滚动后微幅收敛透明度。
@@ -226,8 +234,21 @@ fun Modifier.liquidGlassPill(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.card,
     enableLens: Boolean = true,
-): Modifier =
-    this.liquidGlass(
+): Modifier {
+    if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
+        val t = retroLcdTokens(dark)
+        return this.retroHardBox(
+            cornerRadius = 6.dp,
+            backgroundColor = t.card,
+            borderColor = t.border,
+            shadowColor = t.hardShadow,
+            borderWidth = 1.75.dp,
+            shadowOffsetX = 2.dp,
+            shadowOffsetY = 2.dp,
+            topBevelColor = t.topBevel,
+        )
+    }
+    return this.liquidGlass(
         shape = shape,
         baseColor = baseColor,
         dark = dark,
@@ -236,6 +257,7 @@ fun Modifier.liquidGlassPill(
         blurRadius = 14.dp,
         enableLens = enableLens,
     )
+}
 
 /**
  * Gemini 28dp 液态玻璃药丸输入框材质：
@@ -248,6 +270,19 @@ fun Modifier.liquidGlassComposer(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.composer,
 ): Modifier {
+    if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
+        val t = retroLcdTokens(dark)
+        return this.retroHardBox(
+            cornerRadius = 8.dp,
+            backgroundColor = t.consoleShell,
+            borderColor = if (focused) t.sendYellow else t.border,
+            shadowColor = t.hardShadow,
+            borderWidth = 2.dp,
+            shadowOffsetX = 0.dp,
+            shadowOffsetY = 4.dp,
+            topBevelColor = t.topBevel,
+        )
+    }
     val haloAlphaState = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
         animationSpec = MotionTokens.FadeTween,
@@ -258,8 +293,8 @@ fun Modifier.liquidGlassComposer(
             shape = shape,
             baseColor = baseColor,
             dark = dark,
-            shadowElevation = if (focused) 9.dp else 6.dp,
-            surfaceAlpha = if (dark) 0.68f else 0.84f,
+            shadowElevation = if (dark) (if (focused) 9.dp else 6.dp) else (if (focused) 5.dp else 3.5.dp),
+            surfaceAlpha = if (dark) 0.68f else 0.86f,
             blurRadius = 20.dp,
             enableLens = true,
         )
@@ -297,8 +332,21 @@ fun Modifier.liquidGlassPopover(
     shape: Shape = RoundedCornerShape(22.dp),
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.card,
-): Modifier =
-    this.liquidGlass(
+): Modifier {
+    if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
+        val t = retroLcdTokens(dark)
+        return this.retroHardBox(
+            cornerRadius = 7.dp,
+            backgroundColor = t.card,
+            borderColor = t.border,
+            shadowColor = t.hardShadow,
+            borderWidth = 2.dp,
+            shadowOffsetX = 3.dp,
+            shadowOffsetY = 3.dp,
+            topBevelColor = t.topBevel,
+        )
+    }
+    return this.liquidGlass(
         shape = shape,
         baseColor = baseColor,
         dark = dark,
@@ -307,6 +355,7 @@ fun Modifier.liquidGlassPopover(
         blurRadius = 22.dp,
         enableLens = false,
     )
+}
 
 /**
  * 离边 8dp、圆角 28dp 的左侧浮空玻璃抽屉材质（拖拽全程禁用 lens，锁稳 120Hz）。
@@ -316,8 +365,21 @@ fun Modifier.liquidGlassDrawer(
     shape: Shape = RoundedCornerShape(28.dp),
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.card,
-): Modifier =
-    this.liquidGlass(
+): Modifier {
+    if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
+        val t = retroLcdTokens(dark)
+        return this.retroHardBox(
+            cornerRadius = 8.dp,
+            backgroundColor = t.canvas,
+            borderColor = t.border,
+            shadowColor = t.hardShadow,
+            borderWidth = 2.dp,
+            shadowOffsetX = 4.dp,
+            shadowOffsetY = 0.dp,
+            topBevelColor = t.topBevel,
+        )
+    }
+    return this.liquidGlass(
         shape = shape,
         baseColor = baseColor,
         dark = dark,
@@ -326,6 +388,7 @@ fun Modifier.liquidGlassDrawer(
         blurRadius = 22.dp,
         enableLens = false,
     )
+}
 
 @Composable
 fun GlassPanel(
@@ -554,6 +617,7 @@ fun TopChromeEdgeMask(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     Box(
         modifier =
             modifier
@@ -561,16 +625,29 @@ fun TopChromeEdgeMask(
                 .height(height)
                 .drawWithCache {
                     val brush =
-                        Brush.verticalGradient(
-                            colorStops =
-                                arrayOf(
-                                    0.00f to color,
-                                    0.44f to color,
-                                    0.64f to color.copy(alpha = 0.88f),
-                                    0.84f to color.copy(alpha = 0.40f),
-                                    1.00f to Color.Transparent,
-                                ),
-                        )
+                        if (isRetro) {
+                            Brush.verticalGradient(
+                                colorStops =
+                                    arrayOf(
+                                        0.00f to color,
+                                        0.64f to color,
+                                        0.82f to color.copy(alpha = 0.88f),
+                                        0.94f to color.copy(alpha = 0.42f),
+                                        1.00f to Color.Transparent,
+                                    ),
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                colorStops =
+                                    arrayOf(
+                                        0.00f to color,
+                                        0.44f to color,
+                                        0.64f to color.copy(alpha = 0.88f),
+                                        0.84f to color.copy(alpha = 0.40f),
+                                        1.00f to Color.Transparent,
+                                    ),
+                            )
+                        }
                     onDrawBehind {
                         drawRect(brush = brush)
                     }

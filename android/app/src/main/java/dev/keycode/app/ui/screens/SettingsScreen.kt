@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +56,7 @@ import dev.keycode.app.service.AppUpdateState
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.EditorialNavigationRow
+import dev.keycode.app.ui.components.ambientCanvas
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
@@ -92,11 +94,10 @@ fun SettingsRootScreen(
         else -> "v${BuildConfig.VERSION_NAME}"
     }
 
-    Surface(
-        color = palette.canvas,
-        contentColor = palette.foreground,
+    Box(
         modifier = Modifier
             .fillMaxSize()
+            .ambientCanvas(palette)
             .then(if (onBack != null) Modifier.navigationBarsPadding() else Modifier),
     ) {
     Column(

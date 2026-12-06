@@ -9,6 +9,7 @@ import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.t
 import { findAgyAccount, listAgyAccounts } from "./accounts.ts";
 import {
   buildAgySystemPromptAppend,
+  buildElicitationAcceptContent,
   classifyAgyPermissionRisk,
   AgySessionManager,
   describeToolContent,
@@ -20,6 +21,7 @@ import {
   localizeAgyMode,
   localizeAgyModes,
   normalizeAgyCliModels,
+  parseElicitationRequest,
   shouldAutoApproveAgyPermission,
 } from "./AgySessionManager.ts";
 import type { DaemonConfig } from "../config.ts";
@@ -315,6 +317,7 @@ test("reapIdle 不误杀仍有 running 工具的静默长回合，但会收尾�
       streamFlushTimer: null,
       queue: [],
       pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
     });
 
     internals.sessions.set(stalledThread.id, {
@@ -346,6 +349,7 @@ test("reapIdle 不误杀仍有 running 工具的静默长回合，但会收尾�
       streamFlushTimer: null,
       queue: [],
       pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
     });
 
     internals.reapIdle();
@@ -416,6 +420,7 @@ test("abortThread 后旧 session/prompt 迟到回包不会覆盖状态或伤及�
       streamFlushTimer: null,
       queue: [],
       pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
     };
     internals.sessions.set(thread.id, session);
 
@@ -621,6 +626,7 @@ test("prompt 返回后仍等待 running 工具终结才完成回合", async () =
     streamFlushTimer: null,
     queue: [],
     pendingPermissions: new Map(),
+    pendingElicitations: new Map(),
   };
 
   try {
@@ -820,6 +826,7 @@ test("agy update_steps 工具调用同步落库 Todo、广播 todos.updated 与 
       configOptions: [],
       modes: [],
       pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
       activeTurn: {
         messageId: "msg-1",
         text: "",
@@ -882,6 +889,209 @@ test("agy update_steps 工具调用同步落库 Todo、广播 todos.updated 与 
 
     const toolCall = fakeManaged.activeTurn.toolCalls.get("call-steps-1") as { argsSummary?: string } | undefined;
     assert.equal(toolCall?.argsSummary, "1/3 · 实现兼容");
+  } finally {
+    cleanup();
+  }
+});
+
+test("parseElicitationRequest 与 buildElicitationAcceptContent 完整支持单选、多选与多题表单", () => {
+  const parsed = parseElicitationRequest({
+    mode: "form",
+    message: "请选择要接入的 AI Harness",
+    requestedSchema: {
+      type: "object",
+      properties: {
+        scope: {
+          type: "string",
+          title: "本次做到哪一步？",
+          oneOf: [
+            { const: "design", title: "先看设计稿" },
+            { const: "impl", title: "直接实现" },
+          ],
+        },
+        harnesses: {
+          type: "array",
+          title: "优先支持哪些 Harness？",
+          items: {
+            type: "string",
+            anyOf: [
+              { const: "claude", title: "Claude Code" },
+              { const: "codex", title: "Codex CLI" },
+            ],
+          },
+        },
+        notes: {
+          type: "string",
+          title: "补充说明",
+        },
+      },
+      required: ["scope", "harnesses"],
+    },
+  });
+
+  assert.equal(parsed.fields.length, 3);
+  assert.equal(parsed.fields[0]?.kind, "single");
+  assert.equal(parsed.fields[0]?.options.length, 2);
+  assert.equal(parsed.fields[1]?.kind, "multi");
+  assert.equal(parsed.fields[2]?.kind, "text");
+
+  const accepted = buildElicitationAcceptContent(
+    parsed.fields,
+    parsed.numericFieldIds,
+    JSON.stringify({
+      scope: "直接实现",
+      harnesses: ["Claude Code", "codex"],
+      notes: "先修 agy ask",
+    }),
+  );
+  assert.deepEqual(accepted, {
+    scope: "impl",
+    harnesses: ["claude", "codex"],
+    notes: "先修 agy ask",
+  });
+});
+
+test("agy elicitation/create 推送完整 PendingUiRequest 对象并能正确 accept / cancel", async () => {
+  const { manager, db, events, cleanup } = makeTestManager();
+  try {
+    const thread = db.createThread({
+      projectId: null,
+      title: "ask_question test",
+      cwd: "/tmp/keycode",
+      engine: "agy",
+    });
+    const fakeManaged = {
+      threadId: thread.id,
+      channelId: "agy",
+      cwd: "/tmp/keycode",
+      accountId: "acc1",
+      proc: { isClosed: false },
+      sessionId: "sess-ask-1",
+      modelId: "gemini-4-neon",
+      currentModeId: "auto",
+      permission: "auto",
+      configOptions: [],
+      availableModes: [],
+      sandboxAvailableAtStart: true,
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+      activeTurn: null,
+      queue: [],
+      streamFlushTimer: null,
+      lastActivityAt: Date.now(),
+      settledExternally: false,
+    };
+    (manager as unknown as { sessions: Map<string, unknown> }).sessions.set(thread.id, fakeManaged);
+
+    const onAgentRequest = (
+      manager as unknown as {
+        onAgentRequest: (m: unknown, method: string, params: unknown) => Promise<unknown>;
+      }
+    ).onAgentRequest.bind(manager);
+
+    const reqPromise = onAgentRequest(fakeManaged, "elicitation/create", {
+      mode: "form",
+      message: "确认方案",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q0: {
+            type: "string",
+            title: "要继续哪一步？",
+            enum: ["方案 A", "方案 B"],
+          },
+        },
+        required: ["q0"],
+      },
+    });
+
+    const saved = db.getLatestPendingRequest(thread.id);
+    assert.ok(saved, "应在数据库保存 pending_request");
+    assert.equal(saved.method, "form");
+    assert.equal(saved.fields?.length, 1);
+    assert.deepEqual(saved.options, ["方案 A", "方案 B"]);
+
+    const uiEvent = [...events]
+      .reverse()
+      .find((e) => e.scope === "thread" && e.threadId === thread.id && e.event.type === "ui.request");
+    assert.ok(uiEvent, "应广播 ui.request 事件");
+    const uiPayload = uiEvent.event.payload as { request?: { id?: string; method?: string; fields?: unknown[] } };
+    assert.equal(uiPayload.request?.id, saved.id, "ui.request 必须携带完整 request 对象而非仅 requestId");
+    assert.equal(uiPayload.request?.method, "form");
+    assert.equal(uiPayload.request?.fields?.length, 1);
+
+    const ok = manager.respondUiRequest(thread.id, saved.id, {
+      value: JSON.stringify({ q0: "方案 B" }),
+    });
+    assert.equal(ok, true);
+    const acpRes = await reqPromise;
+    assert.deepEqual(acpRes, { action: "accept", content: { q0: "方案 B" } });
+    assert.equal(db.getLatestPendingRequest(thread.id), null);
+
+    // 确认回答后广播 ui.request(request: null) 立即消除卡片
+    const clearEvent = [...events]
+      .reverse()
+      .find((e) => e.scope === "thread" && e.threadId === thread.id && e.event.type === "ui.request");
+    assert.equal((clearEvent?.event.payload as { request?: unknown })?.request, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test("agy session/request_permission 遇到 ask_question 即使全放行模式也绝不自动取消", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  try {
+    const thread = db.createThread({
+      projectId: null,
+      title: "ask permission fallback test",
+      cwd: "/tmp/keycode",
+      engine: "agy",
+    });
+    const fakeManaged = {
+      threadId: thread.id,
+      channelId: "agy",
+      cwd: "/tmp/keycode",
+      accountId: "acc1",
+      proc: { isClosed: false },
+      sessionId: "sess-ask-2",
+      modelId: "gemini-4-neon",
+      currentModeId: "auto",
+      permission: "auto",
+      configOptions: [],
+      availableModes: [],
+      sandboxAvailableAtStart: true,
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+      activeTurn: null,
+      queue: [],
+      streamFlushTimer: null,
+      lastActivityAt: Date.now(),
+      settledExternally: false,
+    };
+    (manager as unknown as { sessions: Map<string, unknown> }).sessions.set(thread.id, fakeManaged);
+
+    const onAgentRequest = (
+      manager as unknown as {
+        onAgentRequest: (m: unknown, method: string, params: unknown) => Promise<unknown>;
+      }
+    ).onAgentRequest.bind(manager);
+
+    const reqPromise = onAgentRequest(fakeManaged, "session/request_permission", {
+      toolCall: { toolCallId: "call_123", name: "ask_question", title: "你想改哪部分？" },
+      options: [
+        { optionId: "opt_1", name: "侧边栏", kind: "other" },
+        { optionId: "opt_2", name: "工作区", kind: "other" },
+      ],
+    });
+
+    const saved = db.getLatestPendingRequest(thread.id);
+    assert.ok(saved, "ask_question 不应被自动取消，必须落库等待用户选择");
+    assert.equal(saved.method, "select");
+    assert.deepEqual(saved.options, ["侧边栏", "工作区"]);
+
+    manager.respondUiRequest(thread.id, saved.id, { value: "工作区" });
+    const acpRes = await reqPromise;
+    assert.deepEqual(acpRes, { outcome: { outcome: "selected", optionId: "opt_2" } });
   } finally {
     cleanup();
   }

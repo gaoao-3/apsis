@@ -10,6 +10,11 @@ import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.scrollToConversationBottom
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
+import androidx.compose.ui.graphics.Color
+import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.retroHardBox
+import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.animation.core.LinearEasing
@@ -257,12 +262,31 @@ internal fun MessageItem(
         "user" -> {
             var showActions by remember { mutableStateOf(false) }
             var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
+            val isRetroBubble = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+            val darkBubble = palette.canvas.luminance() < 0.18f
+            val retroBubble = retroLcdTokens(darkBubble)
             Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 Surface(
-                    color = palette.userBubble,
-                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
+                    color = if (isRetroBubble) Color.Transparent else palette.userBubble,
+                    shape = if (isRetroBubble) RoundedCornerShape(6.dp) else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
                     modifier = Modifier
                         .widthIn(max = bubbleMaxWidth)
+                        .then(
+                            if (isRetroBubble) {
+                                Modifier.retroHardBox(
+                                    cornerRadius = 6.dp,
+                                    backgroundColor = palette.userBubble,
+                                    borderColor = retroBubble.border,
+                                    shadowColor = retroBubble.hardShadow,
+                                    borderWidth = 1.75.dp,
+                                    shadowOffsetX = 2.5.dp,
+                                    shadowOffsetY = 2.5.dp,
+                                    topBevelColor = retroBubble.topBevel,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
                         .combinedClickable(
                             onClick = {},
                             onLongClick = { showActions = true },
@@ -376,7 +400,12 @@ internal fun MessageItem(
                         size = 19.dp,
                     )
                     Text(
-                        text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "Apsis",
+                        text = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {
+                            "agy" -> "Antigravity"
+                            "claude" -> "Claude Code"
+                            "codex" -> "OpenAI Codex"
+                            else -> "Apsis"
+                        },
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.secondaryText,
                     )
@@ -615,7 +644,12 @@ internal fun AssistantTurnItem(
                 size = 19.dp,
             )
             Text(
-                text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "Apsis",
+                text = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {
+                    "agy" -> "Antigravity"
+                    "claude" -> "Claude Code"
+                    "codex" -> "OpenAI Codex"
+                    else -> "Apsis"
+                },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.secondaryText,
             )
@@ -812,7 +846,12 @@ internal fun LiveStreamItem(
                 size = 19.dp,
             )
             Text(
-                text = modelName?.let { formatCleanModelName(it, it) } ?: if (driver == "agy") "Antigravity" else "Apsis",
+                text = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {
+                    "agy" -> "Antigravity"
+                    "claude" -> "Claude Code"
+                    "codex" -> "OpenAI Codex"
+                    else -> "Apsis"
+                },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.secondaryText,
             )

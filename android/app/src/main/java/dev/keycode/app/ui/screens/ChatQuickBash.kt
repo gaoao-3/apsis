@@ -221,7 +221,7 @@ internal fun QuickBashSheet(
                 ) {
                     Text(
                         text = output!!,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                         modifier = Modifier.padding(10.dp),
                     )
                 }

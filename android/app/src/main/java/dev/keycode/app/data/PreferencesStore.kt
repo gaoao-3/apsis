@@ -41,6 +41,17 @@ enum class ToolDisplayMode { ALL, HIDE_SUCCESS, MINIMAL, ZEN }
  */
 enum class KeepAliveMode { SMART, ALWAYS, FCM_ONLY }
 
+enum class UiMaterialStyle(val key: String, val label: String) {
+    RETRO_LCD("retro_lcd", "掌机像素 LCD"),
+    LIQUID_GLASS("liquid_glass", "液态玻璃"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): UiMaterialStyle =
+            entries.firstOrNull { it.key == raw } ?: RETRO_LCD
+    }
+}
+
 data class AppPreferences(
     val credentials: ConnectionCredentials? = null,
     val backgroundNotificationsEnabled: Boolean = true,
@@ -58,6 +69,7 @@ data class AppPreferences(
     val frameRateMode: String = "auto",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val themePreset: ThemePreset = ThemePreset.T3_CODE,
+    val uiMaterialStyle: UiMaterialStyle = UiMaterialStyle.RETRO_LCD,
     val dynamicColors: Boolean = true,
     /** 自定义调色盘主色 ARGB（当 themePreset == CUSTOM 时生效）。 */
     val customAccentArgb: Long = 0xFF346BF1L,
@@ -68,8 +80,12 @@ data class AppPreferences(
     val surfaceTintStrength: Float = 0.22f,
     val contrastBoost: Float = 0f,
     val oledPureBlack: Boolean = false,
-    /** UI 字体预设：system / sans / serif / mono / custom。 */
-    val uiFontPreset: String = "system",
+    /** UI 字体预设：apsis_mono_hybrid / apsis_dot_hybrid / apsis_mono_full / apsis_dot_full / system / sans / serif / mono / custom。 */
+    val uiFontPreset: String = "apsis_mono_hybrid",
+    /** 全局字重偏移（-100 纤细 / 0 标准 / +100 微粗 / +200 加粗 / +300 特粗）。 */
+    val fontWeightOffset: Int = 0,
+    /** 全局字号缩放倍率（0.88 紧凑 / 0.94 偏小 / 1.00 标准 / 1.08 偏大 / 1.16 特大）。 */
+    val fontSizeScale: Float = 1.0f,
     /** 导入的自定义 UI 字体文件路径（位于 filesDir/fonts）。 */
     val customUiFontPath: String = "",
     /** 导入的自定义代码字体文件路径（位于 filesDir/fonts）。 */
@@ -133,6 +149,7 @@ class PreferencesStore(
         val KEEP_ALIVE_MODE = stringPreferencesKey("keep_alive_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val THEME_PRESET = stringPreferencesKey("theme_preset")
+        val UI_MATERIAL_STYLE = stringPreferencesKey("ui_material_style")
         val DYNAMIC_COLORS = booleanPreferencesKey("dynamic_colors")
         val TOOL_DISPLAY = stringPreferencesKey("tool_display")
         val SHOW_THINKING = booleanPreferencesKey("show_thinking")
@@ -151,6 +168,8 @@ class PreferencesStore(
         val CONTRAST_BOOST = floatPreferencesKey("contrast_boost")
         val OLED_PURE_BLACK = booleanPreferencesKey("oled_pure_black")
         val UI_FONT_PRESET = stringPreferencesKey("ui_font_preset")
+        val FONT_WEIGHT_OFFSET = intPreferencesKey("font_weight_offset")
+        val FONT_SIZE_SCALE = floatPreferencesKey("font_size_scale")
         val CUSTOM_UI_FONT_PATH = stringPreferencesKey("custom_ui_font_path")
         val CUSTOM_CODE_FONT_PATH = stringPreferencesKey("custom_code_font_path")
         val CHAT_FONT_SIZE = stringPreferencesKey("chat_font_size")
@@ -239,6 +258,7 @@ class PreferencesStore(
                     prefs[Keys.THEME_PRESET]?.let {
                         runCatching { ThemePreset.valueOf(it) }.getOrNull()
                     } ?: ThemePreset.T3_CODE,
+                uiMaterialStyle = UiMaterialStyle.fromKey(prefs[Keys.UI_MATERIAL_STYLE]),
                 dynamicColors = prefs[Keys.DYNAMIC_COLORS] ?: true,
                 customAccentArgb = prefs[Keys.CUSTOM_ACCENT_ARGB] ?: 0xFF346BF1L,
                 accentOverrideArgb = prefs[Keys.ACCENT_OVERRIDE_ARGB],
@@ -246,7 +266,9 @@ class PreferencesStore(
                 surfaceTintStrength = (prefs[Keys.SURFACE_TINT_STRENGTH] ?: 0.22f).coerceIn(0f, 1f),
                 contrastBoost = (prefs[Keys.CONTRAST_BOOST] ?: 0f).coerceIn(0f, 1f),
                 oledPureBlack = prefs[Keys.OLED_PURE_BLACK] ?: false,
-                uiFontPreset = prefs[Keys.UI_FONT_PRESET] ?: "system",
+                uiFontPreset = prefs[Keys.UI_FONT_PRESET] ?: "apsis_mono_hybrid",
+                fontWeightOffset = (prefs[Keys.FONT_WEIGHT_OFFSET] ?: 0).coerceIn(-100, 300),
+                fontSizeScale = (prefs[Keys.FONT_SIZE_SCALE] ?: 1.0f).coerceIn(0.85f, 1.20f),
                 customUiFontPath = prefs[Keys.CUSTOM_UI_FONT_PATH].orEmpty(),
                 customCodeFontPath = prefs[Keys.CUSTOM_CODE_FONT_PATH].orEmpty(),
                 toolDisplayMode =
@@ -499,6 +521,10 @@ class PreferencesStore(
         context.keyCodeDataStore.edit { it[Keys.FRAME_RATE_MODE] = mode }
     }
 
+    suspend fun setUiMaterialStyle(style: UiMaterialStyle) {
+        context.keyCodeDataStore.edit { it[Keys.UI_MATERIAL_STYLE] = style.key }
+    }
+
     suspend fun setCustomAccentArgb(argb: Long) {
         context.keyCodeDataStore.edit { it[Keys.CUSTOM_ACCENT_ARGB] = argb }
     }
@@ -539,6 +565,14 @@ class PreferencesStore(
 
     suspend fun setUiFontPreset(preset: String) {
         context.keyCodeDataStore.edit { it[Keys.UI_FONT_PRESET] = preset }
+    }
+
+    suspend fun setFontWeightOffset(offset: Int) {
+        context.keyCodeDataStore.edit { it[Keys.FONT_WEIGHT_OFFSET] = offset.coerceIn(-100, 300) }
+    }
+
+    suspend fun setFontSizeScale(scale: Float) {
+        context.keyCodeDataStore.edit { it[Keys.FONT_SIZE_SCALE] = scale.coerceIn(0.85f, 1.20f) }
     }
 
     suspend fun setCustomUiFontPath(path: String) {

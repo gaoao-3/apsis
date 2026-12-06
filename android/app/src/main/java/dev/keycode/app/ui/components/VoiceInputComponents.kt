@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import dev.keycode.app.R
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
 import dev.keycode.app.voice.VoiceConfig
@@ -580,7 +581,7 @@ fun VoiceInlineBarCenter(
             Text(
                 text = formatVoiceElapsed(voiceState.elapsedMs),
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                     fontWeight = FontWeight.SemiBold,
                     fontFeatureSettings = "tnum",
                 ),
@@ -685,6 +686,9 @@ fun VoiceMicOrb(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -703,15 +707,21 @@ fun VoiceMicOrb(
     )
     val bgColorState = animateColorAsState(
         targetValue = when {
-            isCancelling -> palette.danger
-            isHoldRecording -> palette.accent
+            isCancelling -> if (isRetro) retro.stopRed else palette.danger
+            isHoldRecording -> if (isRetro) retro.lcdBg else palette.accent
+            isRetro -> retro.sendYellow
             else -> palette.cardAlt.copy(alpha = 0.80f)
         },
         animationSpec = tween(150),
         label = "mic-orb-bg",
     )
     val iconTint by animateColorAsState(
-        targetValue = if (isHoldRecording || isCancelling) palette.onAccent else palette.foreground,
+        targetValue = when {
+            isCancelling -> Color.White
+            isHoldRecording -> if (isRetro) retro.lcdInk else palette.onAccent
+            isRetro -> retro.sendYellowInk
+            else -> palette.foreground
+        },
         animationSpec = tween(150),
         label = "mic-orb-tint",
     )
@@ -720,14 +730,30 @@ fun VoiceMicOrb(
 
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(width = if (isRetro) 38.dp else 36.dp, height = if (isRetro) 34.dp else 36.dp)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
-            .clip(CircleShape)
-            .drawBehind { drawRect(bgColorState.value) }
+            .then(
+                if (isRetro) {
+                    Modifier.retroHardBox(
+                        cornerRadius = 5.dp,
+                        backgroundColor = bgColorState.value,
+                        borderColor = retro.border,
+                        shadowColor = retro.hardShadow,
+                        borderWidth = 1.75.dp,
+                        shadowOffsetX = 2.dp,
+                        shadowOffsetY = 2.dp,
+                        topBevelColor = retro.sendYellowHighlight,
+                    )
+                } else {
+                    Modifier
+                        .clip(CircleShape)
+                        .drawBehind { drawRect(bgColorState.value) }
+                },
+            )
             .pointerInput(cancelThresholdPx, lockThresholdPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

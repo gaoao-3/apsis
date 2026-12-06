@@ -83,12 +83,21 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.keycode.app.R
 import dev.keycode.app.data.GitDiffFile
 import dev.keycode.app.data.GitStatusResponse
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.PixelSegmentBar
 import dev.keycode.app.ui.components.highlightCode
 import dev.keycode.app.ui.components.rememberHighlightColors
+import dev.keycode.app.ui.components.retroGridCanvas
+import dev.keycode.app.ui.components.retroHardBox
+import dev.keycode.app.ui.components.retroLcdScreen
+import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.async
@@ -200,9 +209,45 @@ fun GitScreen(
     val emeraldTint = if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)
     val coralTint = if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)
     val violetTint = if (dark) Color(0xFFB794F4) else Color(0xFF7C3AED)
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
+
+    @Composable
+    fun GitHeaderAction(
+        pixelRes: Int,
+        fallback: androidx.compose.ui.graphics.vector.ImageVector,
+        desc: String,
+        onClick: () -> Unit,
+    ) {
+        if (isRetro) {
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 3.dp)
+                    .size(34.dp)
+                    .retroHardBox(
+                        cornerRadius = 5.dp,
+                        backgroundColor = retro.card,
+                        borderColor = retro.border,
+                        shadowColor = retro.hardShadow,
+                        borderWidth = 1.5.dp,
+                        shadowOffsetX = 1.5.dp,
+                        shadowOffsetY = 2.dp,
+                        topBevelColor = retro.topBevel,
+                    )
+                    .clickable(onClick = onClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                KcIcon(resId = pixelRes, contentDescription = desc, tint = retro.foreground, size = 15.dp)
+            }
+        } else {
+            IconButton(onClick = onClick) {
+                Icon(imageVector = fallback, contentDescription = desc, tint = palette.foreground)
+            }
+        }
+    }
 
     Scaffold(
-        containerColor = palette.canvas,
+        containerColor = if (isRetro) retro.canvas else palette.canvas,
         contentColor = palette.foreground,
         topBar = {
             KeyCodeHeader(
@@ -217,42 +262,41 @@ fun GitScreen(
                 },
                 onBack = onBack,
                 actions = {
-                    val tint = palette.foreground
                     if (diffFiles.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val next = !allExpanded
-                                diffFiles.forEach { expandedPaths[it.path] = next }
-                            },
+                        GitHeaderAction(
+                            pixelRes = R.drawable.ic_px_unfold,
+                            fallback = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                            desc = if (allExpanded) "全部折叠" else "全部展开",
                         ) {
-                            Icon(
-                                imageVector = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
-                                contentDescription = if (allExpanded) "全部折叠" else "全部展开",
-                                tint = tint,
-                            )
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val next = !allExpanded
+                            diffFiles.forEach { expandedPaths[it.path] = next }
                         }
                     }
                     if (status?.isRepo == true && !status.isWorktree) {
-                        IconButton(onClick = { showWorktreeDialog = true }) {
-                            Icon(Icons.Rounded.Add, contentDescription = "创建 Worktree", tint = tint)
-                        }
+                        GitHeaderAction(
+                            pixelRes = R.drawable.ic_px_plus,
+                            fallback = Icons.Rounded.Add,
+                            desc = "创建 Worktree",
+                        ) { showWorktreeDialog = true }
                     }
-                    IconButton(onClick = { refresh() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = tint)
-                    }
+                    GitHeaderAction(
+                        pixelRes = R.drawable.ic_px_refresh,
+                        fallback = Icons.Rounded.Refresh,
+                        desc = "刷新",
+                    ) { refresh() }
                 },
             )
         },
         bottomBar = {
             if (status?.isRepo == true && (diffFiles.isNotEmpty() || reviewComments.isNotEmpty())) {
                 Surface(
-                    color = palette.card,
+                    color = if (isRetro) retro.consoleShell else palette.card,
                     contentColor = palette.foreground,
                     tonalElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(0.75.dp, palette.border)
+                        .border(if (isRetro) 1.75.dp else 0.75.dp, if (isRetro) retro.border else palette.border)
                         .navigationBarsPadding(),
                 ) {
                     Row(
@@ -263,55 +307,111 @@ fun GitScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (reviewComments.isNotEmpty()) {
-                            // Compact Commit button on the left + Prominent Send Review CTA on the right
                             if (diffFiles.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = { showCommitDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Commit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("提交", style = MaterialTheme.typography.labelLarge)
+                                if (isRetro) {
+                                    Row(
+                                        modifier = Modifier
+                                            .retroHardBox(
+                                                cornerRadius = 6.dp,
+                                                backgroundColor = retro.card,
+                                                borderColor = retro.border,
+                                                shadowColor = retro.hardShadow,
+                                                borderWidth = 1.5.dp,
+                                                shadowOffsetX = 1.5.dp,
+                                                shadowOffsetY = 2.dp,
+                                                topBevelColor = retro.topBevel,
+                                            )
+                                            .clickable { showCommitDialog = true }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        KcIcon(resId = R.drawable.ic_px_commit, size = 15.dp, tint = retro.foreground)
+                                        Text("提交", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = retro.foreground)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { showCommitDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Commit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("提交", style = MaterialTheme.typography.labelLarge)
+                                    }
                                 }
                             }
-                            Button(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    showSendReviewDialog = true
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = palette.accent,
-                                    contentColor = palette.onAccent,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "发送 ${reviewComments.size} 条批注给 Agent",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                )
+                            if (isRetro) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .retroHardBox(
+                                            cornerRadius = 6.dp,
+                                            backgroundColor = retro.sendYellow,
+                                            borderColor = retro.border,
+                                            shadowColor = retro.hardShadow,
+                                            borderWidth = 1.75.dp,
+                                            shadowOffsetX = 2.dp,
+                                            shadowOffsetY = 2.dp,
+                                            topBevelColor = retro.sendYellowHighlight,
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            showSendReviewDialog = true
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    KcIcon(resId = R.drawable.ic_px_send, size = 14.dp, tint = retro.sendYellowInk)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "发送 ${reviewComments.size} 条批注给 Agent",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = retro.sendYellowInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showSendReviewDialog = true
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.onAccent,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "发送 ${reviewComments.size} 条批注给 Agent",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
                             }
                         } else {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = "${diffFiles.size} 个变更文件",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                     color = palette.foreground,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
                                         text = "+$totalInsertions",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                                         color = emeraldTint,
                                     )
                                     Text(
                                         text = "-$totalDeletions",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                                         color = coralTint,
                                     )
                                     Text(
@@ -321,16 +421,43 @@ fun GitScreen(
                                     )
                                 }
                             }
-                            Button(
-                                onClick = { showCommitDialog = true },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = palette.accent,
-                                    contentColor = palette.onAccent,
-                                ),
-                            ) {
-                                Icon(Icons.Rounded.Commit, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("暂存并提交", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
+                            if (isRetro) {
+                                Row(
+                                    modifier = Modifier
+                                        .retroHardBox(
+                                            cornerRadius = 6.dp,
+                                            backgroundColor = retro.sendYellow,
+                                            borderColor = retro.border,
+                                            shadowColor = retro.hardShadow,
+                                            borderWidth = 1.75.dp,
+                                            shadowOffsetX = 2.dp,
+                                            shadowOffsetY = 2.dp,
+                                            topBevelColor = retro.sendYellowHighlight,
+                                        )
+                                        .clickable { showCommitDialog = true }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    KcIcon(resId = R.drawable.ic_px_commit, size = 15.dp, tint = retro.sendYellowInk)
+                                    Text(
+                                        text = "暂存并提交",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = retro.sendYellowInk,
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = { showCommitDialog = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.onAccent,
+                                    ),
+                                ) {
+                                    Icon(Icons.Rounded.Commit, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("暂存并提交", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
+                                }
                             }
                         }
                     }
@@ -341,6 +468,7 @@ fun GitScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (isRetro) Modifier.retroGridCanvas(dark = dark) else Modifier)
                 .padding(padding),
         ) {
             when {
@@ -390,62 +518,135 @@ fun GitScreen(
                         // Top Review Summary & Filter Strip
                         item(key = "changes-summary") {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(palette.card)
-                                        .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Box(
+                                if (isRetro) {
+                                    val reviewRatio = if (diffFiles.isNotEmpty()) reviewedCount.toFloat() / diffFiles.size.toFloat() else 0f
+                                    Column(
                                         modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(violetTint.copy(alpha = if (dark) 0.16f else 0.12f)),
-                                        contentAlignment = Alignment.Center,
+                                            .fillMaxWidth()
+                                            .retroLcdScreen(dark = dark, cornerRadius = 7.dp, borderWidth = 1.75.dp, hardShadowOffset = 2.dp)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.RateReview,
-                                            contentDescription = null,
-                                            tint = violetTint,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
                                             Text(
-                                                text = "${diffFiles.size} 个文件变动",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = palette.foreground,
+                                                text = "■ ${diffFiles.size} 个文件变动",
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                ),
+                                                color = retro.lcdInk,
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                Text(
+                                                    text = "+$totalInsertions",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                        fontWeight = FontWeight.Bold,
+                                                    ),
+                                                    color = emeraldTint,
+                                                )
+                                                Text(
+                                                    text = "-$totalDeletions",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                        fontWeight = FontWeight.Bold,
+                                                    ),
+                                                    color = coralTint,
+                                                )
+                                            }
+                                        }
+                                        PixelSegmentBar(
+                                            fraction = reviewRatio.toDouble(),
+                                            onColor = emeraldTint,
+                                            offColor = retro.lcdBarOff,
+                                            segments = 10,
+                                            height = 8.dp,
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "点击任意代码行写批注，审完回传 Agent",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = retro.lcdInkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
                                             )
                                             Text(
-                                                text = "+$totalInsertions",
+                                                text = "已审 $reviewedCount/${diffFiles.size}",
                                                 style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                    fontWeight = FontWeight.Bold,
                                                 ),
-                                                color = emeraldTint,
-                                            )
-                                            Text(
-                                                text = "-$totalDeletions",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                ),
-                                                color = coralTint,
+                                                color = retro.lcdInk,
                                             )
                                         }
-                                        Text(
-                                            text = "点击任意代码行添加行内批注，审完一键回传给 Agent 修改",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.mutedText,
-                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(palette.card)
+                                            .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(violetTint.copy(alpha = if (dark) 0.16f else 0.12f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.RateReview,
+                                                contentDescription = null,
+                                                tint = violetTint,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "${diffFiles.size} 个文件变动",
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = palette.foreground,
+                                                )
+                                                Text(
+                                                    text = "+$totalInsertions",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                    color = emeraldTint,
+                                                )
+                                                Text(
+                                                    text = "-$totalDeletions",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                    color = coralTint,
+                                                )
+                                            }
+                                            Text(
+                                                text = "点击任意代码行添加行内批注，审完一键回传给 Agent 修改",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.mutedText,
+                                            )
+                                        }
                                     }
                                 }
 
@@ -463,14 +664,50 @@ fun GitScreen(
                                             DiffFilterMode.UNREVIEWED -> " (${diffFiles.size - reviewedCount})"
                                             else -> ""
                                         }
-                                        FilterChip(
-                                            selected = filterMode == mode,
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                filterMode = mode
-                                            },
-                                            label = { Text("${mode.label}$countLabel") },
-                                        )
+                                        val selected = filterMode == mode
+                                        if (isRetro) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .then(
+                                                        if (selected) {
+                                                            Modifier.retroLcdScreen(dark = dark, cornerRadius = 5.dp, borderWidth = 1.5.dp)
+                                                        } else {
+                                                            Modifier.retroHardBox(
+                                                                cornerRadius = 5.dp,
+                                                                backgroundColor = retro.card,
+                                                                borderColor = retro.border,
+                                                                shadowColor = retro.hardShadow,
+                                                                borderWidth = 1.5.dp,
+                                                                shadowOffsetX = 1.5.dp,
+                                                                shadowOffsetY = 1.5.dp,
+                                                            )
+                                                        },
+                                                    )
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        filterMode = mode
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            ) {
+                                                Text(
+                                                    text = "${mode.label}$countLabel",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                    ),
+                                                    color = if (selected) retro.lcdInk else palette.secondaryText,
+                                                )
+                                            }
+                                        } else {
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    filterMode = mode
+                                                },
+                                                label = { Text("${mode.label}$countLabel") },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -575,7 +812,7 @@ fun GitScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = locationLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                         color = palette.accent,
                     )
                     if (!draftTarget.codeLine.isNullOrBlank()) {
@@ -603,7 +840,7 @@ fun GitScreen(
                             )
                             Text(
                                 text = draftTarget.codeLine.trim(),
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                                 color = palette.codeText,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -722,7 +959,7 @@ fun GitScreen(
                         Text(
                             text = previewPrompt,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                 lineHeight = 17.sp,
                             ),
                             color = palette.codeText,
@@ -916,18 +1153,36 @@ private fun DiffFileCard(
         comments.filter { it.lineIndex != null }.groupBy { it.lineIndex!! }
     }
 
+    val isRetroCard = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retroCard = retroLcdTokens(dark)
     val borderColor = when {
-        comments.isNotEmpty() -> violetTint.copy(alpha = if (dark) 0.45f else 0.35f)
-        reviewed -> emeraldTint.copy(alpha = if (dark) 0.30f else 0.25f)
-        else -> palette.border
+        comments.isNotEmpty() -> if (isRetroCard) violetTint else violetTint.copy(alpha = if (dark) 0.45f else 0.35f)
+        reviewed -> if (isRetroCard) emeraldTint else emeraldTint.copy(alpha = if (dark) 0.30f else 0.25f)
+        else -> if (isRetroCard) retroCard.border else palette.border
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(palette.card)
-            .border(0.75.dp, borderColor, shape),
+            .then(
+                if (isRetroCard) {
+                    Modifier.retroHardBox(
+                        cornerRadius = 7.dp,
+                        backgroundColor = retroCard.card,
+                        borderColor = borderColor,
+                        shadowColor = retroCard.hardShadow,
+                        borderWidth = 1.75.dp,
+                        shadowOffsetX = 2.dp,
+                        shadowOffsetY = 2.5.dp,
+                        topBevelColor = retroCard.topBevel,
+                    )
+                } else {
+                    Modifier
+                        .clip(shape)
+                        .background(palette.card)
+                        .border(0.75.dp, borderColor, shape)
+                },
+            ),
     ) {
         // File Header
         Row(
@@ -940,8 +1195,12 @@ private fun DiffFileCard(
         ) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(if (isRetroCard) 4.dp else 6.dp))
                     .background(statusTint.copy(alpha = if (dark) 0.16f else 0.12f))
+                    .then(
+                        if (isRetroCard) Modifier.border(1.25.dp, retroCard.border, RoundedCornerShape(4.dp))
+                        else Modifier,
+                    )
                     .padding(horizontal = 6.dp, vertical = 2.5.dp),
             ) {
                 Text(
@@ -956,7 +1215,7 @@ private fun DiffFileCard(
                     text = fileName,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                     ),
                     color = if (reviewed) palette.secondaryText else palette.foreground,
                     maxLines = 1,
@@ -969,7 +1228,7 @@ private fun DiffFileCard(
                     if (parentDir.isNotEmpty()) {
                         Text(
                             text = parentDir,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                             color = palette.mutedText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -979,14 +1238,14 @@ private fun DiffFileCard(
                     if (file.insertions > 0) {
                         Text(
                             text = "+${file.insertions}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                             color = emeraldTint,
                         )
                     }
                     if (file.deletions > 0) {
                         Text(
                             text = "-${file.deletions}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                             color = coralTint,
                         )
                     }
@@ -1091,7 +1350,7 @@ private fun DiffFileCard(
                                 Text(
                                     text = line.content,
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                         lineHeight = 18.sp,
                                     ),
                                     color = palette.accent,
@@ -1134,7 +1393,7 @@ private fun DiffFileCard(
                                     Text(
                                         text = line.oldLine?.toString().orEmpty(),
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                             fontSize = 10.sp,
                                             lineHeight = 19.sp,
                                             fontFeatureSettings = "tnum",
@@ -1150,7 +1409,7 @@ private fun DiffFileCard(
                                     Text(
                                         text = line.newLine?.toString().orEmpty(),
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                             fontSize = 10.sp,
                                             lineHeight = 19.sp,
                                             fontFeatureSettings = "tnum",
@@ -1167,7 +1426,7 @@ private fun DiffFileCard(
                                     Text(
                                         text = line.prefix,
                                         style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                             fontWeight = FontWeight.Bold,
                                             lineHeight = 19.sp,
                                         ),
@@ -1184,7 +1443,7 @@ private fun DiffFileCard(
                                         Text(
                                             text = highlighted ?: AnnotatedString(line.content.ifEmpty { " " }),
                                             style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                                 lineHeight = 19.sp,
                                             ),
                                             color = when (line.kind) {
@@ -1261,7 +1520,7 @@ private fun InlineReviewCommentBubble(
             Text(
                 text = locTag,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                 ),

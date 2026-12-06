@@ -60,6 +60,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontFamily
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 @Composable
@@ -73,8 +77,11 @@ fun KeyCodeHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
     val separatorAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (scrolled) 1f else 0f,
+        targetValue = if (scrolled || isRetro) 1f else 0f,
         animationSpec = MotionTokens.FadeTween,
         label = "header-sep-alpha",
     )
@@ -82,7 +89,7 @@ fun KeyCodeHeader(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .background(palette.chrome),
+                .background(if (isRetro) retro.consoleShell else palette.chrome),
     ) {
         Column(modifier = Modifier.statusBarsPadding()) {
             Row(
@@ -90,17 +97,45 @@ fun KeyCodeHeader(
                     Modifier
                         .fillMaxWidth()
                         .height(56.dp)
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = if (isRetro) 12.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when {
                     onBack != null ->
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "返回",
-                                tint = palette.foreground,
-                            )
+                        if (isRetro) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .springPress(0.92f)
+                                    .retroHardBox(
+                                        cornerRadius = 6.dp,
+                                        backgroundColor = retro.card,
+                                        borderColor = retro.border,
+                                        shadowColor = retro.hardShadow,
+                                        borderWidth = 1.75.dp,
+                                        shadowOffsetX = 2.dp,
+                                        shadowOffsetY = 2.dp,
+                                        topBevelColor = retro.topBevel,
+                                    )
+                                    .clickable(onClick = onBack),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "返回",
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                        } else {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "返回",
+                                    tint = palette.foreground,
+                                )
+                            }
                         }
 
                     showLogo -> {
@@ -118,11 +153,13 @@ fun KeyCodeHeader(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         title,
-                        style = if (showLogo || onBack == null) {
-                            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                        style = (if (showLogo || onBack == null) {
+                            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                         } else {
-                            MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                        },
+                            MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        }).copy(
+                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                        ),
                         color = palette.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

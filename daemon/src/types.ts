@@ -1,11 +1,11 @@
 export type ThreadStatus = "idle" | "running" | "waiting" | "error" | "interrupted";
 
-/** 会话由哪套引擎驱动：pi（原引擎）或 agy（Antigravity CLI，ACP 协议）。 */
-export type ThreadEngine = "pi" | "agy";
+/** 会话由哪套引擎驱动：pi / agy / claude（Claude Code CLI） / codex（OpenAI Codex CLI）。 */
+export type ThreadEngine = "pi" | "agy" | "claude" | "codex";
 
 
 /** Agent 渠道驱动类型。 */
-export type ChannelDriverId = "pi" | "agy";
+export type ChannelDriverId = "pi" | "agy" | "claude" | "codex";
 
 export interface ChannelConfig {
   readonly binPath?: string | null;
@@ -139,13 +139,30 @@ export interface TodoItem {
   readonly status: "pending" | "in_progress" | "completed";
 }
 
+export interface PendingUiFormOption {
+  readonly value: string;
+  readonly label: string;
+}
+
+export interface PendingUiFormField {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string | null;
+  readonly kind: "single" | "multi" | "text" | "boolean";
+  readonly required: boolean;
+  readonly options: readonly PendingUiFormOption[];
+  readonly allowOther?: boolean;
+  readonly defaultValue?: string | readonly string[] | boolean | null;
+}
+
 export interface PendingUiRequest {
   readonly id: string;
   readonly threadId: string;
-  readonly method: "select" | "confirm" | "input" | "editor";
+  readonly method: "select" | "confirm" | "input" | "editor" | "form";
   readonly title: string;
   readonly message: string | null;
   readonly options: readonly string[];
+  readonly fields?: readonly PendingUiFormField[];
   readonly placeholder: string | null;
   readonly prefill: string | null;
   readonly createdAt: string;
@@ -215,6 +232,7 @@ export interface ThreadSummary {
   /** 关联的渠道 ID（如内置 `pi` / `agy` 或自定义渠道档案）。 */
   readonly channelId: string | null;
   readonly agySessionId: string | null;
+  readonly harnessSessionId?: string | null;
   readonly agyAccount: string | null;
   /** agy 的会话模式：default / accept-edits / plan。 */
   readonly agyMode: string | null;

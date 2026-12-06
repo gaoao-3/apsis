@@ -100,7 +100,7 @@ fun AttachmentPreviewSheet(
             if (attachment.path.isNotBlank()) {
                 Text(
                     text = attachment.path,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                     color = palette.secondaryText,
                     modifier =
                         Modifier

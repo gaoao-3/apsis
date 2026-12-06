@@ -636,7 +636,7 @@ private fun AgyQuotaBucketRow(
                 text = formatQuotaPercent(fraction),
                 style =
                     MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         fontWeight = FontWeight.Bold,
                     ),
                 color = barColor,

@@ -9,6 +9,9 @@ import type { DaemonEventBus } from "../pi/runtime.ts";
 import type {
   AttachmentRef,
   LiveStreamState,
+  PendingUiFormField,
+  PendingUiFormOption,
+  PendingUiRequest,
   ThreadMessage,
   ThinkingLevel,
   TodoItem,
@@ -127,10 +130,280 @@ interface PendingPermission {
     readonly name: string;
     readonly kind: string;
   }[];
-  /** 原生提问（interaction_*）而不是权限批准。 */
+  /** 原生提问（interaction_* / ask_question）而不是权限批准。 */
   readonly isQuestion: boolean;
   readonly resolve: (result: unknown) => void;
   readonly timer: NodeJS.Timeout;
+}
+
+interface PendingElicitation {
+  readonly requestId: string;
+  readonly fields: readonly PendingUiFormField[];
+  readonly numericFieldIds: ReadonlySet<string>;
+  readonly resolve: (result: unknown) => void;
+  readonly timer: NodeJS.Timeout;
+}
+
+interface ElicitationSchemaProperty {
+  readonly type?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly enum?: readonly unknown[];
+  readonly enumNames?: readonly unknown[];
+  readonly oneOf?: readonly { readonly const?: unknown; readonly title?: unknown }[];
+  readonly anyOf?: readonly { readonly const?: unknown; readonly title?: unknown }[];
+  readonly default?: unknown;
+  readonly items?: {
+    readonly type?: string;
+    readonly enum?: readonly unknown[];
+    readonly enumNames?: readonly unknown[];
+    readonly anyOf?: readonly { readonly const?: unknown; readonly title?: unknown }[];
+    readonly oneOf?: readonly { readonly const?: unknown; readonly title?: unknown }[];
+  };
+}
+
+export interface ParsedElicitationForm {
+  readonly title: string;
+  readonly message: string | null;
+  readonly fields: readonly PendingUiFormField[];
+  readonly legacyOptions: readonly string[];
+  readonly numericFieldIds: ReadonlySet<string>;
+}
+
+function extractTitledOptions(
+  list?: readonly { readonly const?: unknown; readonly title?: unknown }[],
+): PendingUiFormOption[] {
+  if (!Array.isArray(list)) return [];
+  const out: PendingUiFormOption[] = [];
+  for (const item of list) {
+    if (!item || item.const === undefined || item.const === null) continue;
+    const value = String(item.const);
+    const label = typeof item.title === "string" && item.title.trim() ? item.title.trim() : value;
+    out.push({ value, label });
+  }
+  return out;
+}
+
+function extractEnumOptions(
+  values?: readonly unknown[],
+  names?: readonly unknown[],
+): PendingUiFormOption[] {
+  if (!Array.isArray(values)) return [];
+  return values
+    .filter((v) => v !== undefined && v !== null)
+    .map((v, idx) => {
+      const value = String(v);
+      const rawName = Array.isArray(names) ? names[idx] : undefined;
+      const label = typeof rawName === "string" && rawName.trim() ? rawName.trim() : value;
+      return { value, label };
+    });
+}
+
+/**
+ * 解析 ACP / MCP 标准 `elicitation/create` 的 `requestedSchema`，转成端上可渲染的结构化表单。
+ * 支持单选（enum / oneOf）、多选（array + items.enum / items.anyOf）、布尔与自由文本。
+ */
+export function parseElicitationRequest(params: unknown): ParsedElicitationForm {
+  const payload = (params && typeof params === "object" ? params : {}) as {
+    message?: unknown;
+    requestedSchema?: {
+      type?: unknown;
+      title?: unknown;
+      description?: unknown;
+      properties?: Record<string, ElicitationSchemaProperty>;
+      required?: readonly unknown[];
+    };
+  };
+  const schema = payload.requestedSchema;
+  const props = schema?.properties && typeof schema.properties === "object" ? schema.properties : {};
+  const requiredSet = new Set(
+    Array.isArray(schema?.required) ? schema.required.map((r) => String(r)) : [],
+  );
+  const fields: PendingUiFormField[] = [];
+  const numericFieldIds = new Set<string>();
+
+  for (const [id, prop] of Object.entries(props)) {
+    if (!prop || typeof prop !== "object") continue;
+    const rawTitle = typeof prop.title === "string" ? prop.title.trim() : "";
+    const rawDesc = typeof prop.description === "string" ? prop.description.trim() : "";
+    const label = rawTitle || rawDesc || id;
+    const description = rawTitle && rawDesc && rawDesc !== rawTitle ? rawDesc : null;
+    const required = requiredSet.has(id);
+
+    if (prop.type === "array") {
+      const multiOptions = [
+        ...extractTitledOptions(prop.items?.anyOf ?? prop.items?.oneOf),
+        ...extractEnumOptions(prop.items?.enum, prop.items?.enumNames),
+      ];
+      const deduped = multiOptions.filter(
+        (opt, idx, arr) => arr.findIndex((o) => o.value === opt.value) === idx,
+      );
+      fields.push({
+        id,
+        label,
+        description,
+        kind: deduped.length > 0 ? "multi" : "text",
+        required,
+        options: deduped,
+        defaultValue: Array.isArray(prop.default) ? prop.default.map((v) => String(v)) : null,
+      });
+      continue;
+    }
+
+    const singleOptions = [
+      ...extractTitledOptions(prop.oneOf ?? prop.anyOf),
+      ...extractEnumOptions(prop.enum, prop.enumNames),
+    ];
+    const dedupedSingle = singleOptions.filter(
+      (opt, idx, arr) => arr.findIndex((o) => o.value === opt.value) === idx,
+    );
+    if (dedupedSingle.length > 0) {
+      fields.push({
+        id,
+        label,
+        description,
+        kind: "single",
+        required,
+        options: dedupedSingle,
+        defaultValue: typeof prop.default === "string" ? prop.default : null,
+      });
+      continue;
+    }
+
+    if (prop.type === "boolean") {
+      fields.push({
+        id,
+        label,
+        description,
+        kind: "boolean",
+        required,
+        options: [],
+        defaultValue: typeof prop.default === "boolean" ? prop.default : null,
+      });
+      continue;
+    }
+
+    if (prop.type === "number" || prop.type === "integer") {
+      numericFieldIds.add(id);
+    }
+    fields.push({
+      id,
+      label,
+      description,
+      kind: "text",
+      required,
+      options: [],
+      defaultValue:
+        prop.default !== undefined && prop.default !== null ? String(prop.default) : null,
+    });
+  }
+
+  const rawMessage = typeof payload.message === "string" ? payload.message.trim() : "";
+  const schemaTitle = typeof schema?.title === "string" ? schema.title.trim() : "";
+  const title =
+    schemaTitle ||
+    (fields.length === 1 ? fields[0]!.label : "") ||
+    rawMessage ||
+    "Antigravity 向你提问";
+  const message =
+    rawMessage && rawMessage !== title
+      ? rawMessage
+      : fields.length === 1 && fields[0]!.description
+        ? fields[0]!.description
+        : null;
+  const legacyOptions =
+    fields.length === 1 && fields[0]!.kind === "single"
+      ? fields[0]!.options.map((o) => o.label)
+      : [];
+
+  return { title, message, fields, legacyOptions, numericFieldIds };
+}
+
+/** 将手机端提交的表单回答映射回 ACP `elicitation/create` 要求的 `content` 对象。 */
+export function buildElicitationAcceptContent(
+  fields: readonly PendingUiFormField[],
+  numericFieldIds: ReadonlySet<string>,
+  rawValue?: string,
+  confirmed?: boolean,
+): Record<string, unknown> {
+  const resolveSingle = (field: PendingUiFormField, raw: unknown): string => {
+    const str = String(raw ?? "").trim();
+    const matched =
+      field.options.find((o) => o.value === str) ??
+      field.options.find((o) => o.label === str) ??
+      field.options.find((o) => o.value.toLowerCase() === str.toLowerCase()) ??
+      field.options.find((o) => o.label.toLowerCase() === str.toLowerCase());
+    return matched ? matched.value : str;
+  };
+
+  let parsedObj: Record<string, unknown> | null = null;
+  if (typeof rawValue === "string") {
+    const trimmed = rawValue.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const candidate = JSON.parse(trimmed);
+        if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+          parsedObj = candidate as Record<string, unknown>;
+        }
+      } catch {
+        // 普通文本，不按 JSON 解析
+      }
+    }
+  }
+
+  if (fields.length === 0) {
+    if (parsedObj) return parsedObj;
+    if (rawValue !== undefined) return { answer: rawValue };
+    return {};
+  }
+
+  const content: Record<string, unknown> = {};
+  for (const field of fields) {
+    const hasExplicit = parsedObj !== null && Object.prototype.hasOwnProperty.call(parsedObj, field.id);
+    const val = hasExplicit
+      ? parsedObj![field.id]
+      : fields.length === 1
+        ? (rawValue ?? (field.kind === "boolean" && confirmed !== undefined ? confirmed : undefined))
+        : undefined;
+
+    if (val === undefined || val === null) continue;
+    if (field.kind === "multi") {
+      const list = Array.isArray(val) ? val : [val];
+      const normalized = list
+        .map((item) => resolveSingle(field, item))
+        .filter((item) => item.length > 0);
+      content[field.id] = normalized;
+    } else if (field.kind === "single") {
+      const resolved = resolveSingle(field, val);
+      if (resolved.length > 0 || field.required) {
+        content[field.id] = resolved;
+      }
+    } else if (field.kind === "boolean") {
+      if (typeof val === "boolean") {
+        content[field.id] = val;
+      } else {
+        const lower = String(val).trim().toLowerCase();
+        content[field.id] = lower === "true" || lower === "1" || lower === "yes";
+      }
+    } else {
+      const text = String(val);
+      if (numericFieldIds.has(field.id) && text.trim().length > 0 && Number.isFinite(Number(text))) {
+        content[field.id] = Number(text);
+      } else if (text.length > 0 || field.required) {
+        content[field.id] = text;
+      }
+    }
+  }
+
+  // 保留额外的非 schema 字段（例如自定义补充说明）
+  if (parsedObj) {
+    for (const [k, v] of Object.entries(parsedObj)) {
+      if (!(k in content) && v !== undefined && v !== null && v !== "") {
+        content[k] = v;
+      }
+    }
+  }
+  return content;
 }
 
 /** ACP 的 select 型配置项（agy 1.5.x 用它暴露 model / thought_level / mode）。 */
@@ -415,6 +688,7 @@ interface ManagedAgySession {
   /** 等待当前回合结束后发出的消息队列。 */
   readonly queue: QueuedPrompt[];
   readonly pendingPermissions: Map<string, PendingPermission>;
+  readonly pendingElicitations: Map<string, PendingElicitation>;
 }
 
 /**
@@ -1034,6 +1308,7 @@ export class AgySessionManager {
       streamFlushTimer: null,
       queue: [],
       pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
     };
     this.sessions.set(threadId, managed);
 
@@ -1045,6 +1320,7 @@ export class AgySessionManager {
           clientCapabilities: {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
+            elicitation: { form: {} },
           },
           clientInfo: { name: "keycode", version: "0.9.16" },
         },
@@ -1273,6 +1549,13 @@ export class AgySessionManager {
       pending.resolve({ outcome: { outcome: "cancelled" } });
     }
     managed.pendingPermissions.clear();
+    if (managed.pendingElicitations) {
+      for (const [, pending] of managed.pendingElicitations) {
+        clearTimeout(pending.timer);
+        pending.resolve({ action: "cancel" });
+      }
+      managed.pendingElicitations.clear();
+    }
   }
 
   private clearStreamFlushTimer(managed: ManagedAgySession): void {
@@ -1516,24 +1799,89 @@ export class AgySessionManager {
   }
 
   respondPermission(threadId: string, requestId: string, value: string): boolean {
+    return this.respondUiRequest(threadId, requestId, { value });
+  }
+
+  respondUiRequest(
+    threadId: string,
+    requestId: string,
+    input: { readonly value?: string; readonly confirmed?: boolean; readonly cancelled?: boolean },
+  ): boolean {
     const managed = this.sessions.get(threadId);
-    const pending = managed?.pendingPermissions.get(requestId);
-    if (!managed || !pending) return false;
+    if (!managed) return false;
+
+    const elicitation = managed.pendingElicitations.get(requestId);
+    if (elicitation) {
+      managed.pendingElicitations.delete(requestId);
+      clearTimeout(elicitation.timer);
+      this.db.deletePendingRequest(requestId);
+      if (input.cancelled) {
+        elicitation.resolve({ action: "cancel" });
+      } else if (input.confirmed === false && input.value === undefined) {
+        elicitation.resolve({ action: "decline" });
+      } else {
+        const content = buildElicitationAcceptContent(
+          elicitation.fields,
+          elicitation.numericFieldIds,
+          input.value,
+          input.confirmed,
+        );
+        elicitation.resolve({ action: "accept", content });
+      }
+      this.db.updateThread(threadId, { status: "running" });
+      this.bus.broadcastThread(threadId, {
+        type: "ui.request",
+        payload: { threadId, request: null },
+      });
+      this.broadcastShellSnapshot();
+      return true;
+    }
+
+    const pending = managed.pendingPermissions.get(requestId);
+    if (!pending) return false;
+
+    if (input.cancelled) {
+      managed.pendingPermissions.delete(requestId);
+      clearTimeout(pending.timer);
+      this.db.deletePendingRequest(requestId);
+      pending.resolve({ outcome: { outcome: "cancelled" } });
+      this.db.updateThread(threadId, { status: "running" });
+      this.bus.broadcastThread(threadId, {
+        type: "ui.request",
+        payload: { threadId, request: null },
+      });
+      this.broadcastShellSnapshot();
+      return true;
+    }
+
+    const rawWanted =
+      input.value ??
+      (input.confirmed === true ? "allow" : input.confirmed === false ? "deny" : "");
     // 手机端传回来的是「选项文案」（Allow / Deny），这里再映射回 ACP 的 optionId。
-    const wanted = value.trim().toLowerCase();
+    const wanted = rawWanted.trim().toLowerCase();
     const matched = pending.isQuestion
       ? (pending.options.find((option) => option.optionId.toLowerCase() === wanted) ??
         pending.options.find((option) => option.name.toLowerCase() === wanted))
       : (pending.options.find((option) => option.optionId.toLowerCase() === wanted) ??
         pending.options.find((option) => option.name.toLowerCase() === wanted) ??
-        pending.options.find((option) => option.kind === "allow_once") ??
-        pending.options.find((option) => option.kind === "allow_always") ??
-        pending.options[0]);
+        (wanted === "deny" || wanted === "reject" || wanted === "cancel"
+          ? (pending.options.find((option) => option.kind === "reject_once") ??
+            pending.options.find((option) => option.kind === "reject_always") ??
+            pending.options.find((option) => /deny|reject|cancel/i.test(option.name)))
+          : (pending.options.find((option) => option.kind === "allow_once") ??
+            pending.options.find((option) => option.kind === "allow_always") ??
+            pending.options[0])));
     if (!matched) {
       managed.pendingPermissions.delete(requestId);
       clearTimeout(pending.timer);
       this.db.deletePendingRequest(requestId);
       pending.resolve({ outcome: { outcome: "cancelled" } });
+      this.db.updateThread(threadId, { status: "running" });
+      this.bus.broadcastThread(threadId, {
+        type: "ui.request",
+        payload: { threadId, request: null },
+      });
+      this.broadcastShellSnapshot();
       return false;
     }
     const optionId = matched.optionId;
@@ -1542,6 +1890,10 @@ export class AgySessionManager {
     this.db.deletePendingRequest(requestId);
     pending.resolve({ outcome: { outcome: "selected", optionId } });
     this.db.updateThread(threadId, { status: "running" });
+    this.bus.broadcastThread(threadId, {
+      type: "ui.request",
+      payload: { threadId, request: null },
+    });
     this.broadcastShellSnapshot();
     return true;
   }
@@ -1563,7 +1915,7 @@ export class AgySessionManager {
         continue;
       }
       if (managed.lastActivityAt >= stallCutoff) continue;
-      if (managed.pendingPermissions.size > 0) continue;
+      if (managed.pendingPermissions.size > 0 || managed.pendingElicitations.size > 0) continue;
       if (this.db.getLatestPendingRequest(threadId)) continue;
       const hasRunningTool = [...managed.activeTurn.toolCalls.values()].some(
         (call) => call.status === "running",
@@ -1715,6 +2067,10 @@ export class AgySessionManager {
   ): Promise<unknown> {
     // Agent → Client 的请求同样是活性证据（权限卡片 / 原生提问期间不该被收尾）。
     managed.lastActivityAt = Date.now();
+
+    if (method === "elicitation/create") {
+      return this.handleElicitationRequest(managed, params);
+    }
     if (method !== "session/request_permission") return {};
     const payload = params as {
       toolCall?: AcpToolCall;
@@ -1728,14 +2084,23 @@ export class AgySessionManager {
       }))
       .filter((option) => option.optionId);
 
-    // agy 把「原生提问」也塞进 request_permission：toolCallId 以 interaction_ 开头，
-    // options 是候选项而不是批准/拒绝，所以不能走自动批准策略。
-    const isQuestion = (payload.toolCall?.toolCallId ?? "").startsWith("interaction_");
-
     const allowOption =
       options.find((option) => option.kind === "allow_once") ??
       options.find((option) => option.kind === "allow_always") ??
       options.find((option) => /allow|approve/i.test(option.name));
+    const hasRejectKind = options.some(
+      (option) =>
+        option.kind === "reject_once" ||
+        option.kind === "reject_always" ||
+        /deny|reject/i.test(option.name),
+    );
+
+    // agy 把「原生提问」也塞进 request_permission：toolCallId 以 interaction_ 开头，
+    // 或者工具名为 ask_question，或者候选项不含 allow/reject 权限语义，绝不走自动批准/误取消。
+    const isQuestion =
+      (payload.toolCall?.toolCallId ?? "").startsWith("interaction_") ||
+      (payload.toolCall?.name ?? "").toLowerCase() === "ask_question" ||
+      (options.length > 0 && !allowOption && !hasRejectKind);
 
     if (
       shouldAutoApproveAgyPermission({
@@ -1753,13 +2118,15 @@ export class AgySessionManager {
     }
 
     const risk = classifyAgyPermissionRisk(payload.toolCall);
-    const riskPrefix = risk.bypassedSandbox
-      ? "[高危·突破沙箱] "
-      : risk.riskLevel === "danger"
-        ? "[高危] "
-        : risk.riskLevel === "safe"
-          ? "[安全] "
-          : "";
+    const riskPrefix = isQuestion
+      ? ""
+      : risk.bypassedSandbox
+        ? "[高危·突破沙箱] "
+        : risk.riskLevel === "danger"
+          ? "[高危] "
+          : risk.riskLevel === "safe"
+            ? "[安全] "
+            : "";
 
     // 手机端批准之前先记录下来，App 里就是一个待确认卡片。
     const requestId = crypto.randomUUID();
@@ -1770,7 +2137,7 @@ export class AgySessionManager {
       : typeof payload.toolCall?.rawInput === "object"
         ? JSON.stringify(payload.toolCall?.rawInput).slice(0, 400)
         : null;
-    this.db.savePendingRequest({
+    const pendingReq: PendingUiRequest = {
       id: requestId,
       threadId: managed.threadId,
       method: requestMethod,
@@ -1780,11 +2147,12 @@ export class AgySessionManager {
       placeholder: null,
       prefill: null,
       createdAt: new Date().toISOString(),
-    });
+    };
+    this.db.savePendingRequest(pendingReq);
     this.db.updateThread(managed.threadId, { status: "waiting" });
     this.bus.broadcastThread(managed.threadId, {
       type: "ui.request",
-      payload: { threadId: managed.threadId, requestId },
+      payload: { threadId: managed.threadId, request: pendingReq },
     });
     this.broadcastShellSnapshot();
     const waitSummary = this.db.getThreadSummary(managed.threadId);
@@ -1806,6 +2174,10 @@ export class AgySessionManager {
       const timer = setTimeout(() => {
         managed.pendingPermissions.delete(requestId);
         this.db.deletePendingRequest(requestId);
+        this.bus.broadcastThread(managed.threadId, {
+          type: "ui.request",
+          payload: { threadId: managed.threadId, request: null },
+        });
         if (isQuestion || options.length === 0) {
           resolve({ outcome: { outcome: "cancelled" } });
           return;
@@ -1823,6 +2195,66 @@ export class AgySessionManager {
         requestId,
         { requestId, options, isQuestion, resolve, timer },
       );
+    });
+  }
+
+  private handleElicitationRequest(
+    managed: ManagedAgySession,
+    params: unknown,
+  ): Promise<unknown> {
+    const parsed = parseElicitationRequest(params);
+    const requestId = crypto.randomUUID();
+    const pendingReq: PendingUiRequest = {
+      id: requestId,
+      threadId: managed.threadId,
+      method: parsed.fields.length > 0 ? "form" : "input",
+      title: parsed.title,
+      message: parsed.message,
+      options: parsed.legacyOptions,
+      ...(parsed.fields.length > 0 ? { fields: parsed.fields } : {}),
+      placeholder: parsed.fields.length === 0 ? "请输入你的回答…" : null,
+      prefill: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.db.savePendingRequest(pendingReq);
+    this.db.updateThread(managed.threadId, { status: "waiting" });
+    this.bus.broadcastThread(managed.threadId, {
+      type: "ui.request",
+      payload: { threadId: managed.threadId, request: pendingReq },
+    });
+    this.broadcastShellSnapshot();
+    const waitSummary = this.db.getThreadSummary(managed.threadId);
+    if (waitSummary) {
+      this.bus.broadcastAll({
+        type: "thread.settled",
+        payload: {
+          threadId: managed.threadId,
+          kind: "needs-input",
+          title: waitSummary.title,
+          body: parsed.message ? `${parsed.title}：${parsed.message}`.slice(0, 200) : parsed.title,
+          requestId,
+          requestMethod: pendingReq.method,
+        },
+      });
+    }
+
+    return new Promise<unknown>((resolve) => {
+      const timer = setTimeout(() => {
+        managed.pendingElicitations.delete(requestId);
+        this.db.deletePendingRequest(requestId);
+        this.bus.broadcastThread(managed.threadId, {
+          type: "ui.request",
+          payload: { threadId: managed.threadId, request: null },
+        });
+        resolve({ action: "cancel" });
+      }, PERMISSION_TIMEOUT_MS);
+      managed.pendingElicitations.set(requestId, {
+        requestId,
+        fields: parsed.fields,
+        numericFieldIds: parsed.numericFieldIds,
+        resolve,
+        timer,
+      });
     });
   }
 

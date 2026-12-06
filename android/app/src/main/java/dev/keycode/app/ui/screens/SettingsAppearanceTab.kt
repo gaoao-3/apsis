@@ -81,6 +81,7 @@ import dev.keycode.app.BuildConfig
 import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.service.DisplayFrameRateController
 import dev.keycode.app.service.FrameRateMode
 import dev.keycode.app.service.NotificationHelper
@@ -107,6 +108,43 @@ internal fun AppearanceTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Section 0: 界面材质（掌机像素 LCD / 液态玻璃自由切换）
+        SectionCard("界面材质") {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        UiMaterialStyle.RETRO_LCD to "掌机像素 LCD",
+                        UiMaterialStyle.LIQUID_GLASS to "液态玻璃",
+                    ).forEach { (style, label) ->
+                        FilterChip(
+                            selected = prefs.uiMaterialStyle == style,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setUiMaterialStyle(style) }
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Text(
+                    text = if (prefs.uiMaterialStyle == UiMaterialStyle.RETRO_LCD) {
+                        "Playdate × Casio 复古掌机质感：反射式点阵 LCD 屏、2dp 硬像素描边与硬投影、明黄实体发送键（零实时模糊，120Hz 满帧）。"
+                    } else {
+                        "实时折射液态玻璃材质，悬浮胶囊与通透羽化边界。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+        }
+
         // Section 1: 主题与配色 (Color scheme & Themes matching 120168.jpg)
         SectionCard("主题与配色") {
             dev.keycode.app.ui.components.ThemePresetSettings(
@@ -267,7 +305,7 @@ internal fun AppearanceTab(
                         Text(
                             text = "1  const clientProfile = await api.users.fetchFullUserProfileWithPreferences(userId, tenantId);",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                 lineHeight = 18.sp,
                             ),
                             color = palette.accent,

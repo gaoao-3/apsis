@@ -69,6 +69,7 @@ data class KeyCodeUiState(
     val agyQuotaRefreshingIds: Set<String> = emptySet(),
     val channels: List<AgentChannel> = emptyList(),
     val piProviders: List<PiModelProviderSummary> = emptyList(),
+    val harnessModels: Map<String, List<ModelDescriptor>> = emptyMap(),
     val piModelsFilePath: String = "",
     val activeThreadDetail: ThreadDetail? = null,
     val showArchived: Boolean = false,
@@ -189,6 +190,7 @@ class KeyCodeStore(private val appContext: Context) {
                             agyQuotaRefreshingIds = emptySet(),
                             channels = emptyList(),
                             piProviders = emptyList(),
+                            harnessModels = emptyMap(),
                             piModelsFilePath = "",
                             activeThreadDetail = null,
                         )
@@ -632,6 +634,19 @@ class KeyCodeStore(private val appContext: Context) {
                     defaultAgyAccountId = data.defaultAgyAccountId,
                     channels = data.channels,
                     piProviders = data.piProviders,
+                    harnessModels = data.harnessModels.mapValues { (driver, list) ->
+                        list.map { m ->
+                            ModelDescriptor(
+                                provider = driver,
+                                id = m.modelId,
+                                name = m.name,
+                                reasoning = true,
+                                supportsImage = driver == "claude" || driver == "codex",
+                                contextWindow = m.contextWindow.takeIf { it > 0 } ?: 200_000,
+                                maxTokens = 16_384,
+                            )
+                        }
+                    },
                 )
             }
             syncKeepAliveService()

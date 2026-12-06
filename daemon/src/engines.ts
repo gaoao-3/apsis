@@ -3,6 +3,11 @@ import type { DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase } from "./db.ts";
 import type { AgySessionManager } from "./agy/AgySessionManager.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
+import {
+  CliHarnessSessionManager,
+  type CliHarnessDriver,
+  type HarnessModelDescriptor,
+} from "./harness/CliHarnessSessionManager.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import type {
@@ -21,14 +26,19 @@ interface MessageInput {
   readonly attachmentIds?: readonly string[];
 }
 
+function isCliHarness(engine: ThreadEngine): engine is CliHarnessDriver {
+  return engine === "claude" || engine === "codex";
+}
+
 /**
- * 按会话分派到对应引擎：`pi`（原有 RPC 引擎）或 `agy`（Antigravity CLI，ACP 协议）。
- * 路由层只认这一层，因此新增引擎不需要改 HTTP 接口。
+ * 按会话分派到对应引擎：`pi`、`agy`（Antigravity ACP）、`claude`（Claude Code CLI）或 `codex`（OpenAI Codex CLI）。
+ * 路由层只认这一层，因此新增引擎不需要改核心 HTTP 协议。
  */
 export class EngineRouter {
   private readonly db: KeyCodeDatabase;
   private readonly pi: PiSessionManager;
   private readonly agy: AgySessionManager;
+  private readonly harness: CliHarnessSessionManager;
   private readonly channels?: ChannelRegistry;
 
   constructor(
@@ -38,13 +48,13 @@ export class EngineRouter {
     pi: PiSessionManager,
     agy: AgySessionManager,
     channels?: ChannelRegistry,
+    harness?: CliHarnessSessionManager,
   ) {
-    void config;
     this.db = db;
-    void bus;
     this.pi = pi;
     this.agy = agy;
     this.channels = channels;
+    this.harness = harness ?? new CliHarnessSessionManager(config, db, bus, channels);
   }
 
   /**
@@ -120,11 +130,12 @@ export class EngineRouter {
     // pi 与 agy 的模型命名空间完全不同（agy 的 provider 是 "agy"），
     // 所以切换时要把 pi 的选择存起来、把目标引擎的选择恢复出来，
     // 否则 pi 会拿着 agy 的模型名启动不起来。
-    const leavingPi = summary.engine === "pi" && targetEngine === "agy";
+    const leavingPi = summary.engine === "pi" && targetEngine !== "pi";
     const enteringPi = summary.engine !== "pi" && targetEngine === "pi";
     const piSaved = this.db.getPiModelSelection(threadId);
     const channelDefaultProvider = resolvedChannel?.config.defaultProvider ?? null;
     const channelDefaultModelId = resolvedChannel?.config.defaultModelId ?? null;
+    const targetSupportsModes = targetEngine === "agy" || isCliHarness(targetEngine);
 
     this.db.updateThread(threadId, {
       engine: targetEngine,
@@ -134,11 +145,12 @@ export class EngineRouter {
       ...(!sameEngine || !sameAccount
         ? {
             agySessionId: null,
-            agyMode: targetEngine === "agy" ? (resolvedChannel?.config.defaultMode ?? null) : null,
+            harnessSessionId: null,
+            agyMode: targetSupportsModes ? (resolvedChannel?.config.defaultMode ?? null) : null,
             piSessionFile: null,
           }
         : {}),
-      ...(targetEngine === "agy" && !sameChannel && resolvedChannel?.config.defaultPermission
+      ...(targetSupportsModes && !sameChannel && resolvedChannel?.config.defaultPermission
         ? { agyPermission: resolvedChannel.config.defaultPermission }
         : {}),
       ...(!sameChannel && resolvedChannel?.config.defaultThinkingLevel
@@ -150,7 +162,7 @@ export class EngineRouter {
       ...(leavingPi
         ? { piProvider: summary.provider, piModelId: summary.modelId }
         : {}),
-      // 回到 pi 时恢复它自己的模型；同 pi 换渠道优先保留当前模型；切到 agy 时用渠道默认或让 agy 挑默认模型
+      // 回到 pi 时恢复它自己的模型；同 pi 换渠道优先保留当前模型；切到其它引擎时使用渠道默认模型
       ...(enteringPi
         ? {
             provider: piSaved.provider ?? channelDefaultProvider,
@@ -162,7 +174,7 @@ export class EngineRouter {
               modelId: summary.modelId ?? channelDefaultModelId,
             }
           : {
-              provider: null,
+              provider: isCliHarness(targetEngine) ? targetEngine : null,
               modelId: !sameEngine || !sameChannel ? channelDefaultModelId : summary.modelId,
             }),
     });
@@ -180,6 +192,13 @@ export class EngineRouter {
     force = false,
   ): Promise<readonly { modelId: string; name: string; contextWindow?: number }[]> {
     return this.agy.listModels(force);
+  }
+
+  listHarnessModels(): Readonly<Record<CliHarnessDriver, readonly HarnessModelDescriptor[]>> {
+    return {
+      claude: this.harness.listModels("claude"),
+      codex: this.harness.listModels("codex"),
+    };
   }
 
   listAgyAccountInventory(): ReturnType<AgySessionManager["listAccountInventory"]> {
@@ -223,15 +242,17 @@ export class EngineRouter {
   }
 
   getLiveStream(threadId: string): LiveStreamState | null {
-    return this.engineFor(threadId) === "agy"
-      ? this.agy.getLiveStream(threadId)
-      : this.pi.getLiveStream(threadId);
+    const engine = this.engineFor(threadId);
+    if (engine === "agy") return this.agy.getLiveStream(threadId);
+    if (isCliHarness(engine)) return this.harness.getLiveStream(threadId);
+    return this.pi.getLiveStream(threadId);
   }
 
   getAvailableThinkingLevels(threadId: string): readonly ThinkingLevel[] {
-    return this.engineFor(threadId) === "agy"
-      ? this.agy.getAvailableThinkingLevels(threadId)
-      : this.pi.getAvailableThinkingLevels(threadId);
+    const engine = this.engineFor(threadId);
+    if (engine === "agy") return this.agy.getAvailableThinkingLevels(threadId);
+    if (isCliHarness(engine)) return this.harness.getAvailableThinkingLevels(engine);
+    return this.pi.getAvailableThinkingLevels(threadId);
   }
 
   getCachedCatalog(): ReturnType<PiSessionManager["getCachedCatalog"]> {
@@ -243,8 +264,13 @@ export class EngineRouter {
   }
 
   disposeSession(threadId: string): void {
-    if (this.engineFor(threadId) === "agy") {
+    const engine = this.engineFor(threadId);
+    if (engine === "agy") {
       this.agy.disposeSession(threadId);
+      return;
+    }
+    if (isCliHarness(engine)) {
+      this.harness.disposeSession(threadId);
       return;
     }
     this.pi.disposeSession(threadId);
@@ -254,29 +280,41 @@ export class EngineRouter {
     readonly disposition: string;
     readonly message: ThreadMessage;
   }> {
-    return this.engineFor(input.threadId) === "agy"
-      ? this.agy.sendMessage(input)
-      : this.pi.sendMessage(input);
+    const engine = this.engineFor(input.threadId);
+    if (engine === "agy") return this.agy.sendMessage(input);
+    if (isCliHarness(engine)) return this.harness.sendMessage(input);
+    return this.pi.sendMessage(input);
   }
 
   async abortThread(threadId: string): Promise<void> {
-    if (this.engineFor(threadId) === "agy") {
+    const engine = this.engineFor(threadId);
+    if (engine === "agy") {
       await this.agy.abortThread(threadId);
+      return;
+    }
+    if (isCliHarness(engine)) {
+      await this.harness.abortThread(threadId);
       return;
     }
     await this.pi.abortThread(threadId);
   }
 
   async compactThread(threadId: string): Promise<void> {
-    if (this.engineFor(threadId) === "agy") {
-      throw new Error("Antigravity 会话不支持压缩上下文，可用「清空上下文」重开");
+    const engine = this.engineFor(threadId);
+    if (engine === "agy" || isCliHarness(engine)) {
+      throw new Error("当前引擎不支持手动压缩上下文，可用「清空上下文」重开会话");
     }
     await this.pi.compactThread(threadId);
   }
 
   async clearThreadContext(threadId: string): Promise<void> {
-    if (this.engineFor(threadId) === "agy") {
+    const engine = this.engineFor(threadId);
+    if (engine === "agy") {
       await this.agy.clearThreadContext(threadId);
+      return;
+    }
+    if (isCliHarness(engine)) {
+      await this.harness.clearThreadContext(threadId);
       return;
     }
     await this.pi.clearThreadContext(threadId);
@@ -288,7 +326,11 @@ export class EngineRouter {
     readonly modelId?: string;
     readonly thinkingLevel?: ThinkingLevel;
   }): Promise<{ readonly availableThinkingLevels: readonly ThinkingLevel[] }> {
-    if (this.engineFor(input.threadId) !== "agy") {
+    const engine = this.engineFor(input.threadId);
+    if (isCliHarness(engine)) {
+      return this.harness.updateModelAndThinking(input);
+    }
+    if (engine !== "agy") {
       return this.pi.updateModelAndThinking(input);
     }
     if (input.modelId) {
@@ -301,16 +343,32 @@ export class EngineRouter {
   }
 
   async updateAgyPermission(threadId: string, permission: "follow" | "auto" | "ask"): Promise<void> {
+    const engine = this.engineFor(threadId);
+    if (isCliHarness(engine)) {
+      await this.harness.updatePermission(threadId, permission);
+      return;
+    }
     await this.agy.updatePermission(threadId, permission);
   }
 
   async updateAgyMode(threadId: string, modeId: string): Promise<void> {
+    const engine = this.engineFor(threadId);
+    if (isCliHarness(engine)) {
+      await this.harness.updateMode(threadId, modeId);
+      return;
+    }
     await this.agy.updateMode(threadId, modeId);
   }
 
   agyModes(
     threadId?: string,
   ): readonly { readonly id: string; readonly name?: string; readonly description?: string }[] {
+    if (threadId) {
+      const engine = this.engineFor(threadId);
+      if (isCliHarness(engine)) {
+        return this.harness.getModes(engine);
+      }
+    }
     return this.agy.getModes(threadId);
   }
 
@@ -326,21 +384,24 @@ export class EngineRouter {
     readonly confirmed?: boolean;
     readonly cancelled?: boolean;
   }): Promise<void> {
-    if (this.engineFor(input.threadId) !== "agy") {
+    const engine = this.engineFor(input.threadId);
+    if (engine !== "agy") {
       await this.pi.respondUiRequest(input);
       return;
     }
-    // ACP 的权限请求只有「选项」，所以 phone 传回来的 value 就是 optionId；
-    // 取消则挑一个 reject 选项（agy 的 deny）。
-    const optionId = input.cancelled ? "deny" : (input.value ?? (input.confirmed ? "allow" : "deny"));
-    this.agy.respondPermission(input.threadId, input.requestId, optionId);
+    this.agy.respondUiRequest(input.threadId, input.requestId, {
+      value: input.value,
+      confirmed: input.confirmed,
+      cancelled: input.cancelled,
+    });
   }
 
   async runBashCommand(
     threadId: string,
     command: string,
   ): Promise<{ readonly output: string; readonly exitCode: number }> {
-    if (this.engineFor(threadId) !== "agy") {
+    const engine = this.engineFor(threadId);
+    if (engine === "pi") {
       return this.pi.runBashCommand(threadId, command);
     }
     const { execFile } = await import("node:child_process");
@@ -359,6 +420,7 @@ export class EngineRouter {
   }
 
   shutdown(): void {
+    this.harness.shutdown();
     this.agy.shutdown();
     this.pi.shutdown();
   }

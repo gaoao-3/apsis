@@ -32,22 +32,24 @@ function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test("ChannelRegistry 首次启动自动注入内置 pi / agy 渠道，默认渠道为 pi", () => {
+test("ChannelRegistry 首次启动自动注入内置 pi / agy / claude / codex 渠道，默认渠道为 pi", () => {
   const tmpDir = makeTempDir("kc-ch-");
   try {
     const db = new KeyCodeDatabase(":memory:");
     const registry = new ChannelRegistry(makeConfig(tmpDir), db);
 
     const channels = registry.listChannels();
-    assert.equal(channels.length, 2);
+    assert.equal(channels.length, 4);
     assert.deepEqual(
       channels.map((c) => c.id),
-      ["pi", "agy"],
+      ["pi", "agy", "claude", "codex"],
     );
     assert.equal(channels[0]?.isBuiltin, true);
     assert.equal(channels[0]?.isDefault, true);
     assert.equal(channels[1]?.isBuiltin, true);
     assert.equal(channels[1]?.isDefault, false);
+    assert.equal(channels[2]?.isBuiltin, true);
+    assert.equal(channels[3]?.isBuiltin, true);
 
     assert.equal(registry.getDefaultChannel().id, "pi");
   } finally {
@@ -93,6 +95,8 @@ test("ChannelRegistry 支持创建、设默认、停用校验与删除保护", (
     // 停用全部渠道时拒绝最后一个
     registry.updateChannel("pi", { enabled: false });
     registry.updateChannel("agy", { enabled: false });
+    registry.updateChannel("claude", { enabled: false });
+    registry.updateChannel("codex", { enabled: false });
     assert.throws(() => registry.updateChannel(created.id, { enabled: false }), /至少需要保留一个启用的渠道/);
 
     // 重新启用 pi 后删除自定义渠道，默认会自动回落

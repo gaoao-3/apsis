@@ -70,7 +70,7 @@ fun CodePreviewSheet(
     val highlighted = remember(lang, code, highlightColors) { highlightCode(lang, code, highlightColors) }
     val codeStyle =
         MaterialTheme.typography.bodySmall.copy(
-            fontFamily = FontFamily.Monospace,
+            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
         )
@@ -95,7 +95,7 @@ fun CodePreviewSheet(
                     text = "${lang.ifEmpty { "代码" }.uppercase()} · ${lines.size} 行",
                     style =
                         MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                             fontWeight = FontWeight.SemiBold,
                         ),
                     color = palette.mutedText,

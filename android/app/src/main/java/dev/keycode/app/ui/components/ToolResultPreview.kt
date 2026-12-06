@@ -193,7 +193,7 @@ fun ToolResultBody(text: String) {
             val palette = LocalKeyCodePalette.current
             Text(
                 text = text.take(2000),
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 17.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, lineHeight = 17.sp),
                 color = palette.codeText,
             )
         }
@@ -230,7 +230,7 @@ private fun CommitResultCard(commit: ToolPreview.Commit) {
             Spacer(Modifier.size(8.dp))
             Text(
                 text = commit.sha.take(7),
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                 color = palette.mutedText,
                 modifier =
                     Modifier
@@ -268,7 +268,7 @@ private fun CommitResultCard(commit: ToolPreview.Commit) {
         if (expanded) {
             Text(
                 text = commit.body.take(2000),
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 15.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, lineHeight = 15.sp),
                 color = palette.secondaryText,
             )
         }
@@ -312,13 +312,13 @@ private fun DiffResultCard(diff: ToolPreview.Diff) {
             Spacer(Modifier.weight(1f))
             Text(
                 text = "+${diff.additions}",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                 color = palette.success,
             )
             Spacer(Modifier.size(6.dp))
             Text(
                 text = "-${diff.deletions}",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                 color = palette.danger,
             )
         }
@@ -340,7 +340,7 @@ private fun DiffResultCard(diff: ToolPreview.Diff) {
                         text = path,
                         style =
                             MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                 fontWeight = FontWeight.SemiBold,
                             ),
                         color = palette.foreground,
@@ -348,7 +348,7 @@ private fun DiffResultCard(diff: ToolPreview.Diff) {
                     )
                     Text(
                         text = "+$add -$del",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                         color = palette.mutedText,
                     )
                 }
@@ -364,7 +364,7 @@ private fun DiffResultCard(diff: ToolPreview.Diff) {
                     text = line.ifEmpty { " " },
                     style =
                         MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                             lineHeight = 15.sp,
                         ),
                     color = color,

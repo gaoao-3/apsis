@@ -19,8 +19,10 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -151,7 +153,14 @@ fun EngineSwitchSheet(
                             if (channel.description.isNotBlank()) {
                                 append(channel.description)
                             } else {
-                                append(if (channel.driver == "agy") "Antigravity ACP" else "Pi RPC")
+                                append(
+                                    when (channel.driver) {
+                                        "agy" -> "Antigravity ACP"
+                                        "claude" -> "Claude Code CLI"
+                                        "codex" -> "OpenAI Codex CLI"
+                                        else -> "Pi RPC"
+                                    },
+                                )
                             }
                             channel.config.defaultModelId?.takeIf { it.isNotBlank() }?.let { model ->
                                 val prov = channel.config.defaultProvider?.takeIf { it.isNotBlank() }
@@ -163,8 +172,14 @@ fun EngineSwitchSheet(
                             selected = isSelected,
                             enabled = channel.enabled,
                             icon = {
+                                val drvIcon = when (channel.driver) {
+                                    "agy" -> Icons.Rounded.Bolt
+                                    "claude" -> Icons.Rounded.AutoAwesome
+                                    "codex" -> Icons.Rounded.Code
+                                    else -> Icons.Rounded.Terminal
+                                }
                                 Icon(
-                                    imageVector = if (channel.driver == "agy") Icons.Rounded.Bolt else Icons.Rounded.Terminal,
+                                    imageVector = drvIcon,
                                     contentDescription = null,
                                     tint = if (isSelected) palette.accent else palette.secondaryText,
                                     modifier = Modifier.size(18.dp),

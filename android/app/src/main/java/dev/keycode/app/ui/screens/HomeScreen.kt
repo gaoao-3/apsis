@@ -667,6 +667,8 @@ fun HomeScreen(
                                     when {
                                         threadChannel != null && (!threadChannel.isDefault || threadChannel.driver != "pi") -> threadChannel.name
                                         thread.engine == "agy" -> "Antigravity"
+                                        thread.engine == "claude" -> "Claude Code"
+                                        thread.engine == "codex" -> "OpenAI Codex"
                                         else -> null
                                     }
                                 EditorialThreadRow(

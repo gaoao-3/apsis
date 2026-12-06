@@ -89,6 +89,10 @@ import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.retroHardBox
+import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.toolDisplayName
 import dev.keycode.app.ui.theme.KeyCodePalette
@@ -673,6 +677,8 @@ internal fun AssistantExecutionTree(
         val shimmerLavender = if (isDark) Color(0xFFB794F4) else Color(0xFF7C3AED)
         val shimmerSakura = if (isDark) Color(0xFFF472B6) else Color(0xFFEC4899)
         val clearStarColor = palette.success
+        val isRetroTree = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+        val retroTree = retroLcdTokens(isDark)
         Row(
             modifier =
                 Modifier
@@ -692,8 +698,24 @@ internal fun AssistantExecutionTree(
                         }
                     }
                     .springPress(0.985f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .drawBehind { drawRect(rootBgState.value) }
+                    .then(
+                        if (isRetroTree) {
+                            Modifier.retroHardBox(
+                                cornerRadius = 6.dp,
+                                backgroundColor = if (isActive) retroTree.lcdBg else retroTree.card,
+                                borderColor = if (failedCount > 0) retroTree.stopRed else retroTree.border,
+                                shadowColor = retroTree.hardShadow,
+                                borderWidth = 1.5.dp,
+                                shadowOffsetX = 2.dp,
+                                shadowOffsetY = 2.dp,
+                                topBevelColor = retroTree.topBevel,
+                            )
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .drawBehind { drawRect(rootBgState.value) }
+                        },
+                    )
                     .drawWithCache {
                         val shimmerAlpha = if (isDark) 0.16f else 0.13f
                         onDrawWithContent {
@@ -801,10 +823,14 @@ internal fun AssistantExecutionTree(
 
             Text(
                 text = rootTitle,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (isRetroTree) FontWeight.Bold else FontWeight.Medium,
+                    fontFamily = if (isRetroTree) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                ),
                 color =
                     when {
                         failedCount > 0 -> palette.danger
+                        isRetroTree && isActive -> retroTree.lcdInk
                         isActive -> palette.accent
                         else -> palette.foreground.copy(alpha = 0.90f)
                     },
@@ -819,7 +845,7 @@ internal fun AssistantExecutionTree(
                     style =
                         MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
                     color = palette.mutedText,
                 )
@@ -915,7 +941,7 @@ internal fun AssistantExecutionTree(
                                 text = activeSummary,
                                 style =
                                     MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                     ),
                                 color = palette.mutedText,
                                 maxLines = 1,
@@ -1313,7 +1339,7 @@ private fun TreeThinkingBranchRow(
                 style =
                     MaterialTheme.typography.labelSmall.copy(
                         fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                     ),
                 color = palette.mutedText.copy(alpha = 0.85f),
             )
@@ -1540,7 +1566,7 @@ internal fun TreeToolCallNode(
                     style =
                         MaterialTheme.typography.bodySmall.copy(
                             fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
                     color = palette.mutedText,
                     maxLines = 1,
@@ -1583,7 +1609,7 @@ internal fun TreeToolCallNode(
                     style =
                         MaterialTheme.typography.labelSmall.copy(
                             fontSize = 10.5.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
                     color = palette.mutedText.copy(alpha = 0.85f),
                 )
@@ -1618,7 +1644,7 @@ internal fun TreeToolCallNode(
                 tc.taskId?.let {
                     Text(
                         text = it,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                         color = palette.mutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1711,7 +1737,7 @@ internal fun TreeToolCallNode(
                             text = tc.argsJson,
                             style =
                                 MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                     lineHeight = 16.sp,
                                 ),
                             color = palette.secondaryText,
@@ -1754,7 +1780,7 @@ internal fun TreeToolCallNode(
                             style =
                                 MaterialTheme.typography.bodySmall.copy(
                                     fontSize = 11.5.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                     lineHeight = 17.sp,
                                 ),
                             color = palette.codeText,

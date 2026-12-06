@@ -14,6 +14,10 @@ export interface DaemonConfig {
   readonly piBin: string;
   /** Antigravity CLI 可执行文件（`agy`），用于 ACP 引擎。 */
   readonly agyBin: string;
+  /** Claude Code CLI 可执行文件（`claude`）。 */
+  readonly claudeBin?: string;
+  /** OpenAI Codex CLI 可执行文件（`codex`）。 */
+  readonly codexBin?: string;
   /** 每个 Antigravity 账号一个影子 HOME 的目录；每个子目录就是一个账号。 */
   readonly agyAccountsDir: string;
   /** 停用备份的 Antigravity 账号影子 HOME 目录（可随时重新启用恢复）。 */
@@ -49,6 +53,8 @@ export function loadConfig(): DaemonConfig {
   const host = process.env.KEYCODE_HOST?.trim() || "0.0.0.0";
   const piBin = process.env.KEYCODE_PI_BIN?.trim() || "pi";
   const agyBin = process.env.KEYCODE_AGY_BIN?.trim() || "agy";
+  const claudeBin = process.env.KEYCODE_CLAUDE_BIN?.trim() || "claude";
+  const codexBin = process.env.KEYCODE_CODEX_BIN?.trim() || "codex";
   const agyAccountsDir =
     process.env.KEYCODE_AGY_ACCOUNTS_DIR?.trim() ||
     path.join(os.homedir(), ".local", "state", "magpie-agy-bridge", "accounts");
@@ -69,6 +75,8 @@ export function loadConfig(): DaemonConfig {
     port,
     piBin,
     agyBin,
+    claudeBin,
+    codexBin,
     agyAccountsDir,
     agyDisabledAccountsDir,
     agyDefaultAccount,

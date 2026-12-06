@@ -179,6 +179,11 @@ import dev.keycode.app.ui.components.ambientCanvas
 import dev.keycode.app.ui.components.extractSubagentEntries
 import dev.keycode.app.ui.components.formatCleanModelName
 import dev.keycode.app.ui.components.isConversationAtBottom
+import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.retroHardBox
+import dev.keycode.app.ui.components.retroLcdScreen
+import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.BottomDockRoundedMask
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.liquidGlassPill
@@ -346,9 +351,11 @@ fun ChatScreen(
     val currentChannel =
         state.channels.find { it.id == (thread?.channelId ?: thread?.engine) }
             ?: state.channels.find { it.driver == thread?.engine }
-    val isAgyThread = (currentChannel?.driver ?: thread?.engine) == "agy"
-    val currentDriver = if (isAgyThread) "agy" else "pi"
-    val canCompact = currentChannel?.capabilities?.compact ?: !isAgyThread
+    val currentDriver = currentChannel?.driver ?: thread?.engine ?: "pi"
+    val isAgyThread = currentDriver == "agy"
+    val isCliHarnessThread = currentDriver == "claude" || currentDriver == "codex"
+    val supportsHarnessModes = isAgyThread || isCliHarnessThread
+    val canCompact = currentChannel?.capabilities?.compact ?: (currentDriver == "pi")
     val agyAccountInfo =
         if (isAgyThread && !thread?.agyAccount.isNullOrBlank()) {
             state.agyAccounts.find { it.id == thread?.agyAccount }
@@ -371,8 +378,11 @@ fun ChatScreen(
                 ?.taskLabel
         openSubagent = childId to label
     }
-    LaunchedEffect(threadId, isAgyThread, thread?.agySessionId) {
-        if (!isAgyThread) return@LaunchedEffect
+    LaunchedEffect(threadId, currentDriver, thread?.agySessionId) {
+        if (!supportsHarnessModes) {
+            agyModes = emptyList()
+            return@LaunchedEffect
+        }
         val creds = store.currentCreds() ?: return@LaunchedEffect
         runCatching { store.api.fetchAgyModes(creds, threadId = threadId) }
             .onSuccess {
@@ -991,14 +1001,24 @@ fun ChatScreen(
                         .fillMaxWidth(),
             ) {
                 val dark = palette.canvas.luminance() < 0.18f
-                val activeModelsList = if (isAgyThread) agyModels else state.models
+                val activeModelsList = when {
+                    isAgyThread -> agyModels
+                    isCliHarnessThread -> state.harnessModels[currentDriver].orEmpty()
+                    else -> state.models
+                }
                 val activeModelObj = remember(thread?.provider, thread?.modelId, activeModelsList) {
                     activeModelsList.find { it.provider == thread?.provider && it.id == thread?.modelId }
+                        ?: activeModelsList.find { it.id == thread?.modelId }
                 }
-                val topModelTitle = remember(activeModelObj, thread?.modelId, thread?.title, isAgyThread) {
+                val topModelTitle = remember(activeModelObj, thread?.modelId, thread?.title, currentDriver) {
                     val raw = activeModelObj?.name?.takeIf { it.isNotBlank() }
                         ?: thread?.modelId?.takeIf { it.isNotBlank() }
-                        ?: if (isAgyThread) "Antigravity" else null
+                        ?: when (currentDriver) {
+                            "agy" -> "Antigravity"
+                            "claude" -> "Claude Code"
+                            "codex" -> "OpenAI Codex"
+                            else -> null
+                        }
                     if (raw != null) formatCleanModelName(raw, thread?.modelId) else (thread?.title ?: "Apsis")
                 }
                 val topSubline = buildString {
@@ -1007,11 +1027,21 @@ fun ChatScreen(
                         if (isNotEmpty()) append(" · ")
                         append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
                     }
-                    if (isAgyThread) {
-                        val acct = agyAccountInfo?.label?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: agyAccountInfo?.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
-                        if (isNotEmpty()) append(" · ")
-                        append(if (acct != null) "agy · $acct" else "agy")
+                    when (currentDriver) {
+                        "agy" -> {
+                            val acct = agyAccountInfo?.label?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: agyAccountInfo?.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
+                            if (isNotEmpty()) append(" · ")
+                            append(if (acct != null) "agy · $acct" else "agy")
+                        }
+                        "claude" -> {
+                            if (isNotEmpty()) append(" · ")
+                            append("claude")
+                        }
+                        "codex" -> {
+                            if (isNotEmpty()) append(" · ")
+                            append("codex")
+                        }
                     }
                 }.ifBlank { null }
 
@@ -1054,27 +1084,49 @@ fun ChatScreen(
                                     )
                                 }
                             } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "返回",
-                                    tint = palette.foreground,
-                                    modifier = Modifier.size(19.dp),
-                                )
+                                if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
+                                    KcIcon(
+                                        resId = R.drawable.ic_px_back,
+                                        contentDescription = "返回",
+                                        tint = palette.foreground,
+                                        size = 18.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "返回",
+                                        tint = palette.foreground,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
 
-                        // Center Floating 44dp Liquid Glass Model & Provider Brand Capsule (+72dp wider!)
+                        // Center Floating 44dp Model & Provider Capsule (Liquid Glass / Retro Reflective LCD)
+                        val isRetroTop = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+                        val retroTop = retroLcdTokens(dark)
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(44.dp)
                                 .springPress(0.97f)
-                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                                .then(
+                                    if (isRetroTop) {
+                                        Modifier.retroLcdScreen(
+                                            dark = dark,
+                                            cornerRadius = 6.dp,
+                                            borderWidth = 1.75.dp,
+                                            hardShadowOffset = 2.dp,
+                                        )
+                                    } else {
+                                        Modifier.liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                                    },
+                                )
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showModelPicker = true
                                 }
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = if (isRetroTop) 11.dp else 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
@@ -1091,12 +1143,14 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.spacedBy(1.dp),
                             ) {
                                 Text(
-                                    text = topModelTitle,
+                                    text = if (isRetroTop) topModelTitle.uppercase() else topModelTitle,
                                     style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = if (isRetroTop) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontFamily = if (isRetroTop) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                        fontSize = if (isRetroTop) 12.sp else 13.sp,
                                         lineHeight = 16.sp,
                                     ),
-                                    color = palette.foreground,
+                                    color = if (isRetroTop) retroTop.lcdInk else palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1104,10 +1158,11 @@ fun ChatScreen(
                                     Text(
                                         text = topSubline,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.5.sp,
+                                            fontSize = if (isRetroTop) 10.sp else 10.5.sp,
+                                            fontFamily = if (isRetroTop) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                                             lineHeight = 12.sp,
                                         ),
-                                        color = palette.mutedText,
+                                        color = if (isRetroTop) retroTop.lcdInkMuted else palette.mutedText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1117,7 +1172,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = "切换模型或提供商",
-                                tint = palette.mutedText,
+                                tint = if (isRetroTop) retroTop.lcdInk else palette.mutedText,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -1134,12 +1189,21 @@ fun ChatScreen(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Home,
-                                contentDescription = "返回主页",
-                                tint = palette.foreground,
-                                modifier = Modifier.size(19.dp),
-                            )
+                            if (isRetroTop) {
+                                KcIcon(
+                                    resId = R.drawable.ic_px_home,
+                                    contentDescription = "返回主页",
+                                    tint = palette.foreground,
+                                    size = 18.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Home,
+                                    contentDescription = "返回主页",
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
                     }
 
@@ -1166,6 +1230,8 @@ fun ChatScreen(
                 ) {
                     val hasArtifacts = workspaceArtifacts.isNotEmpty()
                     val shortBranch = thread?.branch?.takeIf { it.isNotBlank() && it.length <= 12 }
+                    val isRetroIsland = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+                    val retroIsland = retroLcdTokens(dark)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1175,8 +1241,23 @@ fun ChatScreen(
                         Row(
                             modifier = Modifier
                                 .height(34.dp)
-                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                                .padding(horizontal = 4.dp),
+                                .then(
+                                    if (isRetroIsland) {
+                                        Modifier.retroHardBox(
+                                            cornerRadius = 6.dp,
+                                            backgroundColor = retroIsland.card,
+                                            borderColor = retroIsland.border,
+                                            shadowColor = retroIsland.hardShadow,
+                                            borderWidth = 1.75.dp,
+                                            shadowOffsetX = 2.dp,
+                                            shadowOffsetY = 2.5.dp,
+                                            topBevelColor = retroIsland.topBevel,
+                                        )
+                                    } else {
+                                        Modifier.liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                                    },
+                                )
+                                .padding(horizontal = if (isRetroIsland) 3.dp else 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
@@ -1184,9 +1265,20 @@ fun ChatScreen(
                             Row(
                                 modifier = Modifier
                                     .springPress(0.94f)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (hasArtifacts) palette.accent.copy(alpha = if (dark) 0.16f else 0.12f) else Color.Transparent,
+                                    .then(
+                                        when {
+                                            isRetroIsland && hasArtifacts -> Modifier.retroLcdScreen(
+                                                dark = dark,
+                                                cornerRadius = 4.dp,
+                                                borderWidth = 1.25.dp,
+                                            )
+                                            isRetroIsland -> Modifier.clip(RoundedCornerShape(4.dp))
+                                            else -> Modifier
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (hasArtifacts) palette.accent.copy(alpha = if (dark) 0.16f else 0.12f) else Color.Transparent,
+                                                )
+                                        },
                                     )
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1197,39 +1289,76 @@ fun ChatScreen(
                                             artifactsLoading = false
                                         }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    .padding(horizontal = if (isRetroIsland) 8.dp else 10.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Layers,
-                                    contentDescription = "页面产物",
-                                    tint = if (hasArtifacts) palette.accent else palette.secondaryText,
-                                    modifier = Modifier.size(13.5.dp),
-                                )
-                                Text(
-                                    text = if (hasArtifacts) "产物 · ${workspaceArtifacts.size}" else "产物",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.5.sp,
-                                    ),
-                                    color = if (hasArtifacts) palette.accent else palette.foreground.copy(alpha = 0.90f),
-                                    maxLines = 1,
-                                )
+                                if (isRetroIsland) {
+                                    KcIcon(
+                                        resId = R.drawable.ic_px_artifact,
+                                        contentDescription = "页面产物",
+                                        tint = if (hasArtifacts) retroIsland.lcdInk else palette.secondaryText,
+                                        size = 13.5.dp,
+                                    )
+                                    Text(
+                                        text = "产物",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp,
+                                        ),
+                                        color = if (hasArtifacts) retroIsland.lcdInk else palette.foreground,
+                                        maxLines = 1,
+                                    )
+                                    if (hasArtifacts) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(retroIsland.sendYellow)
+                                                .border(1.dp, retroIsland.border, RoundedCornerShape(3.dp))
+                                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                                        ) {
+                                            Text(
+                                                text = "${workspaceArtifacts.size}",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                ),
+                                                color = retroIsland.sendYellowInk,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Layers,
+                                        contentDescription = "页面产物",
+                                        tint = if (hasArtifacts) palette.accent else palette.secondaryText,
+                                        modifier = Modifier.size(13.5.dp),
+                                    )
+                                    Text(
+                                        text = if (hasArtifacts) "产物 · ${workspaceArtifacts.size}" else "产物",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp,
+                                        ),
+                                        color = if (hasArtifacts) palette.accent else palette.foreground.copy(alpha = 0.90f),
+                                        maxLines = 1,
+                                    )
+                                }
                             }
 
                             Box(
                                 modifier = Modifier
-                                    .width(0.5.dp)
+                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
                                     .height(14.dp)
-                                    .background(palette.border),
+                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
                             )
 
                             // 文件
                             Row(
                                 modifier = Modifier
                                     .springPress(0.94f)
-                                    .clip(CircleShape)
+                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onOpenFiles(threadId)
@@ -1242,26 +1371,26 @@ fun ChatScreen(
                                 Text(
                                     text = "文件",
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
                                         fontSize = 11.5.sp,
                                     ),
-                                    color = palette.foreground.copy(alpha = 0.90f),
+                                    color = palette.foreground.copy(alpha = 0.92f),
                                     maxLines = 1,
                                 )
                             }
 
                             Box(
                                 modifier = Modifier
-                                    .width(0.5.dp)
+                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
                                     .height(14.dp)
-                                    .background(palette.border),
+                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
                             )
 
                             // Git
                             Row(
                                 modifier = Modifier
                                     .springPress(0.94f)
-                                    .clip(CircleShape)
+                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onOpenGit(threadId)
@@ -1272,12 +1401,13 @@ fun ChatScreen(
                             ) {
                                 KcIcon(resId = R.drawable.ic_kc_git_branch, size = 13.5.dp, tint = palette.secondaryText)
                                 Text(
-                                    text = if (shortBranch != null) "Git · $shortBranch" else "Git",
+                                    text = if (shortBranch != null) "Git·$shortBranch" else "Git",
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontFamily = if (isRetroIsland) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                                         fontSize = 11.5.sp,
                                     ),
-                                    color = palette.foreground.copy(alpha = 0.90f),
+                                    color = palette.foreground.copy(alpha = 0.92f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1421,9 +1551,13 @@ fun ChatScreen(
                     modelId = thread?.modelId,
                     thinkingLevel = thread?.thinkingLevel ?: "medium",
                     availableThinkingLevels = detail?.availableThinkingLevels.orEmpty(),
-                    models = if (isAgyThread) agyModels else state.models,
+                    models = when {
+                        isAgyThread -> agyModels
+                        isCliHarnessThread -> state.harnessModels[currentDriver].orEmpty()
+                        else -> state.models
+                    },
                     commands = state.commands,
-                    agyModes = if (isAgyThread) agyModes else emptyList(),
+                    agyModes = if (supportsHarnessModes) agyModes else emptyList(),
                     agySandboxAvailable = agySandboxAvailable,
                     agyMode = thread?.agyMode,
                     pendingAgyMode = pendingAgyMode,
@@ -1562,7 +1696,7 @@ fun ChatScreen(
                         pendingAttachments.clear()
                         val shouldQueueLocally =
                             (thread?.status == "running" || thread?.status == "waiting") &&
-                                (mode == "follow_up" || (isAgyThread && mode != "steer"))
+                                (mode == "follow_up" || (supportsHarnessModes && mode != "steer"))
                         if (shouldQueueLocally) {
                             store.enqueueMessage(threadId, outgoing, pendingAttachmentsSnapshot)
                             Toast.makeText(context, "已加入待发队列，本轮结束后自动发送", Toast.LENGTH_SHORT).show()
@@ -1607,7 +1741,11 @@ fun ChatScreen(
 
     if (showModelPicker) {
         ModelPickerSheet(
-            models = if (isAgyThread) agyModels else state.models,
+            models = when {
+                isAgyThread -> agyModels
+                isCliHarnessThread -> state.harnessModels[currentDriver].orEmpty()
+                else -> state.models
+            },
             selectedProvider = thread?.provider,
             selectedModelId = thread?.modelId,
             onPick = { m ->

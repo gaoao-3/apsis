@@ -86,6 +86,11 @@ import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.UsageQuerySheet
 import dev.keycode.app.ui.theme.KeyCodePalette
+import androidx.compose.ui.graphics.luminance
+import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.retroHardBox
+import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -109,6 +114,9 @@ internal fun editorialListItemColors(): ListItemColors {
 @Composable
 internal fun SectionCard(title: String, content: @Composable () -> Unit) {
     val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -117,16 +125,35 @@ internal fun SectionCard(title: String, content: @Composable () -> Unit) {
         if (title.isNotBlank()) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
+                    fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                ),
                 color = palette.mutedText,
-                modifier = Modifier.padding(horizontal = 14.dp),
+                modifier = Modifier.padding(horizontal = if (isRetro) 4.dp else 14.dp),
             )
         }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(palette.card),
+                .then(
+                    if (isRetro) {
+                        Modifier.retroHardBox(
+                            cornerRadius = 7.dp,
+                            backgroundColor = retro.card,
+                            borderColor = retro.border,
+                            shadowColor = retro.hardShadow,
+                            borderWidth = 1.75.dp,
+                            shadowOffsetX = 2.5.dp,
+                            shadowOffsetY = 2.5.dp,
+                            topBevelColor = retro.topBevel,
+                        )
+                    } else {
+                        Modifier
+                            .clip(shape)
+                            .background(palette.card)
+                    },
+                ),
         ) {
             content()
         }

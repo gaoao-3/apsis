@@ -12,6 +12,7 @@ import type {
   ChannelRecord,
   ChannelProbeResult,
   ContextStats,
+  PendingUiFormField,
   PendingUiRequest,
   ProjectRecord,
   ThinkingLevel,
@@ -122,8 +123,19 @@ function parseJsonSafe<T>(raw: string | null, fallback: T): T {
   }
 }
 
+function normalizeDriverId(raw: string | null | undefined): ChannelDriverId {
+  switch (raw) {
+    case "agy":
+    case "claude":
+    case "codex":
+      return raw;
+    default:
+      return "pi";
+  }
+}
+
 function mapChannelRow(row: ChannelRow): ChannelRecord {
-  const driver = (row.driver === "agy" ? "agy" : "pi") as ChannelDriverId;
+  const driver = normalizeDriverId(row.driver);
   return {
     id: row.id,
     driver,
@@ -140,8 +152,8 @@ function mapChannelRow(row: ChannelRow): ChannelRecord {
       compact: driver === "pi",
       multiAccount: driver === "agy",
       apiProviders: driver === "pi",
-      modes: driver === "agy",
-      permissions: driver === "agy",
+      modes: driver === "agy" || driver === "claude" || driver === "codex",
+      permissions: driver === "agy" || driver === "claude" || driver === "codex",
     }),
     lastProbe: parseJsonSafe<ChannelProbeResult | null>(row.last_probe_json, null),
     createdAt: row.created_at,
@@ -166,6 +178,7 @@ interface ThreadRow {
   engine: string | null;
   channel_id: string | null;
   agy_session_id: string | null;
+  harness_session_id: string | null;
   agy_account: string | null;
   agy_mode: string | null;
   agy_permission: string | null;
@@ -425,7 +438,19 @@ export class KeyCodeDatabase {
     if (!threadColumns.has("channel_id")) {
       this.sqlite.exec("ALTER TABLE threads ADD COLUMN channel_id TEXT");
     }
+    if (!threadColumns.has("harness_session_id")) {
+      this.sqlite.exec("ALTER TABLE threads ADD COLUMN harness_session_id TEXT");
+    }
     this.sqlite.exec("UPDATE threads SET channel_id = engine WHERE channel_id IS NULL");
+
+    const pendingColumns = new Set(
+      (this.sqlite.prepare("PRAGMA table_info(pending_requests)").all() as Array<{ name: string }>).map(
+        (row) => row.name,
+      ),
+    );
+    if (!pendingColumns.has("fields_json")) {
+      this.sqlite.exec("ALTER TABLE pending_requests ADD COLUMN fields_json TEXT");
+    }
 
     const deviceColumns = new Set(
       (this.sqlite.prepare("PRAGMA table_info(devices)").all() as { name: string }[]).map(
@@ -757,6 +782,7 @@ export class KeyCodeDatabase {
       engine: ThreadEngine;
       channelId: string | null;
       agySessionId: string | null;
+      harnessSessionId: string | null;
       agyAccount: string | null;
       agyMode: string | null;
       agyPermission: "follow" | "auto" | "ask";
@@ -793,6 +819,7 @@ export class KeyCodeDatabase {
     mapField("engine", patch.engine);
     mapField("channel_id", patch.channelId);
     mapField("agy_session_id", patch.agySessionId);
+    mapField("harness_session_id", patch.harnessSessionId);
     mapField("agy_account", patch.agyAccount);
     mapField("agy_mode", patch.agyMode);
     mapField("agy_permission", patch.agyPermission);
@@ -887,9 +914,10 @@ export class KeyCodeDatabase {
       branch: row.branch,
       status: row.status as ThreadStatus,
       isCompacting: row.is_compacting === 1,
-      engine: (row.engine ?? "pi") as ThreadEngine,
-      channelId: row.channel_id ?? (row.engine === "agy" ? "agy" : "pi"),
+      engine: normalizeDriverId(row.engine),
+      channelId: row.channel_id ?? normalizeDriverId(row.engine),
       agySessionId: row.agy_session_id ?? null,
+      harnessSessionId: row.harness_session_id ?? null,
       agyAccount: row.agy_account ?? null,
       agyMode: row.agy_mode ?? null,
       agyPermission: (row.agy_permission ?? "follow") as "follow" | "auto" | "ask",
@@ -1815,8 +1843,8 @@ export class KeyCodeDatabase {
     this.sqlite
       .prepare(
         `INSERT OR REPLACE INTO pending_requests (
-          id, thread_id, method, title, message, options_json, placeholder, prefill, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, thread_id, method, title, message, options_json, fields_json, placeholder, prefill, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         req.id,
@@ -1825,6 +1853,7 @@ export class KeyCodeDatabase {
         req.title,
         req.message,
         JSON.stringify(req.options),
+        req.fields && req.fields.length > 0 ? JSON.stringify(req.fields) : null,
         req.placeholder,
         req.prefill,
         req.createdAt,
@@ -1834,7 +1863,7 @@ export class KeyCodeDatabase {
   getLatestPendingRequest(threadId: string): PendingUiRequest | null {
     const row = this.sqlite
       .prepare(
-        "SELECT id, thread_id, method, title, message, options_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
+        "SELECT id, thread_id, method, title, message, options_json, fields_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
       )
       .get(threadId) as
       | {
@@ -1844,12 +1873,14 @@ export class KeyCodeDatabase {
           title: string;
           message: string | null;
           options_json: string;
+          fields_json: string | null;
           placeholder: string | null;
           prefill: string | null;
           created_at: string;
         }
       | undefined;
     if (!row) return null;
+    const fields = parseJsonSafe<PendingUiFormField[] | undefined>(row.fields_json, undefined);
     return {
       id: row.id,
       threadId: row.thread_id,
@@ -1857,6 +1888,7 @@ export class KeyCodeDatabase {
       title: row.title,
       message: row.message,
       options: JSON.parse(row.options_json) as string[],
+      ...(fields && fields.length > 0 ? { fields } : {}),
       placeholder: row.placeholder,
       prefill: row.prefill,
       createdAt: row.created_at,

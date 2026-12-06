@@ -335,7 +335,7 @@ fun PairingScreen(
                     )
                     Text(
                         text = "node src/index.ts pair",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                         color = palette.accent,
                     )
                     Text(

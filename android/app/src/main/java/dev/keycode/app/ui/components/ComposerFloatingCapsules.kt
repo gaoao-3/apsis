@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.ui.text.font.FontFamily
 import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.AgyQuotaGroup
+import dev.keycode.app.data.UiMaterialStyle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -454,11 +456,13 @@ private fun FloatingCapsulePill(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val shape = RoundedCornerShape(999.dp)
     val base = if (selected) accent else palette.card
 
     Row(
         modifier = Modifier
+            .widthIn(max = 310.dp)
             .springPress(0.95f)
             .liquidGlassPill(
                 shape = shape,
@@ -474,10 +478,15 @@ private fun FloatingCapsulePill(
         leading()
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (isRetro) FontWeight.Bold else FontWeight.Medium,
+                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                fontSize = if (isRetro) 11.5.sp else 12.sp,
+            ),
             color = palette.foreground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         val chevronRotation by animateFloatAsState(
             targetValue = if (selected) 180f else 0f,
@@ -690,21 +699,31 @@ private fun QuotaFloatingDrawerPanel(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
     val haptic = LocalHapticFeedback.current
     val quota = account.quota
     val activeGroup = resolveActiveAgyQuotaGroup(quota, activeModelId)
     val checkedAgo = formatQuotaCheckedAgo(quota?.checkedAt)
+    val fgPrimary = if (isRetro) retro.lcdInk else palette.foreground
+    val fgMuted = if (isRetro) retro.lcdInkMuted else palette.mutedText
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassPopover(
-                shape = RoundedCornerShape(22.dp),
-                dark = dark,
-                baseColor = palette.card,
+            .then(
+                if (isRetro) {
+                    Modifier.retroLcdScreen(dark = dark, cornerRadius = 6.dp, borderWidth = 2.dp, hardShadowOffset = 3.dp)
+                } else {
+                    Modifier.liquidGlassPopover(
+                        shape = RoundedCornerShape(22.dp),
+                        dark = dark,
+                        baseColor = palette.card,
+                    )
+                },
             )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = if (isRetro) 12.dp else 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         // 顶部账号头 + 刷新 / 切账号快捷按钮
         Row(
@@ -722,8 +741,11 @@ private fun QuotaFloatingDrawerPanel(
                 ) {
                     Text(
                         text = account.displayName().substringBefore('@'),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = palette.foreground,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                        ),
+                        color = fgPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -735,16 +757,19 @@ private fun QuotaFloatingDrawerPanel(
                         }
                         QuotaPill(
                             text = shortTier,
-                            bg = palette.accentSoft,
-                            fg = palette.accent,
+                            bg = if (isRetro) retro.lcdInk else palette.accentSoft,
+                            fg = if (isRetro) retro.lcdBg else palette.accent,
                         )
                     }
                 }
                 if (checkedAgo != null) {
                     Text(
                         text = checkedAgo,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = palette.mutedText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                        ),
+                        color = fgMuted,
                     )
                 }
             }
@@ -755,54 +780,68 @@ private fun QuotaFloatingDrawerPanel(
                 if (onRefresh != null) {
                     Row(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(palette.cardAlt.copy(alpha = 0.85f))
-                            .border(0.6.dp, palette.border, CircleShape)
+                            .clip(if (isRetro) RoundedCornerShape(4.dp) else CircleShape)
+                            .background(if (isRetro) retro.lcdBg.copy(alpha = 0.35f) else palette.cardAlt.copy(alpha = 0.85f))
+                            .border(
+                                width = if (isRetro) 1.25.dp else 0.6.dp,
+                                color = if (isRetro) retro.lcdInk else palette.border,
+                                shape = if (isRetro) RoundedCornerShape(4.dp) else CircleShape,
+                            )
                             .clickable(enabled = !isRefreshing) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onRefresh()
                             }
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (isRefreshing) {
                             CircularProgressIndicator(
                                 strokeWidth = 1.6.dp,
-                                color = palette.accent,
+                                color = fgPrimary,
                                 modifier = Modifier.size(11.dp),
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "刷新额度",
-                                tint = palette.foreground,
+                                tint = fgPrimary,
                                 modifier = Modifier.size(12.dp),
                             )
                         }
                         Text(
                             text = "刷新",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.foreground,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                            ),
+                            color = fgPrimary,
                         )
                     }
                 }
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(palette.accentSoft)
-                        .border(0.6.dp, palette.accent.copy(alpha = 0.32f), CircleShape)
+                        .clip(if (isRetro) RoundedCornerShape(4.dp) else CircleShape)
+                        .background(if (isRetro) retro.lcdInk else palette.accentSoft)
+                        .border(
+                            width = if (isRetro) 1.25.dp else 0.6.dp,
+                            color = if (isRetro) retro.lcdInk else palette.accent.copy(alpha = 0.32f),
+                            shape = if (isRetro) RoundedCornerShape(4.dp) else CircleShape,
+                        )
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenFullSheet()
                         }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "全账号 ›",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = palette.accent,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                        ),
+                        color = if (isRetro) retro.lcdBg else palette.accent,
                     )
                 }
             }
@@ -818,12 +857,14 @@ private fun QuotaFloatingDrawerPanel(
             }
             Text(
                 text = statusMsg,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (!quota?.error.isNullOrBlank()) palette.warning else palette.mutedText,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                ),
+                color = if (isRetro) fgPrimary else if (!quota?.error.isNullOrBlank()) palette.warning else palette.mutedText,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.cardAlt.copy(alpha = 0.55f))
+                    .clip(RoundedCornerShape(if (isRetro) 4.dp else 14.dp))
+                    .background(if (isRetro) Color.White.copy(alpha = if (dark) 0.05f else 0.22f) else palette.cardAlt.copy(alpha = 0.55f))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             )
         } else {
@@ -849,15 +890,18 @@ private fun QuotaFloatingDrawerPanel(
                     val label = if (c.creditType.equals("GOOGLE_ONE_AI", ignoreCase = true)) "AI 积分" else c.creditType
                     QuotaPill(
                         text = "$label: ${c.creditAmount ?: "0"}",
-                        bg = palette.cardAlt.copy(alpha = 0.72f),
-                        fg = palette.secondaryText,
+                        bg = if (isRetro) retro.lcdInk.copy(alpha = 0.14f) else palette.cardAlt.copy(alpha = 0.72f),
+                        fg = if (isRetro) retro.lcdInk else palette.secondaryText,
                     )
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = "收起",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mutedText,
+                    text = if (isRetro) "[收起]" else "收起",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                        fontWeight = if (isRetro) FontWeight.Bold else FontWeight.Normal,
+                    ),
+                    color = fgMuted,
                     modifier = Modifier.clickable(onClick = onCollapse),
                 )
             }
@@ -872,21 +916,42 @@ private fun QuotaDrawerGroupBlock(
     dark: Boolean,
 ) {
     val palette = LocalKeyCodePalette.current
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
     val b5h = group.buckets.firstOrNull { it.window.equals("5h", ignoreCase = true) }
     val bWk = group.buckets.firstOrNull { it.window.equals("weekly", ignoreCase = true) }
     val minFrac = group.buckets.minOfOrNull { it.remainingFraction }
+    val fgPrimary = if (isRetro) retro.lcdInk else palette.foreground
+    val fgMuted = if (isRetro) retro.lcdInkMuted else palette.mutedText
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f))
-            .border(
-                width = if (isCurrent) 0.9.dp else 0.5.dp,
-                color = if (isCurrent) palette.accent.copy(alpha = 0.45f) else palette.border,
-                shape = RoundedCornerShape(14.dp),
+            .clip(RoundedCornerShape(if (isRetro) 4.dp else 14.dp))
+            .background(
+                if (isRetro) {
+                    if (dark) Color.Black.copy(alpha = if (isCurrent) 0.28f else 0.18f)
+                    else Color.White.copy(alpha = if (isCurrent) 0.30f else 0.16f)
+                } else {
+                    palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f)
+                },
             )
-            .padding(horizontal = 11.dp, vertical = 9.dp),
+            .then(
+                if (isRetro) {
+                    if (isCurrent) {
+                        Modifier.border(1.5.dp, retro.lcdInk, RoundedCornerShape(4.dp))
+                    } else {
+                        Modifier.retroDashedBorder(retro.lcdInk.copy(alpha = 0.65f), cornerRadius = 4.dp, strokeWidth = 1.25.dp)
+                    }
+                } else {
+                    Modifier.border(
+                        width = if (isCurrent) 0.9.dp else 0.5.dp,
+                        color = if (isCurrent) palette.accent.copy(alpha = 0.45f) else palette.border,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                },
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Row(
@@ -895,23 +960,27 @@ private fun QuotaDrawerGroupBlock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = group.displayName,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = palette.foreground,
+                text = if (isRetro) group.displayName.uppercase() else group.displayName,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                    fontSize = if (isRetro) 11.sp else 12.sp,
+                ),
+                color = fgPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (isCurrent) {
                 QuotaPill(
-                    text = "当前会话模型",
-                    bg = palette.accentSoft,
-                    fg = palette.accent,
+                    text = if (isRetro) "当前" else "当前会话模型",
+                    bg = if (isRetro) retro.lcdInk else palette.accentSoft,
+                    fg = if (isRetro) retro.lcdBg else palette.accent,
                 )
             } else if (minFrac != null) {
                 Text(
                     text = "瓶颈 ${formatQuotaPercent(minFrac)}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
-                    color = palette.mutedText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
+                    color = fgMuted,
                 )
             }
         }
@@ -921,15 +990,15 @@ private fun QuotaDrawerGroupBlock(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val bucketsToShow = buildList {
-                if (b5h != null) add("5小时窗口" to b5h)
-                if (bWk != null) add("周额度" to bWk)
+                if (b5h != null) add((if (isRetro) "5H窗口" else "5小时窗口") to b5h)
+                if (bWk != null) add((if (isRetro) "周额度" else "周额度") to bWk)
                 if (isEmpty()) {
                     group.buckets.take(2).forEach { add(formatQuotaWindowLabel(it.window) to it) }
                 }
             }
             bucketsToShow.forEach { (label, bucket) ->
                 val frac = bucket.remainingFraction.coerceIn(0.0, 1.0)
-                val tone = quotaLevelColor(frac, palette)
+                val tone = if (isRetro) retro.lcdInk else quotaLevelColor(frac, palette)
                 val resetText = formatQuotaResetCountdown(bucket.resetTime) ?: if (frac >= 0.995) "满额待用" else "—"
                 Column(
                     modifier = Modifier.weight(1f),
@@ -942,38 +1011,54 @@ private fun QuotaDrawerGroupBlock(
                     ) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            color = palette.mutedText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                            ),
+                            color = fgMuted,
                         )
                         Text(
                             text = formatQuotaPercent(frac),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                 fontSize = 11.5.sp,
                             ),
                             color = tone,
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape)
-                            .background(palette.card.copy(alpha = 0.85f)),
-                    ) {
+                    if (isRetro) {
+                        PixelSegmentBar(
+                            fraction = frac,
+                            onColor = retro.lcdBarOn,
+                            offColor = retro.lcdBarOff,
+                            segments = 12,
+                            height = 7.dp,
+                        )
+                    } else {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(frac.toFloat().coerceAtLeast(0.03f))
-                                .fillMaxHeight()
+                                .fillMaxWidth()
+                                .height(5.dp)
                                 .clip(CircleShape)
-                                .background(tone),
-                        )
+                                .background(palette.card.copy(alpha = 0.85f)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(frac.toFloat().coerceAtLeast(0.03f))
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(tone),
+                            )
+                        }
                     }
                     Text(
                         text = resetText,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        color = palette.mutedText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                        ),
+                        color = fgMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

@@ -170,6 +170,23 @@ data class TodoSummary(
 )
 
 @Serializable
+data class PendingUiFormOption(
+    val value: String,
+    val label: String,
+)
+
+@Serializable
+data class PendingUiFormField(
+    val id: String,
+    val label: String,
+    val description: String? = null,
+    val kind: String = "single",
+    val required: Boolean = false,
+    val options: List<PendingUiFormOption> = emptyList(),
+    val allowOther: Boolean = false,
+)
+
+@Serializable
 data class PendingUiRequest(
     val id: String,
     val threadId: String,
@@ -177,6 +194,7 @@ data class PendingUiRequest(
     val title: String,
     val message: String? = null,
     val options: List<String> = emptyList(),
+    val fields: List<PendingUiFormField> = emptyList(),
     val placeholder: String? = null,
     val prefill: String? = null,
     val createdAt: String = "",
@@ -199,6 +217,7 @@ data class ThreadSummary(
     /** 关联的渠道 ID（如内置 `pi` / `agy` 或自定义渠道档案）。 */
     val channelId: String? = null,
     val agySessionId: String? = null,
+    val harnessSessionId: String? = null,
     val agyAccount: String? = null,
     /** agy 会话模式：default / accept-edits / auto / plan。 */
     val agyMode: String? = null,
@@ -253,6 +272,7 @@ data class BootstrapResponse(
     val defaultAgyAccountId: String? = null,
     val channels: List<AgentChannel> = emptyList(),
     val piProviders: List<PiModelProviderSummary> = emptyList(),
+    val harnessModels: Map<String, List<AgyModelInfo>> = emptyMap(),
 )
 
 @Immutable

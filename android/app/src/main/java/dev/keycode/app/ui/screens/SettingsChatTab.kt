@@ -714,7 +714,7 @@ private fun VoiceInputSettingsCard(
                                         }
                                         Text(
                                             text = spec.sizeLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                                             color = palette.mutedText,
                                         )
                                     }
@@ -785,7 +785,7 @@ private fun VoiceInputSettingsCard(
                                         ) {
                                             Text(
                                                 text = "${OfflineVoiceModelManager.formatBytes(status.downloadedBytes)} / ${OfflineVoiceModelManager.formatBytes(status.totalBytes)} · ${(status.progress * 100).toInt()}%",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                                                 color = palette.secondaryText,
                                             )
                                             Text(
@@ -808,7 +808,7 @@ private fun VoiceInputSettingsCard(
                                     ) {
                                         Text(
                                             text = "已缓存 ${OfflineVoiceModelManager.formatBytes(status.totalBytes)}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                                             color = palette.mutedText,
                                         )
                                         Row(

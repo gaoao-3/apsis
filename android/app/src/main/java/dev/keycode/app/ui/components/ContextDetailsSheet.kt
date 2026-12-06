@@ -351,13 +351,13 @@ fun ContextDetailsSheet(
                                 },
                                 style = MaterialTheme.typography.headlineMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                 ),
                                 color = accentPctColor,
                             )
                             Text(
                                 text = if (windowKnown) "${fmtTokens(safeUsed)} / ${fmtTokens(safeWindow)}" else "上限未知",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                                 color = palette.secondaryText,
                                 modifier = Modifier.padding(bottom = 3.dp),
                             )
@@ -375,7 +375,7 @@ fun ContextDetailsSheet(
                                 text = fmtTokens(remainingTokens),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                 ),
                                 color = palette.success,
                             )
@@ -529,7 +529,7 @@ fun ContextDetailsSheet(
                                         Text(
                                             text = fmtTokens(item.tokens),
                                             style = MaterialTheme.typography.labelMedium.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                                 fontWeight = FontWeight.SemiBold,
                                             ),
                                             color = palette.secondaryText,
@@ -537,7 +537,7 @@ fun ContextDetailsSheet(
                                         if (windowKnown) {
                                             Text(
                                                 text = if (pctOfWindow > 0.0 && pctOfWindow < 0.1) "<0.1%" else String.format(Locale.US, "%.1f%%", pctOfWindow),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                                                 color = palette.mutedText,
                                             )
                                         }
@@ -771,7 +771,7 @@ private fun TelemetryMiniCard(
             value,
             style = MaterialTheme.typography.titleMedium.copy(
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
             ),
             color = valueColor,
             maxLines = 1,
@@ -789,7 +789,7 @@ private fun MiniStat(label: String, value: String, valueColor: Color) {
             value,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
             ),
             color = valueColor,
         )

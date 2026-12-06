@@ -915,7 +915,7 @@ fun DiagramCard(
                     Text(
                         text = highlighted ?: AnnotatedString(source),
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                             lineHeight = 19.sp,
                         ),
                         color = palette.codeText,

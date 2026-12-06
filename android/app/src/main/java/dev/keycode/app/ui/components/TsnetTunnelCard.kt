@@ -271,7 +271,7 @@ fun TsnetTunnelCard(
             text = {
                 Text(
                     text = logsSnapshot,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 360.dp)

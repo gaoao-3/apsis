@@ -71,7 +71,14 @@ import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.FileEntry
 import dev.keycode.app.data.FilePreviewResponse
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.retroGridCanvas
+import dev.keycode.app.ui.components.retroHardBox
+import dev.keycode.app.ui.components.retroInputWell
+import dev.keycode.app.ui.components.retroLcdScreen
+import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
 
@@ -129,7 +136,47 @@ fun WorkspaceFilesScreen(
         loadTree("")
     }
 
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
+
+    @Composable
+    fun RetroOrIconAction(
+        pixelRes: Int,
+        fallback: androidx.compose.ui.graphics.vector.ImageVector,
+        desc: String,
+        onClick: () -> Unit,
+    ) {
+        if (isRetro) {
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 3.dp)
+                    .size(34.dp)
+                    .retroHardBox(
+                        cornerRadius = 5.dp,
+                        backgroundColor = retro.card,
+                        borderColor = retro.border,
+                        shadowColor = retro.hardShadow,
+                        borderWidth = 1.5.dp,
+                        shadowOffsetX = 1.5.dp,
+                        shadowOffsetY = 2.dp,
+                        topBevelColor = retro.topBevel,
+                    )
+                    .clickable(onClick = onClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                KcIcon(resId = pixelRes, contentDescription = desc, tint = retro.foreground, size = 15.dp)
+            }
+        } else {
+            IconButton(onClick = onClick) {
+                Icon(fallback, contentDescription = desc, tint = palette.foreground)
+            }
+        }
+    }
+
     Scaffold(
+        containerColor = if (isRetro) retro.canvas else palette.canvas,
         topBar = {
             KeyCodeHeader(
                 title = preview?.name ?: "工作区文件",
@@ -142,22 +189,19 @@ fun WorkspaceFilesScreen(
                     }
                 },
                 actions = {
-                    val tint = LocalKeyCodePalette.current.foreground
                     if (preview != null && !preview!!.content.isNullOrEmpty()) {
-                        IconButton(onClick = {
+                        RetroOrIconAction(R.drawable.ic_px_copy, Icons.Rounded.ContentCopy, "复制文件内容") {
                             clipboard.setText(AnnotatedString(preview!!.content!!))
                             Toast.makeText(context, "文件内容已复制", Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "复制文件内容", tint = tint)
                         }
                     } else {
                         if (currentPath.isNotEmpty()) {
-                            IconButton(onClick = { loadTree(currentPath.substringBeforeLast('/', "")) }) {
-                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "上一级", tint = tint)
+                            RetroOrIconAction(R.drawable.ic_px_folder_up, Icons.Rounded.ArrowUpward, "上一级") {
+                                loadTree(currentPath.substringBeforeLast('/', ""))
                             }
                         }
-                        IconButton(onClick = { loadTree(currentPath) }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = tint)
+                        RetroOrIconAction(R.drawable.ic_px_refresh, Icons.Rounded.Refresh, "刷新") {
+                            loadTree(currentPath)
                         }
                     }
                 },
@@ -167,6 +211,7 @@ fun WorkspaceFilesScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (isRetro) Modifier.retroGridCanvas(dark = dark) else Modifier)
                 .padding(padding),
         ) {
             when {
@@ -188,19 +233,56 @@ fun WorkspaceFilesScreen(
                             modifier = Modifier.align(Alignment.Center).padding(24.dp),
                         )
                     } else {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            if (file.truncated) {
+                        val lines = remember(file.content) { file.content.split('\n') }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (isRetro) {
+                                        Modifier
+                                            .padding(12.dp)
+                                            .retroHardBox(
+                                                cornerRadius = 7.dp,
+                                                backgroundColor = palette.codeBackground,
+                                                borderColor = retro.border,
+                                                shadowColor = retro.hardShadow,
+                                                borderWidth = 1.75.dp,
+                                                shadowOffsetX = 2.dp,
+                                                shadowOffsetY = 2.5.dp,
+                                            )
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            if (isRetro || file.truncated) {
                                 Text(
-                                    text = "文件较大，仅展示前 512 KB 内容",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    text = if (file.truncated) {
+                                        "■ 文件较大，仅展示前 512 KB（${lines.size} 行）"
+                                    } else {
+                                        "■ ${file.name} · ${lines.size} LINES · ${formatBytes(file.sizeBytes)}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = if (isRetro) retro.lcdInk else MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        .then(
+                                            if (isRetro) {
+                                                Modifier
+                                                    .background(retro.lcdBg)
+                                                    .border(1.dp, retro.border)
+                                            } else {
+                                                Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
+                                            },
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
                                 )
                             }
-                            val lines = remember(file.content) { file.content.split('\n') }
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -208,27 +290,38 @@ fun WorkspaceFilesScreen(
                                     .horizontalScroll(rememberScrollState())
                                     .padding(12.dp),
                             ) {
-                                Column(modifier = Modifier.padding(end = 12.dp)) {
+                                Column(
+                                    modifier = Modifier
+                                        .padding(end = 10.dp),
+                                ) {
                                     for (idx in lines.indices) {
                                         Text(
                                             text = (idx + 1).toString(),
                                             style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                                 lineHeight = 19.sp,
                                             ),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                            color = palette.mutedText.copy(alpha = 0.72f),
                                         )
                                     }
+                                }
+                                if (isRetro) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(end = 10.dp)
+                                            .width(1.dp)
+                                            .background(retro.border.copy(alpha = 0.55f)),
+                                    )
                                 }
                                 Column {
                                     for (line in lines) {
                                         Text(
                                             text = line.ifEmpty { " " },
                                             style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                                 lineHeight = 19.sp,
                                             ),
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                            color = palette.foreground,
                                         )
                                     }
                                 }
@@ -244,8 +337,6 @@ fun WorkspaceFilesScreen(
                     )
                 }
                 else -> {
-                    val palette = LocalKeyCodePalette.current
-                    val dark = palette.canvas.luminance() < 0.18f
                     var filterQuery by remember(currentPath) { mutableStateOf("") }
                     val filteredEntries = remember(entries, filterQuery) {
                         val q = filterQuery.trim().lowercase()
@@ -260,18 +351,24 @@ fun WorkspaceFilesScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(palette.canvas)
                             .padding(horizontal = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        // Search Filter Pill
+                        // Search Filter Pill / Recessed Well
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 8.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.card)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+                                .then(
+                                    if (isRetro) {
+                                        Modifier.retroInputWell(dark = dark, cornerRadius = 5.dp)
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(palette.card)
+                                            .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
+                                    },
+                                )
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -294,7 +391,7 @@ fun WorkspaceFilesScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(20.dp)
-                                        .clip(CircleShape)
+                                        .clip(if (isRetro) RoundedCornerShape(4.dp) else CircleShape)
                                         .background(palette.mutedText.copy(alpha = 0.18f))
                                         .clickable { filterQuery = "" },
                                     contentAlignment = Alignment.Center,
@@ -317,57 +414,84 @@ fun WorkspaceFilesScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val rootSelected = crumbs.isEmpty()
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (rootSelected) palette.accent.copy(alpha = if (dark) 0.18f else 0.12f) else palette.card)
-                                    .border(
-                                        0.75.dp,
-                                        if (rootSelected) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else palette.border,
-                                        CircleShape,
-                                    )
-                                    .clickable { loadTree("") }
-                                    .padding(horizontal = 11.dp, vertical = 5.dp),
-                            ) {
-                                Text(
-                                    text = "根目录",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (rootSelected) palette.accent else palette.secondaryText,
-                                )
-                            }
-                            crumbs.forEachIndexed { idx, seg ->
-                                val targetPath = crumbs.take(idx + 1).joinToString("/")
-                                val isLast = idx == crumbs.lastIndex
+                            @Composable
+                            fun CrumbChip(label: String, selected: Boolean, onClick: () -> Unit) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (isLast) palette.accent.copy(alpha = if (dark) 0.18f else 0.12f) else palette.card)
-                                        .border(
-                                            0.75.dp,
-                                            if (isLast) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else palette.border,
-                                            CircleShape,
+                                        .then(
+                                            when {
+                                                isRetro && selected -> Modifier.retroLcdScreen(dark = dark, cornerRadius = 5.dp, borderWidth = 1.5.dp)
+                                                isRetro -> Modifier.retroHardBox(
+                                                    cornerRadius = 5.dp,
+                                                    backgroundColor = retro.card,
+                                                    borderColor = retro.border,
+                                                    shadowColor = retro.hardShadow,
+                                                    borderWidth = 1.5.dp,
+                                                    shadowOffsetX = 1.5.dp,
+                                                    shadowOffsetY = 1.5.dp,
+                                                )
+                                                else -> Modifier
+                                                    .clip(CircleShape)
+                                                    .background(if (selected) palette.accent.copy(alpha = if (dark) 0.18f else 0.12f) else palette.card)
+                                                    .border(
+                                                        0.75.dp,
+                                                        if (selected) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else palette.border,
+                                                        CircleShape,
+                                                    )
+                                            },
                                         )
-                                        .clickable { loadTree(targetPath) }
-                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                        .clickable(onClick = onClick)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
                                 ) {
                                     Text(
-                                        text = seg,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = if (isLast) palette.accent else palette.secondaryText,
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                        ),
+                                        color = when {
+                                            isRetro && selected -> retro.lcdInk
+                                            isRetro -> palette.secondaryText
+                                            selected -> palette.accent
+                                            else -> palette.secondaryText
+                                        },
                                     )
                                 }
                             }
+                            CrumbChip("根目录", crumbs.isEmpty()) { loadTree("") }
+                            crumbs.forEachIndexed { idx, seg ->
+                                if (isRetro) {
+                                    Text("/", style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current), color = palette.mutedText)
+                                }
+                                val targetPath = crumbs.take(idx + 1).joinToString("/")
+                                CrumbChip(seg, idx == crumbs.lastIndex) { loadTree(targetPath) }
+                            }
                         }
 
-                        // Grouped Tonal Card List with Semantic Duotone Badges
+                        // Grouped Card List
                         LazyColumn(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(palette.card)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(20.dp)),
+                                .then(
+                                    if (isRetro) {
+                                        Modifier.retroHardBox(
+                                            cornerRadius = 8.dp,
+                                            backgroundColor = retro.card,
+                                            borderColor = retro.border,
+                                            shadowColor = retro.hardShadow,
+                                            borderWidth = 1.75.dp,
+                                            shadowOffsetX = 2.dp,
+                                            shadowOffsetY = 2.5.dp,
+                                            topBevelColor = retro.topBevel,
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(palette.card)
+                                            .border(0.75.dp, palette.border, RoundedCornerShape(20.dp))
+                                    },
+                                ),
                             contentPadding = PaddingValues(vertical = 4.dp),
                         ) {
                             itemsIndexed(filteredEntries, key = { _, it -> it.relativePath }) { idx, entry ->
@@ -387,12 +511,16 @@ fun WorkspaceFilesScreen(
                                     Box(
                                         modifier = Modifier
                                             .size(28.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(badgeTint.copy(alpha = if (dark) 0.15f else 0.11f)),
+                                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 8.dp))
+                                            .background(badgeTint.copy(alpha = if (dark) 0.16f else 0.12f))
+                                            .then(
+                                                if (isRetro) Modifier.border(1.25.dp, retro.border, RoundedCornerShape(5.dp))
+                                                else Modifier,
+                                            ),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         KcIcon(
-                                            resId = if (isDir) R.drawable.ic_kc_folder else R.drawable.ic_tree_file_read,
+                                            resId = if (isDir) R.drawable.ic_kc_folder else R.drawable.ic_kc_file_code,
                                             size = 15.dp,
                                             tint = badgeTint,
                                         )
@@ -400,7 +528,8 @@ fun WorkspaceFilesScreen(
                                     Text(
                                         text = entry.name,
                                         style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = if (isDir) FontWeight.Medium else FontWeight.Normal,
+                                            fontWeight = if (isDir) FontWeight.SemiBold else FontWeight.Normal,
+                                            fontFamily = if (isRetro && !isDir) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                                         ),
                                         color = palette.foreground,
                                         maxLines = 1,
@@ -417,7 +546,7 @@ fun WorkspaceFilesScreen(
                                     } else {
                                         Text(
                                             text = formatBytes(entry.sizeBytes),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                                             color = palette.mutedText,
                                         )
                                     }

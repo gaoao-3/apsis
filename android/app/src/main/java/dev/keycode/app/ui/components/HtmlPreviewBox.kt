@@ -719,7 +719,7 @@ fun HtmlPreviewBox(
                         text = sourceCode,
                         style =
                             MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                 lineHeight = 19.sp,
                             ),
                         color = palette.codeText,
@@ -752,7 +752,7 @@ fun HtmlPreviewBox(
                                     text = log,
                                     style =
                                         MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                             lineHeight = 16.sp,
                                         ),
                                     color =

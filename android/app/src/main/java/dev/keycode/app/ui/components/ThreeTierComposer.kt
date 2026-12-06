@@ -134,6 +134,7 @@ import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.ContextStats
 import dev.keycode.app.data.ModelDescriptor
 import dev.keycode.app.data.SlashCommandDescriptor
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -291,7 +292,9 @@ fun ThreeTierComposer(
 
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val composerShape = RoundedCornerShape(28.dp)
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
+    val composerShape = if (isRetro) RoundedCornerShape(8.dp) else RoundedCornerShape(28.dp)
     val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
     val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
 
@@ -353,18 +356,20 @@ fun ThreeTierComposer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
                 .liquidGlassComposer(
                     shape = composerShape,
                     focused = isInputFocused || voiceState.isActive,
                     dark = dark,
                     baseColor = palette.composer,
-                ),
+                )
+                .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(composerShape),
+                    .clip(composerShape)
+                    .then(if (isRetro) Modifier.padding(8.dp) else Modifier),
+                verticalArrangement = if (isRetro) Arrangement.spacedBy(7.dp) else Arrangement.Top,
             ) {
                 if (showTopTelemetryHeader) {
                     ComposerTopTelemetryHeader(
@@ -381,13 +386,19 @@ fun ThreeTierComposer(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(
-                            start = 15.dp,
-                            end = 12.dp,
-                            top = if (showTopTelemetryHeader) 9.dp else 11.dp,
-                            bottom = 9.dp,
+                        .then(
+                            if (isRetro) {
+                                Modifier
+                            } else {
+                                Modifier.padding(
+                                    start = 15.dp,
+                                    end = 12.dp,
+                                    top = if (showTopTelemetryHeader) 9.dp else 11.dp,
+                                    bottom = 9.dp,
+                                )
+                            },
                         ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isRetro) 7.dp else 8.dp),
                 ) {
             // Row 1: Inline Attachments Strip + Borderless Expanding Input Area
             if (!voiceState.isActive) {
@@ -396,6 +407,15 @@ fun ThreeTierComposer(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (isRetro) {
+                            Modifier
+                                .retroInputWell(dark = dark, cornerRadius = 5.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -599,15 +619,31 @@ fun ThreeTierComposer(
                             modifier = Modifier
                                 .size(32.dp)
                                 .springPress(0.90f)
-                                .clip(CircleShape)
-                                .background(if (showAttachMenu) palette.accentSoft else palette.cardAlt.copy(alpha = 0.72f))
+                                .then(
+                                    if (isRetro) {
+                                        Modifier.retroHardBox(
+                                            cornerRadius = 5.dp,
+                                            backgroundColor = if (showAttachMenu) retro.lcdBg else retro.card,
+                                            borderColor = retro.border,
+                                            shadowColor = retro.hardShadow,
+                                            borderWidth = 1.5.dp,
+                                            shadowOffsetX = 1.5.dp,
+                                            shadowOffsetY = 2.dp,
+                                            topBevelColor = retro.topBevel,
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .background(if (showAttachMenu) palette.accentSoft else palette.cardAlt.copy(alpha = 0.72f))
+                                    },
+                                )
                                 .clickable { showAttachMenu = true },
                             contentAlignment = Alignment.Center,
                         ) {
                             KcIcon(
                                 resId = R.drawable.ic_kc_plus,
                                 size = 16.dp,
-                                tint = if (showAttachMenu) palette.onAccentSoft else palette.secondaryText,
+                                tint = if (isRetro) retro.foreground else if (showAttachMenu) palette.onAccentSoft else palette.secondaryText,
                             )
                         }
                         DropdownMenu(
@@ -656,36 +692,55 @@ fun ThreeTierComposer(
                             Row(
                                 modifier = Modifier
                                     .springPress(0.95f)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (thinkActive) {
-                                            palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
+                                    .then(
+                                        if (isRetro) {
+                                            Modifier.retroHardBox(
+                                                cornerRadius = 5.dp,
+                                                backgroundColor = if (thinkActive) retro.lcdBg else retro.card,
+                                                borderColor = retro.border,
+                                                shadowColor = retro.hardShadow,
+                                                borderWidth = 1.5.dp,
+                                                shadowOffsetX = 1.5.dp,
+                                                shadowOffsetY = 2.dp,
+                                                topBevelColor = retro.topBevel,
+                                            )
                                         } else {
-                                            palette.cardAlt.copy(alpha = 0.72f)
+                                            Modifier
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (thinkActive) {
+                                                        palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
+                                                    } else {
+                                                        palette.cardAlt.copy(alpha = 0.72f)
+                                                    },
+                                                )
+                                                .border(
+                                                    width = if (thinkActive) 0.75.dp else 0.dp,
+                                                    color = if (thinkActive) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else Color.Transparent,
+                                                    shape = CircleShape,
+                                                )
                                         },
-                                    )
-                                    .border(
-                                        width = if (thinkActive) 0.75.dp else 0.dp,
-                                        color = if (thinkActive) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else Color.Transparent,
-                                        shape = CircleShape,
                                     )
                                     .clickable {
                                         thinkHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         showThinkingMenu = true
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(horizontal = if (isRetro) 8.dp else 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 KcIcon(
                                     resId = R.drawable.ic_tree_thinking,
                                     size = 13.5.dp,
-                                    tint = if (thinkActive) palette.accent else palette.mutedText,
+                                    tint = if (isRetro) (if (thinkActive) retro.lcdInk else retro.mutedText) else (if (thinkActive) palette.accent else palette.mutedText),
                                 )
                                 Text(
                                     text = "思考·$thinkLabel",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (thinkActive) palette.accent else palette.secondaryText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                    ),
+                                    color = if (isRetro) (if (thinkActive) retro.lcdInk else retro.foreground) else (if (thinkActive) palette.accent else palette.secondaryText),
                                     maxLines = 1,
                                 )
                             }
@@ -940,25 +995,61 @@ fun ThreeTierComposer(
                             "stop" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(width = if (isRetro) 38.dp else 36.dp, height = if (isRetro) 34.dp else 36.dp)
                                         .springPress(0.90f)
-                                        .clip(CircleShape)
-                                        .background(palette.dangerSoft)
+                                        .then(
+                                            if (isRetro) {
+                                                Modifier.retroHardBox(
+                                                    cornerRadius = 5.dp,
+                                                    backgroundColor = retro.stopRed,
+                                                    borderColor = retro.border,
+                                                    shadowColor = retro.hardShadow,
+                                                    borderWidth = 1.75.dp,
+                                                    shadowOffsetX = 2.dp,
+                                                    shadowOffsetY = 2.dp,
+                                                    topBevelColor = Color.White.copy(alpha = 0.35f),
+                                                )
+                                            } else {
+                                                Modifier
+                                                    .clip(CircleShape)
+                                                    .background(palette.dangerSoft)
+                                            },
+                                        )
                                         .clickable {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onAbort()
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    KcIcon(resId = R.drawable.ic_kc_stop, size = 15.dp, tint = palette.danger)
+                                    KcIcon(
+                                        resId = R.drawable.ic_kc_stop,
+                                        size = 15.dp,
+                                        tint = if (isRetro) Color.White else palette.danger,
+                                    )
                                 }
                             }
                             "steer" -> {
                                 Row(
                                     modifier = Modifier
                                         .springPress(0.92f)
-                                        .clip(CircleShape)
-                                        .background(palette.accent)
+                                        .then(
+                                            if (isRetro) {
+                                                Modifier.retroHardBox(
+                                                    cornerRadius = 5.dp,
+                                                    backgroundColor = retro.sendYellow,
+                                                    borderColor = retro.border,
+                                                    shadowColor = retro.hardShadow,
+                                                    borderWidth = 1.75.dp,
+                                                    shadowOffsetX = 2.dp,
+                                                    shadowOffsetY = 2.dp,
+                                                    topBevelColor = retro.sendYellowHighlight,
+                                                )
+                                            } else {
+                                                Modifier
+                                                    .clip(CircleShape)
+                                                    .background(palette.accent)
+                                            },
+                                        )
                                         .clickable {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSend("steer")
@@ -967,28 +1058,55 @@ fun ThreeTierComposer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
-                                    KcIcon(resId = R.drawable.ic_kc_bolt, size = 13.dp, tint = palette.onAccent)
+                                    KcIcon(
+                                        resId = R.drawable.ic_kc_bolt,
+                                        size = 13.dp,
+                                        tint = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                                    )
                                     Text(
                                         text = "引导",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = palette.onAccent,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                        ),
+                                        color = if (isRetro) retro.sendYellowInk else palette.onAccent,
                                     )
                                 }
                             }
                             "send" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(width = if (isRetro) 38.dp else 36.dp, height = if (isRetro) 34.dp else 36.dp)
                                         .springPress(0.90f)
-                                        .clip(CircleShape)
-                                        .background(palette.accent)
+                                        .then(
+                                            if (isRetro) {
+                                                Modifier.retroHardBox(
+                                                    cornerRadius = 5.dp,
+                                                    backgroundColor = retro.sendYellow,
+                                                    borderColor = retro.border,
+                                                    shadowColor = retro.hardShadow,
+                                                    borderWidth = 1.75.dp,
+                                                    shadowOffsetX = 2.dp,
+                                                    shadowOffsetY = 2.dp,
+                                                    topBevelColor = retro.sendYellowHighlight,
+                                                )
+                                            } else {
+                                                Modifier
+                                                    .clip(CircleShape)
+                                                    .background(palette.accent)
+                                            },
+                                        )
                                         .clickable {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSend("auto")
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    KcIcon(resId = R.drawable.ic_kc_send_up, size = 17.dp, tint = palette.onAccent)
+                                    KcIcon(
+                                        resId = R.drawable.ic_kc_send_up,
+                                        size = 17.dp,
+                                        tint = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                                    )
                                 }
                             }
                             else -> {
@@ -1067,24 +1185,43 @@ private fun ComposerMetaChip(
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
     val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .springPress(0.95f)
-            .clip(CircleShape)
-            .background(containerColor)
             .then(
-                if (borderColor != Color.Transparent) {
-                    Modifier.border(0.75.dp, borderColor, CircleShape)
+                if (isRetro) {
+                    Modifier.retroHardBox(
+                        cornerRadius = 5.dp,
+                        backgroundColor = retro.card,
+                        borderColor = retro.border,
+                        shadowColor = retro.hardShadow,
+                        borderWidth = 1.5.dp,
+                        shadowOffsetX = 1.5.dp,
+                        shadowOffsetY = 2.dp,
+                        topBevelColor = retro.topBevel,
+                    )
                 } else {
                     Modifier
+                        .clip(CircleShape)
+                        .background(containerColor)
+                        .then(
+                            if (borderColor != Color.Transparent) {
+                                Modifier.border(0.75.dp, borderColor, CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        )
                 },
             )
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = 9.dp, vertical = 6.dp),
+            .padding(horizontal = if (isRetro) 8.dp else 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -1093,10 +1230,11 @@ private fun ComposerMetaChip(
         }
         if (!prefix.isNullOrBlank()) {
             Text(
-                text = prefix,
+                text = if (isRetro) "$prefix:" else prefix,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 11.sp,
+                    fontWeight = if (isRetro) FontWeight.SemiBold else FontWeight.Medium,
+                    fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                    fontSize = 10.5.sp,
                 ),
                 color = palette.mutedText,
                 maxLines = 1,
@@ -1104,7 +1242,10 @@ private fun ComposerMetaChip(
         }
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
+                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+            ),
             color = textColor,
             maxLines = 1,
         )
@@ -1139,18 +1280,37 @@ private fun ComposerTopTelemetryHeader(
     onOpenContextSheet: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
     val haptic = LocalHapticFeedback.current
     val headerBg = if (quotaDrawerExpanded) {
-        palette.accent.copy(alpha = if (dark) 0.14f else 0.10f)
+        palette.accent.copy(alpha = if (dark) 0.14f else 0.09f)
     } else {
-        palette.cardAlt.copy(alpha = if (dark) 0.42f else 0.56f)
+        palette.cardAlt.copy(alpha = if (dark) 0.42f else 0.30f)
     }
+    val fgPrimary = if (isRetro) retro.lcdInk else palette.foreground
+    val fgMuted = if (isRetro) retro.lcdInkMuted else palette.mutedText
 
-    Column(modifier = Modifier.fillMaxWidth().background(headerBg)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isRetro) {
+                    Modifier.retroLcdScreen(dark = dark, cornerRadius = 5.dp, borderWidth = 1.75.dp)
+                } else {
+                    Modifier.background(headerBg)
+                },
+            ),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 15.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+                .padding(
+                    start = if (isRetro) 9.dp else 15.dp,
+                    end = if (isRetro) 8.dp else 12.dp,
+                    top = 7.dp,
+                    bottom = 7.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1162,7 +1322,7 @@ private fun ComposerTopTelemetryHeader(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onOpenAgyQuota()
@@ -1177,7 +1337,7 @@ private fun ComposerTopTelemetryHeader(
                         val minFrac = listOfNotNull(b5h?.remainingFraction, bWk?.remainingFraction).minOrNull()
                             ?: activeGroup.buckets.minOfOrNull { it.remainingFraction }
                             ?: 1.0
-                        val dotColor = quotaLevelColor(minFrac, palette)
+                        val dotColor = if (isRetro) retro.lcdInk else quotaLevelColor(minFrac, palette)
                         val groupLabel = formatShortQuotaGroupName(activeGroup.displayName)
                         val bottleneckBucket =
                             listOfNotNull(b5h, bWk)
@@ -1187,26 +1347,36 @@ private fun ComposerTopTelemetryHeader(
                             bottleneckBucket?.resetTime ?: b5h?.resetTime ?: bWk?.resetTime,
                         )
                         val telemetryText = buildAnnotatedString {
-                            withStyle(SpanStyle(color = palette.foreground, fontWeight = FontWeight.SemiBold)) {
-                                append(groupLabel)
+                            withStyle(
+                                SpanStyle(
+                                    color = fgPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                ),
+                            ) {
+                                append(if (isRetro) groupLabel.uppercase() else groupLabel)
                             }
                             if (b5h != null && bWk != null) {
-                                withStyle(SpanStyle(color = palette.mutedText)) { append(" · 5h ") }
+                                withStyle(SpanStyle(color = fgMuted, fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default)) {
+                                    append(if (isRetro) " 5H:" else " · 5h ")
+                                }
                                 withStyle(
                                     SpanStyle(
-                                        color = quotaLevelColor(b5h.remainingFraction, palette),
+                                        color = if (isRetro) retro.lcdInk else quotaLevelColor(b5h.remainingFraction, palette),
                                         fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                     ),
                                 ) {
                                     append(formatQuotaPercent(b5h.remainingFraction))
                                 }
-                                withStyle(SpanStyle(color = palette.mutedText)) { append(" · 周 ") }
+                                withStyle(SpanStyle(color = fgMuted, fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default)) {
+                                    append(if (isRetro) " WK:" else " · 周 ")
+                                }
                                 withStyle(
                                     SpanStyle(
-                                        color = quotaLevelColor(bWk.remainingFraction, palette),
+                                        color = if (isRetro) retro.lcdInk else quotaLevelColor(bWk.remainingFraction, palette),
                                         fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                     ),
                                 ) {
                                     append(formatQuotaPercent(bWk.remainingFraction))
@@ -1214,12 +1384,12 @@ private fun ComposerTopTelemetryHeader(
                             } else {
                                 val single = b5h ?: bWk ?: activeGroup.buckets.firstOrNull()
                                 if (single != null) {
-                                    withStyle(SpanStyle(color = palette.mutedText)) { append(" · ") }
+                                    withStyle(SpanStyle(color = fgMuted)) { append(" · ") }
                                     withStyle(
                                         SpanStyle(
-                                            color = quotaLevelColor(single.remainingFraction, palette),
+                                            color = if (isRetro) retro.lcdInk else quotaLevelColor(single.remainingFraction, palette),
                                             fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                         ),
                                     ) {
                                         append(formatQuotaPercent(single.remainingFraction))
@@ -1227,18 +1397,27 @@ private fun ComposerTopTelemetryHeader(
                                 }
                             }
                             if (!resetCountdown.isNullOrBlank()) {
-                                withStyle(SpanStyle(color = palette.mutedText, fontSize = 10.5.sp)) {
-                                    append(" · ")
-                                    append(resetCountdown)
+                                withStyle(
+                                    SpanStyle(
+                                        color = fgMuted,
+                                        fontSize = 10.sp,
+                                        fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                    ),
+                                ) {
+                                    append(if (isRetro) " ($resetCountdown)" else " · $resetCountdown")
                                 }
                             }
                         }
 
-                        StatusDot(dotColor)
+                        if (isRetro) {
+                            Box(modifier = Modifier.size(6.dp).background(retro.lcdInk))
+                        } else {
+                            StatusDot(dotColor)
+                        }
                         Text(
                             text = telemetryText,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.5.sp,
+                                fontSize = if (isRetro) 11.sp else 11.5.sp,
                                 lineHeight = 14.sp,
                             ),
                             maxLines = 1,
@@ -1246,21 +1425,27 @@ private fun ComposerTopTelemetryHeader(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                     } else if (agyQuota?.error != null) {
-                        StatusDot(palette.warning)
+                        StatusDot(if (isRetro) retro.lcdInk else palette.warning)
                         Text(
                             text = "配额暂不可用 · 点击查看",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                            color = palette.warning,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                            ),
+                            color = if (isRetro) retro.lcdInk else palette.warning,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
                     } else {
-                        StatusDot(palette.mutedText)
+                        StatusDot(fgMuted)
                         Text(
                             text = "Antigravity 额度 · 点击展开",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                            color = palette.secondaryText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                            ),
+                            color = fgPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -1270,15 +1455,15 @@ private fun ComposerTopTelemetryHeader(
                         imageVector = if (quotaDrawerExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                         contentDescription = if (quotaDrawerExpanded) "收起配额抽屉" else "展开配额抽屉",
                         modifier = Modifier.size(15.dp),
-                        tint = if (quotaDrawerExpanded) palette.accent else palette.mutedText,
+                        tint = if (isRetro) retro.lcdInk else if (quotaDrawerExpanded) palette.accent else palette.mutedText,
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .width(0.75.dp)
+                        .width(if (isRetro) 1.dp else 0.75.dp)
                         .height(12.dp)
-                        .background(palette.separator.copy(alpha = 0.65f)),
+                        .background(if (isRetro) retro.lcdInk.copy(alpha = 0.35f) else palette.separator.copy(alpha = 0.65f)),
                 )
             } else {
                 Row(
@@ -1296,9 +1481,9 @@ private fun ComposerTopTelemetryHeader(
                         },
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
-                        color = palette.secondaryText,
+                        color = fgPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1310,14 +1495,17 @@ private fun ComposerTopTelemetryHeader(
                 contextStats = contextStats,
                 palette = palette,
                 showTokenCount = onOpenAgyQuota != null,
+                lcdInkOverride = if (isRetro) retro.lcdInk else null,
                 onOpenContextSheet = onOpenContextSheet,
             )
         }
 
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = palette.separator.copy(alpha = 0.45f),
-        )
+        if (!isRetro) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = palette.separator.copy(alpha = 0.45f),
+            )
+        }
     }
 }
 
@@ -1609,16 +1797,31 @@ fun ModelPickerSheet(
                         },
                         supportingContent = {
                             val cap = buildString {
-                                if (driver == "agy") {
-                                    append("Antigravity ACP")
-                                    if (m.id.isNotBlank() && m.id != m.name) {
-                                        append(" · ${m.id}")
+                                when (driver) {
+                                    "agy" -> {
+                                        append("Antigravity ACP")
+                                        if (m.id.isNotBlank() && m.id != m.name) {
+                                            append(" · ${m.id}")
+                                        }
                                     }
-                                } else {
-                                    append(modelGroupKey(m))
-                                    append(" · ${m.contextWindow / 1000}K")
-                                    if (m.reasoning) append(" · 推理")
-                                    if (m.supportsImage) append(" · 识图")
+                                    "claude" -> {
+                                        append("Claude Code")
+                                        if (m.id.isNotBlank() && m.id != m.name) {
+                                            append(" · ${m.id}")
+                                        }
+                                    }
+                                    "codex" -> {
+                                        append("OpenAI Codex")
+                                        if (m.id.isNotBlank() && m.id != m.name) {
+                                            append(" · ${m.id}")
+                                        }
+                                    }
+                                    else -> {
+                                        append(modelGroupKey(m))
+                                        append(" · ${m.contextWindow / 1000}K")
+                                        if (m.reasoning) append(" · 推理")
+                                        if (m.supportsImage) append(" · 识图")
+                                    }
                                 }
                             }
                             Text(cap, style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
@@ -1667,23 +1870,48 @@ fun PiBrandBadge(
             .background(containerColor),
         contentAlignment = Alignment.Center,
     ) {
-        if (driver == "agy") {
-            Icon(
-                imageVector = Icons.Rounded.Bolt,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(size * 0.65f),
-            )
-        } else {
-            Text(
-                text = "π",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = (size.value * 0.65f).sp,
-                    lineHeight = (size.value * 0.70f).sp,
-                ),
-                color = contentColor,
-            )
+        when (driver) {
+            "agy" -> {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(size * 0.65f),
+                )
+            }
+            "claude" -> {
+                Text(
+                    text = "C",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = (size.value * 0.60f).sp,
+                        lineHeight = (size.value * 0.68f).sp,
+                    ),
+                    color = contentColor,
+                )
+            }
+            "codex" -> {
+                Text(
+                    text = "X",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = (size.value * 0.60f).sp,
+                        lineHeight = (size.value * 0.68f).sp,
+                    ),
+                    color = contentColor,
+                )
+            }
+            else -> {
+                Text(
+                    text = "π",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = (size.value * 0.65f).sp,
+                        lineHeight = (size.value * 0.70f).sp,
+                    ),
+                    color = contentColor,
+                )
+            }
         }
     }
 }
@@ -1693,6 +1921,7 @@ private fun ContextUsageRingPill(
     contextStats: ContextStats,
     palette: dev.keycode.app.ui.theme.KeyCodePalette,
     showTokenCount: Boolean = false,
+    lcdInkOverride: Color? = null,
     onOpenContextSheet: () -> Unit,
 ) {
     val targetPct = contextStats.contextPercent.toFloat().coerceIn(0f, 100f)
@@ -1710,12 +1939,12 @@ private fun ContextUsageRingPill(
     )
     val ringLabel =
         if (showTokenCount && contextStats.contextTokens > 0 && contextStats.contextWindow > 0) {
-            "${formatTelemetryTokens(contextStats.contextTokens)} · $pctLabel"
+            "${formatTelemetryTokens(contextStats.contextTokens)}·$pctLabel"
         } else {
             pctLabel
         }
-    val labelColor = if (targetPct >= 80f) palette.danger else palette.secondaryText
-    val trackColor = palette.mutedText.copy(alpha = 0.25f)
+    val labelColor = lcdInkOverride ?: if (targetPct >= 80f) palette.danger else palette.secondaryText
+    val trackColor = (lcdInkOverride ?: palette.mutedText).copy(alpha = 0.25f)
 
     Row(
         modifier = Modifier
@@ -1772,7 +2001,7 @@ private fun ContextUsageRingPill(
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
             ),
             color = labelColor,
             maxLines = 1,

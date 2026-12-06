@@ -106,6 +106,8 @@ class ShareActivity : ComponentActivity() {
                     uiPreset = UiFontPreset.fromKey(prefs.uiFontPreset),
                     customUiFontPath = prefs.customUiFontPath,
                     customCodeFontPath = prefs.customCodeFontPath,
+                    fontWeightOffset = prefs.fontWeightOffset,
+                    fontSizeScale = prefs.fontSizeScale,
                 ),
             ) {
                 ShareSheetScreen(

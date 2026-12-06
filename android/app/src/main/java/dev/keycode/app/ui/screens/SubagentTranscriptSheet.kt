@@ -184,7 +184,7 @@ private fun SubagentStepRow(step: AgySubagentStep) {
             text = step.text,
             style =
                 MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = if (step.kind == "tool") FontFamily.Monospace else FontFamily.Default,
+                    fontFamily = if (step.kind == "tool") dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                     lineHeight = 18.sp,
                 ),
             color = if (step.status == "error") palette.danger else palette.codeText,

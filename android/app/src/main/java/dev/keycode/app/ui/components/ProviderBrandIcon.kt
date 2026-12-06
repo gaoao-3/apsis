@@ -17,31 +17,33 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.R
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 @Immutable
 enum class ModelProviderBrand(
     @DrawableRes val drawableRes: Int,
+    @DrawableRes val pixelDrawableRes: Int,
     val displayName: String,
     val brandColor: Color,
     val isAdaptiveInk: Boolean = false,
 ) {
-    GEMINI(R.drawable.ic_provider_gemini, "Google Gemini", Color(0xFF4285F4)),
-    ANTHROPIC(R.drawable.ic_provider_anthropic, "Anthropic Claude", Color(0xFFD97757)),
-    OPENAI(R.drawable.ic_provider_openai, "OpenAI", Color(0xFF10A37F)),
-    ANTIGRAVITY(R.drawable.ic_provider_antigravity, "Antigravity", Color(0xFF7C9BFF)),
-    DEEPSEEK(R.drawable.ic_provider_deepseek, "DeepSeek", Color(0xFF4D6BFE)),
-    XAI(R.drawable.ic_provider_xai, "xAI Grok", Color(0xFFE8EAED), isAdaptiveInk = true),
-    QWEN(R.drawable.ic_provider_qwen, "Qwen 通义千问", Color(0xFF615CED)),
-    KIMI(R.drawable.ic_provider_kimi, "Kimi / Moonshot", Color(0xFF3B82F6)),
-    ZHIPU(R.drawable.ic_provider_zhipu, "智谱 GLM", Color(0xFF3859FF)),
-    MINIMAX(R.drawable.ic_provider_minimax, "MiniMax", Color(0xFFF23F5B)),
-    DOUBAO(R.drawable.ic_provider_doubao, "豆包 / 火山方舟", Color(0xFF3370FF)),
-    META(R.drawable.ic_provider_meta, "Meta Llama", Color(0xFF0668E1)),
-    MISTRAL(R.drawable.ic_provider_mistral, "Mistral AI", Color(0xFFFF8205)),
-    OPENROUTER(R.drawable.ic_provider_openrouter, "OpenRouter", Color(0xFF6467F2)),
-    OLLAMA(R.drawable.ic_provider_ollama, "Ollama 本地", Color(0xFFE8EAED), isAdaptiveInk = true),
-    CUSTOM(R.drawable.ic_provider_custom, "自定义 API", Color(0xFF34A853)),
+    GEMINI(R.drawable.ic_provider_gemini, R.drawable.ic_px_provider_gemini, "Google Gemini", Color(0xFF4285F4)),
+    ANTHROPIC(R.drawable.ic_provider_anthropic, R.drawable.ic_px_provider_anthropic, "Anthropic Claude", Color(0xFFD97757)),
+    OPENAI(R.drawable.ic_provider_openai, R.drawable.ic_px_provider_openai, "OpenAI", Color(0xFF10A37F)),
+    ANTIGRAVITY(R.drawable.ic_provider_antigravity, R.drawable.ic_px_provider_antigravity, "Antigravity", Color(0xFF7C9BFF)),
+    DEEPSEEK(R.drawable.ic_provider_deepseek, R.drawable.ic_px_provider_deepseek, "DeepSeek", Color(0xFF4D6BFE)),
+    XAI(R.drawable.ic_provider_xai, R.drawable.ic_px_provider_xai, "xAI Grok", Color(0xFFE8EAED), isAdaptiveInk = true),
+    QWEN(R.drawable.ic_provider_qwen, R.drawable.ic_px_provider_qwen, "Qwen 通义千问", Color(0xFF615CED)),
+    KIMI(R.drawable.ic_provider_kimi, R.drawable.ic_px_provider_kimi, "Kimi / Moonshot", Color(0xFF3B82F6)),
+    ZHIPU(R.drawable.ic_provider_zhipu, R.drawable.ic_px_provider_zhipu, "智谱 GLM", Color(0xFF3859FF)),
+    MINIMAX(R.drawable.ic_provider_minimax, R.drawable.ic_px_provider_minimax, "MiniMax", Color(0xFFF23F5B)),
+    DOUBAO(R.drawable.ic_provider_doubao, R.drawable.ic_px_provider_doubao, "豆包 / 火山方舟", Color(0xFF3370FF)),
+    META(R.drawable.ic_provider_meta, R.drawable.ic_px_provider_meta, "Meta Llama", Color(0xFF0668E1)),
+    MISTRAL(R.drawable.ic_provider_mistral, R.drawable.ic_px_provider_mistral, "Mistral AI", Color(0xFFFF8205)),
+    OPENROUTER(R.drawable.ic_provider_openrouter, R.drawable.ic_px_provider_openrouter, "OpenRouter", Color(0xFF6467F2)),
+    OLLAMA(R.drawable.ic_provider_ollama, R.drawable.ic_px_provider_ollama, "Ollama 本地", Color(0xFFE8EAED), isAdaptiveInk = true),
+    CUSTOM(R.drawable.ic_provider_custom, R.drawable.ic_px_provider_custom, "自定义 API", Color(0xFF34A853)),
 }
 
 /**
@@ -86,7 +88,9 @@ fun resolveModelProviderBrand(
     matchText(m)?.let { return it }
     // 2. 再查 provider 标识
     matchText(p)?.let { return it }
-    // 3. 若明确是 Antigravity 引擎且未选定具体模型，展示 Antigravity 品牌标
+    // 3. 若明确是已知引擎且未选定具体模型，展示对应品牌标
+    if (e == "claude") return ModelProviderBrand.ANTHROPIC
+    if (e == "codex") return ModelProviderBrand.OPENAI
     if (e == "agy" || p == "agy") return ModelProviderBrand.ANTIGRAVITY
     return ModelProviderBrand.CUSTOM
 }
@@ -123,6 +127,8 @@ fun ProviderBrandIcon(
     contentDescription: String? = null,
 ) {
     val palette = LocalKeyCodePalette.current
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val resolvedRes = if (isRetro) brand.pixelDrawableRes else brand.drawableRes
     val resolvedTint =
         when {
             tintOverride != null -> tintOverride
@@ -130,7 +136,7 @@ fun ProviderBrandIcon(
             else -> Color.Unspecified
         }
     Icon(
-        painter = painterResource(id = brand.drawableRes),
+        painter = painterResource(id = resolvedRes),
         contentDescription = contentDescription,
         tint = resolvedTint,
         modifier = modifier.size(size),
@@ -138,7 +144,7 @@ fun ProviderBrandIcon(
 }
 
 /**
- * 模型切换器与渠道设置卡片专用的 28dp 圆角托底品牌徽标。
+ * 模型切换器与渠道设置卡片专用的 28dp 托底品牌徽标。
  */
 @Composable
 fun ProviderBrandBadge(
@@ -150,13 +156,15 @@ fun ProviderBrandBadge(
     iconSize: Dp = 17.dp,
 ) {
     val palette = LocalKeyCodePalette.current
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val corner = if (isRetro) 5.dp else 9.dp
     Box(
         modifier =
             modifier
                 .size(containerSize)
-                .clip(RoundedCornerShape(9.dp))
-                .background(palette.cardAlt.copy(alpha = 0.85f))
-                .border(0.75.dp, palette.border, RoundedCornerShape(9.dp)),
+                .clip(RoundedCornerShape(corner))
+                .background(palette.cardAlt.copy(alpha = if (isRetro) 1f else 0.85f))
+                .border(if (isRetro) 1.25.dp else 0.75.dp, palette.border, RoundedCornerShape(corner)),
         contentAlignment = Alignment.Center,
     ) {
         ProviderBrandIcon(
@@ -168,6 +176,40 @@ fun ProviderBrandBadge(
     }
 }
 
+@DrawableRes
+internal fun mapToRetroPixelIcon(@DrawableRes resId: Int): Int = when (resId) {
+    R.drawable.ic_apsis_mark -> R.drawable.ic_px_apsis_mark
+    R.drawable.ic_kc_pi_agent -> R.drawable.ic_px_pi_agent
+    R.drawable.ic_kc_agy_agent -> R.drawable.ic_px_provider_antigravity
+    R.drawable.ic_kc_menu -> R.drawable.ic_px_menu
+    R.drawable.ic_kc_folder -> R.drawable.ic_px_folder
+    R.drawable.ic_kc_git_branch -> R.drawable.ic_px_git_branch
+    R.drawable.ic_kc_git_diff, R.drawable.ic_tree_git -> R.drawable.ic_px_diff
+    R.drawable.ic_kc_new_chat -> R.drawable.ic_px_new_chat
+    R.drawable.ic_kc_search, R.drawable.ic_tree_search -> R.drawable.ic_px_search
+    R.drawable.ic_kc_copy -> R.drawable.ic_px_copy
+    R.drawable.ic_kc_send_up -> R.drawable.ic_px_send
+    R.drawable.ic_kc_stop -> R.drawable.ic_px_stop
+    R.drawable.ic_kc_mic -> R.drawable.ic_px_mic
+    R.drawable.ic_kc_plus -> R.drawable.ic_px_plus
+    R.drawable.ic_kc_bolt -> R.drawable.ic_px_bolt
+    R.drawable.ic_kc_thinking, R.drawable.ic_tree_thinking -> R.drawable.ic_px_thinking
+    R.drawable.ic_kc_host -> R.drawable.ic_px_host
+    R.drawable.ic_kc_usage -> R.drawable.ic_px_usage
+    R.drawable.ic_kc_globe, R.drawable.ic_browser_globe, R.drawable.ic_tree_web -> R.drawable.ic_px_web
+    R.drawable.ic_kc_terminal, R.drawable.ic_tree_terminal, R.drawable.ic_terminal_prompt -> R.drawable.ic_px_terminal
+    R.drawable.ic_kc_file_code -> R.drawable.ic_px_file_code
+    R.drawable.ic_tree_file_read -> R.drawable.ic_px_file_read
+    R.drawable.ic_tree_file_edit -> R.drawable.ic_px_file_edit
+    R.drawable.ic_tree_todo, R.drawable.ic_tree_task -> R.drawable.ic_px_todo
+    R.drawable.ic_tree_subagent -> R.drawable.ic_px_subagent
+    R.drawable.ic_tree_tool -> R.drawable.ic_px_tool
+    R.drawable.ic_tree_graph -> R.drawable.ic_px_diagram
+    R.drawable.ic_kc_spark, R.drawable.ic_sparkles_gradient -> R.drawable.ic_px_spark
+    R.drawable.ic_kc_bell -> R.drawable.ic_px_bell
+    else -> resId
+}
+
 @Composable
 fun KcIcon(
     @DrawableRes resId: Int,
@@ -176,8 +218,10 @@ fun KcIcon(
     size: Dp = 20.dp,
     tint: Color = LocalKeyCodePalette.current.foreground,
 ) {
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val resolvedRes = if (isRetro) mapToRetroPixelIcon(resId) else resId
     Icon(
-        painter = painterResource(id = resId),
+        painter = painterResource(id = resolvedRes),
         contentDescription = contentDescription,
         tint = tint,
         modifier = modifier.size(size),

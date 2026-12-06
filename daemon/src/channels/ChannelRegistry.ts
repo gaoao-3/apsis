@@ -24,6 +24,17 @@ export function getDriverCapabilities(driver: ChannelDriverId): ChannelCapabilit
       permissions: true,
     };
   }
+  if (driver === "claude" || driver === "codex") {
+    return {
+      streaming: true,
+      steering: false,
+      compact: false,
+      multiAccount: false,
+      apiProviders: false,
+      modes: true,
+      permissions: true,
+    };
+  }
   return {
     streaming: true,
     steering: true,
@@ -63,6 +74,42 @@ export function buildBuiltinChannels(now = new Date().toISOString()): ChannelRec
       sortOrder: 1,
       config: {},
       capabilities: getDriverCapabilities("agy"),
+      lastProbe: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "claude",
+      driver: "claude",
+      name: "Claude Code",
+      description: "Anthropic 官方 CLI（stream-json 流式会话与自动断点续聊）",
+      enabled: true,
+      isDefault: false,
+      isBuiltin: true,
+      sortOrder: 2,
+      config: {
+        defaultMode: "acceptEdits",
+        defaultPermission: "follow",
+      },
+      capabilities: getDriverCapabilities("claude"),
+      lastProbe: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "codex",
+      driver: "codex",
+      name: "OpenAI Codex",
+      description: "OpenAI 官方 Codex CLI（exec --json 流式与沙盒/推理档位控制）",
+      enabled: true,
+      isDefault: false,
+      isBuiltin: true,
+      sortOrder: 3,
+      config: {
+        defaultMode: "full-auto",
+        defaultPermission: "follow",
+      },
+      capabilities: getDriverCapabilities("codex"),
       lastProbe: null,
       createdAt: now,
       updatedAt: now,
@@ -164,8 +211,21 @@ export class ChannelRegistry {
     return this.getDefaultChannel();
   }
 
+  private defaultBinFor(driver: ChannelDriverId): string {
+    switch (driver) {
+      case "agy":
+        return this.config.agyBin;
+      case "claude":
+        return this.config.claudeBin || "claude";
+      case "codex":
+        return this.config.codexBin || "codex";
+      default:
+        return this.config.piBin;
+    }
+  }
+
   resolveRuntime(channel: ChannelRecord): ResolvedChannelRuntime {
-    const defaultBin = channel.driver === "agy" ? this.config.agyBin : this.config.piBin;
+    const defaultBin = this.defaultBinFor(channel.driver);
     return {
       binPath: channel.config.binPath?.trim() || defaultBin,
       extraArgs: channel.config.extraArgs ? [...channel.config.extraArgs] : [],
@@ -176,11 +236,14 @@ export class ChannelRegistry {
   createChannel(input: CreateChannelInput): ChannelRecord {
     const name = input.name?.trim();
     if (!name) throw new Error("渠道名称不能为空");
-    const driver: ChannelDriverId = input.driver === "agy" ? "agy" : "pi";
+    const driver: ChannelDriverId =
+      input.driver === "agy" || input.driver === "claude" || input.driver === "codex"
+        ? input.driver
+        : "pi";
 
     let id = input.id?.trim() || `ch_${crypto.randomUUID().slice(0, 8)}`;
     id = id.replace(/[^a-zA-Z0-9_-]/g, "-");
-    if (!id || id === "pi" || id === "agy") {
+    if (!id || id === "pi" || id === "agy" || id === "claude" || id === "codex") {
       id = `ch_${crypto.randomUUID().slice(0, 8)}`;
     }
     if (this.db.getChannel(id)) {
@@ -285,7 +348,7 @@ export class ChannelRegistry {
     driver: ChannelDriverId,
     config?: ChannelConfig | null,
   ): Promise<ChannelProbeResult> {
-    const defaultBin = driver === "agy" ? this.config.agyBin : this.config.piBin;
+    const defaultBin = this.defaultBinFor(driver);
     const norm = normalizeConfig(config);
     return this.probeBinary(driver, norm.binPath?.trim() || defaultBin, norm.env ?? {});
   }
@@ -346,6 +409,10 @@ export class ChannelRegistry {
               ? "沙盒可用（auto 就绪）"
               : "沙盒不可用（auto 受限，请检查 userns 或改用 accept-edits）";
             detail = `${accountHint} · ${sandboxHint}`;
+          } else if (driver === "claude") {
+            detail = "Claude Code CLI 就绪（stream-json）";
+          } else if (driver === "codex") {
+            detail = "OpenAI Codex CLI 就绪（exec --json）";
           } else {
             detail = "Pi RPC 驱动就绪";
           }

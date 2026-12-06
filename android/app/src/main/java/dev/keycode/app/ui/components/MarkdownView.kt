@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -868,6 +869,7 @@ internal data class InlineColors(
     val codeBg: Color,
     val math: Color,
     val mathBg: Color,
+    val codeFont: FontFamily = FontFamily.Monospace,
 )
 
 private const val MAX_INLINE_CACHE_ENTRIES = 512
@@ -885,6 +887,7 @@ private fun inlineCacheKey(
     buildString {
         append(colors.text.value).append('|').append(colors.link.value).append('|')
         append(colors.codeBg.value).append('|').append(colors.mathBg.value).append('|')
+        append(colors.codeFont.hashCode()).append('|')
         append(inlines.hashCode())
         append('|').append(inlines.size)
     }
@@ -930,7 +933,7 @@ private fun AnnotatedString.Builder.appendInlines(
             is MdInline.CodeSpan -> {
                 withStyle(
                     SpanStyle(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = colors.codeFont,
                         fontSize = 13.sp,
                         background = colors.codeBg,
                         color = colors.code,
@@ -1044,8 +1047,9 @@ fun MarkdownView(
     val blocks = rememberMarkdownBlocks(text)
     val palette = LocalKeyCodePalette.current
     val onSurface = MaterialTheme.colorScheme.onSurface
+    val codeFont = LocalCodeFontFamily.current
     val colors =
-        remember(palette, onSurface) {
+        remember(palette, onSurface, codeFont) {
             InlineColors(
                 text = onSurface,
                 link = palette.accent,
@@ -1053,6 +1057,7 @@ fun MarkdownView(
                 codeBg = palette.groupedCard,
                 math = palette.accent,
                 mathBg = palette.accentSoft.copy(alpha = 0.45f),
+                codeFont = codeFont,
             )
         }
 
@@ -1557,12 +1562,15 @@ private fun CodeFenceBox(
     val context = LocalContext.current
     val shape = RoundedCornerShape(14.dp)
     val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
 
     val highlightColors = rememberHighlightColors(palette)
     val highlighted = remember(lang, code, highlightColors) { highlightCode(lang, code, highlightColors) }
     val codeStyle =
         MaterialTheme.typography.bodySmall.copy(
-            fontFamily = FontFamily.Monospace,
+            fontFamily = LocalCodeFontFamily.current,
             lineHeight = 19.sp,
         )
 
@@ -1570,15 +1578,30 @@ private fun CodeFenceBox(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(palette.codeBackground)
-                .border(0.75.dp, palette.border, shape),
+                .then(
+                    if (isRetro) {
+                        Modifier.retroHardBox(
+                            cornerRadius = 6.dp,
+                            backgroundColor = palette.codeBackground,
+                            borderColor = retro.border,
+                            shadowColor = retro.hardShadow,
+                            borderWidth = 1.75.dp,
+                            shadowOffsetX = 2.dp,
+                            shadowOffsetY = 2.5.dp,
+                        )
+                    } else {
+                        Modifier
+                            .clip(shape)
+                            .background(palette.codeBackground)
+                            .border(0.75.dp, palette.border, shape)
+                    },
+                ),
     ) {
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .background(palette.cardAlt.copy(alpha = 0.78f))
+                    .background(if (isRetro) retro.lcdBg else palette.cardAlt.copy(alpha = 0.78f))
                     .padding(start = 11.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1590,21 +1613,23 @@ private fun CodeFenceBox(
                 KcIcon(
                     resId = if (isShellCmd) R.drawable.ic_tree_terminal else R.drawable.ic_tree_file_read,
                     size = 13.5.dp,
-                    tint = palette.mutedText,
+                    tint = if (isRetro) retro.lcdInk else palette.mutedText,
                 )
                 Text(
                     text = lang.ifEmpty { "代码" }.uppercase(),
                     style =
                         MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = LocalCodeFontFamily.current,
+                            fontWeight = FontWeight.Bold,
                         ),
-                    color = palette.secondaryText,
+                    color = if (isRetro) retro.lcdInk else palette.secondaryText,
                 )
                 Text(
                     text = "· $lineCount 行",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mutedText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = if (isRetro) LocalCodeFontFamily.current else FontFamily.Default,
+                    ),
+                    color = if (isRetro) retro.lcdInkMuted else palette.mutedText,
                 )
             }
             Row(

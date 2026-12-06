@@ -14,6 +14,7 @@ import { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import { EngineRouter } from "./engines.ts";
 import { FcmPushService } from "./fcm.ts";
+import { CliHarnessSessionManager } from "./harness/CliHarnessSessionManager.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { createApiRouter, extractBearerToken } from "./routes.ts";
 import { CompositeEventBus, SseHub } from "./sse.ts";
@@ -98,11 +99,12 @@ function main(): void {
   const providers = new PiModelProviderStore();
   const pi = new PiSessionManager(runtimeConfig, db, eventBus, channels);
   const agy = new AgySessionManager(runtimeConfig, db, eventBus, channels);
+  const harness = new CliHarnessSessionManager(runtimeConfig, db, eventBus, channels);
   const agyLogSync = new AgyLogSyncService(db, {
     agyAccountsDir: runtimeConfig.agyAccountsDir,
     disabledAgyAccountsDir: runtimeConfig.agyDisabledAccountsDir,
   });
-  const engines = new EngineRouter(runtimeConfig, db, eventBus, pi, agy, channels);
+  const engines = new EngineRouter(runtimeConfig, db, eventBus, pi, agy, channels, harness);
 
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });

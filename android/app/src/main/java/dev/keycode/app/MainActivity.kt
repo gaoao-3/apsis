@@ -161,6 +161,7 @@ class MainActivity : ComponentActivity() {
             KeyCodeTheme(
                 themeMode = state.preferences.themeMode,
                 themePreset = state.preferences.themePreset,
+                uiMaterialStyle = state.preferences.uiMaterialStyle,
                 dynamicColors = state.preferences.dynamicColors,
                 themeOptions = dev.keycode.app.ui.theme.KeyCodeThemeOptions(
                     customAccentArgb = state.preferences.customAccentArgb,
@@ -174,6 +175,8 @@ class MainActivity : ComponentActivity() {
                     uiPreset = dev.keycode.app.ui.theme.UiFontPreset.fromKey(state.preferences.uiFontPreset),
                     customUiFontPath = state.preferences.customUiFontPath,
                     customCodeFontPath = state.preferences.customCodeFontPath,
+                    fontWeightOffset = state.preferences.fontWeightOffset,
+                    fontSizeScale = state.preferences.fontSizeScale,
                 ),
             ) {
                 LiquidGlassBackdrop {

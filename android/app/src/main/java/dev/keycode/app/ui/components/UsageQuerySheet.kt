@@ -520,7 +520,7 @@ fun UsageQuerySheet(
                                 },
                                 style = MaterialTheme.typography.headlineLarge.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                 ),
                                 color = palette.foreground,
                             )
@@ -718,7 +718,7 @@ fun UsageQuerySheet(
                             text = realCacheHitRate?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—",
                             style = MaterialTheme.typography.headlineSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                             ),
                             color = if (realCacheHitRate != null && realCacheHitRate > 0.0) palette.success else palette.mutedText,
                         )
@@ -744,7 +744,7 @@ fun UsageQuerySheet(
                             text = if (cachedSaved > 0L) formatTokenAbbr(cachedSaved) else "0",
                             style = MaterialTheme.typography.headlineSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                             ),
                             color = if (cachedSaved > 0L) palette.accent else palette.mutedText,
                         )
@@ -863,7 +863,7 @@ fun UsageQuerySheet(
                                             text = row.rightValue,
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.Bold,
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                             ),
                                             color = palette.foreground,
                                         )
@@ -925,7 +925,7 @@ private fun CompositionDotLabel(label: String, color: Color, palette: KeyCodePal
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
             color = palette.secondaryText,
         )
     }

@@ -53,6 +53,8 @@ import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ThemePreset
 import dev.keycode.app.ui.theme.CURATED_ACCENT_SWATCHES
 import dev.keycode.app.ui.theme.CURATED_SURFACE_TINTS
+import dev.keycode.app.ui.theme.FontSizeStep
+import dev.keycode.app.ui.theme.FontWeightStep
 import dev.keycode.app.ui.theme.KeyCodeFontManager
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -309,9 +311,14 @@ fun FontCustomizationPanel(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            text = "界面与正文字体",
+            text = "界面与终端像素字体",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
             color = palette.foreground,
+        )
+        Text(
+            text = "内置 Apsis Mono（掌机像素连字）与 Apsis Dot（Nothing 圆点连字），中文自动 2:1 回退 Fusion 12px。",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mutedText,
         )
         Row(
             modifier = Modifier
@@ -325,8 +332,92 @@ fun FontCustomizationPanel(
                     selected = prefs.uiFontPreset == preset.key,
                     enabled = enabled,
                     onClick = { scope.launch { store.prefs.setUiFontPreset(preset.key) } },
-                    label = { Text(preset.label) },
+                    label = {
+                        Text(
+                            text = preset.label,
+                            fontFamily = when {
+                                preset.isApsisMono -> KeyCodeFontManager.apsisMonoFontFamily(context, prefs.fontWeightOffset)
+                                preset.isApsisDot -> KeyCodeFontManager.apsisDotMonoFontFamily(context, prefs.fontWeightOffset)
+                                else -> null
+                            },
+                        )
+                    },
                 )
+            }
+        }
+
+        // 全局字体粗细调节（联动正文、Apsis Mono 3 字重、Apsis Dot 4 级圆点直径）
+        val activeWeightStep = FontWeightStep.fromOffset(prefs.fontWeightOffset)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "字体粗细",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.foreground,
+                )
+                Text(
+                    text = "${activeWeightStep.label} (${400 + activeWeightStep.offset})",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                    color = palette.accent,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FontWeightStep.entries.forEach { step ->
+                    FilterChip(
+                        selected = activeWeightStep == step,
+                        onClick = { scope.launch { store.prefs.setFontWeightOffset(step.offset) } },
+                        label = {
+                            Text(
+                                text = step.label,
+                                fontWeight = FontWeight((400 + step.offset).coerceIn(200, 800)),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        // 全局字号缩放调节（同步缩放界面正文、HUD 遥测、像素代码与终端输出）
+        val activeSizeStep = FontSizeStep.fromScale(prefs.fontSizeScale)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "字体大小",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.foreground,
+                )
+                Text(
+                    text = "${activeSizeStep.label} (${activeSizeStep.percentText})",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                    color = palette.accent,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FontSizeStep.entries.forEach { step ->
+                    FilterChip(
+                        selected = activeSizeStep == step,
+                        onClick = { scope.launch { store.prefs.setFontSizeScale(step.scale) } },
+                        label = { Text(text = step.label) },
+                    )
+                }
             }
         }
 
@@ -349,7 +440,7 @@ fun FontCustomizationPanel(
                         scope.launch {
                             store.prefs.setCustomUiFontPath("")
                             if (prefs.uiFontPreset == UiFontPreset.CUSTOM.key) {
-                                store.prefs.setUiFontPreset(UiFontPreset.SYSTEM.key)
+                                store.prefs.setUiFontPreset(UiFontPreset.APSIS_MONO_HYBRID.key)
                             }
                         }
                     },
@@ -374,7 +465,16 @@ fun FontCustomizationPanel(
             Column(modifier = Modifier.weight(1f)) {
                 Text("自定义代码等宽字体 (.ttf / .otf)", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
                 Text(
-                    text = if (prefs.customCodeFontPath.isBlank()) "默认系统等宽" else KeyCodeFontManager.displayFontName(prefs.customCodeFontPath),
+                    text = if (prefs.customCodeFontPath.isBlank()) {
+                        val activePreset = UiFontPreset.fromKey(prefs.uiFontPreset)
+                        when {
+                            activePreset.isApsisMono -> "跟随预设 · Apsis Mono + Fusion 12px"
+                            activePreset.isApsisDot -> "跟随预设 · Apsis Dot Mono + Fusion 12px"
+                            else -> "默认系统等宽"
+                        }
+                    } else {
+                        KeyCodeFontManager.displayFontName(prefs.customCodeFontPath)
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.mutedText,
                 )
@@ -394,15 +494,33 @@ fun FontCustomizationPanel(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(palette.chrome)
                 .padding(10.dp),
         ) {
-            Text(
-                text = "fun main() = println(\"KeyCode · 0O1lI -> !=\")",
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = codeFont),
-                color = palette.accent,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = "今天想构建什么？这是一段界面正文粗细预览。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.foreground,
+                )
+                Text(
+                    text = "GEMINI 4 NEON · 5H:87% WK:94% · 100ms",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = codeFont,
+                        fontFeatureSettings = "calt, liga",
+                    ),
+                    color = palette.accent,
+                )
+                Text(
+                    text = "fn(a) => a !== b && c <= d |> ok // 中文2:1对齐",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = codeFont,
+                        fontFeatureSettings = "calt, liga",
+                    ),
+                    color = palette.foreground,
+                )
+            }
         }
     }
 }

@@ -26,8 +26,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Api
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -496,7 +498,7 @@ internal fun ChannelsTab(
                 if (state.piModelsFilePath.isNotBlank()) {
                     Text(
                         text = state.piModelsFilePath,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                         color = palette.mutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -837,8 +839,18 @@ private fun ChannelCardItem(
 ) {
     val palette = LocalKeyCodePalette.current
     val probe = channel.lastProbe
-    val driverLabel = if (channel.driver == "agy") "Antigravity ACP" else "Pi RPC"
-    val driverIcon = if (channel.driver == "agy") Icons.Rounded.Bolt else Icons.Rounded.Terminal
+    val driverLabel = when (channel.driver) {
+        "agy" -> "Antigravity ACP"
+        "claude" -> "Claude Code"
+        "codex" -> "OpenAI Codex"
+        else -> "Pi RPC"
+    }
+    val driverIcon = when (channel.driver) {
+        "agy" -> Icons.Rounded.Bolt
+        "claude" -> Icons.Rounded.AutoAwesome
+        "codex" -> Icons.Rounded.Code
+        else -> Icons.Rounded.Terminal
+    }
 
     Column(
         modifier =
@@ -974,7 +986,7 @@ private fun ChannelCardItem(
         if (configSummary.isNotEmpty()) {
             Text(
                 text = configSummary.joinToString(" · "),
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
                 color = palette.mutedText,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -1135,8 +1147,8 @@ private fun ChannelEditorSheet(
             defaultProvider = defaultProvider.trim().ifBlank { null },
             defaultModelId = defaultModelId.trim().ifBlank { null },
             defaultThinkingLevel = defaultThinkingLevel.trim().ifBlank { null },
-            defaultMode = if (driver == "agy") defaultMode.trim().ifBlank { null } else null,
-            defaultPermission = if (driver == "agy") defaultPermission.trim().ifBlank { null } else null,
+            defaultMode = if (driver == "agy" || driver == "claude" || driver == "codex") defaultMode.trim().ifBlank { null } else null,
+            defaultPermission = if (driver == "agy" || driver == "claude" || driver == "codex") defaultPermission.trim().ifBlank { null } else null,
             defaultAccountId = if (driver == "agy") defaultAccountId.trim().ifBlank { null } else null,
         )
     }
@@ -1163,27 +1175,34 @@ private fun ChannelEditorSheet(
 
             Text("驱动类型", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
             if (initial == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = driver == "pi",
-                        onClick = {
-                            driver = "pi"
-                            draftProbe = null
-                        },
-                        label = { Text("Pi（本地 RPC）") },
-                    )
-                    FilterChip(
-                        selected = driver == "agy",
-                        onClick = {
-                            driver = "agy"
-                            draftProbe = null
-                        },
-                        label = { Text("Antigravity（ACP）") },
-                    )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        "pi" to "Pi（RPC）",
+                        "agy" to "Antigravity",
+                        "claude" to "Claude Code",
+                        "codex" to "OpenAI Codex",
+                    ).forEach { (drvKey, drvLabel) ->
+                        FilterChip(
+                            selected = driver == drvKey,
+                            onClick = {
+                                driver = drvKey
+                                draftProbe = null
+                            },
+                            label = { Text(drvLabel) },
+                        )
+                    }
                 }
             } else {
                 ChannelBadge(
-                    text = if (driver == "agy") "Antigravity ACP" else "Pi RPC",
+                    text = when (driver) {
+                        "agy" -> "Antigravity ACP"
+                        "claude" -> "Claude Code"
+                        "codex" -> "OpenAI Codex"
+                        else -> "Pi RPC"
+                    },
                     bg = palette.cardAlt,
                     fg = palette.foreground,
                 )
@@ -1230,7 +1249,16 @@ private fun ChannelEditorSheet(
                 value = binPath,
                 onValueChange = { binPath = it },
                 label = { Text("可执行文件路径（可选）") },
-                placeholder = { Text(if (driver == "agy") "留空使用系统 agy" else "留空使用系统 pi") },
+                placeholder = {
+                    Text(
+                        when (driver) {
+                            "agy" -> "留空使用系统 agy"
+                            "claude" -> "留空使用系统 claude"
+                            "codex" -> "留空使用系统 codex"
+                            else -> "留空使用系统 pi"
+                        },
+                    )
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1487,7 +1515,7 @@ private fun PiProviderCardItem(
 
         Text(
             text = provider.baseUrl,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
             color = palette.secondaryText,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

@@ -73,11 +73,18 @@ data class UsageThreadStat(
     val cachedTokens: Long = 0,
     val costUsd: Double = 0.0,
     val cacheSavedUsd: Double = 0.0,
+    val external: Boolean = false,
+    val source: String = "apsis",
 )
 
 @Serializable
 data class UsageResponse(
     val rangeDays: Int = 30,
+    val scope: String = "all",
+    val syncedLogFiles: Int = 0,
+    val syncedLogSteps: Int = 0,
+    val lastLogSyncAt: String? = null,
+    val logSyncing: Boolean = false,
     val totalInput: Long = 0,
     val totalCached: Long = 0,
     val totalCacheWrite: Long = 0,

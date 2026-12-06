@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +44,10 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Queue
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.ui.text.font.FontFamily
+import dev.keycode.app.data.AgyAccountInfo
+import dev.keycode.app.data.AgyQuotaGroup
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -64,6 +70,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.TodoItem
@@ -123,11 +130,11 @@ internal fun extractSubagentEntries(
     )
 }
 
-enum class ExpandedCapsuleDrawer { NONE, TODO, SUBAGENTS, QUEUE }
+enum class ExpandedCapsuleDrawer { NONE, TODO, SUBAGENTS, QUEUE, QUOTA }
 
 /**
- * 悬浮抽屉宿主页（Todo / 子代理 / 排队发送）：
- * 放置在 `bottomBarHeightPx` 测量容器之外，以液态玻璃卡片从胶囊处向上绽放浮在对话上方，
+ * 悬浮抽屉宿主页（Todo / 子代理 / 排队发送 / 账号配额详单）：
+ * 放置在 `bottomBarHeightPx` 测量容器之外，以液态玻璃卡片从胶囊/眉栏处向上绽放浮在对话上方，
  * 展开与收起绝不抬高对话内容，也绝不触发 LazyColumn 底部重排抖动。
  */
 @Composable
@@ -142,6 +149,11 @@ fun ComposerExpandedDrawerHost(
     onEditQueued: (QueuedMessageItem) -> Unit,
     onRemoveQueued: (QueuedMessageItem) -> Unit,
     onClearQueue: () -> Unit,
+    agyAccountInfo: AgyAccountInfo? = null,
+    activeModelId: String? = null,
+    agyQuotaRefreshing: Boolean = false,
+    onRefreshAgyQuota: (() -> Unit)? = null,
+    onOpenFullQuotaSheet: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val motionScheduler = LocalMotionScheduler.current
@@ -216,6 +228,26 @@ fun ComposerExpandedDrawerHost(
                 onRemove = onRemoveQueued,
                 onClearAll = onClearQueue,
             )
+        }
+
+        AnimatedVisibility(
+            visible = expandedDrawer == ExpandedCapsuleDrawer.QUOTA && agyAccountInfo != null,
+            enter = enterAnim,
+            exit = exitAnim,
+        ) {
+            if (agyAccountInfo != null) {
+                QuotaFloatingDrawerPanel(
+                    account = agyAccountInfo,
+                    activeModelId = activeModelId,
+                    isRefreshing = agyQuotaRefreshing,
+                    onRefresh = onRefreshAgyQuota,
+                    onOpenFullSheet = {
+                        onCollapse()
+                        onOpenFullQuotaSheet?.invoke()
+                    },
+                    onCollapse = onCollapse,
+                )
+            }
         }
     }
 }
@@ -635,6 +667,315 @@ fun ComposerQueuePanel(
                         contentDescription = "移除",
                         tint = palette.mutedText,
                         modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 方案 V1 原地展开的双组配额液态玻璃抽屉：
+ * 展示当前账号（及套餐档位）、Gemini 与 Claude/GPT 双组的 5h / 周双进度条与重置倒计时，
+ * 并高亮标注当前会话所用的模型组，支持一键刷新与跳转完整多账号管理。
+ */
+@Composable
+private fun QuotaFloatingDrawerPanel(
+    account: AgyAccountInfo,
+    activeModelId: String?,
+    isRefreshing: Boolean,
+    onRefresh: (() -> Unit)?,
+    onOpenFullSheet: () -> Unit,
+    onCollapse: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val haptic = LocalHapticFeedback.current
+    val quota = account.quota
+    val activeGroup = resolveActiveAgyQuotaGroup(quota, activeModelId)
+    val checkedAgo = formatQuotaCheckedAgo(quota?.checkedAt)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassPopover(
+                shape = RoundedCornerShape(22.dp),
+                dark = dark,
+                baseColor = palette.card,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // 顶部账号头 + 刷新 / 切账号快捷按钮
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = account.displayName().substringBefore('@'),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    quota?.planTier?.takeIf { it.isNotBlank() }?.let { rawTier ->
+                        val shortTier = when {
+                            rawTier.contains("ultra", ignoreCase = true) -> "ULTRA"
+                            rawTier.contains("pro", ignoreCase = true) -> "PRO"
+                            else -> rawTier.take(10).uppercase()
+                        }
+                        QuotaPill(
+                            text = shortTier,
+                            bg = palette.accentSoft,
+                            fg = palette.accent,
+                        )
+                    }
+                }
+                if (checkedAgo != null) {
+                    Text(
+                        text = checkedAgo,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = palette.mutedText,
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (onRefresh != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.cardAlt.copy(alpha = 0.85f))
+                            .border(0.6.dp, palette.border, CircleShape)
+                            .clickable(enabled = !isRefreshing) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRefresh()
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.6.dp,
+                                color = palette.accent,
+                                modifier = Modifier.size(11.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "刷新额度",
+                                tint = palette.foreground,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        Text(
+                            text = "刷新",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.accentSoft)
+                        .border(0.6.dp, palette.accent.copy(alpha = 0.32f), CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenFullSheet()
+                        }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "全账号 ›",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.accent,
+                    )
+                }
+            }
+        }
+
+        // 各模型组双窗口详单（5小时 + 周额度）
+        val groups = quota?.groups.orEmpty()
+        if (groups.isEmpty()) {
+            val statusMsg = when {
+                isRefreshing -> "正在查询官方配额…"
+                !quota?.error.isNullOrBlank() -> "查询异常：${quota?.error}"
+                else -> "暂无本地配额缓存，点击右上角刷新"
+            }
+            Text(
+                text = statusMsg,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (!quota?.error.isNullOrBlank()) palette.warning else palette.mutedText,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.cardAlt.copy(alpha = 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        } else {
+            groups.forEach { group ->
+                val isCurrentGroup = activeGroup?.displayName == group.displayName
+                QuotaDrawerGroupBlock(
+                    group = group,
+                    isCurrent = isCurrentGroup,
+                    dark = dark,
+                )
+            }
+        }
+
+        // AI 积分（若存在）+ 底部收起轻提示
+        val credits = quota?.credits.orEmpty()
+        if (credits.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                credits.forEach { c ->
+                    val label = if (c.creditType.equals("GOOGLE_ONE_AI", ignoreCase = true)) "AI 积分" else c.creditType
+                    QuotaPill(
+                        text = "$label: ${c.creditAmount ?: "0"}",
+                        bg = palette.cardAlt.copy(alpha = 0.72f),
+                        fg = palette.secondaryText,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "收起",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
+                    modifier = Modifier.clickable(onClick = onCollapse),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuotaDrawerGroupBlock(
+    group: AgyQuotaGroup,
+    isCurrent: Boolean,
+    dark: Boolean,
+) {
+    val palette = LocalKeyCodePalette.current
+    val b5h = group.buckets.firstOrNull { it.window.equals("5h", ignoreCase = true) }
+    val bWk = group.buckets.firstOrNull { it.window.equals("weekly", ignoreCase = true) }
+    val minFrac = group.buckets.minOfOrNull { it.remainingFraction }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f))
+            .border(
+                width = if (isCurrent) 0.9.dp else 0.5.dp,
+                color = if (isCurrent) palette.accent.copy(alpha = 0.45f) else palette.border,
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = group.displayName,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (isCurrent) {
+                QuotaPill(
+                    text = "当前会话模型",
+                    bg = palette.accentSoft,
+                    fg = palette.accent,
+                )
+            } else if (minFrac != null) {
+                Text(
+                    text = "瓶颈 ${formatQuotaPercent(minFrac)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
+                    color = palette.mutedText,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val bucketsToShow = buildList {
+                if (b5h != null) add("5小时窗口" to b5h)
+                if (bWk != null) add("周额度" to bWk)
+                if (isEmpty()) {
+                    group.buckets.take(2).forEach { add(formatQuotaWindowLabel(it.window) to it) }
+                }
+            }
+            bucketsToShow.forEach { (label, bucket) ->
+                val frac = bucket.remainingFraction.coerceIn(0.0, 1.0)
+                val tone = quotaLevelColor(frac, palette)
+                val resetText = formatQuotaResetCountdown(bucket.resetTime) ?: if (frac >= 0.995) "满额待用" else "—"
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = palette.mutedText,
+                        )
+                        Text(
+                            text = formatQuotaPercent(frac),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                            ),
+                            color = tone,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(palette.card.copy(alpha = 0.85f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(frac.toFloat().coerceAtLeast(0.03f))
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(tone),
+                        )
+                    }
+                    Text(
+                        text = resetText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

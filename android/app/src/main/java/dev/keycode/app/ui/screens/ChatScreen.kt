@@ -8,10 +8,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -19,6 +22,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,6 +73,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Psychology
@@ -202,6 +208,7 @@ fun ChatScreen(
     onOpenGit: (String) -> Unit,
     isDrawerRoot: Boolean = false,
     onOpenDrawer: (() -> Unit)? = null,
+    onReturnHome: (() -> Unit)? = null,
     attentionCount: Int = 0,
 ) {
     val state by store.state.collectAsState()
@@ -389,6 +396,28 @@ fun ChatScreen(
     var stickToBottom by remember(threadId) { mutableStateOf(true) }
     var programmaticScroll by remember(threadId) { mutableStateOf(false) }
     var userScrolling by remember(threadId) { mutableStateOf(false) }
+    // 方案 C3 轻量化工作区工具条：停留顶部/底部或向上滑出时显示，浏览长历史下滑阅读时自动隐去
+    var showWorkspaceToolStrip by remember(threadId) { mutableStateOf(true) }
+    LaunchedEffect(threadId, listState) {
+        var prevIndex = listState.firstVisibleItemIndex
+        var prevOffset = listState.firstVisibleItemScrollOffset
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (idx, off) ->
+                if (!listState.canScrollBackward || !listState.canScrollForward) {
+                    showWorkspaceToolStrip = true
+                } else {
+                    val scrollingUp = idx < prevIndex || (idx == prevIndex && off < prevOffset - 18)
+                    val scrollingDown = idx > prevIndex || (idx == prevIndex && off > prevOffset + 24)
+                    if (scrollingUp) {
+                        showWorkspaceToolStrip = true
+                    } else if (scrollingDown) {
+                        showWorkspaceToolStrip = false
+                    }
+                }
+                prevIndex = idx
+                prevOffset = off
+            }
+    }
 
     val timelineItems =
         remember(messages, liveStream) {
@@ -754,7 +783,7 @@ fun ChatScreen(
                     contentPadding =
                         PaddingValues(
                             start = 14.dp,
-                            top = topBarHeightDp + 10.dp,
+                            top = topBarHeightDp + 44.dp,
                             end = 14.dp,
                             bottom = bottomBarHeightDp + 10.dp,
                         ),
@@ -919,9 +948,14 @@ fun ChatScreen(
             val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
             val dockMaskBottomInset = if (imeBottom > 0) 0.dp else navBarBottomDp
 
-            // 顶部状态栏 + 悬浮顶栏渐进柔和遮罩（彻底杜绝滚动文字与时钟/电量打架）
+            // 顶部状态栏 + 悬浮顶栏（含轻工具条）渐进柔和遮罩，杜绝滚动文字透在工具胶囊后面
+            val topMaskHeightDp by animateDpAsState(
+                targetValue = topBarHeightDp + if (showWorkspaceToolStrip) 56.dp else 22.dp,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
+                label = "chat-top-mask-height",
+            )
             TopChromeEdgeMask(
-                height = topBarHeightDp + 22.dp,
+                height = topMaskHeightDp,
                 color = palette.canvas,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -954,8 +988,7 @@ fun ChatScreen(
                 modifier =
                     Modifier
                         .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .onSizeChanged { topBarHeightPx = it.height },
+                        .fillMaxWidth(),
             ) {
                 val dark = palette.canvas.luminance() < 0.18f
                 val activeModelsList = if (isAgyThread) agyModels else state.models
@@ -982,198 +1015,276 @@ fun ChatScreen(
                     }
                 }.ifBlank { null }
 
-                Row(
+                // 主顶栏（测量给 topBarHeightPx，避免下方轻工具条收起时引发列表跳动）
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .onSizeChanged { topBarHeightPx = it.height },
                 ) {
-                    // Left 44dp Liquid Glass Menu / Back Orb
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(44.dp)
-                            .springPress(0.90f)
-                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (isDrawerRoot && onOpenDrawer != null) onOpenDrawer() else onBack()
-                            },
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (isDrawerRoot && onOpenDrawer != null) {
-                            KcIcon(resId = R.drawable.ic_kc_menu, size = 19.dp, tint = palette.foreground)
-                            if (attentionCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(9.dp)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.warning),
+                        // Left 44dp Liquid Glass Menu / Back Orb
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .springPress(0.90f)
+                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (isDrawerRoot && onOpenDrawer != null) onOpenDrawer() else onBack()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isDrawerRoot && onOpenDrawer != null) {
+                                KcIcon(resId = R.drawable.ic_kc_menu, size = 19.dp, tint = palette.foreground)
+                                if (attentionCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(9.dp)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.warning),
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "返回",
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
-                        } else {
+                        }
+
+                        // Center Floating 44dp Liquid Glass Model & Provider Brand Capsule (+72dp wider!)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .springPress(0.97f)
+                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showModelPicker = true
+                                }
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            ProviderBrandIcon(
+                                provider = thread?.provider,
+                                modelId = thread?.modelId,
+                                engine = currentDriver,
+                                size = 17.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(
+                                modifier = Modifier.weight(1f, fill = false),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Text(
+                                    text = topModelTitle,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        lineHeight = 16.sp,
+                                    ),
+                                    color = palette.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (topSubline != null) {
+                                    Text(
+                                        text = topSubline,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 12.sp,
+                                        ),
+                                        color = palette.mutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(3.dp))
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "返回",
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "切换模型或提供商",
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+
+                        // Right 44dp Liquid Glass Return-Home Orb (对称极简)
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .springPress(0.90f)
+                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    (onReturnHome ?: onBack)()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Home,
+                                contentDescription = "返回主页",
                                 tint = palette.foreground,
                                 modifier = Modifier.size(19.dp),
                             )
                         }
                     }
 
-                    // Center Floating 44dp Liquid Glass Model & Provider Brand Capsule
-                    Row(
+                    ReconnectionBanner(
+                        connectionState = state.connectionState,
+                        connectionError = state.connectionError,
+                        onRetry = {
+                            loadingError = null
+                            store.reconnectNow(threadId)
+                            reloadNonce++
+                        },
+                    )
+                }
+
+                // 方案 C3：一体式液态玻璃工作区悬浮岛（页面产物 | 文件 | Git），消除胶囊缝隙透字，下滑看长历史时丝滑隐去
+                AnimatedVisibility(
+                    visible = showWorkspaceToolStrip,
+                    enter = fadeIn(MotionTokens.FadeTween) + slideInVertically(
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+                    ) { -it / 2 },
+                    exit = fadeOut(MotionTokens.ExitFadeTween) + slideOutVertically(
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+                    ) { -it / 2 },
+                ) {
+                    val hasArtifacts = workspaceArtifacts.isNotEmpty()
+                    val shortBranch = thread?.branch?.takeIf { it.isNotBlank() && it.length <= 12 }
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .springPress(0.97f)
-                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showModelPicker = true
-                            }
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        ProviderBrandIcon(
-                            provider = thread?.provider,
-                            modelId = thread?.modelId,
-                            engine = currentDriver,
-                            size = 17.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Column(
-                            modifier = Modifier.weight(1f, fill = false),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(
-                                text = topModelTitle,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    lineHeight = 16.sp,
-                                ),
-                                color = palette.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (topSubline != null) {
+                            // 页面产物
+                            Row(
+                                modifier = Modifier
+                                    .springPress(0.94f)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (hasArtifacts) palette.accent.copy(alpha = if (dark) 0.16f else 0.12f) else Color.Transparent,
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showArtifactLibrary = true
+                                        scope.launch {
+                                            artifactsLoading = true
+                                            store.loadArtifacts(workspaceCwd = workspaceCwd)
+                                            artifactsLoading = false
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Layers,
+                                    contentDescription = "页面产物",
+                                    tint = if (hasArtifacts) palette.accent else palette.secondaryText,
+                                    modifier = Modifier.size(13.5.dp),
+                                )
                                 Text(
-                                    text = topSubline,
+                                    text = if (hasArtifacts) "产物 · ${workspaceArtifacts.size}" else "产物",
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.5.sp,
-                                        lineHeight = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
                                     ),
-                                    color = palette.mutedText,
+                                    color = if (hasArtifacts) palette.accent else palette.foreground.copy(alpha = 0.90f),
+                                    maxLines = 1,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(0.5.dp)
+                                    .height(14.dp)
+                                    .background(palette.border),
+                            )
+
+                            // 文件
+                            Row(
+                                modifier = Modifier
+                                    .springPress(0.94f)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenFiles(threadId)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                KcIcon(resId = R.drawable.ic_kc_folder, size = 13.5.dp, tint = palette.secondaryText)
+                                Text(
+                                    text = "文件",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                    color = palette.foreground.copy(alpha = 0.90f),
+                                    maxLines = 1,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(0.5.dp)
+                                    .height(14.dp)
+                                    .background(palette.border),
+                            )
+
+                            // Git
+                            Row(
+                                modifier = Modifier
+                                    .springPress(0.94f)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenGit(threadId)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                KcIcon(resId = R.drawable.ic_kc_git_branch, size = 13.5.dp, tint = palette.secondaryText)
+                                Text(
+                                    text = if (shortBranch != null) "Git · $shortBranch" else "Git",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                    color = palette.foreground.copy(alpha = 0.90f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        Spacer(Modifier.width(3.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "切换模型或提供商",
-                            tint = palette.mutedText,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-
-                    // Right Unified 44dp Liquid Glass Action Cluster (Artifacts + Files + Git)
-                    Row(
-                        modifier = Modifier
-                            .height(44.dp)
-                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .springPress(0.90f)
-                                .clip(CircleShape)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showArtifactLibrary = true
-                                    scope.launch {
-                                        artifactsLoading = true
-                                        store.loadArtifacts(workspaceCwd = workspaceCwd)
-                                        artifactsLoading = false
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Layers,
-                                contentDescription = "页面产物",
-                                tint = if (workspaceArtifacts.isNotEmpty()) palette.accent else palette.foreground,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            if (workspaceArtifacts.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 6.dp, end = 6.dp)
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.accent),
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .height(16.dp)
-                                .background(palette.border),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .springPress(0.90f)
-                                .clip(CircleShape)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenFiles(threadId)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            KcIcon(resId = R.drawable.ic_kc_folder, size = 17.dp, tint = palette.foreground)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .height(16.dp)
-                                .background(palette.border),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .springPress(0.90f)
-                                .clip(CircleShape)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenGit(threadId)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            KcIcon(resId = R.drawable.ic_kc_git_branch, size = 17.dp, tint = palette.foreground)
-                        }
                     }
                 }
-                ReconnectionBanner(
-                    connectionState = state.connectionState,
-                    connectionError = state.connectionError,
-                    onRetry = {
-                        loadingError = null
-                        store.reconnectNow(threadId)
-                        reloadNonce++
-                    },
-                )
             }
 
             val subagentEntries = remember(messages, liveStream?.toolCalls) {
@@ -1206,8 +1317,8 @@ fun ChatScreen(
                         .fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
             ) {
-                // 悬浮液态玻璃抽屉（Todo / 子代理 / 待发队列）：不参与 bottomBarHeightPx 测量，
-                // 展开时直接浮于对话上方，彻底解决 Todo 展开把聊天内容抬高的问题。
+                // 悬浮液态玻璃抽屉（Todo / 子代理 / 待发队列 / 双组配额）：不参与 bottomBarHeightPx 测量，
+                // 展开时直接浮于对话上方，彻底解决展开抽屉把聊天内容抬高的问题。
                 ComposerExpandedDrawerHost(
                     expandedDrawer = expandedCapsuleDrawer,
                     onCollapse = { expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE },
@@ -1234,6 +1345,23 @@ fun ChatScreen(
                     },
                     onClearQueue = {
                         store.clearQueuedMessages(threadId)
+                    },
+                    agyAccountInfo = agyAccountInfo,
+                    activeModelId = thread?.modelId,
+                    agyQuotaRefreshing =
+                        state.agyQuotaRefreshingAll ||
+                            (agyAccountInfo?.id?.let { it in state.agyQuotaRefreshingIds } == true),
+                    onRefreshAgyQuota = {
+                        scope.launch {
+                            store.loadAgyQuotas(accountId = agyAccountInfo?.id ?: thread?.agyAccount, force = true)
+                                .onFailure {
+                                    Toast.makeText(context, it.message ?: "刷新额度失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    },
+                    onOpenFullQuotaSheet = {
+                        expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
+                        showAgyQuotaSheet = true
                     },
                 )
 
@@ -1333,7 +1461,26 @@ fun ChatScreen(
                     },
                     driver = currentDriver,
                     agyQuota = agyAccountInfo?.quota,
-                    onOpenAgyQuota = if (isAgyThread) ({ showAgyQuotaSheet = true }) else null,
+                    onOpenAgyQuota =
+                        if (isAgyThread) {
+                            {
+                                val next =
+                                    if (expandedCapsuleDrawer == ExpandedCapsuleDrawer.QUOTA) {
+                                        ExpandedCapsuleDrawer.NONE
+                                    } else {
+                                        ExpandedCapsuleDrawer.QUOTA
+                                    }
+                                expandedCapsuleDrawer = next
+                                if (next == ExpandedCapsuleDrawer.QUOTA && agyAccountInfo?.quota == null) {
+                                    scope.launch {
+                                        store.loadAgyQuotas(accountId = agyAccountInfo?.id ?: thread?.agyAccount, force = false)
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    quotaDrawerExpanded = expandedCapsuleDrawer == ExpandedCapsuleDrawer.QUOTA,
                     canCompact = canCompact,
                     contextStats =
                         detail?.contextStats ?: dev.keycode.app.data

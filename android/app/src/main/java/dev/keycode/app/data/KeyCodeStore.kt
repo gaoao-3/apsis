@@ -74,6 +74,7 @@ data class KeyCodeUiState(
     val showArchived: Boolean = false,
     val hostStatus: HostStatusResponse? = null,
     val usageStats: UsageResponse? = null,
+    val usageScope: String = "all",
     /** FCM 离线推送状态与本机设备令牌。 */
     val fcmConfiguredInApp: Boolean = false,
     val fcmToken: String? = null,
@@ -82,6 +83,8 @@ data class KeyCodeUiState(
     val artifacts: List<ArtifactSummary> = emptyList(),
     /** 按会话 ID 存储的客户端待发消息队列（运行中排队，回合结束后自动发送）。 */
     val queuedMessagesByThread: Map<String, List<QueuedMessageItem>> = emptyMap(),
+    /** 从用量页 / 主机页 / 通知深链跳转到主壳层会话的待消费线程 ID，消除双 ChatScreen 分裂。 */
+    val pendingShellThreadId: String? = null,
 )
 
 class KeyCodeStore(private val appContext: Context) {
@@ -637,7 +640,7 @@ class KeyCodeStore(private val appContext: Context) {
             backgroundMetaJob?.cancel()
             backgroundMetaJob = scope.launch(Dispatchers.IO) {
                 val hostStatus = runCatching { api.getHostStatus(creds) }.getOrNull()
-                val usageStats = runCatching { api.getUsage(creds, 30) }.getOrNull()
+                val usageStats = runCatching { api.getUsage(creds, 30, _state.value.usageScope) }.getOrNull()
                 if (activeCredentials == creds && (hostStatus != null || usageStats != null)) {
                     _state.update {
                         it.copy(
@@ -669,6 +672,15 @@ class KeyCodeStore(private val appContext: Context) {
         scope.launch { refreshBootstrap(show) }
     }
 
+    fun requestOpenThreadInShell(threadId: String) {
+        if (threadId.isBlank()) return
+        _state.update { it.copy(pendingShellThreadId = threadId) }
+    }
+
+    fun consumePendingShellThreadId() {
+        _state.update { if (it.pendingShellThreadId != null) it.copy(pendingShellThreadId = null) else it }
+    }
+
     fun triggerManualPing() {
         val creds = activeCredentials ?: return
         scope.launch(Dispatchers.IO) {
@@ -691,12 +703,38 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
-    fun fetchUsageStats(days: Int) {
+    fun fetchUsageStats(
+        days: Int,
+        usageScope: String = _state.value.usageScope,
+        forceSync: Boolean = false,
+    ) {
+        val normalizedScope = if (usageScope == "apsis") "apsis" else "all"
+        _state.update { it.copy(usageScope = normalizedScope) }
         val creds = activeCredentials ?: return
         scope.launch(Dispatchers.IO) {
             runCatching {
-                val stats = api.getUsage(creds, days)
-                _state.update { it.copy(usageStats = stats) }
+                val stats = api.getUsage(creds, days, normalizedScope, forceSync)
+                if (_state.value.usageScope == normalizedScope) {
+                    _state.update { it.copy(usageStats = stats) }
+                }
+            }
+        }
+    }
+
+    suspend fun refreshUsageStats(
+        days: Int,
+        usageScope: String = _state.value.usageScope,
+        forceSync: Boolean = true,
+    ) {
+        val normalizedScope = if (usageScope == "apsis") "apsis" else "all"
+        _state.update { it.copy(usageScope = normalizedScope) }
+        val creds = activeCredentials ?: return
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val stats = api.getUsage(creds, days, normalizedScope, forceSync)
+                if (_state.value.usageScope == normalizedScope) {
+                    _state.update { it.copy(usageStats = stats) }
+                }
             }
         }
     }

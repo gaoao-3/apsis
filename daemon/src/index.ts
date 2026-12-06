@@ -9,6 +9,7 @@ import { mintPairingToken, sha256 } from "./auth.ts";
 import { detectAdvertiseUrls, loadConfig } from "./config.ts";
 import { KeyCodeDatabase } from "./db.ts";
 import { AgySessionManager } from "./agy/AgySessionManager.ts";
+import { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import { EngineRouter } from "./engines.ts";
@@ -97,6 +98,10 @@ function main(): void {
   const providers = new PiModelProviderStore();
   const pi = new PiSessionManager(runtimeConfig, db, eventBus, channels);
   const agy = new AgySessionManager(runtimeConfig, db, eventBus, channels);
+  const agyLogSync = new AgyLogSyncService(db, {
+    agyAccountsDir: runtimeConfig.agyAccountsDir,
+    disabledAgyAccountsDir: runtimeConfig.agyDisabledAccountsDir,
+  });
   const engines = new EngineRouter(runtimeConfig, db, eventBus, pi, agy, channels);
 
   const app = new Hono();
@@ -151,6 +156,7 @@ function main(): void {
       wsHub,
       sseHub,
       fcm,
+      agyLogSync,
       environmentId,
       localArtifactToken,
     }),
@@ -170,12 +176,15 @@ function main(): void {
       }
       // Warm model/command catalog in background so clients see models immediately.
       void pi.warmCatalog(os.homedir());
+      // 后台增量同步本机 Antigravity（CLI/IDE/多账号）会话日志至 usage_ledger
+      agyLogSync.startBackground();
     },
   );
 
   injectWebSocket(server);
 
   const gracefulStop = () => {
+    agyLogSync.stop();
     engines.shutdown();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000);

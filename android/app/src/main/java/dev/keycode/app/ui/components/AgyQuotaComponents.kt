@@ -191,6 +191,62 @@ fun minAgyQuotaFraction(quota: AgyAccountQuota?): Double? {
         .minOfOrNull { it.remainingFraction }
 }
 
+/** 根据当前会话模型智能匹配其归属的 Antigravity 配额组（如 Gemini 组或 Claude/GPT 组）。 */
+fun resolveActiveAgyQuotaGroup(
+    quota: AgyAccountQuota?,
+    modelId: String?,
+): AgyQuotaGroup? {
+    val groups = quota?.groups.orEmpty()
+    if (groups.isEmpty()) return null
+    val key = modelId?.trim()?.lowercase().orEmpty()
+    if (key.isNotEmpty()) {
+        val wantGemini = key.contains("gemini")
+        val wantClaudeOrGpt = key.contains("claude") || key.contains("gpt") || key.contains("o3") || key.contains("o4") || key.contains("oss")
+        if (wantGemini) {
+            groups.firstOrNull { it.displayName.lowercase().contains("gemini") }?.let { return it }
+        }
+        if (wantClaudeOrGpt) {
+            groups.firstOrNull {
+                val n = it.displayName.lowercase()
+                n.contains("claude") || n.contains("gpt")
+            }?.let { return it }
+        }
+    }
+    return groups.minByOrNull { g -> g.buckets.minOfOrNull { it.remainingFraction } ?: 1.0 } ?: groups.first()
+}
+
+fun formatShortQuotaGroupName(displayName: String): String {
+    val lower = displayName.lowercase()
+    return when {
+        lower.contains("gemini") -> "Gemini"
+        lower.contains("claude") && lower.contains("gpt") -> "Claude/GPT"
+        lower.contains("claude") -> "Claude"
+        lower.contains("gpt") -> "GPT"
+        else -> displayName.replace(" Models", "", ignoreCase = true).trim().take(12).ifBlank { "额度" }
+    }
+}
+
+/** 极简倒计时（用于输入框顶沿遥测眉栏）：如 `2天14h` / `4h20m` / `即将重置`。 */
+fun formatCompactResetCountdown(
+    resetTime: String?,
+    nowMs: Long = System.currentTimeMillis(),
+): String? {
+    if (resetTime.isNullOrBlank()) return null
+    val targetMs = runCatching { Instant.parse(resetTime).toEpochMilli() }.getOrNull() ?: return null
+    val diffMs = targetMs - nowMs
+    if (diffMs <= 60_000L) return "即将重置"
+    val totalMinutes = diffMs / 60_000L
+    if (totalMinutes < 60L) return "${totalMinutes}m"
+    val totalHours = totalMinutes / 60L
+    val remMinutes = totalMinutes % 60L
+    if (totalHours < 24L) {
+        return if (remMinutes > 0L) "${totalHours}h${remMinutes}m" else "${totalHours}h"
+    }
+    val days = totalHours / 24L
+    val remHours = totalHours % 24L
+    return if (remHours > 0L) "${days}天${remHours}h" else "${days}天"
+}
+
 private fun formatDisabledAgo(
     disabledAt: String?,
     nowMs: Long = System.currentTimeMillis(),

@@ -140,6 +140,7 @@ fun UsageScreen(
     var selectedRangeKey by remember { mutableStateOf("30d") }
     var groupBy by remember { mutableStateOf(UsageGroupBy.MODEL) }
     var refreshingOverview by remember { mutableStateOf(false) }
+    val usageScope = state.usageScope
 
     val allThreads = remember(state.threads, state.archivedThreads) { state.threads + state.archivedThreads }
     val threadsById = remember(allThreads) { allThreads.associateBy { it.id } }
@@ -155,7 +156,7 @@ fun UsageScreen(
 
     LaunchedEffect(Unit) {
         if (state.usageStats == null) {
-            store.fetchUsageStats(usageRangeKeyToDays(selectedRangeKey))
+            store.fetchUsageStats(usageRangeKeyToDays(selectedRangeKey), usageScope)
         }
         if (state.agyAccounts.isNotEmpty() && state.agyAccounts.all { it.quota == null }) {
             store.loadAgyQuotas(force = false)
@@ -224,31 +225,89 @@ fun UsageScreen(
                             modifier = Modifier.size(19.dp),
                         )
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(
-                            text = "用量与额度",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                            ),
-                            color = palette.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "用量与额度",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp,
+                                ),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (activeTab == UsageMainTab.OVERVIEW) {
+                                val isAllScope = usageScope != "apsis"
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isAllScope) palette.accentSoft else palette.cardAlt.copy(alpha = 0.88f),
+                                        )
+                                        .border(
+                                            0.65.dp,
+                                            if (isAllScope) palette.accent.copy(alpha = 0.35f) else cardBorder,
+                                            CircleShape,
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val nextScope = if (isAllScope) "apsis" else "all"
+                                            store.fetchUsageStats(usageRangeKeyToDays(selectedRangeKey), nextScope)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = if (isAllScope) "本机全部 ⇄" else "仅 Apsis ⇄",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = if (isAllScope) palette.accent else palette.foreground,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        val isAllScope = usageScope != "apsis"
+                        val syncedFiles = usageStats?.syncedLogFiles ?: 0
+                        val logSyncing = usageStats?.logSyncing == true
                         val hostLine = buildString {
                             append(state.hostname.ifBlank { "开发主机" })
-                            state.latencyMs?.let { append(" · ${it}ms") }
+                            if (activeTab == UsageMainTab.OVERVIEW) {
+                                when {
+                                    !isAllScope -> append(" · 仅统计 Apsis 会话")
+                                    logSyncing -> append(" · 正在同步本机 agy…")
+                                    syncedFiles > 0 -> append(" · 已同步 $syncedFiles 个 agy 会话")
+                                    else -> state.latencyMs?.let { append(" · ${it}ms") }
+                                }
+                            } else {
+                                state.latencyMs?.let { append(" · ${it}ms") }
+                            }
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.success),
-                            )
+                            if (activeTab == UsageMainTab.OVERVIEW && isAllScope && logSyncing) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.5.dp,
+                                    color = palette.accent,
+                                    modifier = Modifier.size(9.dp),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.success),
+                                )
+                            }
                             Text(
                                 text = hostLine,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
@@ -276,7 +335,11 @@ fun UsageScreen(
                             } else {
                                 scope.launch {
                                     refreshingOverview = true
-                                    store.fetchUsageStats(usageRangeKeyToDays(selectedRangeKey))
+                                    store.refreshUsageStats(
+                                        days = usageRangeKeyToDays(selectedRangeKey),
+                                        usageScope = usageScope,
+                                        forceSync = usageScope == "all",
+                                    )
                                     store.refreshBootstrap()
                                     refreshingOverview = false
                                 }
@@ -301,10 +364,15 @@ fun UsageScreen(
                 }
             }
 
-            // Sliding Segmented Control: 消耗总览 | 账号额度
+            // Sliding Segmented Control: 消耗总览 | 账号额度（带默认账号最小余量徽章）
+            val defaultAccount = remember(orderedAgyAccounts) { orderedAgyAccounts.firstOrNull { it.enabled } }
+            val defaultMinQuotaFraction = remember(defaultAccount) {
+                minAgyQuotaFraction(defaultAccount?.quota)
+            }
             UsageSlidingTabs(
                 activeTab = activeTab,
                 accountCount = orderedAgyAccounts.count { it.enabled },
+                defaultMinQuotaFraction = defaultMinQuotaFraction,
                 onSelect = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     activeTab = it
@@ -335,9 +403,8 @@ fun UsageScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (tab == UsageMainTab.OVERVIEW) {
-                        // 1. Default Account Compact Glass Quota Strip
-                        val defaultAccount = orderedAgyAccounts.firstOrNull { it.enabled }
-                        if (defaultAccount != null) {
+                        // 1. 仅当默认账号余量告急 (<30%) 时亮出预警条；日常余量已内嵌于「账号额度」Tab 徽章中，释放 110dp+ 首屏空间
+                        if (defaultAccount != null && defaultMinQuotaFraction != null && defaultMinQuotaFraction < 0.30) {
                             DefaultAccountQuotaStrip(
                                 account = defaultAccount,
                                 cardBg = cardBg,
@@ -373,7 +440,7 @@ fun UsageScreen(
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 selectedRangeKey = key
-                                                store.fetchUsageStats(usageRangeKeyToDays(key))
+                                                store.fetchUsageStats(usageRangeKeyToDays(key), usageScope)
                                             }
                                             .padding(horizontal = 10.dp, vertical = 5.dp),
                                     ) {
@@ -514,6 +581,7 @@ fun UsageScreen(
 private fun UsageSlidingTabs(
     activeTab: UsageMainTab,
     accountCount: Int,
+    defaultMinQuotaFraction: Double? = null,
     onSelect: (UsageMainTab) -> Unit,
     cardBorder: Color,
     palette: KeyCodePalette,
@@ -581,7 +649,23 @@ private fun UsageSlidingTabs(
                     ),
                     color = if (activeTab == UsageMainTab.QUOTA) palette.foreground else palette.mutedText,
                 )
-                if (accountCount > 0) {
+                if (defaultMinQuotaFraction != null) {
+                    Spacer(Modifier.width(6.dp))
+                    val qColor = quotaLevelColor(defaultMinQuotaFraction, palette)
+                    Text(
+                        text = formatQuotaPercent(defaultMinQuotaFraction),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = qColor,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(qColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                } else if (accountCount > 0) {
                     Spacer(Modifier.width(5.dp))
                     Text(
                         text = "$accountCount",
@@ -1402,16 +1486,22 @@ private fun UsageBreakdownCard(
                                 }
                             }
                         }.ifEmpty { listOf("消耗 ${formatUsageTokens(item.totalTokens)}") }.joinToString(" · ")
+                        val canOpen = !item.external && live != null
+                        val rightActionLabel = when {
+                            canOpen -> "打开 ›"
+                            item.source == "agy_log" -> "本机日志"
+                            else -> "已删除"
+                        }
                         UsageBreakdownRow(
-                            id = item.id,
+                            id = if (canOpen) item.id else null,
                             title = item.title.ifBlank { live?.title ?: "未命名会话" },
                             leftMeta = leftMeta,
-                            rightMeta = "打开 ›",
+                            rightMeta = rightActionLabel,
                             rightValue = if (isCost) formatUsageUsd(item.costUsd) else formatUsageTokens(item.totalTokens),
                             shareFraction = share.toFloat().coerceIn(0.04f, 1f),
                             startColor = c1,
                             endColor = c2,
-                            clickable = true,
+                            clickable = canOpen,
                         )
                     }
                 } else {

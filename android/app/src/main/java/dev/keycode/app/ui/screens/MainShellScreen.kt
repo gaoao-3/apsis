@@ -26,6 +26,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -98,6 +99,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -175,11 +177,32 @@ fun MainShellScreen(
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var activeThreadId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastVisitedThreadId by rememberSaveable { mutableStateOf<String?>(null) }
+    var allowHomeExit by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showNewThreadSheet by remember { mutableStateOf(false) }
     var newThreadPresetProjectId by remember { mutableStateOf<String?>(null) }
     var showAddProjectSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
+
+    // 统一单壳层会话跳转：承接来自用量页 / 主机页 / 通知深链的会话打开请求
+    LaunchedEffect(state.pendingShellThreadId) {
+        val pending = state.pendingShellThreadId ?: return@LaunchedEffect
+        activeThreadId = pending
+        lastVisitedThreadId = pending
+        store.consumePendingShellThreadId()
+        if (drawerState.isOpen) {
+            drawerState.close()
+        }
+    }
+
+    // 主页 2 秒防误退计时窗口
+    LaunchedEffect(allowHomeExit) {
+        if (allowHomeExit) {
+            kotlinx.coroutines.delay(2_000L)
+            allowHomeExit = false
+        }
+    }
 
     // 抽屉滑动动画期间拉高 120Hz 帧率预算并暂停 lens 折射，保持锁帧跟手
     val motionScheduler = LocalMotionScheduler.current
@@ -212,8 +235,18 @@ fun MainShellScreen(
         }
     }
 
+    // 分层返回状态机：抽屉打开 -> 关抽屉；会话中 -> 顺滑返回主页欢迎画布；主页 -> 2 秒内再滑一次退出 App
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
+    }
+    BackHandler(enabled = !drawerState.isOpen && activeThreadId != null) {
+        lastVisitedThreadId = activeThreadId
+        activeThreadId = null
+        allowHomeExit = false
+    }
+    BackHandler(enabled = !drawerState.isOpen && activeThreadId == null && !allowHomeExit) {
+        allowHomeExit = true
+        Toast.makeText(context, "再滑一次退出 Apsis", Toast.LENGTH_SHORT).show()
     }
 
     // 切换不同会话（Chat -> Chat）时用零重组 Draw 阶段轻盈淡入+微浮，避免双 ChatScreen 并存掉帧
@@ -264,10 +297,16 @@ fun MainShellScreen(
                 attentionCount = attentionCount,
                 onSelectThread = { tid ->
                     activeThreadId = tid
+                    lastVisitedThreadId = tid
+                    allowHomeExit = false
                     scope.launch { drawerState.close() }
                 },
                 onStartNewChat = {
+                    if (activeThreadId != null) {
+                        lastVisitedThreadId = activeThreadId
+                    }
                     activeThreadId = null
+                    allowHomeExit = false
                     scope.launch { drawerState.close() }
                 },
                 onNewThreadInProject = { pid ->
@@ -344,11 +383,20 @@ fun MainShellScreen(
                         ChatScreen(
                             store = store,
                             threadId = activeTid,
-                            onBack = { scope.launch { drawerState.open() } },
+                            onBack = {
+                                lastVisitedThreadId = activeThreadId
+                                activeThreadId = null
+                                allowHomeExit = false
+                            },
                             onOpenFiles = onOpenWorkspace,
                             onOpenGit = onOpenGit,
                             isDrawerRoot = true,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onReturnHome = {
+                                lastVisitedThreadId = activeThreadId
+                                activeThreadId = null
+                                allowHomeExit = false
+                            },
                             attentionCount = attentionCount,
                         )
                     }
@@ -357,18 +405,28 @@ fun MainShellScreen(
                         store = store,
                         projects = state.projects,
                         threads = state.threads,
+                        lastVisitedThreadId = lastVisitedThreadId,
                         connectionState = state.connectionState,
                         connectionError = state.connectionError,
                         latencyMs = state.latencyMs,
                         attentionCount = attentionCount + runningCount,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onOpenHost = onOpenHost,
+                        onOpenUsage = onOpenUsage,
                         onOpenNewThreadSheet = { pid ->
                             newThreadPresetProjectId = pid
                             showNewThreadSheet = true
                         },
-                        onOpenExistingThread = { tid -> activeThreadId = tid },
-                        onCreatedAndSent = { tid -> activeThreadId = tid },
+                        onOpenExistingThread = { tid ->
+                            activeThreadId = tid
+                            lastVisitedThreadId = tid
+                            allowHomeExit = false
+                        },
+                        onCreatedAndSent = { tid ->
+                            activeThreadId = tid
+                            lastVisitedThreadId = tid
+                            allowHomeExit = false
+                        },
                     )
                 }
             }
@@ -569,6 +627,13 @@ private fun GeminiFloatingDrawerContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onStartNewChat()
+                            }
+                            .padding(horizontal = 4.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1414,12 +1479,14 @@ private fun GeminiWelcomeCanvas(
     store: KeyCodeStore,
     projects: List<ProjectRecord>,
     threads: List<ThreadSummary>,
+    lastVisitedThreadId: String? = null,
     connectionState: ConnectionState,
     connectionError: String?,
     latencyMs: Long?,
     attentionCount: Int,
     onOpenDrawer: () -> Unit,
     onOpenHost: () -> Unit,
+    onOpenUsage: () -> Unit,
     onOpenNewThreadSheet: (String?) -> Unit,
     onOpenExistingThread: (String) -> Unit,
     onCreatedAndSent: (String) -> Unit,
@@ -1458,12 +1525,18 @@ private fun GeminiWelcomeCanvas(
     var heroFocused by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
 
-    val recentThreads = remember(threads) {
-        threads.sortedWith(
-            compareByDescending<ThreadSummary> { it.status == "waiting" }
-                .thenByDescending { it.status == "running" }
-                .thenByDescending { it.updatedAt },
-        ).take(3)
+    val lastVisitedThread = remember(threads, lastVisitedThreadId) {
+        lastVisitedThreadId?.let { id -> threads.find { it.id == id } }
+    }
+    val recentThreads = remember(threads, lastVisitedThreadId) {
+        threads
+            .filter { it.id != lastVisitedThreadId }
+            .sortedWith(
+                compareByDescending<ThreadSummary> { it.status == "waiting" }
+                    .thenByDescending { it.status == "running" }
+                    .thenByDescending { it.updatedAt },
+            )
+            .take(3)
     }
 
     fun launchWithPrompt(prompt: String) {
@@ -1517,7 +1590,21 @@ private fun GeminiWelcomeCanvas(
         drawContent()
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(palette.canvas)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        palette.accent.copy(alpha = if (dark) 0.13f else 0.08f),
+                        Color.Transparent,
+                    ),
+                    center = Offset(240f, 0f),
+                    radius = 960f,
+                ),
+            ),
+    ) {
         // Scrollable Hero Content underneath Floating Glass Bars
         Column(
             modifier = Modifier
@@ -1526,16 +1613,19 @@ private fun GeminiWelcomeCanvas(
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                .padding(top = 74.dp, bottom = 148.dp, start = 20.dp, end = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(top = 74.dp, bottom = 148.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
             // Gemini Spark + Greeting
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 KcIcon(
                     resId = R.drawable.ic_apsis_mark,
-                    size = 44.dp,
+                    size = 42.dp,
                     tint = Color.Unspecified,
                 )
                 Text(
@@ -1557,7 +1647,7 @@ private fun GeminiWelcomeCanvas(
                 )
             }
 
-            // Quick Prompt Starter Pills (Semantic Duotone SVG Badges)
+            // Quick Prompt Starter Pills (Edge-to-edge full-bleed scroll, zero hard clipping!)
             val starters = listOf(
                 Triple("检查当前 Git 变更并总结要点", R.drawable.ic_tree_git, if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)),
                 Triple("运行测试并排查所有报错", R.drawable.ic_tree_terminal, if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)),
@@ -1566,7 +1656,8 @@ private fun GeminiWelcomeCanvas(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 starters.forEach { (prompt, iconRes, badgeTint) ->
@@ -1599,9 +1690,85 @@ private fun GeminiWelcomeCanvas(
                 }
             }
 
+            // Quick Resume Card for the chat the user just navigated back from
+            if (lastVisitedThread != null) {
+                val resumeRel = remember(lastVisitedThread.updatedAt) { formatDrawerRelativeTime(lastVisitedThread.updatedAt) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .springPress(0.97f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(palette.accent.copy(alpha = if (dark) 0.13f else 0.08f))
+                        .border(0.85.dp, palette.accent.copy(alpha = if (dark) 0.38f else 0.28f), RoundedCornerShape(20.dp))
+                        .clickable { onOpenExistingThread(lastVisitedThread.id) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.card.copy(alpha = if (dark) 0.88f else 0.96f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ProviderBrandIcon(
+                            provider = lastVisitedThread.provider,
+                            modelId = lastVisitedThread.modelId,
+                            engine = lastVisitedThread.engine,
+                            size = 18.dp,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "继续刚才的对话",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.accent,
+                        )
+                        Text(
+                            text = lastVisitedThread.title.ifBlank { "未命名会话" },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val resumeSub = listOfNotNull(
+                            lastVisitedThread.projectName?.takeIf { it.isNotBlank() },
+                            lastVisitedThread.modelId?.takeIf { it.isNotBlank() }?.let { formatCleanModelName(it, it) },
+                            resumeRel.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        if (resumeSub.isNotBlank()) {
+                            Text(
+                                text = resumeSub,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Text(
+                        text = "回到对话 ›",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = palette.accent,
+                    )
+                }
+            }
+
             // Recent Active Threads Quick-Resume Card
             if (recentThreads.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         text = "继续最近会话",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -1680,6 +1847,153 @@ private fun GeminiWelcomeCanvas(
                     }
                 }
             }
+
+            // Compact Workbench Status Glance Row (Usage & Quota + Host Telemetry)
+            val defaultAgy = remember(state.agyAccounts) {
+                state.agyAccounts.firstOrNull { it.isDefault && it.enabled }
+                    ?: state.agyAccounts.firstOrNull { it.enabled }
+            }
+            val minQuotaPct = remember(defaultAgy) {
+                defaultAgy?.quota?.groups
+                    ?.flatMap { it.buckets }
+                    ?.mapNotNull { it.remainingFraction }
+                    ?.minOrNull()
+                    ?.let { (it * 100.0).coerceIn(0.0, 100.0).toInt() }
+            }
+            val usageCost30d = state.usageStats?.totalCostUsd ?: 0.0
+            val hostLabel = state.hostname.ifBlank { state.preferences.credentials?.hostname ?: "开发主机" }
+            val hostOnline = connectionState == ConnectionState.CONNECTED
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Left Glance Card: Usage & Quota
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .springPress(0.97f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenUsage)
+                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "用量与额度",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.mutedText,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.mutedText.copy(alpha = 0.6f),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (usageCost30d > 0.0) {
+                            if (usageCost30d >= 1.0) String.format(java.util.Locale.US, "$%.2f", usageCost30d)
+                            else String.format(java.util.Locale.US, "$%.4f", usageCost30d)
+                        } else if (minQuotaPct != null) {
+                            "${minQuotaPct}%"
+                        } else {
+                            "查看详情"
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = palette.foreground,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = buildString {
+                            if (minQuotaPct != null) append("余量 ${minQuotaPct}%")
+                            if (usageCost30d > 0.0) {
+                                if (isNotEmpty()) append(" · ")
+                                append("30天实耗")
+                            }
+                            if (isEmpty()) append("真实费用与配额")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (minQuotaPct != null && minQuotaPct < 25) palette.warning else palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // Right Glance Card: Host Status
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .springPress(0.97f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenHost)
+                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (hostOnline) palette.success else palette.warning),
+                            )
+                            Text(
+                                text = "开发主机",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.mutedText,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.mutedText.copy(alpha = 0.6f),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = hostLabel,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = buildString {
+                            latencyMs?.let { append("${it}ms · ") }
+                            append("${projects.size} 项目 · ${threads.size} 会话")
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
         // Top Floating Liquid Glass Chrome + Edge & Bottom Dock Masks
@@ -1734,7 +2048,14 @@ private fun GeminiWelcomeCanvas(
                         }
                     }
 
-                    // Center 44dp Model & Provider Glass Capsule
+                    // Center 44dp Model & Workspace Glass Capsule (双行精致排版，与聊天页统一)
+                    val welcomeSubline = remember(selectedProject?.name, latencyMs, defaultChannel?.name) {
+                        listOfNotNull(
+                            selectedProject?.name?.takeIf { it.isNotBlank() },
+                            defaultChannel?.name?.takeIf { it.isNotBlank() && it != defaultModelLabel },
+                            latencyMs?.let { "${it}ms" },
+                        ).joinToString(" · ").ifBlank { null }
+                    }
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -1753,13 +2074,34 @@ private fun GeminiWelcomeCanvas(
                             size = 17.dp,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = defaultModelLabel,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f, fill = false),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = defaultModelLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    lineHeight = 16.sp,
+                                ),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (welcomeSubline != null) {
+                                Text(
+                                    text = welcomeSubline,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 12.sp,
+                                    ),
+                                    color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         Spacer(Modifier.width(3.dp))
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,

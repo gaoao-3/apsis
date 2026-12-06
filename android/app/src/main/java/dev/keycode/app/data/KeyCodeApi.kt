@@ -181,7 +181,12 @@ class KeyCodeApi {
     suspend fun getUsage(
         creds: ConnectionCredentials,
         days: Int = 30,
-    ): UsageResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/usage?days=$days")
+        scope: String = "all",
+        forceSync: Boolean = false,
+    ): UsageResponse {
+        val syncParam = if (forceSync) "&sync=1" else ""
+        return request(creds.baseUrl, creds.accessToken, "GET", "/api/usage?days=$days&scope=$scope$syncParam")
+    }
 
     suspend fun createThread(
         creds: ConnectionCredentials,

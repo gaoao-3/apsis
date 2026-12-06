@@ -193,3 +193,182 @@ test("KeyCodeDatabase.getUsageAggregation 聚合真实模型费用、订阅等�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("usage_ledger 独立持久化：删会话、清消息、updateMessageUsage 回写均不丢用量", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-usage-ledger-"));
+  const db = new KeyCodeDatabase(path.join(dir, "keycode.sqlite"));
+  try {
+    const now = new Date().toISOString();
+    const t1 = db.createThread({
+      projectId: null,
+      title: "新会话",
+      cwd: dir,
+      engine: "agy",
+      provider: "agy",
+      modelId: "gemini-4-neon",
+    });
+
+    // 先落盘无 usage 的消息，再通过 updateMessageUsage 异步回写（模拟 agy transcript 回填）
+    db.appendMessage({
+      id: "msg-delayed-1",
+      threadId: t1.id,
+      role: "assistant",
+      text: "done",
+      thinking: "",
+      toolCalls: [],
+      attachments: [],
+      createdAt: now,
+      usage: null,
+    });
+    db.updateMessageUsage("msg-delayed-1", {
+      inputTokens: 1_000_000,
+      cachedTokens: 1_000_000,
+      cacheWriteTokens: 0,
+      thinkingTokens: 0,
+      responseTokens: 100_000,
+      outputTokens: 100_000,
+      costUsd: 0,
+    });
+
+    // 重命名会话标题后再清空消息、彻底删除会话
+    db.updateThread(t1.id, { title: "重要重构任务" });
+    db.clearMessages(t1.id);
+    db.deleteThread(t1.id);
+
+    assert.equal(db.getThreadSummary(t1.id), null);
+    assert.equal(db.listMessages(t1.id).length, 0);
+
+    // 删除会话后，usage_ledger 依然完整保留 Token、费用、缓存省钱与会话标题
+    // 1M input ($3) + 1M cached ($0.15) + 0.1M output ($1.50) = $4.65; saved = $2.85
+    const agg = db.getUsageAggregation(30);
+    assert.equal(agg.totalProcessed, 2_100_000);
+    assert.ok(Math.abs(agg.totalCostUsd - 4.65) < 1e-3);
+    assert.ok(Math.abs(agg.subscriptionCostUsd - 4.65) < 1e-3);
+    assert.ok(Math.abs(agg.cacheSavedUsd - 2.85) < 1e-3);
+    assert.equal(agg.threads.length, 1);
+    assert.equal(agg.threads[0]?.title, "重要重构任务");
+    assert.equal(agg.threads[0]?.modelId, "gemini-4-neon");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("usage_ledger 同会话中途切换模型时逐轮冻结各自模型与单价快照", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-usage-switch-"));
+  const db = new KeyCodeDatabase(path.join(dir, "keycode.sqlite"));
+  try {
+    const now = new Date().toISOString();
+    const t = db.createThread({
+      projectId: null,
+      title: "多模型会话",
+      cwd: dir,
+      engine: "agy",
+      provider: "agy",
+      modelId: "gemini-4-neon",
+    });
+
+    // Turn 1: gemini-4-neon ($3 / $0.15 / $15) => 1M in ($3) + 0.1M out ($1.50) = $4.50
+    db.appendMessage({
+      id: "msg-turn-1",
+      threadId: t.id,
+      role: "assistant",
+      text: "turn 1",
+      thinking: "",
+      toolCalls: [],
+      attachments: [],
+      createdAt: now,
+      usage: {
+        inputTokens: 1_000_000,
+        cachedTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 100_000,
+        costUsd: 0,
+      },
+    });
+
+    // 中途切换到 claude-opus-4-6 ($5 / $0.50 / $25)
+    db.updateThread(t.id, { modelId: "claude-opus-4-6" });
+
+    // Turn 2: claude-opus-4-6 => 1M in ($5) + 0.1M out ($2.50) = $7.50
+    db.appendMessage({
+      id: "msg-turn-2",
+      threadId: t.id,
+      role: "assistant",
+      text: "turn 2",
+      thinking: "",
+      toolCalls: [],
+      attachments: [],
+      createdAt: now,
+      usage: {
+        inputTokens: 1_000_000,
+        cachedTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 100_000,
+        costUsd: 0,
+      },
+    });
+
+    const agg = db.getUsageAggregation(30);
+    assert.ok(Math.abs(agg.totalCostUsd - 12.0) < 1e-3);
+    assert.equal(agg.models.length, 2);
+    const neon = agg.models.find((m) => m.modelId === "gemini-4-neon");
+    const opus = agg.models.find((m) => m.modelId === "claude-opus-4-6");
+    assert.ok(neon && opus);
+    assert.ok(Math.abs(neon.costUsd - 4.5) < 1e-3);
+    assert.ok(Math.abs(opus.costUsd - 7.5) < 1e-3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("usage_ledger 自动幂等回填旧库历史 messages，并在删会话后保留", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-usage-backfill-"));
+  const dbPath = path.join(dir, "keycode.sqlite");
+  try {
+    const now = new Date().toISOString();
+    const db1 = new KeyCodeDatabase(dbPath);
+    const t = db1.createThread({
+      projectId: null,
+      title: "历史遗留会话",
+      cwd: dir,
+      engine: "agy",
+      provider: "agy",
+      modelId: "gemini-4-hydrogen",
+    });
+    db1.appendMessage({
+      id: "msg-legacy-1",
+      threadId: t.id,
+      role: "assistant",
+      text: "legacy",
+      thinking: "",
+      toolCalls: [],
+      attachments: [],
+      createdAt: now,
+      usage: {
+        inputTokens: 1_000_000,
+        cachedTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 100_000,
+        costUsd: 0,
+      },
+    });
+    // 模拟升级前的老库状态：清空 usage_ledger 后重新打开数据库触发 migrate 回填
+    db1.sqlite.exec("DELETE FROM usage_ledger");
+    assert.equal(db1.getUsageAggregation(30).totalProcessed, 0);
+
+    const db2 = new KeyCodeDatabase(dbPath);
+    // 1M in ($1.50) + 0.1M out ($0.75) = $2.25
+    const afterBackfill = db2.getUsageAggregation(30);
+    assert.equal(afterBackfill.totalProcessed, 1_100_000);
+    assert.ok(Math.abs(afterBackfill.totalCostUsd - 2.25) < 1e-3);
+
+    // 回填后再删除会话，历史数据依旧安然无恙
+    db2.deleteThread(t.id);
+    const afterDelete = db2.getUsageAggregation(30);
+    assert.equal(afterDelete.totalProcessed, 1_100_000);
+    assert.ok(Math.abs(afterDelete.totalCostUsd - 2.25) < 1e-3);
+    assert.equal(afterDelete.threads[0]?.title, "历史遗留会话");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

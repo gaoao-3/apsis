@@ -8,7 +8,7 @@ import { MAX_ARTIFACT_BYTES, normalizeArtifactKind } from "./artifacts.ts";
 import { exchangePairingCode, mintPairingToken, sha256 } from "./auth.ts";
 import { applyDaemonUpdate, checkDaemonUpdate } from "./update.ts";
 import { detectAdvertiseUrls, type DaemonConfig } from "./config.ts";
-import type { KeyCodeDatabase } from "./db.ts";
+import type { KeyCodeDatabase, UsageScope } from "./db.ts";
 import {
   browseHostFolders,
   listWorkspaceDirectory,
@@ -27,6 +27,7 @@ import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import type { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import type { EngineRouter } from "./engines.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
+import type { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
 import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
@@ -53,6 +54,7 @@ export interface AppContext {
   readonly wsHub: WsHub;
   readonly sseHub: SseHub;
   readonly fcm?: FcmPushService;
+  readonly agyLogSync?: AgyLogSyncService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
@@ -675,8 +677,51 @@ export function createApiRouter(ctx: AppContext): Hono {
   app.get("/api/usage", async (c) => {
     const daysRaw = c.req.query("days") ?? "30";
     const days = Math.max(1, Math.min(90, parseInt(daysRaw, 10) || 30));
-    const stats = ctx.db.getUsageAggregation(days);
-    return c.json(stats);
+    const scopeRaw = (c.req.query("scope") ?? "all").trim().toLowerCase();
+    const scope: UsageScope = scopeRaw === "apsis" ? "apsis" : "all";
+    const forceSync = c.req.query("sync") === "1" || c.req.query("sync") === "true";
+
+    if (scope === "all" && ctx.agyLogSync) {
+      if (forceSync) {
+        // 增量同步通常 <100ms；首次全量扫千余库时设 4s 上限，避免阻塞客户端刷新
+        await Promise.race([
+          ctx.agyLogSync.syncIncremental().catch(() => null),
+          new Promise((resolve) => setTimeout(resolve, 4_000)),
+        ]);
+      } else {
+        const st = ctx.agyLogSync.getStatus();
+        if (!st.lastSyncAt && !st.syncing) {
+          void ctx.agyLogSync.syncIncremental().catch(() => null);
+        }
+      }
+    }
+
+    const stats = ctx.db.getUsageAggregation(days, scope);
+    return c.json({
+      ...stats,
+      logSyncing: ctx.agyLogSync?.getStatus().syncing ?? false,
+    });
+  });
+
+  app.post("/api/usage/sync", async (c) => {
+    if (!ctx.agyLogSync) {
+      return c.json({
+        status: {
+          syncing: false,
+          lastSyncAt: null,
+          scannedFiles: 0,
+          updatedFiles: 0,
+          importedSteps: 0,
+          skippedFiles: 0,
+        },
+        syncStats: ctx.db.getUsageSyncStats(),
+      });
+    }
+    const status = await ctx.agyLogSync.syncIncremental();
+    return c.json({
+      status,
+      syncStats: ctx.db.getUsageSyncStats(),
+    });
   });
 
   // --- Host folder browser & projects ---

@@ -25,6 +25,31 @@ import type {
 import { computeMessageCostBreakdown, resolveModelPricing } from "./modelPricing.ts";
 import { resolveEffectiveContextWindow } from "./modelWindow.ts";
 
+export type UsageScope = "all" | "apsis";
+
+export interface AgyLogLedgerRowInput {
+  readonly messageId: string;
+  readonly agySessionId: string;
+  readonly threadTitle: string;
+  readonly agyAccount: string | null;
+  readonly modelId: string | null;
+  readonly inputTokens: number;
+  readonly cachedTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly thinkingTokens: number;
+  readonly responseTokens: number;
+  readonly outputTokens: number;
+  readonly createdAt: string;
+}
+
+export interface UsageScanCursor {
+  readonly filePath: string;
+  readonly source: string;
+  readonly size: number;
+  readonly mtimeNs: string;
+  readonly syncedAt: string;
+}
+
 export interface DeviceRecord {
   readonly id: string;
   readonly label: string;
@@ -254,6 +279,52 @@ export class KeyCodeDatabase {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS usage_ledger (
+        message_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL DEFAULT 'apsis',
+        agy_session_id TEXT,
+        thread_id TEXT NOT NULL,
+        thread_title TEXT NOT NULL DEFAULT '',
+        project_id TEXT,
+        provider TEXT,
+        engine TEXT NOT NULL DEFAULT 'pi',
+        model_id TEXT,
+        agy_account TEXT,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        thinking_tokens INTEGER NOT NULL DEFAULT 0,
+        response_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        reported_cost_usd REAL NOT NULL DEFAULT 0,
+        effective_cost_usd REAL NOT NULL DEFAULT 0,
+        api_paid_cost_usd REAL NOT NULL DEFAULT 0,
+        subscription_cost_usd REAL NOT NULL DEFAULT 0,
+        input_cost_usd REAL NOT NULL DEFAULT 0,
+        cache_read_cost_usd REAL NOT NULL DEFAULT 0,
+        cache_write_cost_usd REAL NOT NULL DEFAULT 0,
+        output_cost_usd REAL NOT NULL DEFAULT 0,
+        cache_saved_usd REAL NOT NULL DEFAULT 0,
+        input_per_million REAL NOT NULL DEFAULT 0,
+        cache_read_per_million REAL NOT NULL DEFAULT 0,
+        cache_write_per_million REAL NOT NULL DEFAULT 0,
+        output_per_million REAL NOT NULL DEFAULT 0,
+        pricing_known INTEGER NOT NULL DEFAULT 0,
+        is_subscription INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_usage_ledger_created ON usage_ledger(created_at);
+      CREATE INDEX IF NOT EXISTS idx_usage_ledger_thread ON usage_ledger(thread_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS usage_scan_cursors (
+        file_path TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        size INTEGER NOT NULL DEFAULT 0,
+        mtime_ns TEXT NOT NULL DEFAULT '0',
+        synced_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_usage_scan_cursors_source ON usage_scan_cursors(source);
+
       CREATE TABLE IF NOT EXISTS pending_requests (
         id TEXT PRIMARY KEY,
         thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -367,6 +438,41 @@ export class KeyCodeDatabase {
     if (!deviceColumns.has("fcm_updated_at")) {
       this.sqlite.exec("ALTER TABLE devices ADD COLUMN fcm_updated_at TEXT");
     }
+
+    // 兼容升级已存在但缺少 source / agy_session_id 列的旧 usage_ledger
+    const ledgerColumns = new Set(
+      (this.sqlite.prepare("PRAGMA table_info(usage_ledger)").all() as { name: string }[]).map(
+        (row) => row.name,
+      ),
+    );
+    if (!ledgerColumns.has("source")) {
+      this.sqlite.exec("ALTER TABLE usage_ledger ADD COLUMN source TEXT NOT NULL DEFAULT 'apsis'");
+    }
+    if (!ledgerColumns.has("agy_session_id")) {
+      this.sqlite.exec("ALTER TABLE usage_ledger ADD COLUMN agy_session_id TEXT");
+    }
+    this.sqlite.exec(
+      "CREATE INDEX IF NOT EXISTS idx_usage_ledger_source_created ON usage_ledger(source, created_at);",
+    );
+    this.sqlite.exec(
+      "CREATE INDEX IF NOT EXISTS idx_usage_ledger_agy_session ON usage_ledger(agy_session_id);",
+    );
+    // 为已入账的 Apsis 会话补齐 agy_session_id，便于和 agy 本地日志精确去重
+    this.sqlite.exec(
+      `UPDATE usage_ledger
+       SET agy_session_id = LOWER((SELECT agy_session_id FROM threads WHERE threads.id = usage_ledger.thread_id))
+       WHERE source = 'apsis'
+         AND (agy_session_id IS NULL OR TRIM(agy_session_id) = '')
+         AND EXISTS (
+           SELECT 1 FROM threads
+           WHERE threads.id = usage_ledger.thread_id
+             AND threads.agy_session_id IS NOT NULL
+             AND TRIM(threads.agy_session_id) != ''
+         )`,
+    );
+
+    // 幂等将历史 messages.usage_json 迁移至独立持久化账本 usage_ledger（删会话/清消息不再丢用量）
+    this.backfillUsageLedgerFromMessages();
   }
 
   getOrCreateEnvironmentId(): string {
@@ -704,6 +810,18 @@ export class KeyCodeDatabase {
     values.push(id);
 
     this.sqlite.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values);
+
+    // 同步会话标题到独立用量账本，这样将来删除会话时账本里依然保留完整可读的会话标题
+    if (patch.title !== undefined && patch.title.trim().length > 0) {
+      this.sqlite
+        .prepare("UPDATE usage_ledger SET thread_title = ? WHERE thread_id = ? AND source = 'apsis'")
+        .run(patch.title, id);
+    }
+    if (patch.agySessionId !== undefined && patch.agySessionId && patch.agySessionId.trim().length > 0) {
+      this.sqlite
+        .prepare("UPDATE usage_ledger SET agy_session_id = ? WHERE thread_id = ? AND source = 'apsis'")
+        .run(patch.agySessionId.trim().toLowerCase(), id);
+    }
   }
 
   deleteThread(id: string): void {
@@ -815,6 +933,15 @@ export class KeyCodeDatabase {
         msg.usage ? JSON.stringify(msg.usage) : null,
         msg.createdAt,
       );
+
+    if (msg.role === "assistant" && msg.usage) {
+      this.upsertUsageLedgerEntry({
+        messageId: msg.id,
+        threadId: msg.threadId,
+        usage: msg.usage,
+        createdAt: msg.createdAt,
+      });
+    }
   }
 
   listMessages(threadId: string): ThreadMessage[] {
@@ -873,23 +1000,383 @@ export class KeyCodeDatabase {
     return rows.map(mapMessageRow);
   }
 
-  getUsageAggregation(rangeDays: number = 30) {
-    const cutoff = new Date(Date.now() - rangeDays * 24 * 60 * 60 * 1000).toISOString();
-    const rows = this.sqlite
+  /**
+   * 幂等将历史 messages.usage_json 迁移至独立持久化账本 usage_ledger。
+   * 仅补齐尚未进入账本的 assistant 消息，避免覆盖已冻结的账本快照。
+   */
+  private backfillUsageLedgerFromMessages(): void {
+    const missing = this.sqlite
       .prepare(
-        `SELECT m.thread_id, t.title, t.provider, t.engine, t.model_id, m.usage_json, m.created_at
+        `SELECT m.id, m.thread_id, m.usage_json, m.created_at,
+                t.title, t.project_id, t.provider, t.engine, t.model_id, t.agy_account, t.agy_session_id
          FROM messages m
          JOIN threads t ON m.thread_id = t.id
-         WHERE m.role = 'assistant' AND m.usage_json IS NOT NULL AND m.created_at >= ?
-         ORDER BY m.created_at ASC`,
+         LEFT JOIN usage_ledger l ON l.message_id = m.id
+         WHERE m.role = 'assistant' AND m.usage_json IS NOT NULL AND l.message_id IS NULL`,
+      )
+      .all() as Array<{
+      id: string;
+      thread_id: string;
+      usage_json: string;
+      created_at: string;
+      title: string;
+      project_id: string | null;
+      provider: string | null;
+      engine: string | null;
+      model_id: string | null;
+      agy_account: string | null;
+      agy_session_id: string | null;
+    }>;
+
+    if (missing.length === 0) return;
+
+    this.sqlite.exec("BEGIN");
+    try {
+      for (const row of missing) {
+        let usage: ThreadMessage["usage"] = null;
+        try {
+          usage = JSON.parse(row.usage_json) as ThreadMessage["usage"];
+        } catch {
+          continue;
+        }
+        if (!usage) continue;
+        this.upsertUsageLedgerEntry({
+          messageId: row.id,
+          threadId: row.thread_id,
+          usage,
+          createdAt: row.created_at,
+          threadMeta: {
+            title: row.title,
+            projectId: row.project_id,
+            provider: row.provider,
+            engine: row.engine,
+            modelId: row.model_id,
+            agyAccount: row.agy_account,
+            agySessionId: row.agy_session_id,
+          },
+          ignoreExisting: true,
+        });
+      }
+      this.sqlite.exec("COMMIT");
+    } catch (err) {
+      this.sqlite.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /**
+   * 写入/更新单条独立用量账本快照，固化该轮实际使用的模型、渠道、Token 明细及官方单价成本。
+   */
+  private upsertUsageLedgerEntry(input: {
+    readonly messageId: string;
+    readonly threadId: string;
+    readonly usage: NonNullable<ThreadMessage["usage"]>;
+    readonly createdAt: string;
+    readonly threadMeta?: {
+      readonly title: string;
+      readonly projectId: string | null;
+      readonly provider: string | null;
+      readonly engine: string | null;
+      readonly modelId: string | null;
+      readonly agyAccount: string | null;
+      readonly agySessionId: string | null;
+    };
+    readonly ignoreExisting?: boolean;
+  }): void {
+    const u = input.usage;
+    const inputTokens = u.inputTokens ?? 0;
+    const cachedTokens = u.cachedTokens ?? 0;
+    const cacheWriteTokens = u.cacheWriteTokens ?? 0;
+    const thinkingTokens = u.thinkingTokens ?? 0;
+    const outputTokens = u.outputTokens ?? 0;
+    const responseTokens = u.responseTokens ?? Math.max(0, outputTokens - thinkingTokens);
+    const reportedCostUsd = u.costUsd ?? 0;
+
+    if (
+      inputTokens <= 0 &&
+      cachedTokens <= 0 &&
+      cacheWriteTokens <= 0 &&
+      outputTokens <= 0 &&
+      reportedCostUsd <= 0
+    ) {
+      return;
+    }
+
+    const meta =
+      input.threadMeta ??
+      (() => {
+        const row = this.sqlite
+          .prepare(
+            "SELECT title, project_id, provider, engine, model_id, agy_account, agy_session_id FROM threads WHERE id = ?",
+          )
+          .get(input.threadId) as
+          | {
+              title: string;
+              project_id: string | null;
+              provider: string | null;
+              engine: string | null;
+              model_id: string | null;
+              agy_account: string | null;
+              agy_session_id: string | null;
+            }
+          | undefined;
+        return row
+          ? {
+              title: row.title,
+              projectId: row.project_id,
+              provider: row.provider,
+              engine: row.engine,
+              modelId: row.model_id,
+              agyAccount: row.agy_account,
+              agySessionId: row.agy_session_id,
+            }
+          : {
+              title: "未命名会话",
+              projectId: null,
+              provider: null,
+              engine: "pi",
+              modelId: null,
+              agyAccount: null,
+              agySessionId: null,
+            };
+      })();
+
+    const cb = computeMessageCostBreakdown({
+      modelId: meta.modelId,
+      provider: meta.provider,
+      engine: meta.engine,
+      inputTokens,
+      cachedTokens,
+      cacheWriteTokens,
+      outputTokens,
+      reportedCostUsd,
+    });
+    const pricing = resolveModelPricing(meta.modelId);
+    const normAgySid = meta.agySessionId?.trim().toLowerCase() || null;
+
+    const verb = input.ignoreExisting ? "INSERT OR IGNORE" : "INSERT OR REPLACE";
+    this.sqlite
+      .prepare(
+        `${verb} INTO usage_ledger (
+          message_id, source, agy_session_id, thread_id, thread_title, project_id, provider, engine, model_id, agy_account,
+          input_tokens, cached_tokens, cache_write_tokens, thinking_tokens, response_tokens, output_tokens,
+          reported_cost_usd, effective_cost_usd, api_paid_cost_usd, subscription_cost_usd,
+          input_cost_usd, cache_read_cost_usd, cache_write_cost_usd, output_cost_usd, cache_saved_usd,
+          input_per_million, cache_read_per_million, cache_write_per_million, output_per_million,
+          pricing_known, is_subscription, created_at
+        ) VALUES (?, 'apsis', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.messageId,
+        normAgySid,
+        input.threadId,
+        meta.title || "未命名会话",
+        meta.projectId,
+        meta.provider,
+        meta.engine || "pi",
+        meta.modelId,
+        meta.agyAccount,
+        inputTokens,
+        cachedTokens,
+        cacheWriteTokens,
+        thinkingTokens,
+        responseTokens,
+        outputTokens,
+        reportedCostUsd,
+        cb.effectiveCostUsd,
+        cb.apiPaidCostUsd,
+        cb.subscriptionCostUsd,
+        cb.inputCostUsd,
+        cb.cacheReadCostUsd,
+        cb.cacheWriteCostUsd,
+        cb.outputCostUsd,
+        cb.cacheSavedUsd,
+        pricing?.inputPerMillion ?? 0,
+        pricing?.cacheReadPerMillion ?? 0,
+        pricing?.cacheWritePerMillion ?? 0,
+        pricing?.outputPerMillion ?? 0,
+        pricing ? 1 : 0,
+        cb.isSubscription ? 1 : 0,
+        input.createdAt,
+      );
+  }
+
+  /** 读取增量扫描游标表（用于跳过未修改的本地日志文件）。 */
+  listUsageScanCursors(source: string): Map<string, UsageScanCursor> {
+    const rows = this.sqlite
+      .prepare("SELECT file_path, source, size, mtime_ns, synced_at FROM usage_scan_cursors WHERE source = ?")
+      .all(source) as Array<{
+      file_path: string;
+      source: string;
+      size: number;
+      mtime_ns: string;
+      synced_at: string;
+    }>;
+    const map = new Map<string, UsageScanCursor>();
+    for (const r of rows) {
+      map.set(r.file_path, {
+        filePath: r.file_path,
+        source: r.source,
+        size: r.size,
+        mtimeNs: r.mtime_ns,
+        syncedAt: r.synced_at,
+      });
+    }
+    return map;
+  }
+
+  /** 将单个 Antigravity 本地会话提取出的步级用量与扫描游标原子入账。 */
+  upsertAgyLogUsageBatch(
+    rows: readonly AgyLogLedgerRowInput[],
+    cursor: { readonly filePath: string; readonly source: string; readonly size: number; readonly mtimeNs: string },
+  ): void {
+    const now = new Date().toISOString();
+    const stmt = this.sqlite.prepare(
+      `INSERT OR REPLACE INTO usage_ledger (
+        message_id, source, agy_session_id, thread_id, thread_title, project_id, provider, engine, model_id, agy_account,
+        input_tokens, cached_tokens, cache_write_tokens, thinking_tokens, response_tokens, output_tokens,
+        reported_cost_usd, effective_cost_usd, api_paid_cost_usd, subscription_cost_usd,
+        input_cost_usd, cache_read_cost_usd, cache_write_cost_usd, output_cost_usd, cache_saved_usd,
+        input_per_million, cache_read_per_million, cache_write_per_million, output_per_million,
+        pricing_known, is_subscription, created_at
+      ) VALUES (?, 'agy_log', ?, ?, ?, NULL, 'agy', 'agy', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const cursorStmt = this.sqlite.prepare(
+      `INSERT OR REPLACE INTO usage_scan_cursors (file_path, source, size, mtime_ns, synced_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+
+    this.sqlite.exec("BEGIN");
+    try {
+      for (const r of rows) {
+        const cb = computeMessageCostBreakdown({
+          modelId: r.modelId,
+          provider: "agy",
+          engine: "agy",
+          inputTokens: r.inputTokens,
+          cachedTokens: r.cachedTokens,
+          cacheWriteTokens: r.cacheWriteTokens,
+          outputTokens: r.outputTokens,
+          reportedCostUsd: 0,
+        });
+        const pricing = resolveModelPricing(r.modelId);
+        const normSid = r.agySessionId.trim().toLowerCase();
+        stmt.run(
+          r.messageId,
+          normSid,
+          `agy:${normSid}`,
+          r.threadTitle || `Antigravity ${normSid.slice(0, 8)}`,
+          r.modelId,
+          r.agyAccount,
+          r.inputTokens,
+          r.cachedTokens,
+          r.cacheWriteTokens,
+          r.thinkingTokens,
+          r.responseTokens,
+          r.outputTokens,
+          cb.effectiveCostUsd,
+          cb.apiPaidCostUsd,
+          cb.subscriptionCostUsd,
+          cb.inputCostUsd,
+          cb.cacheReadCostUsd,
+          cb.cacheWriteCostUsd,
+          cb.outputCostUsd,
+          cb.cacheSavedUsd,
+          pricing?.inputPerMillion ?? 0,
+          pricing?.cacheReadPerMillion ?? 0,
+          pricing?.cacheWritePerMillion ?? 0,
+          pricing?.outputPerMillion ?? 0,
+          pricing ? 1 : 0,
+          cb.isSubscription ? 1 : 0,
+          r.createdAt,
+        );
+      }
+      cursorStmt.run(cursor.filePath, cursor.source, cursor.size, cursor.mtimeNs, now);
+      this.sqlite.exec("COMMIT");
+    } catch (err) {
+      this.sqlite.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  getUsageSyncStats(): { readonly syncedLogFiles: number; readonly syncedLogSteps: number; readonly lastLogSyncAt: string | null } {
+    const fileRow = this.sqlite
+      .prepare("SELECT COUNT(*) AS n, MAX(synced_at) AS last_at FROM usage_scan_cursors WHERE source = 'agy_log'")
+      .get() as { n?: number; last_at?: string | null } | undefined;
+    const stepRow = this.sqlite
+      .prepare("SELECT COUNT(*) AS n FROM usage_ledger WHERE source = 'agy_log'")
+      .get() as { n?: number } | undefined;
+    return {
+      syncedLogFiles: Number(fileRow?.n ?? 0),
+      syncedLogSteps: Number(stepRow?.n ?? 0),
+      lastLogSyncAt: fileRow?.last_at ?? null,
+    };
+  }
+
+  getUsageAggregation(rangeDays: number = 30, scope: UsageScope = "all") {
+    const normalizedScope: UsageScope = scope === "apsis" ? "apsis" : "all";
+    const cutoff = new Date(Date.now() - rangeDays * 24 * 60 * 60 * 1000).toISOString();
+    const scopeWhere =
+      normalizedScope === "apsis"
+        ? "l.source = 'apsis'"
+        : `(
+            l.source = 'agy_log'
+            OR l.agy_session_id IS NULL
+            OR TRIM(l.agy_session_id) = ''
+            OR NOT EXISTS (
+              SELECT 1 FROM usage_ledger g
+              WHERE g.source = 'agy_log' AND g.agy_session_id = LOWER(l.agy_session_id)
+            )
+          )`;
+    const rows = this.sqlite
+      .prepare(
+        `SELECT COALESCE(t_live.id, t_agy.id, l.thread_id) AS resolved_thread_id,
+                CASE WHEN t_live.id IS NOT NULL OR t_agy.id IS NOT NULL THEN 0 ELSE 1 END AS is_external_or_deleted,
+                l.source,
+                COALESCE(NULLIF(t_live.title, ''), NULLIF(t_agy.title, ''), NULLIF(l.thread_title, ''), '未命名会话') AS title,
+                l.provider, l.engine, l.model_id,
+                l.input_tokens, l.cached_tokens, l.cache_write_tokens,
+                l.thinking_tokens, l.response_tokens, l.output_tokens,
+                l.reported_cost_usd, l.effective_cost_usd, l.api_paid_cost_usd, l.subscription_cost_usd,
+                l.input_cost_usd, l.cache_read_cost_usd, l.cache_write_cost_usd, l.output_cost_usd,
+                l.cache_saved_usd, l.input_per_million, l.cache_read_per_million,
+                l.cache_write_per_million, l.output_per_million,
+                l.pricing_known, l.is_subscription, l.created_at
+         FROM usage_ledger l
+         LEFT JOIN threads t_live ON l.source = 'apsis' AND l.thread_id = t_live.id
+         LEFT JOIN threads t_agy ON l.source = 'agy_log' AND l.agy_session_id IS NOT NULL AND LOWER(t_agy.agy_session_id) = l.agy_session_id
+         WHERE l.created_at >= ? AND ${scopeWhere}
+         ORDER BY l.created_at ASC`,
       )
       .all(cutoff) as Array<{
-      thread_id: string;
+      resolved_thread_id: string;
+      is_external_or_deleted: number;
+      source: string;
       title: string;
       provider: string | null;
       engine: string | null;
       model_id: string | null;
-      usage_json: string;
+      input_tokens: number;
+      cached_tokens: number;
+      cache_write_tokens: number;
+      thinking_tokens: number;
+      response_tokens: number;
+      output_tokens: number;
+      reported_cost_usd: number;
+      effective_cost_usd: number;
+      api_paid_cost_usd: number;
+      subscription_cost_usd: number;
+      input_cost_usd: number;
+      cache_read_cost_usd: number;
+      cache_write_cost_usd: number;
+      output_cost_usd: number;
+      cache_saved_usd: number;
+      input_per_million: number;
+      cache_read_per_million: number;
+      cache_write_per_million: number;
+      output_per_million: number;
+      pricing_known: number;
+      is_subscription: number;
       created_at: string;
     }>;
 
@@ -922,8 +1409,21 @@ export class KeyCodeDatabase {
 
     const dailyMap = new Map<string, UsageBucket>();
     const providerMap = new Map<string, UsageBucket & { isSubscription: boolean }>();
-    const modelMap = new Map<string, UsageBucket & { provider: string }>();
-    const threadMap = new Map<string, UsageBucket & { title: string; modelId: string }>();
+    const modelMap = new Map<
+      string,
+      UsageBucket & {
+        provider: string;
+        inputPerMillion: number;
+        cacheReadPerMillion: number;
+        cacheWritePerMillion: number;
+        outputPerMillion: number;
+        pricingKnown: boolean;
+      }
+    >();
+    const threadMap = new Map<
+      string,
+      UsageBucket & { title: string; modelId: string; external: boolean; source: string }
+    >();
 
     let totalInput = 0;
     let totalCached = 0;
@@ -942,34 +1442,58 @@ export class KeyCodeDatabase {
     const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
 
     for (const r of rows) {
-      const u = JSON.parse(r.usage_json) as {
-        inputTokens?: number;
-        cachedTokens?: number;
-        cacheWriteTokens?: number;
-        thinkingTokens?: number;
-        responseTokens?: number;
-        outputTokens?: number;
-        costUsd?: number;
-      };
-      const input = u.inputTokens ?? 0;
-      const cached = u.cachedTokens ?? 0;
-      const cacheWrite = u.cacheWriteTokens ?? 0;
-      const thinking = u.thinkingTokens ?? 0;
-      const output = u.outputTokens ?? 0;
-      const reportedCost = u.costUsd ?? 0;
+      const input = r.input_tokens ?? 0;
+      const cached = r.cached_tokens ?? 0;
+      const cacheWrite = r.cache_write_tokens ?? 0;
+      const thinking = r.thinking_tokens ?? 0;
+      const output = r.output_tokens ?? 0;
+      const reportedCost = r.reported_cost_usd ?? 0;
 
-      const cb = computeMessageCostBreakdown({
-        modelId: r.model_id,
-        provider: r.provider,
-        engine: r.engine,
-        inputTokens: input,
-        cachedTokens: cached,
-        cacheWriteTokens: cacheWrite,
-        outputTokens: output,
-        reportedCostUsd: reportedCost,
-      });
+      // 优先采用落盘时的真实成本快照；若当时尚无该模型单价（pricing_known=0），尝试按最新单价表补算
+      let cost = r.effective_cost_usd ?? 0;
+      let rowApiPaid = r.api_paid_cost_usd ?? 0;
+      let rowSubCost = r.subscription_cost_usd ?? 0;
+      let rowInCost = r.input_cost_usd ?? 0;
+      let rowCaReadCost = r.cache_read_cost_usd ?? 0;
+      let rowCaWriteCost = r.cache_write_cost_usd ?? 0;
+      let rowOutCost = r.output_cost_usd ?? 0;
+      let rowSaved = r.cache_saved_usd ?? 0;
+      let isSubscription = r.is_subscription === 1;
+      let pricingKnown = r.pricing_known === 1;
+      let inRate = r.input_per_million ?? 0;
+      let caReadRate = r.cache_read_per_million ?? 0;
+      let caWriteRate = r.cache_write_per_million ?? 0;
+      let outRate = r.output_per_million ?? 0;
 
-      const cost = cb.effectiveCostUsd;
+      if (!pricingKnown) {
+        const latestPricing = resolveModelPricing(r.model_id);
+        if (latestPricing) {
+          const cb = computeMessageCostBreakdown({
+            modelId: r.model_id,
+            provider: r.provider,
+            engine: r.engine,
+            inputTokens: input,
+            cachedTokens: cached,
+            cacheWriteTokens: cacheWrite,
+            outputTokens: output,
+            reportedCostUsd: reportedCost,
+          });
+          cost = cb.effectiveCostUsd;
+          rowApiPaid = cb.apiPaidCostUsd;
+          rowSubCost = cb.subscriptionCostUsd;
+          rowInCost = cb.inputCostUsd;
+          rowCaReadCost = cb.cacheReadCostUsd;
+          rowCaWriteCost = cb.cacheWriteCostUsd;
+          rowOutCost = cb.outputCostUsd;
+          rowSaved = cb.cacheSavedUsd;
+          isSubscription = cb.isSubscription;
+          pricingKnown = true;
+          inRate = latestPricing.inputPerMillion;
+          caReadRate = latestPricing.cacheReadPerMillion;
+          caWriteRate = latestPricing.cacheWritePerMillion;
+          outRate = latestPricing.outputPerMillion;
+        }
+      }
 
       totalInput += input;
       totalCached += cached;
@@ -977,13 +1501,13 @@ export class KeyCodeDatabase {
       totalThinking += thinking;
       totalOutput += output;
       totalCost += cost;
-      apiPaidCostUsd += cb.apiPaidCostUsd;
-      subscriptionCostUsd += cb.subscriptionCostUsd;
-      cacheSavedUsd += cb.cacheSavedUsd;
-      totalInputCostUsd += cb.inputCostUsd;
-      totalCacheReadCostUsd += cb.cacheReadCostUsd;
-      totalCacheWriteCostUsd += cb.cacheWriteCostUsd;
-      totalOutputCostUsd += cb.outputCostUsd;
+      apiPaidCostUsd += rowApiPaid;
+      subscriptionCostUsd += rowSubCost;
+      cacheSavedUsd += rowSaved;
+      totalInputCostUsd += rowInCost;
+      totalCacheReadCostUsd += rowCaReadCost;
+      totalCacheWriteCostUsd += rowCaWriteCost;
+      totalOutputCostUsd += rowOutCost;
 
       const addTo = (b: UsageBucket) => {
         b.input += input;
@@ -992,11 +1516,11 @@ export class KeyCodeDatabase {
         b.thinking += thinking;
         b.output += output;
         b.cost += cost;
-        b.inputCost += cb.inputCostUsd;
-        b.cacheReadCost += cb.cacheReadCostUsd;
-        b.cacheWriteCost += cb.cacheWriteCostUsd;
-        b.outputCost += cb.outputCostUsd;
-        b.cacheSavedCost += cb.cacheSavedUsd;
+        b.inputCost += rowInCost;
+        b.cacheReadCost += rowCaReadCost;
+        b.cacheWriteCost += rowCaWriteCost;
+        b.outputCost += rowOutCost;
+        b.cacheSavedCost += rowSaved;
       };
 
       const dateKey = r.created_at.slice(0, 10);
@@ -1005,22 +1529,40 @@ export class KeyCodeDatabase {
       dailyMap.set(dateKey, daily);
 
       const provKey = (r.provider || r.engine || "pi").toLowerCase();
-      const prov = providerMap.get(provKey) ?? { ...emptyBucket(), isSubscription: cb.isSubscription };
+      const prov = providerMap.get(provKey) ?? { ...emptyBucket(), isSubscription };
       addTo(prov);
       providerMap.set(provKey, prov);
 
       const modelKey = (r.model_id || `${provKey}/default`).trim();
-      const mod = modelMap.get(modelKey) ?? { ...emptyBucket(), provider: provKey };
+      const mod = modelMap.get(modelKey) ?? {
+        ...emptyBucket(),
+        provider: provKey,
+        inputPerMillion: inRate,
+        cacheReadPerMillion: caReadRate,
+        cacheWritePerMillion: caWriteRate,
+        outputPerMillion: outRate,
+        pricingKnown,
+      };
+      if (pricingKnown) {
+        mod.inputPerMillion = inRate;
+        mod.cacheReadPerMillion = caReadRate;
+        mod.cacheWritePerMillion = caWriteRate;
+        mod.outputPerMillion = outRate;
+        mod.pricingKnown = true;
+      }
       addTo(mod);
       modelMap.set(modelKey, mod);
 
-      const thr = threadMap.get(r.thread_id) ?? {
+      const thr = threadMap.get(r.resolved_thread_id) ?? {
         ...emptyBucket(),
         title: r.title || "未命名会话",
         modelId: modelKey,
+        external: r.is_external_or_deleted === 1,
+        source: r.source || "apsis",
       };
+      thr.modelId = modelKey;
       addTo(thr);
-      threadMap.set(r.thread_id, thr);
+      threadMap.set(r.resolved_thread_id, thr);
     }
 
     const totalResponse = Math.max(0, totalOutput - totalThinking);
@@ -1066,7 +1608,7 @@ export class KeyCodeDatabase {
     const models = Array.from(modelMap.entries())
       .map(([modelId, v]) => {
         const tot = v.input + v.cached + v.cacheWrite + v.output;
-        const pricing = resolveModelPricing(modelId);
+        const fallbackPricing = v.pricingKnown ? null : resolveModelPricing(modelId);
         return {
           modelId,
           provider: v.provider,
@@ -1080,11 +1622,11 @@ export class KeyCodeDatabase {
           cacheWriteCostUsd: round4(v.cacheWriteCost),
           outputCostUsd: round4(v.outputCost),
           cacheSavedUsd: round4(v.cacheSavedCost),
-          inputPerMillion: pricing?.inputPerMillion ?? 0,
-          cacheReadPerMillion: pricing?.cacheReadPerMillion ?? 0,
-          cacheWritePerMillion: pricing?.cacheWritePerMillion ?? 0,
-          outputPerMillion: pricing?.outputPerMillion ?? 0,
-          pricingKnown: pricing !== null,
+          inputPerMillion: v.pricingKnown ? v.inputPerMillion : (fallbackPricing?.inputPerMillion ?? 0),
+          cacheReadPerMillion: v.pricingKnown ? v.cacheReadPerMillion : (fallbackPricing?.cacheReadPerMillion ?? 0),
+          cacheWritePerMillion: v.pricingKnown ? v.cacheWritePerMillion : (fallbackPricing?.cacheWritePerMillion ?? 0),
+          outputPerMillion: v.pricingKnown ? v.outputPerMillion : (fallbackPricing?.outputPerMillion ?? 0),
+          pricingKnown: v.pricingKnown || fallbackPricing !== null,
           percentage: totalProcessed > 0 ? (tot / totalProcessed) * 100 : 0,
         };
       })
@@ -1099,14 +1641,21 @@ export class KeyCodeDatabase {
         cachedTokens: v.cached,
         costUsd: round4(v.cost),
         cacheSavedUsd: round4(v.cacheSavedCost),
+        external: v.external,
+        source: v.source,
       }))
       .sort((a, b) => b.totalTokens - a.totalTokens);
 
     const activeDays = daily.filter((d) => d.total > 0).length;
     const avgDailyTokens = activeDays > 0 ? Math.round(totalProcessed / activeDays) : 0;
+    const syncStats = this.getUsageSyncStats();
 
     return {
       rangeDays,
+      scope: normalizedScope,
+      syncedLogFiles: syncStats.syncedLogFiles,
+      syncedLogSteps: syncStats.syncedLogSteps,
+      lastLogSyncAt: syncStats.lastLogSyncAt,
       totalInput,
       totalCached,
       totalCacheWrite,
@@ -1187,6 +1736,20 @@ export class KeyCodeDatabase {
     this.sqlite
       .prepare("UPDATE messages SET usage_json = ? WHERE id = ?")
       .run(usage ? JSON.stringify(usage) : null, messageId);
+
+    if (usage) {
+      const msgRow = this.sqlite
+        .prepare("SELECT thread_id, role, created_at FROM messages WHERE id = ?")
+        .get(messageId) as { thread_id: string; role: string; created_at: string } | undefined;
+      if (msgRow && msgRow.role === "assistant") {
+        this.upsertUsageLedgerEntry({
+          messageId,
+          threadId: msgRow.thread_id,
+          usage,
+          createdAt: msgRow.created_at,
+        });
+      }
+    }
   }
 
   getContextStats(threadId: string): ContextStats {

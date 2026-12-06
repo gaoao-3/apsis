@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -83,6 +84,8 @@ import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Psychology
@@ -118,9 +121,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AgyAccountQuota
 import dev.keycode.app.data.AgyModeInfo
@@ -184,6 +190,7 @@ fun ThreeTierComposer(
     driver: String = "pi",
     agyQuota: AgyAccountQuota? = null,
     onOpenAgyQuota: (() -> Unit)? = null,
+    quotaDrawerExpanded: Boolean = false,
     canCompact: Boolean = true,
     enterBehavior: String = "send",
     voiceConfig: VoiceConfig = VoiceConfig(),
@@ -339,7 +346,10 @@ fun ThreeTierComposer(
             onDismiss = { voiceHandle.cancel() },
         )
 
-        // THE 28dp TWO-ROW LIQUID GLASS PILL COMPOSER (Gemini Web v6)
+        // THE 28dp LIQUID GLASS PILL COMPOSER (V1 Integrated Telemetry Header + Input + Action Rail)
+        val showTopTelemetryHeader =
+            !voiceState.isActive &&
+                (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -349,10 +359,36 @@ fun ThreeTierComposer(
                     focused = isInputFocused || voiceState.isActive,
                     dark = dark,
                     baseColor = palette.composer,
-                )
-                .padding(start = 15.dp, end = 12.dp, top = 11.dp, bottom = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                ),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(composerShape),
+            ) {
+                if (showTopTelemetryHeader) {
+                    ComposerTopTelemetryHeader(
+                        dark = dark,
+                        modelId = modelId,
+                        agyQuota = agyQuota,
+                        onOpenAgyQuota = onOpenAgyQuota,
+                        quotaDrawerExpanded = quotaDrawerExpanded,
+                        contextStats = contextStats,
+                        onOpenContextSheet = onOpenContextSheet,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 15.dp,
+                            end = 12.dp,
+                            top = if (showTopTelemetryHeader) 9.dp else 11.dp,
+                            bottom = 9.dp,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
             // Row 1: Inline Attachments Strip + Borderless Expanding Input Area
             if (!voiceState.isActive) {
             val inputFocus = remember { FocusRequester() }
@@ -700,9 +736,11 @@ fun ThreeTierComposer(
                             }
                         Box {
                             ComposerMetaChip(
+                                prefix = if (isModePending) null else "模式",
                                 text = modeLabel,
                                 textColor = modeColor,
                                 containerColor = if (isModePending) palette.warning.copy(alpha = 0.16f) else palette.cardAlt.copy(alpha = 0.72f),
+                                borderColor = if (isModePending) palette.warning.copy(alpha = 0.35f) else palette.separator.copy(alpha = 0.40f),
                                 showDropdownArrow = !isModePending,
                                 onClick = { showModeMenu = true },
                             )
@@ -757,7 +795,7 @@ fun ThreeTierComposer(
                         val isPermPending = pendingAgyPermission != null && pendingAgyPermission != agyPermission
                         val basePermLabel =
                             when (effectivePerm) {
-                                "auto" -> "自动"
+                                "auto" -> "放行"
                                 "ask" -> "询问"
                                 else -> "跟随"
                             }
@@ -769,11 +807,27 @@ fun ThreeTierComposer(
                                 effectivePerm == "ask" -> palette.warning
                                 else -> palette.foreground
                             }
+                        val permissionContainerColor =
+                            when {
+                                isPermPending -> palette.warning.copy(alpha = 0.16f)
+                                effectivePerm == "auto" -> palette.success.copy(alpha = if (dark) 0.15f else 0.12f)
+                                effectivePerm == "ask" -> palette.warning.copy(alpha = if (dark) 0.15f else 0.12f)
+                                else -> palette.cardAlt.copy(alpha = 0.72f)
+                            }
+                        val permissionBorderColor =
+                            when {
+                                isPermPending -> palette.warning.copy(alpha = 0.35f)
+                                effectivePerm == "auto" -> palette.success.copy(alpha = 0.32f)
+                                effectivePerm == "ask" -> palette.warning.copy(alpha = 0.32f)
+                                else -> palette.separator.copy(alpha = 0.40f)
+                            }
                         Box {
                             ComposerMetaChip(
+                                prefix = if (isPermPending) null else "权限",
                                 text = permissionLabel,
                                 textColor = permissionColor,
-                                containerColor = if (isPermPending) palette.warning.copy(alpha = 0.16f) else palette.cardAlt.copy(alpha = 0.72f),
+                                containerColor = permissionContainerColor,
+                                borderColor = permissionBorderColor,
                                 showDropdownArrow = !isPermPending,
                                 onClick = { showPermissionMenu = true },
                             )
@@ -807,43 +861,15 @@ fun ThreeTierComposer(
                         }
                     }
 
-                    if (onOpenAgyQuota != null) {
-                        val minFrac = minAgyQuotaFraction(agyQuota)
-                        val quotaTint =
-                            when {
-                                minFrac != null -> quotaLevelColor(minFrac, palette)
-                                agyQuota?.error != null -> palette.warning
-                                else -> palette.secondaryText
-                            }
-                        val quotaLabel =
-                            when {
-                                minFrac != null -> formatQuotaPercent(minFrac)
-                                agyQuota?.error != null -> "异常"
-                                else -> "额度"
-                            }
-                        ComposerMetaChip(
-                            text = quotaLabel,
-                            textColor = quotaTint,
-                            containerColor = quotaTint.copy(alpha = 0.14f),
-                            leadingDotColor = quotaTint,
-                            onClick = onOpenAgyQuota,
-                        )
-                    }
                 }
                 } // end else (!voiceState.isActive)
 
-                // Right Fixed Cluster: 16dp Context Ring + Adaptive Morph Action Button
+                // Right Fixed Cluster: Adaptive Morph Action Button (Context Ring moved to Top Telemetry Header)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (!voiceState.isActive) {
-                    ContextUsageRingPill(
-                        contextStats = contextStats,
-                        palette = palette,
-                        onOpenContextSheet = onOpenContextSheet,
-                    )
-
                     val hasContent = text.isNotBlank() || pendingAttachments.isNotEmpty()
                     val haptic = LocalHapticFeedback.current
 
@@ -972,6 +998,8 @@ fun ThreeTierComposer(
                     }
                 }
             }
+                } // end inner input+rail Column
+            } // end clipped composer Column
         }
     }
 
@@ -1032,26 +1060,51 @@ private fun ComposerMetaChip(
     text: String,
     textColor: Color,
     containerColor: Color,
+    prefix: String? = null,
+    borderColor: Color = Color.Transparent,
     leadingDotColor: Color? = null,
     showDropdownArrow: Boolean = false,
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(9.dp))
+            .springPress(0.95f)
+            .clip(CircleShape)
             .background(containerColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 7.dp, vertical = 5.dp),
+            .then(
+                if (borderColor != Color.Transparent) {
+                    Modifier.border(0.75.dp, borderColor, CircleShape)
+                } else {
+                    Modifier
+                },
+            )
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         if (leadingDotColor != null) {
             StatusDot(leadingDotColor)
         }
+        if (!prefix.isNullOrBlank()) {
+            Text(
+                text = prefix,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp,
+                ),
+                color = palette.mutedText,
+                maxLines = 1,
+            )
+        }
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = textColor,
             maxLines = 1,
         )
@@ -1063,6 +1116,208 @@ private fun ComposerMetaChip(
                 tint = palette.mutedText,
             )
         }
+    }
+}
+
+internal fun formatTelemetryTokens(n: Int): String {
+    return when {
+        n >= 1_000_000 -> String.format(Locale.US, "%.1fM", n / 1_000_000.0)
+        n >= 100_000 -> String.format(Locale.US, "%dK", (n + 500) / 1_000)
+        n >= 1_000 -> String.format(Locale.US, "%.1fK", n / 1_000.0)
+        else -> n.toString()
+    }
+}
+
+@Composable
+private fun ComposerTopTelemetryHeader(
+    dark: Boolean,
+    modelId: String?,
+    agyQuota: AgyAccountQuota?,
+    onOpenAgyQuota: (() -> Unit)?,
+    quotaDrawerExpanded: Boolean,
+    contextStats: ContextStats,
+    onOpenContextSheet: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val headerBg = if (quotaDrawerExpanded) {
+        palette.accent.copy(alpha = if (dark) 0.14f else 0.10f)
+    } else {
+        palette.cardAlt.copy(alpha = if (dark) 0.42f else 0.56f)
+    }
+
+    Column(modifier = Modifier.fillMaxWidth().background(headerBg)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 15.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Left: Antigravity Active Model Group Quota Telemetry (or Context Label for non-Agy)
+            if (onOpenAgyQuota != null) {
+                val activeGroup = remember(agyQuota, modelId) {
+                    resolveActiveAgyQuotaGroup(agyQuota, modelId)
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenAgyQuota()
+                        }
+                        .padding(vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (activeGroup != null) {
+                        val b5h = activeGroup.buckets.firstOrNull { it.window == "5h" }
+                        val bWk = activeGroup.buckets.firstOrNull { it.window == "weekly" }
+                        val minFrac = listOfNotNull(b5h?.remainingFraction, bWk?.remainingFraction).minOrNull()
+                            ?: activeGroup.buckets.minOfOrNull { it.remainingFraction }
+                            ?: 1.0
+                        val dotColor = quotaLevelColor(minFrac, palette)
+                        val groupLabel = formatShortQuotaGroupName(activeGroup.displayName)
+                        val bottleneckBucket =
+                            listOfNotNull(b5h, bWk)
+                                .minByOrNull { it.remainingFraction }
+                                ?: activeGroup.buckets.minByOrNull { it.remainingFraction }
+                        val resetCountdown = formatCompactResetCountdown(
+                            bottleneckBucket?.resetTime ?: b5h?.resetTime ?: bWk?.resetTime,
+                        )
+                        val telemetryText = buildAnnotatedString {
+                            withStyle(SpanStyle(color = palette.foreground, fontWeight = FontWeight.SemiBold)) {
+                                append(groupLabel)
+                            }
+                            if (b5h != null && bWk != null) {
+                                withStyle(SpanStyle(color = palette.mutedText)) { append(" · 5h ") }
+                                withStyle(
+                                    SpanStyle(
+                                        color = quotaLevelColor(b5h.remainingFraction, palette),
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                ) {
+                                    append(formatQuotaPercent(b5h.remainingFraction))
+                                }
+                                withStyle(SpanStyle(color = palette.mutedText)) { append(" · 周 ") }
+                                withStyle(
+                                    SpanStyle(
+                                        color = quotaLevelColor(bWk.remainingFraction, palette),
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                ) {
+                                    append(formatQuotaPercent(bWk.remainingFraction))
+                                }
+                            } else {
+                                val single = b5h ?: bWk ?: activeGroup.buckets.firstOrNull()
+                                if (single != null) {
+                                    withStyle(SpanStyle(color = palette.mutedText)) { append(" · ") }
+                                    withStyle(
+                                        SpanStyle(
+                                            color = quotaLevelColor(single.remainingFraction, palette),
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                    ) {
+                                        append(formatQuotaPercent(single.remainingFraction))
+                                    }
+                                }
+                            }
+                            if (!resetCountdown.isNullOrBlank()) {
+                                withStyle(SpanStyle(color = palette.mutedText, fontSize = 10.5.sp)) {
+                                    append(" · ")
+                                    append(resetCountdown)
+                                }
+                            }
+                        }
+
+                        StatusDot(dotColor)
+                        Text(
+                            text = telemetryText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    } else if (agyQuota?.error != null) {
+                        StatusDot(palette.warning)
+                        Text(
+                            text = "配额暂不可用 · 点击查看",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = palette.warning,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    } else {
+                        StatusDot(palette.mutedText)
+                        Text(
+                            text = "Antigravity 额度 · 点击展开",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = palette.secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    Icon(
+                        imageVector = if (quotaDrawerExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (quotaDrawerExpanded) "收起配额抽屉" else "展开配额抽屉",
+                        modifier = Modifier.size(15.dp),
+                        tint = if (quotaDrawerExpanded) palette.accent else palette.mutedText,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(0.75.dp)
+                        .height(12.dp)
+                        .background(palette.separator.copy(alpha = 0.65f)),
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenContextSheet() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = if (contextStats.contextWindow > 0) {
+                            "上下文 · ${formatTelemetryTokens(contextStats.contextTokens)} / ${formatTelemetryTokens(contextStats.contextWindow)}"
+                        } else {
+                            "上下文窗口"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // Right: Context Ring + Token & Percent Telemetry
+            ContextUsageRingPill(
+                contextStats = contextStats,
+                palette = palette,
+                showTokenCount = onOpenAgyQuota != null,
+                onOpenContextSheet = onOpenContextSheet,
+            )
+        }
+
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = palette.separator.copy(alpha = 0.45f),
+        )
     }
 }
 
@@ -1437,6 +1692,7 @@ fun PiBrandBadge(
 private fun ContextUsageRingPill(
     contextStats: ContextStats,
     palette: dev.keycode.app.ui.theme.KeyCodePalette,
+    showTokenCount: Boolean = false,
     onOpenContextSheet: () -> Unit,
 ) {
     val targetPct = contextStats.contextPercent.toFloat().coerceIn(0f, 100f)
@@ -1447,11 +1703,17 @@ private fun ContextUsageRingPill(
         label = "ctx-ring-pct",
     )
     val hasCacheHit = isPromptCacheWarm(contextStats)
-    val ringLabel = formatCompactContextPercent(
+    val pctLabel = formatCompactContextPercent(
         contextTokens = contextStats.contextTokens,
         contextPercent = targetPct.toDouble(),
         contextWindow = contextStats.contextWindow,
     )
+    val ringLabel =
+        if (showTokenCount && contextStats.contextTokens > 0 && contextStats.contextWindow > 0) {
+            "${formatTelemetryTokens(contextStats.contextTokens)} · $pctLabel"
+        } else {
+            pctLabel
+        }
     val labelColor = if (targetPct >= 80f) palette.danger else palette.secondaryText
     val trackColor = palette.mutedText.copy(alpha = 0.25f)
 
@@ -1460,14 +1722,14 @@ private fun ContextUsageRingPill(
             .springPress(0.94f)
             .clip(CircleShape)
             .clickable { onOpenContextSheet() }
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(contentAlignment = Alignment.BottomEnd) {
-            Canvas(modifier = Modifier.size(16.dp)) {
+            Canvas(modifier = Modifier.size(14.dp)) {
                 val pct = animatedPctState.value
-                val strokeW = 2.dp.toPx()
+                val strokeW = 1.8.dp.toPx()
                 drawArc(
                     color = trackColor,
                     startAngle = 0f,
@@ -1499,7 +1761,7 @@ private fun ContextUsageRingPill(
             if (hasCacheHit) {
                 Box(
                     modifier = Modifier
-                        .size(5.dp)
+                        .size(4.5.dp)
                         .clip(CircleShape)
                         .background(palette.success),
                 )
@@ -1508,10 +1770,12 @@ private fun ContextUsageRingPill(
         Text(
             text = ringLabel,
             style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace,
             ),
             color = labelColor,
+            maxLines = 1,
         )
     }
 }

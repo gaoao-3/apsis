@@ -109,4 +109,44 @@ class UsageAndContextFormatTest {
         assertEquals("42.5" to "K", splitTokenDisplay(42_500L))
         assertEquals("800" to "", splitTokenDisplay(800L))
     }
+
+    @Test
+    fun resolvesActiveAgyQuotaGroupAndCompactTelemetry() {
+        val quota = AgyAccountQuota(
+            accountId = "acct-1",
+            planTier = "Google AI Ultra",
+            groups = listOf(
+                AgyQuotaGroup(
+                    displayName = "Gemini Models",
+                    buckets = listOf(
+                        AgyQuotaBucket(bucketId = "g-5h", displayName = "Five Hour", window = "5h", remainingFraction = 0.98),
+                        AgyQuotaBucket(bucketId = "g-w", displayName = "Weekly", window = "weekly", remainingFraction = 0.66),
+                    ),
+                ),
+                AgyQuotaGroup(
+                    displayName = "Claude and GPT models",
+                    buckets = listOf(
+                        AgyQuotaBucket(bucketId = "c-5h", displayName = "Five Hour", window = "5h", remainingFraction = 1.0),
+                        AgyQuotaBucket(bucketId = "c-w", displayName = "Weekly", window = "weekly", remainingFraction = 0.87),
+                    ),
+                ),
+            ),
+        )
+        assertEquals("Gemini", formatShortQuotaGroupName(resolveActiveAgyQuotaGroup(quota, "gemini-3.1-pro-high")!!.displayName))
+        assertEquals("Claude/GPT", formatShortQuotaGroupName(resolveActiveAgyQuotaGroup(quota, "claude-opus-4-6")!!.displayName))
+        assertEquals("Claude/GPT", formatShortQuotaGroupName(resolveActiveAgyQuotaGroup(quota, "gpt-oss-120b")!!.displayName))
+        // Unknown model falls back to the group with lowest remaining fraction (Gemini 66%)
+        assertEquals("Gemini", formatShortQuotaGroupName(resolveActiveAgyQuotaGroup(quota, "custom-model")!!.displayName))
+
+        val now = Instant.parse("2026-12-06T00:00:00Z").toEpochMilli()
+        assertEquals("2天14h", formatCompactResetCountdown("2026-12-08T14:00:00Z", now))
+        assertEquals("4h20m", formatCompactResetCountdown("2026-12-06T04:20:00Z", now))
+        assertEquals("45m", formatCompactResetCountdown("2026-12-06T00:45:00Z", now))
+        assertEquals("即将重置", formatCompactResetCountdown("2026-12-06T00:00:30Z", now))
+
+        assertEquals("428K", formatTelemetryTokens(428_100))
+        assertEquals("18.5K", formatTelemetryTokens(18_500))
+        assertEquals("1.2M", formatTelemetryTokens(1_200_000))
+        assertEquals("640", formatTelemetryTokens(640))
+    }
 }

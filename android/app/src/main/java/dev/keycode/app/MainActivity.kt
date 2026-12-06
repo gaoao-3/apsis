@@ -141,9 +141,8 @@ class MainActivity : ComponentActivity() {
                     val threadId = uriStr.removePrefix("keycode://threads/").substringBefore('?')
                     if (threadId.isNotBlank()) {
                         pendingDeepLink.value = null
-                        navController.navigate("chat/$threadId") {
-                            launchSingleTop = true
-                        }
+                        store.requestOpenThreadInShell(threadId)
+                        navController.popBackStack("home", inclusive = false)
                     }
                 }
             }
@@ -219,8 +218,8 @@ class MainActivity : ComponentActivity() {
                                 UsageScreen(
                                     store = store,
                                     onOpenThread = { tid ->
-                                        navController.popBackStack()
-                                        navController.navigate("chat/$tid")
+                                        store.requestOpenThreadInShell(tid)
+                                        navController.popBackStack("home", inclusive = false)
                                     },
                                     onBack = { navController.popBackStack() },
                                 )
@@ -228,7 +227,10 @@ class MainActivity : ComponentActivity() {
                             composable("host") {
                                 HostRootScreen(
                                     store = store,
-                                    onOpenThread = { tid -> navController.navigate("chat/$tid") },
+                                    onOpenThread = { tid ->
+                                        store.requestOpenThreadInShell(tid)
+                                        navController.popBackStack("home", inclusive = false)
+                                    },
                                     onOpenUsage = { navController.navigate("usage") },
                                     onBack = { navController.popBackStack() },
                                 )

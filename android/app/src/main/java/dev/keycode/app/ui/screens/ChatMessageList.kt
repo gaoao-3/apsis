@@ -608,7 +608,9 @@ internal fun AssistantTurnItem(
     workspaceRoot: String? = null,
     onOpenFilePreview: ((HostFileLinkTarget) -> Unit)? = null,
     onOpenGitDiff: (() -> Unit)? = null,
+    onOpenCheckpoints: (() -> Unit)? = null,
     onQuoteText: ((String) -> Unit)? = null,
+    onForkFromMessage: ((messageId: String?, preview: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -730,6 +732,7 @@ internal fun AssistantTurnItem(
                 files = changedFiles,
                 onOpenFile = onOpenFilePreview,
                 onOpenGitDiff = onOpenGitDiff,
+                onOpenCheckpoints = onOpenCheckpoints,
             )
         }
 
@@ -844,6 +847,9 @@ internal fun AssistantTurnItem(
             },
             onQuoteText = onQuoteText?.let { cb ->
                 { cb(turn.finalAnswerText) }
+            },
+            onForkFromHere = onForkFromMessage?.let { cb ->
+                { cb(turn.finalAnswerMessageId, turn.finalAnswerText.trim().take(80)) }
             },
             onDismiss = { showActions = false },
         )

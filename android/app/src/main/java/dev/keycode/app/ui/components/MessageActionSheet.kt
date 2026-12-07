@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.FormatQuote
@@ -48,6 +49,7 @@ fun MessageActionSheet(
     onSelectText: (() -> Unit)? = null,
     onCopyCode: (() -> Unit)? = null,
     onQuoteText: (() -> Unit)? = null,
+    onForkFromHere: (() -> Unit)? = null,
     selecting: Boolean = false,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -91,6 +93,17 @@ fun MessageActionSheet(
                     hint = "点选段落插入引用块继续追问",
                     onClick = {
                         onQuoteText()
+                        onDismiss()
+                    },
+                )
+            }
+            if (onForkFromHere != null) {
+                ActionRow(
+                    icon = Icons.AutoMirrored.Rounded.CallSplit,
+                    label = "从此分叉新会话",
+                    hint = "保留到此条的上下文并可选创建隔离 Worktree",
+                    onClick = {
+                        onForkFromHere()
                         onDismiss()
                     },
                 )

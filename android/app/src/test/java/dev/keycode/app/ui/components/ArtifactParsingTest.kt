@@ -47,7 +47,21 @@ class ArtifactParsingTest {
             "<!DOCTYPE html><html><head><title>T</title></head><body>Hi</body></html>",
             isDark = false,
             desktopViewport = true,
+            uiStyle = "retro",
+            accentHex = "#4ADE80",
         )
+        assertTrue(fullDoc.contains("id=\"apsis-motion-kit\""))
+        assertTrue(fullDoc.contains("styleName='retro'"))
+        assertTrue(fullDoc.contains("--apsis-accent:#4ADE80"))
+        assertTrue(fullDoc.contains("motion:motion"))
+        assertTrue(fullDoc.contains("flipNumber:function"))
+        assertTrue(fullDoc.contains("transition:function"))
+        assertTrue(fullDoc.contains("configure:function"))
+        assertTrue(fullDoc.contains("sortable:function"))
+        assertTrue(fullDoc.contains("kanban:function"))
+        assertTrue(fullDoc.contains("animateChart:function"))
+        assertTrue(fullDoc.contains("apsis-drag-active"))
+        assertTrue(fullDoc.contains("apsis-lane-over"))
         assertTrue(fullDoc.contains("window.apsis={theme:'light'"))
         assertTrue(fullDoc.contains("width=1024"))
     }

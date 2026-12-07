@@ -15,6 +15,7 @@ import type {
   PendingUiFormField,
   PendingUiRequest,
   ProjectRecord,
+  QueuedMessageRecord,
   ThinkingLevel,
   ThreadEngine,
   ThreadMessage,
@@ -22,6 +23,8 @@ import type {
   ThreadSummary,
   TodoItem,
   ToolCallRecord,
+  TurnCheckpointKind,
+  TurnCheckpointRecord,
 } from "./types.ts";
 import { computeMessageCostBreakdown, resolveModelPricing } from "./modelPricing.ts";
 import { resolveEffectiveContextWindow } from "./modelWindow.ts";
@@ -478,6 +481,32 @@ export class KeyCodeDatabase {
         duration_ms INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_task ON scheduled_task_runs(task_id, started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS turn_checkpoints (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        message_id TEXT,
+        seq INTEGER NOT NULL,
+        label TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'turn',
+        tree_sha TEXT NOT NULL,
+        base_head TEXT,
+        branch TEXT,
+        file_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_thread ON turn_checkpoints(thread_id, seq DESC);
+
+      CREATE TABLE IF NOT EXISTS queued_messages (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'follow_up',
+        attachment_ids_json TEXT NOT NULL DEFAULT '[]',
+        position INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_queued_messages_thread ON queued_messages(thread_id, position ASC);
     `);
 
     // 0.9.17：会话可以选引擎（pi / agy）并记录 ACP 会话与所用账号。
@@ -2786,5 +2815,264 @@ export class KeyCodeDatabase {
       finishedAt: (r.finished_at as string | null) ?? null,
       durationMs: typeof r.duration_ms === "number" ? r.duration_ms : null,
     }));
+  }
+
+  // --- Turn Checkpoints (P2-1) ---
+
+  private mapCheckpointRow(r: Record<string, unknown>): TurnCheckpointRecord {
+    const rawKind = String(r.kind ?? "turn");
+    const kind: TurnCheckpointKind =
+      rawKind === "manual" || rawKind === "safety" ? rawKind : "turn";
+    return {
+      id: String(r.id),
+      threadId: String(r.thread_id),
+      messageId: (r.message_id as string | null) ?? null,
+      seq: Number(r.seq ?? 0),
+      label: String(r.label ?? ""),
+      kind,
+      treeSha: String(r.tree_sha ?? ""),
+      baseHead: (r.base_head as string | null) ?? null,
+      branch: (r.branch as string | null) ?? null,
+      fileCount: Number(r.file_count ?? 0),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  createTurnCheckpoint(input: {
+    readonly id?: string;
+    readonly threadId: string;
+    readonly messageId?: string | null;
+    readonly label: string;
+    readonly kind?: TurnCheckpointKind;
+    readonly treeSha: string;
+    readonly baseHead?: string | null;
+    readonly branch?: string | null;
+    readonly fileCount?: number;
+  }): TurnCheckpointRecord {
+    const id = input.id ?? `chk_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const now = new Date().toISOString();
+    const maxRow = this.sqlite
+      .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM turn_checkpoints WHERE thread_id = ?")
+      .get(input.threadId) as { max_seq?: number } | undefined;
+    const seq = Number(maxRow?.max_seq ?? 0) + 1;
+    this.sqlite
+      .prepare(
+        `INSERT INTO turn_checkpoints (
+          id, thread_id, message_id, seq, label, kind, tree_sha, base_head, branch, file_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.threadId,
+        input.messageId ?? null,
+        seq,
+        input.label.slice(0, 160),
+        input.kind ?? "turn",
+        input.treeSha,
+        input.baseHead ?? null,
+        input.branch ?? null,
+        Math.max(0, Math.trunc(input.fileCount ?? 0)),
+        now,
+      );
+    return this.getTurnCheckpoint(id)!;
+  }
+
+  linkTurnCheckpointMessage(checkpointId: string, messageId: string): void {
+    this.sqlite
+      .prepare("UPDATE turn_checkpoints SET message_id = ? WHERE id = ?")
+      .run(messageId, checkpointId);
+  }
+
+  getTurnCheckpoint(id: string): TurnCheckpointRecord | null {
+    const row = this.sqlite
+      .prepare("SELECT * FROM turn_checkpoints WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapCheckpointRow(row) : null;
+  }
+
+  listTurnCheckpoints(threadId: string, limit = 50): TurnCheckpointRecord[] {
+    const clamped = Math.max(1, Math.min(100, Math.trunc(limit) || 50));
+    const rows = this.sqlite
+      .prepare("SELECT * FROM turn_checkpoints WHERE thread_id = ? ORDER BY seq DESC LIMIT ?")
+      .all(threadId, clamped) as Record<string, unknown>[];
+    return rows.map((r) => this.mapCheckpointRow(r));
+  }
+
+  pruneTurnCheckpoints(threadId: string, maxKeep = 60): TurnCheckpointRecord[] {
+    const keep = Math.max(5, Math.min(200, Math.trunc(maxKeep) || 60));
+    const stale = this.sqlite
+      .prepare(
+        `SELECT * FROM turn_checkpoints
+         WHERE thread_id = ? AND id NOT IN (
+           SELECT id FROM turn_checkpoints WHERE thread_id = ? ORDER BY seq DESC LIMIT ?
+         )`,
+      )
+      .all(threadId, threadId, keep) as Record<string, unknown>[];
+    if (stale.length === 0) return [];
+    const mapped = stale.map((r) => this.mapCheckpointRow(r));
+    const del = this.sqlite.prepare("DELETE FROM turn_checkpoints WHERE id = ?");
+    for (const item of mapped) {
+      del.run(item.id);
+    }
+    return mapped;
+  }
+
+  deleteTurnCheckpoint(id: string): boolean {
+    const res = this.sqlite.prepare("DELETE FROM turn_checkpoints WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  // --- Queued Messages (P2-2) ---
+
+  private mapQueuedMessageRow(r: Record<string, unknown>): QueuedMessageRecord {
+    const rawMode = String(r.mode ?? "follow_up");
+    const mode: "auto" | "steer" | "follow_up" =
+      rawMode === "auto" || rawMode === "steer" ? rawMode : "follow_up";
+    const attachmentIds = parseJsonSafe<string[]>(
+      typeof r.attachment_ids_json === "string" ? r.attachment_ids_json : null,
+      [],
+    ).filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+    return {
+      id: String(r.id),
+      threadId: String(r.thread_id),
+      text: String(r.text ?? ""),
+      mode,
+      attachmentIds,
+      position: Number(r.position ?? 0),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  listQueuedMessages(threadId: string): QueuedMessageRecord[] {
+    const rows = this.sqlite
+      .prepare("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC")
+      .all(threadId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapQueuedMessageRow(r));
+  }
+
+  getQueuedMessage(id: string): QueuedMessageRecord | null {
+    const row = this.sqlite
+      .prepare("SELECT * FROM queued_messages WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapQueuedMessageRow(row) : null;
+  }
+
+  enqueueMessage(input: {
+    readonly threadId: string;
+    readonly text: string;
+    readonly mode?: "auto" | "steer" | "follow_up";
+    readonly attachmentIds?: readonly string[];
+  }): QueuedMessageRecord {
+    const id = `qmsg_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const now = new Date().toISOString();
+    const maxRow = this.sqlite
+      .prepare("SELECT COALESCE(MAX(position), 0) AS max_pos FROM queued_messages WHERE thread_id = ?")
+      .get(input.threadId) as { max_pos?: number } | undefined;
+    const position = Number(maxRow?.max_pos ?? 0) + 1;
+    const attachments = (input.attachmentIds ?? []).filter((s) => typeof s === "string" && s.trim().length > 0);
+    this.sqlite
+      .prepare(
+        `INSERT INTO queued_messages (id, thread_id, text, mode, attachment_ids_json, position, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.threadId,
+        input.text,
+        input.mode ?? "follow_up",
+        JSON.stringify(attachments),
+        position,
+        now,
+      );
+    return this.getQueuedMessage(id)!;
+  }
+
+  dequeueNextMessage(threadId: string): QueuedMessageRecord | null {
+    const row = this.sqlite
+      .prepare("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC LIMIT 1")
+      .get(threadId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const item = this.mapQueuedMessageRow(row);
+    const res = this.sqlite.prepare("DELETE FROM queued_messages WHERE id = ?").run(item.id);
+    return res.changes > 0 ? item : null;
+  }
+
+  deleteQueuedMessage(threadId: string, itemId: string): boolean {
+    const res = this.sqlite
+      .prepare("DELETE FROM queued_messages WHERE thread_id = ? AND id = ?")
+      .run(threadId, itemId);
+    return res.changes > 0;
+  }
+
+  clearQueuedMessages(threadId: string): number {
+    const res = this.sqlite
+      .prepare("DELETE FROM queued_messages WHERE thread_id = ?")
+      .run(threadId);
+    return Number(res.changes ?? 0);
+  }
+
+  // --- Thread Fork Helper (P2-2) ---
+
+  /**
+   * 克隆原会话指定消息节点（含）之前的全部消息到新分叉会话中；
+   * 刻意不写入 usage_ledger，避免分叉后重复统计历史费用。
+   */
+  cloneMessagesIntoThread(
+    sourceThreadId: string,
+    targetThreadId: string,
+    upToMessageId?: string | null,
+  ): ThreadMessage[] {
+    const rows = this.sqlite
+      .prepare(
+        `SELECT id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
+         FROM messages WHERE thread_id = ? ORDER BY rowid ASC`,
+      )
+      .all(sourceThreadId) as MessageRow[];
+
+    let slice = rows;
+    if (upToMessageId) {
+      const idx = rows.findIndex((r) => r.id === upToMessageId);
+      if (idx === -1) {
+        throw new Error("指定的分叉消息不存在于当前会话中");
+      }
+      slice = rows.slice(0, idx + 1);
+    }
+
+    const insert = this.sqlite.prepare(
+      `INSERT INTO messages (
+        id, thread_id, role, text, thinking, tool_calls_json, attachments_json, usage_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const cloned: ThreadMessage[] = [];
+    let lastAssistantPreview: string | null = null;
+    for (const row of slice) {
+      const newId = crypto.randomUUID();
+      insert.run(
+        newId,
+        targetThreadId,
+        row.role,
+        row.text,
+        row.thinking,
+        row.tool_calls_json,
+        row.attachments_json,
+        null, // 历史消息已在原会话计费，克隆消息不再携带 usage 以防二次统计
+        row.created_at,
+      );
+      if (row.role === "assistant" && row.text.trim()) {
+        lastAssistantPreview = row.text.trim().slice(0, 140);
+      }
+      cloned.push(
+        mapMessageRow({
+          ...row,
+          id: newId,
+          thread_id: targetThreadId,
+          usage_json: null,
+        }),
+      );
+    }
+    if (lastAssistantPreview) {
+      this.updateThread(targetThreadId, { latestAssistantPreview: lastAssistantPreview });
+    }
+    return cloned;
   }
 }

@@ -322,3 +322,80 @@ export interface ArtifactDetail extends ArtifactSummary {
   readonly note: string | null;
   readonly versions: readonly ArtifactVersionMeta[];
 }
+
+export type TurnCheckpointKind = "turn" | "manual" | "safety";
+
+export interface TurnCheckpointRecord {
+  readonly id: string;
+  readonly threadId: string;
+  readonly messageId: string | null;
+  readonly seq: number;
+  readonly label: string;
+  readonly kind: TurnCheckpointKind;
+  readonly treeSha: string;
+  readonly baseHead: string | null;
+  readonly branch: string | null;
+  readonly fileCount: number;
+  readonly createdAt: string;
+}
+
+export interface CheckpointDiffSummary {
+  readonly checkpointId: string;
+  readonly treeSha: string;
+  readonly filesChanged: number;
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly statText: string;
+  readonly diffPreview: string;
+}
+
+export interface QueuedMessageRecord {
+  readonly id: string;
+  readonly threadId: string;
+  readonly text: string;
+  readonly mode: "auto" | "steer" | "follow_up";
+  readonly attachmentIds: readonly string[];
+  readonly position: number;
+  readonly createdAt: string;
+}
+
+export type DoctorCheckStatus = "ok" | "warn" | "error";
+
+export type DoctorCheckCategory = "engine" | "toolchain" | "runtime" | "network";
+
+export interface DoctorCheckItem {
+  readonly id: string;
+  readonly category: DoctorCheckCategory;
+  readonly name: string;
+  readonly status: DoctorCheckStatus;
+  readonly summary: string;
+  readonly detail: string | null;
+  readonly version: string | null;
+  readonly path: string | null;
+  readonly fixCommand: string | null;
+}
+
+export interface DoctorReport {
+  readonly checkedAt: string;
+  readonly overallStatus: DoctorCheckStatus;
+  readonly okCount: number;
+  readonly warnCount: number;
+  readonly errorCount: number;
+  readonly checks: readonly DoctorCheckItem[];
+}
+
+export type ProjectActionSource = "custom" | "npm" | "script" | "make" | "gradle" | "toolchain";
+
+export interface ProjectActionItem {
+  readonly id: string;
+  readonly label: string;
+  readonly command: string;
+  readonly source: ProjectActionSource;
+  readonly description: string | null;
+}
+
+export interface GitStashEntry {
+  readonly ref: string;
+  readonly summary: string;
+  readonly relativeTime: string;
+}

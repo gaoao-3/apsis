@@ -333,3 +333,179 @@ export async function commitChanges(input: {
     summary: msg,
   };
 }
+
+// --- P2-4: Git Branch / Pull / Push / Stash / Single-File Discard ---
+
+const STASH_REF_RE = /^stash@\{\d+\}$/;
+
+function isSafeGitRef(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || s.length > 128) return false;
+  if (s.startsWith("-") || s.startsWith("/") || s.endsWith("/") || s.endsWith(".")) return false;
+  if (s.includes("..") || s.includes("@{") || s.includes("//") || s.endsWith(".lock")) return false;
+  return !/[\s~^:?*\[\\\x00-\x1f\x7f]/.test(s);
+}
+
+export async function checkoutBranch(input: {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly create?: boolean;
+}): Promise<{ readonly ok: true; readonly branch: string; readonly output: string } | { readonly ok: false; readonly error: string }> {
+  const clean = input.branch.trim();
+  if (!isSafeGitRef(clean)) {
+    return { ok: false, error: "分支名格式无效" };
+  }
+  const args = input.create ? ["checkout", "-b", clean] : ["checkout", clean];
+  const res = await runGit(input.cwd, args);
+  if (!res.ok) {
+    return { ok: false, error: res.stderr.trim() || res.stdout.trim() || "切换分支失败" };
+  }
+  const currentRes = await runGit(input.cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  return {
+    ok: true,
+    branch: currentRes.ok ? currentRes.stdout.trim() : clean,
+    output: (res.stdout || res.stderr).trim(),
+  };
+}
+
+export async function pullChanges(input: {
+  readonly cwd: string;
+  readonly rebase?: boolean;
+}): Promise<{ readonly ok: true; readonly output: string } | { readonly ok: false; readonly error: string }> {
+  const args = input.rebase !== false ? ["pull", "--rebase", "--autostash"] : ["pull", "--ff-only"];
+  const res = await runGit(input.cwd, args);
+  if (!res.ok) {
+    return { ok: false, error: res.stderr.trim() || res.stdout.trim() || "git pull 失败" };
+  }
+  return { ok: true, output: (res.stdout || res.stderr).trim() || "已同步最新代码" };
+}
+
+export async function pushChanges(input: {
+  readonly cwd: string;
+  readonly setUpstream?: boolean;
+}): Promise<{ readonly ok: true; readonly output: string } | { readonly ok: false; readonly error: string }> {
+  let args: string[] = ["push"];
+  if (input.setUpstream) {
+    const branchRes = await runGit(input.cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const branch = branchRes.ok ? branchRes.stdout.trim() : "";
+    if (!branch || branch === "HEAD" || !isSafeGitRef(branch)) {
+      return { ok: false, error: "当前处于游离 HEAD，无法自动设置上游分支" };
+    }
+    args = ["push", "-u", "origin", branch];
+  } else {
+    // 若尚未跟踪上游分支，自动带 -u origin <branch>
+    const upstreamRes = await runGit(input.cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+    if (!upstreamRes.ok) {
+      const branchRes = await runGit(input.cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+      const branch = branchRes.ok ? branchRes.stdout.trim() : "";
+      if (branch && branch !== "HEAD" && isSafeGitRef(branch)) {
+        args = ["push", "-u", "origin", branch];
+      }
+    }
+  }
+  const res = await runGit(input.cwd, args);
+  if (!res.ok) {
+    return { ok: false, error: res.stderr.trim() || res.stdout.trim() || "git push 失败" };
+  }
+  return { ok: true, output: (res.stderr || res.stdout).trim() || "推送成功" };
+}
+
+export async function listStashes(
+  cwd: string,
+): Promise<Array<{ readonly ref: string; readonly summary: string; readonly relativeTime: string }>> {
+  const res = await runGit(cwd, ["stash", "list", "--format=%gd\t%cr\t%gs"]);
+  if (!res.ok || !res.stdout.trim()) return [];
+  const entries: Array<{ readonly ref: string; readonly summary: string; readonly relativeTime: string }> = [];
+  for (const line of res.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [ref = "", relativeTime = "", ...rest] = line.split("\t");
+    if (!STASH_REF_RE.test(ref)) continue;
+    entries.push({
+      ref,
+      relativeTime: relativeTime.trim(),
+      summary: rest.join("\t").trim() || ref,
+    });
+  }
+  return entries;
+}
+
+export async function stashPush(input: {
+  readonly cwd: string;
+  readonly message?: string;
+  readonly includeUntracked?: boolean;
+}): Promise<{ readonly ok: true; readonly output: string } | { readonly ok: false; readonly error: string }> {
+  const args = ["stash", "push"];
+  if (input.includeUntracked !== false) args.push("-u");
+  const msg = input.message?.trim();
+  if (msg) {
+    args.push("-m", msg.slice(0, 140));
+  }
+  const res = await runGit(input.cwd, args);
+  if (!res.ok) {
+    return { ok: false, error: res.stderr.trim() || res.stdout.trim() || "git stash push 失败" };
+  }
+  return { ok: true, output: (res.stdout || res.stderr).trim() || "已暂存工作区改动" };
+}
+
+export async function stashPop(input: {
+  readonly cwd: string;
+  readonly stashRef?: string;
+}): Promise<{ readonly ok: true; readonly output: string } | { readonly ok: false; readonly error: string }> {
+  const ref = input.stashRef?.trim();
+  if (ref && !STASH_REF_RE.test(ref)) {
+    return { ok: false, error: "Stash 引用格式无效" };
+  }
+  const args = ref ? ["stash", "pop", ref] : ["stash", "pop"];
+  const res = await runGit(input.cwd, args);
+  if (!res.ok) {
+    return { ok: false, error: res.stderr.trim() || res.stdout.trim() || "git stash pop 失败" };
+  }
+  return { ok: true, output: (res.stdout || res.stderr).trim() || "已恢复暂存改动" };
+}
+
+export async function discardFileChanges(input: {
+  readonly cwd: string;
+  readonly filePath: string;
+}): Promise<{ readonly ok: true; readonly path: string; readonly kind: "restored" | "removed" } | { readonly ok: false; readonly error: string }> {
+  const cleanRel = input.filePath.replace(/\\/g, "/").trim().replace(/^\.\//, "");
+  if (!cleanRel || cleanRel.startsWith("/") || cleanRel.startsWith("-") || cleanRel.split("/").includes("..")) {
+    return { ok: false, error: "文件路径无效" };
+  }
+  const rootRes = await runGit(input.cwd, ["rev-parse", "--show-toplevel"]);
+  if (!rootRes.ok) {
+    return { ok: false, error: "当前目录不是 Git 仓库" };
+  }
+  const repoRoot = fs.realpathSync(rootRes.stdout.trim());
+  const abs = path.resolve(repoRoot, cleanRel);
+  if (!abs.startsWith(repoRoot + path.sep)) {
+    return { ok: false, error: "文件路径越界" };
+  }
+
+  // 检查是否已跟踪
+  const trackedRes = await runGit(repoRoot, ["ls-files", "--error-unmatch", "--", cleanRel]);
+  if (trackedRes.ok) {
+    // 若已暂存先取消暂存，再恢复到 HEAD
+    await runGit(repoRoot, ["reset", "HEAD", "--", cleanRel]);
+    const coRes = await runGit(repoRoot, ["checkout", "--", cleanRel]);
+    if (!coRes.ok) {
+      return { ok: false, error: coRes.stderr.trim() || "撤销文件改动失败" };
+    }
+    return { ok: true, path: cleanRel, kind: "restored" };
+  }
+
+  // 未跟踪文件：确保真实路径未逃逸出仓库再删除
+  if (!fs.existsSync(abs)) {
+    return { ok: false, error: "文件不存在" };
+  }
+  const stat = fs.lstatSync(abs);
+  if (stat.isSymbolicLink()) {
+    fs.unlinkSync(abs);
+    return { ok: true, path: cleanRel, kind: "removed" };
+  }
+  const realAbs = fs.realpathSync(abs);
+  if (!realAbs.startsWith(repoRoot + path.sep)) {
+    return { ok: false, error: "拒绝删除指向仓库外部的路径" };
+  }
+  fs.rmSync(realAbs, { recursive: false, force: true });
+  return { ok: true, path: cleanRel, kind: "removed" };
+}

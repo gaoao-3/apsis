@@ -34,13 +34,19 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -136,12 +142,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -677,7 +688,7 @@ fun ArtifactViewerDialog(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         desktopViewport = !desktopViewport
                                     },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(36.dp).springPress(0.90f),
                                 ) {
                                     Icon(
                                         imageVector = if (desktopViewport) Icons.Rounded.Smartphone else Icons.Rounded.DesktopWindows,
@@ -700,7 +711,7 @@ fun ArtifactViewerDialog(
                                                 ArtifactViewerTab.CONSOLE
                                             }
                                         },
-                                        modifier = Modifier.size(36.dp),
+                                        modifier = Modifier.size(36.dp).springPress(0.90f),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Terminal,
@@ -747,7 +758,7 @@ fun ArtifactViewerDialog(
                                         ArtifactViewerTab.SOURCE
                                     }
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(36.dp).springPress(0.90f),
                             ) {
                                 Icon(
                                     imageVector = if (activeTab == ArtifactViewerTab.SOURCE) Icons.Rounded.Visibility else Icons.Rounded.Code,
@@ -764,7 +775,7 @@ fun ArtifactViewerDialog(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         showMoreMenu = true
                                     },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(36.dp).springPress(0.90f),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.MoreVert,
@@ -991,20 +1002,16 @@ fun ArtifactViewerDialog(
                                 },
                             )
                         }
-                        if (loading) {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                                    .align(Alignment.TopCenter),
-                                color = palette.accent,
-                                trackColor = Color.Transparent,
-                            )
-                        }
+                        ArtifactTelemetryBar(
+                            active = loading,
+                            progress = null,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
 
                         androidx.compose.animation.AnimatedVisibility(
                             visible = activeTab == ArtifactViewerTab.SOURCE,
-                            enter = fadeIn(MotionTokens.ContentEnterFadeTween),
+                            enter = fadeIn(MotionTokens.ContentEnterFadeTween) +
+                                slideInVertically(initialOffsetY = { it / 28 }, animationSpec = MotionTokens.PageSlideSpring),
                             exit = fadeOut(MotionTokens.ContentExitFadeTween),
                         ) {
                             ArtifactSourceView(
@@ -1019,7 +1026,8 @@ fun ArtifactViewerDialog(
 
                         androidx.compose.animation.AnimatedVisibility(
                             visible = activeTab == ArtifactViewerTab.CONSOLE,
-                            enter = fadeIn(MotionTokens.ContentEnterFadeTween),
+                            enter = fadeIn(MotionTokens.ContentEnterFadeTween) +
+                                slideInVertically(initialOffsetY = { it / 28 }, animationSpec = MotionTokens.PageSlideSpring),
                             exit = fadeOut(MotionTokens.ContentExitFadeTween),
                         ) {
                             ArtifactConsoleView(
@@ -1880,6 +1888,11 @@ private fun ArtifactHtmlWebView(
     onBindScreenshotAction: ((() -> Unit)?) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val uiMaterialStyle = LocalUiMaterialStyle.current
+    val styleName = if (uiMaterialStyle == UiMaterialStyle.RETRO_LCD) "retro" else "glass"
+    val accentHex = remember(palette.accent) {
+        String.format(Locale.ROOT, "#%06X", palette.accent.toArgb() and 0xFFFFFF)
+    }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -1896,16 +1909,18 @@ private fun ArtifactHtmlWebView(
         artifactId.replace(Regex("[^a-zA-Z0-9_-]"), "").ifEmpty { "default" }
     }
     val baseUrl = remember(safeArtifactSlug) { "https://apsis-artifact.local/$safeArtifactSlug/" }
-    val preparedHtml = remember(html, isDark, desktopViewport, artifactId, version) {
+    val preparedHtml = remember(html, isDark, desktopViewport, artifactId, version, styleName, accentHex) {
         injectApsisArtifactShim(
             rawHtml = html,
             isDark = isDark,
             desktopViewport = desktopViewport,
             artifactId = artifactId,
             version = version,
+            uiStyle = styleName,
+            accentHex = accentHex,
         )
     }
-    val loadKey = "$artifactId:v$version:d$desktopViewport:dark$isDark:r$reloadNonce:${preparedHtml.hashCode()}"
+    val loadKey = "$artifactId:v$version:d$desktopViewport:dark$isDark:s$styleName:r$reloadNonce:${preparedHtml.hashCode()}"
     val bgColor = if (isDark) Color(0xFF0D1117) else Color.White
     val bgArgb = if (isDark) AndroidColor.parseColor("#0D1117") else AndroidColor.WHITE
 
@@ -2252,17 +2267,11 @@ private fun ArtifactHtmlWebView(
             },
         )
 
-        if (!pageLoaded && loadProgress in 1..99) {
-            LinearProgressIndicator(
-                progress = { loadProgress / 100f },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .align(Alignment.TopCenter),
-                color = palette.accent,
-                trackColor = Color.Transparent,
-            )
-        }
+        ArtifactTelemetryBar(
+            active = !pageLoaded && loadProgress in 1..99,
+            progress = if (loadProgress in 1..99) loadProgress / 100f else null,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 
     pendingJsDialog?.let { dlg ->
@@ -2571,33 +2580,267 @@ internal fun rewritePrefersColorSchemeCss(html: String, isDark: Boolean): String
     }
 }
 
+/**
+ * 交互页顶部精密遥测进度轨（100% Draw 阶段，0 重组）：
+ * - 加载/切版中：掌机像素 LCD 模式渲染 14 格分段追光轨，现代液态玻璃模式渲染语义色流光束；
+ * - 加载完成瞬间：自动触发 420ms 翡翠绿确认横扫后柔和淡出。
+ */
+@Composable
+private fun ArtifactTelemetryBar(
+    active: Boolean,
+    progress: Float?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.5f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(isDark)
+
+    var wasActive by remember { mutableStateOf(active) }
+    val completionSweep = remember { Animatable(0f) }
+    val sweepState = completionSweep.asState()
+
+    LaunchedEffect(active) {
+        if (wasActive && !active) {
+            completionSweep.snapTo(0.01f)
+            completionSweep.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+            )
+            completionSweep.snapTo(0f)
+        }
+        wasActive = active
+    }
+
+    val flowState = if (active) {
+        val inf = rememberInfiniteTransition(label = "artifact-telemetry-bar")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "artifact-telemetry-flow",
+        )
+    } else {
+        null
+    }
+
+    if (!active && sweepState.value <= 0.001f) return
+
+    Spacer(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(if (isRetro) 3.dp else 2.5.dp)
+            .drawBehind {
+                val flow = flowState?.value
+                val sweep = sweepState.value
+                if (flow != null) {
+                    if (isRetro) {
+                        val segCount = 14
+                        val gap = 2.dp.toPx()
+                        val segW = ((size.width - gap * (segCount - 1)) / segCount).coerceAtLeast(4f)
+                        val head = flow * (segCount + 2) - 1f
+                        val filledLimit = if (progress != null) (progress * segCount) else -1f
+                        for (i in 0 until segCount) {
+                            val d = head - i
+                            val a = when {
+                                d in 0f..1.2f -> 0.92f
+                                d in 1.2f..2.6f -> 0.48f
+                                filledLimit >= 0f && i < filledLimit -> 0.28f
+                                else -> 0.08f
+                            }
+                            drawRect(
+                                color = retro.lcdInk.copy(alpha = a),
+                                topLeft = Offset(i * (segW + gap), 0f),
+                                size = Size(segW, size.height),
+                            )
+                        }
+                    } else {
+                        drawRect(color = palette.accent.copy(alpha = 0.14f))
+                        if (progress != null && progress > 0f) {
+                            drawRect(
+                                color = palette.accent.copy(alpha = 0.45f),
+                                size = Size(size.width * progress.coerceIn(0f, 1f), size.height),
+                            )
+                        }
+                        val cometW = size.width * 0.34f
+                        val cx = -cometW + flow * (size.width + cometW * 1.4f)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    palette.accent.copy(alpha = 0.92f),
+                                    palette.accent.copy(alpha = 0.35f),
+                                    Color.Transparent,
+                                ),
+                                startX = cx,
+                                endX = cx + cometW,
+                            ),
+                        )
+                    }
+                } else if (sweep > 0.001f && sweep < 0.999f) {
+                    val fade = (1f - sweep).coerceIn(0f, 1f)
+                    drawRect(
+                        color = palette.success.copy(alpha = 0.85f * fade),
+                        size = Size(size.width * sweep, size.height),
+                    )
+                }
+            },
+    )
+}
+
 internal fun injectApsisArtifactShim(
     rawHtml: String,
     isDark: Boolean,
     desktopViewport: Boolean,
     artifactId: String = "",
     version: Int = 1,
+    uiStyle: String = "glass",
+    accentHex: String = "",
 ): String {
     val themeName = if (isDark) "dark" else "light"
     val viewportName = if (desktopViewport) "desktop" else "mobile"
+    val styleName = if (uiStyle == "retro") "retro" else "glass"
+    val safeAccent = accentHex.takeIf { Regex("^#[0-9A-Fa-f]{6}$").matches(it) }
+        ?: if (isDark) "#4ADE80" else "#16A34A"
     val safeId = artifactId.replace(Regex("[^a-zA-Z0-9_-]"), "")
     val viewportContent = if (desktopViewport) {
         "width=1024, initial-scale=0.38, minimum-scale=0.25, maximum-scale=3.0, user-scalable=yes"
     } else {
         "width=device-width, initial-scale=1.0, maximum-scale=4.0, user-scalable=yes"
     }
+    val motionCss = buildString {
+        append("<style id=\"apsis-motion-kit\">")
+        append(":root{--apsis-accent:$safeAccent;--apsis-success:#22c55e;--apsis-danger:#ef4444;")
+        append("--apsis-speed:1;--apsis-amp:1;--apsis-sweep-color:rgba(34,197,94,.30);--apsis-shake-color:rgba(239,68,68,.55);")
+        append("--apsis-spring:cubic-bezier(0.22,1,0.36,1);--apsis-pop:cubic-bezier(0.34,1.56,0.64,1);}")
+        append("button:not([data-apsis-no-press]),.apsis-press{transition:transform calc(.18s / var(--apsis-speed)) var(--apsis-spring),opacity .15s ease;will-change:transform;}")
+        append("button:not([data-apsis-no-press]):active,.apsis-press:active{transform:scale(calc(1 - .038 * var(--apsis-amp)));}")
+        append(".apsis-reveal,[data-apsis-reveal]{opacity:0;transform:translate3d(0,calc(10px * var(--apsis-amp)),0) scale(0.985);transition:opacity calc(.32s / var(--apsis-speed)) var(--apsis-spring),transform calc(.38s / var(--apsis-speed)) var(--apsis-spring);}")
+        append(".apsis-reveal[data-apsis-from='left']{transform:translate3d(calc(-14px * var(--apsis-amp)),0,0);}")
+        append(".apsis-reveal[data-apsis-from='scale']{transform:scale(0.94);}")
+        append(".apsis-reveal.apsis-in,[data-apsis-reveal].apsis-in{opacity:1;transform:none;}")
+        append(".apsis-eq{display:inline-flex;align-items:center;gap:2.5px;height:13px;vertical-align:middle;}")
+        append(".apsis-eq i{display:block;width:3px;height:100%;border-radius:99px;background:var(--apsis-accent);transform-origin:center;animation:apsisEq calc(1.05s / var(--apsis-speed)) ease-in-out infinite;}")
+        append(".apsis-eq i:nth-child(2){animation-delay:-.34s;}.apsis-eq i:nth-child(3){animation-delay:-.68s;}")
+        append("html[data-apsis-style='retro'] .apsis-eq i{border-radius:1px;animation-timing-function:steps(4,end);}")
+        append("@keyframes apsisEq{0%,100%{transform:scaleY(.28);opacity:.65}50%{transform:scaleY(1);opacity:1}}")
+        append(".apsis-rail{position:relative;overflow:hidden;height:3px;border-radius:99px;background:color-mix(in srgb,var(--apsis-accent) 16%,transparent);}")
+        append(".apsis-rail::after{content:'';position:absolute;inset:0;width:38%;background:linear-gradient(90deg,transparent,var(--apsis-accent),transparent);animation:apsisRail calc(1.35s / var(--apsis-speed)) var(--apsis-spring) infinite;}")
+        append("html[data-apsis-style='retro'] .apsis-rail{border-radius:1px;background-image:repeating-linear-gradient(90deg,color-mix(in srgb,var(--apsis-accent) 18%,transparent) 0 8px,transparent 8px 10px);}")
+        append("html[data-apsis-style='retro'] .apsis-rail::after{width:28%;background:repeating-linear-gradient(90deg,var(--apsis-accent) 0 8px,transparent 8px 10px);animation:apsisRail calc(1.2s / var(--apsis-speed)) steps(10,end) infinite;}")
+        append("@keyframes apsisRail{0%{transform:translateX(-110%)}100%{transform:translateX(340%)}}")
+        append(".apsis-sweep-host{position:relative;overflow:hidden;}")
+        append(".apsis-sweep-host::after{content:'';position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent,var(--apsis-sweep-color),transparent);transform:translateX(-120%);animation:apsisSweep var(--apsis-sweep-dur,calc(.46s / var(--apsis-speed))) var(--apsis-spring) forwards;}")
+        append(".apsis-sweep-pop{animation:apsisPop calc(.34s / var(--apsis-speed)) var(--apsis-spring);}")
+        append("@keyframes apsisSweep{0%{transform:translateX(-120%);opacity:1}100%{transform:translateX(140%);opacity:0}}")
+        append("@keyframes apsisPop{0%{transform:scale(1)}45%{transform:scale(calc(1 + .018 * var(--apsis-amp)))}100%{transform:scale(1)}}")
+        append(".apsis-shake{animation:apsisShake var(--apsis-shake-dur,calc(.36s / var(--apsis-speed))) linear;box-shadow:0 0 0 1.5px var(--apsis-shake-color)!important;}")
+        append("@keyframes apsisShake{0%,100%{transform:translateX(0)}20%{transform:translateX(calc(-5px * var(--apsis-amp)))}40%{transform:translateX(calc(4.5px * var(--apsis-amp)))}60%{transform:translateX(calc(-3px * var(--apsis-amp)))}80%{transform:translateX(calc(2px * var(--apsis-amp)))}}")
+        // 数字卡片跳动（flipNumber / countUp 结束轻弹）
+        append(".apsis-num-hop{animation:apsisNumHop var(--apsis-hop-dur,calc(.32s / var(--apsis-speed))) var(--apsis-pop);}")
+        append(".apsis-num-up{animation:apsisNumUp var(--apsis-hop-dur,calc(.28s / var(--apsis-speed))) var(--apsis-spring);}")
+        append(".apsis-num-down{animation:apsisNumDown var(--apsis-hop-dur,calc(.28s / var(--apsis-speed))) var(--apsis-spring);}")
+        append("@keyframes apsisNumHop{0%{transform:translateY(0) scale(1)}38%{transform:translateY(calc(-5px * var(--apsis-amp))) scale(calc(1 + .05 * var(--apsis-amp)))}100%{transform:translateY(0) scale(1)}}")
+        append("@keyframes apsisNumUp{0%{opacity:0;transform:translateY(calc(10px * var(--apsis-amp))) scale(.94)}100%{opacity:1;transform:none}}")
+        append("@keyframes apsisNumDown{0%{opacity:0;transform:translateY(calc(-10px * var(--apsis-amp))) scale(.94)}100%{opacity:1;transform:none}}")
+        // 页面 / Tab 切换转场预设（slide-left / slide-right / depth / fade-up / pixel-wipe）
+        append(".apsis-tx-slide-left{animation:apsisTxSL var(--apsis-tx-dur,calc(.28s / var(--apsis-speed))) var(--apsis-spring) both;}")
+        append(".apsis-tx-slide-right{animation:apsisTxSR var(--apsis-tx-dur,calc(.28s / var(--apsis-speed))) var(--apsis-spring) both;}")
+        append(".apsis-tx-depth{animation:apsisTxDepth var(--apsis-tx-dur,calc(.30s / var(--apsis-speed))) var(--apsis-spring) both;}")
+        append(".apsis-tx-fade-up{animation:apsisTxFU var(--apsis-tx-dur,calc(.28s / var(--apsis-speed))) var(--apsis-spring) both;}")
+        append(".apsis-tx-pixel-wipe{animation:apsisTxWipe var(--apsis-tx-dur,calc(.26s / var(--apsis-speed))) steps(6,end) both;}")
+        append("@keyframes apsisTxSL{0%{opacity:0;transform:translate3d(var(--apsis-tx-dist,24px),0,0)}100%{opacity:1;transform:none}}")
+        append("@keyframes apsisTxSR{0%{opacity:0;transform:translate3d(calc(-1 * var(--apsis-tx-dist,24px)),0,0)}100%{opacity:1;transform:none}}")
+        append("@keyframes apsisTxDepth{0%{opacity:0;transform:scale(.955) translate3d(0,8px,0)}100%{opacity:1;transform:none}}")
+        append("@keyframes apsisTxFU{0%{opacity:0;transform:translate3d(0,var(--apsis-tx-dist,16px),0)}100%{opacity:1;transform:none}}")
+        append("@keyframes apsisTxWipe{0%{opacity:0;clip-path:inset(0 100% 0 0)}100%{opacity:1;clip-path:inset(0 0 0 0)}}")
+        // 拖拽排序（sortable）与横向看板泳道（kanban）
+        append("[data-apsis-handle],.apsis-handle{touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;}")
+        append("[data-apsis-handle]:active,.apsis-handle:active{cursor:grabbing;}")
+        append(".apsis-drag-item{position:relative;user-select:none;-webkit-user-select:none;will-change:transform;}")
+        append(".apsis-drag-active{position:relative;z-index:40;box-shadow:0 14px 30px rgba(0,0,0,.30),0 0 0 1.5px var(--apsis-accent)!important;cursor:grabbing;}")
+        append("html[data-apsis-style='retro'] .apsis-drag-active{box-shadow:3px 3px 0 var(--apsis-accent),0 0 0 1.5px var(--apsis-accent)!important;}")
+        append(".apsis-board,[data-apsis-kanban]{display:flex;gap:10px;overflow-x:auto;overflow-y:visible;-webkit-overflow-scrolling:touch;padding-bottom:6px;}")
+        append(".apsis-lane,[data-apsis-lane]{overflow:visible;transition:border-color calc(.18s / var(--apsis-speed)) ease,background-color calc(.18s / var(--apsis-speed)) ease,box-shadow calc(.18s / var(--apsis-speed)) ease;}")
+        append(".apsis-lane-list,[data-apsis-list]{min-height:56px;}")
+        append(".apsis-lane-over{border-color:var(--apsis-accent)!important;box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--apsis-accent) 45%,transparent)!important;background-color:color-mix(in srgb,var(--apsis-accent) 7%,transparent)!important;}")
+        // 图表入场动效（柱状图 / 折线面积 / 环形进度 / 节点）
+        append(".apsis-bar,.apsis-bar-v,[data-apsis-bar]{transform-origin:bottom center;will-change:transform,opacity;}")
+        append(".apsis-bar-h,[data-apsis-bar='h']{transform-origin:left center;}")
+        append(".apsis-chart-idle .apsis-bar,.apsis-chart-idle .apsis-bar-v,.apsis-chart-idle [data-apsis-bar]:not([data-apsis-bar='h']){transform:scaleY(0);opacity:.2;}")
+        append(".apsis-chart-idle .apsis-bar-h,.apsis-chart-idle [data-apsis-bar='h']{transform:scaleX(0);opacity:.2;}")
+        append(".apsis-chart-idle .apsis-area,.apsis-chart-idle [data-apsis-area]{opacity:0;clip-path:inset(0 100% 0 0);}")
+        append(".apsis-chart-idle .apsis-dot,.apsis-chart-idle [data-apsis-dot]{transform:scale(0);opacity:0;transform-box:fill-box;transform-origin:center;}")
+        append(".apsis-badge-run{position:relative;display:inline-flex;align-items:center;justify-content:center;}")
+        append(".apsis-badge-run::before{content:'';position:absolute;inset:-3px;border-radius:inherit;border:1.5px solid transparent;border-top-color:var(--apsis-accent);border-right-color:color-mix(in srgb,var(--apsis-accent) 40%,transparent);animation:apsisSpin calc(1.15s / var(--apsis-speed)) linear infinite;}")
+        append("html[data-apsis-style='retro'] .apsis-badge-run::before{border-style:dashed;animation-timing-function:steps(8,end);}")
+        append("@keyframes apsisSpin{to{transform:rotate(360deg)}}")
+        append("@media (prefers-reduced-motion:reduce){.apsis-reveal,[data-apsis-reveal]{opacity:1!important;transform:none!important;transition:none!important;}.apsis-eq i,.apsis-rail::after,.apsis-badge-run::before,.apsis-num-hop,.apsis-num-up,.apsis-num-down,.apsis-tx-slide-left,.apsis-tx-slide-right,.apsis-tx-depth,.apsis-tx-fade-up,.apsis-tx-pixel-wipe{animation:none!important;}}")
+        append("</style>")
+    }
     val shim = buildString {
         append("<meta name=\"viewport\" content=\"$viewportContent\" />")
         append("<meta name=\"color-scheme\" content=\"$themeName\" />")
+        append(motionCss)
         append("<script>(function(){")
         append("var b=window.ApsisArtifactBridge;")
         append("var aid='$safeId';")
         append("var ver=$version;")
         append("var dark=${if (isDark) "true" else "false"};")
+        append("var styleName='$styleName';")
         append("var pfx='apsis_state_'+(aid||'default')+'_';")
-        append("try{document.documentElement.dataset.apsisTheme='$themeName';document.documentElement.style.colorScheme='$themeName';}catch(_){}")
+        append("var cfg={speed:1,intensity:'normal',haptics:true};")
+        append("try{document.documentElement.dataset.apsisTheme='$themeName';document.documentElement.dataset.apsisStyle=styleName;document.documentElement.style.colorScheme='$themeName';}catch(_){}")
         append("try{var origMM=window.matchMedia?window.matchMedia.bind(window):null;if(origMM){window.matchMedia=function(q){var s=String(q||'');var m=origMM(s);if(/prefers-color-scheme\\s*:\\s*dark/i.test(s)||/prefers-color-scheme\\s*:\\s*light/i.test(s)){var wantDark=/prefers-color-scheme\\s*:\\s*dark/i.test(s);var hit=wantDark?dark:!dark;return {matches:hit,media:s,onchange:null,addListener:function(){},removeListener:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return false;}};}return m;};}}catch(_){}")
-        append("window.apsis={theme:'$themeName',viewport:'$viewportName',artifactId:aid,version:ver,")
+        append("function resolveEl(x){return typeof x==='string'?document.querySelector(x):x;}")
+        append("function fireHaptic(kind){if(!cfg.haptics||kind===false)return;try{if(b)b.haptic(typeof kind==='string'?kind:'light');}catch(_){}}")
+        append("var TX_CLS=['apsis-tx-slide-left','apsis-tx-slide-right','apsis-tx-depth','apsis-tx-fade-up','apsis-tx-pixel-wipe'];")
+        append("var GROUPS={};var kbSeq=0;")
+        append("function findScrollHost(el){var p=el?el.parentElement:null;while(p&&p!==document.documentElement){try{var cs=getComputedStyle(p);if((cs.overflowX==='auto'||cs.overflowX==='scroll')&&p.scrollWidth>p.clientWidth+4)return p;}catch(_){}p=p.parentElement;}return null;}")
+        append("function groupState(grp){var st={};var arr=GROUPS[grp]||[];arr.forEach(function(e){st[e.laneId]=e.getOrder();});return st;}")
+        append("var motion={")
+        append("configure:function(opts){opts=opts||{};var root=document.documentElement;if(typeof opts.speed==='number'&&opts.speed>=0.3&&opts.speed<=3){cfg.speed=opts.speed;root.style.setProperty('--apsis-speed',String(opts.speed));}if(opts.intensity){cfg.intensity=opts.intensity;var amp=opts.intensity==='subtle'?0.55:(opts.intensity==='vivid'?1.45:1);root.style.setProperty('--apsis-amp',String(amp));}if(typeof opts.haptics==='boolean'){cfg.haptics=opts.haptics;}if(opts.style==='retro'||opts.style==='glass'){styleName=opts.style;root.dataset.apsisStyle=opts.style;if(window.apsis)window.apsis.style=opts.style;}return Object.assign({style:styleName},cfg);},")
+        append("sweep:function(target,opts){var el=resolveEl(target);if(!el)return;var o=typeof opts==='boolean'?{haptic:opts?'confirm':false}:(opts||{});if(o.color)el.style.setProperty('--apsis-sweep-color',String(o.color));else el.style.removeProperty('--apsis-sweep-color');if(o.duration)el.style.setProperty('--apsis-sweep-dur',o.duration+'ms');else el.style.removeProperty('--apsis-sweep-dur');el.classList.remove('apsis-sweep-host','apsis-sweep-pop');void el.offsetWidth;el.classList.add('apsis-sweep-host');if(o.pop!==false)el.classList.add('apsis-sweep-pop');fireHaptic(o.haptic===undefined?'confirm':o.haptic);setTimeout(function(){el.classList.remove('apsis-sweep-host','apsis-sweep-pop');},(o.duration||480)+80);},")
+        append("shake:function(target,opts){var el=resolveEl(target);if(!el)return;var o=typeof opts==='boolean'?{haptic:opts?'heavy':false}:(opts||{});if(o.color)el.style.setProperty('--apsis-shake-color',String(o.color));else el.style.removeProperty('--apsis-shake-color');if(o.duration)el.style.setProperty('--apsis-shake-dur',o.duration+'ms');else el.style.removeProperty('--apsis-shake-dur');el.classList.remove('apsis-shake');void el.offsetWidth;el.classList.add('apsis-shake');fireHaptic(o.haptic===undefined?'heavy':o.haptic);setTimeout(function(){el.classList.remove('apsis-shake');},(o.duration||380)+80);},")
+        append("stagger:function(sel,opts){var o=typeof opts==='number'?{step:opts}:(opts||{});var nodes=document.querySelectorAll(sel||'.apsis-reveal,[data-apsis-reveal]');var s=typeof o.step==='number'?o.step:34;nodes.forEach(function(n,i){if(o.from)n.setAttribute('data-apsis-from',o.from);n.classList.remove('apsis-in');n.style.transitionDelay=(Math.min(i,8)*s)+'ms';requestAnimationFrame(function(){requestAnimationFrame(function(){n.classList.add('apsis-in');});});});},")
+        append("flipNumber:function(target,value,opts){var el=resolveEl(target);if(!el)return;opts=opts||{};var dir=opts.direction||'up';var cls=dir==='down'?'apsis-num-down':(dir==='pop'?'apsis-num-hop':'apsis-num-up');if(opts.duration)el.style.setProperty('--apsis-hop-dur',opts.duration+'ms');else el.style.removeProperty('--apsis-hop-dur');el.textContent=String(value);el.classList.remove('apsis-num-up','apsis-num-down','apsis-num-hop');void el.offsetWidth;el.classList.add(cls);if(opts.bounce!==false&&opts.card){var card=resolveEl(opts.card);if(card){card.classList.remove('apsis-num-hop');void card.offsetWidth;card.classList.add('apsis-num-hop');setTimeout(function(){card.classList.remove('apsis-num-hop');},380);}}fireHaptic(opts.haptic===undefined?'light':opts.haptic);setTimeout(function(){el.classList.remove(cls);},(opts.duration||320)+80);},")
+        append("countUp:function(target,to,opts){var el=resolveEl(target);if(!el)return;opts=opts||{};var from=typeof opts.from==='number'?opts.from:0;var dur=Math.round((opts.duration||480)/cfg.speed);var dec=opts.decimals||0;var pre=opts.prefix||'';var suf=opts.suffix||'';var ease=opts.easing||'outCubic';var t0=performance.now();function tick(now){var p=Math.min(1,(now-t0)/Math.max(60,dur));var e=ease==='linear'?p:(ease==='outBack'?(1+1.70158*Math.pow(p-1,3)+1.70158*Math.pow(p-1,2)):(1-Math.pow(1-p,3)));var v=from+(to-from)*e;el.textContent=typeof opts.format==='function'?opts.format(v):(pre+v.toFixed(dec)+suf);if(p<1){requestAnimationFrame(tick);}else if(opts.cardBounce){var host=resolveEl(opts.cardBounce===true?el.parentElement:opts.cardBounce);if(host){host.classList.remove('apsis-num-hop');void host.offsetWidth;host.classList.add('apsis-num-hop');setTimeout(function(){host.classList.remove('apsis-num-hop');},380);}}}requestAnimationFrame(tick);},")
+        append("transition:function(target,nextOrFn,opts){var el=resolveEl(target);if(!el)return;opts=opts||{};var preset=opts.preset||'depth';var cls='apsis-tx-'+(preset==='slide-left'||preset==='slide-right'||preset==='depth'||preset==='fade-up'||preset==='pixel-wipe'?preset:'depth');var dur=opts.duration?opts.duration+'ms':'';var dist=typeof opts.distance==='number'?opts.distance+'px':'';function applyAnim(node){if(dur)node.style.setProperty('--apsis-tx-dur',dur);else node.style.removeProperty('--apsis-tx-dur');if(dist)node.style.setProperty('--apsis-tx-dist',dist);else node.style.removeProperty('--apsis-tx-dist');TX_CLS.forEach(function(c){node.classList.remove(c);});void node.offsetWidth;node.classList.add(cls);setTimeout(function(){node.classList.remove(cls);},(opts.duration||320)+100);}if(typeof nextOrFn==='function'){nextOrFn(el);applyAnim(el);}else{var nextEl=resolveEl(nextOrFn);if(nextEl){el.hidden=true;nextEl.hidden=false;applyAnim(nextEl);}}fireHaptic(opts.haptic===undefined?'light':opts.haptic);},")
+        append("sortable:function(target,opts){var box=resolveEl(target);if(!box)return null;opts=opts||{};if(box._apsisSortable&&box._apsisSortable.destroy){box._apsisSortable.destroy();}var handleSel=opts.handle||'[data-apsis-handle],.apsis-handle';var itemSel=opts.itemSelector||null;var holdMs=typeof opts.longPress==='number'?opts.longPress:140;var grp=opts.group?String(opts.group):'';var laneEl=opts.laneEl||(box.closest?box.closest('[data-apsis-lane],.apsis-lane'):null)||box;var laneId=opts.laneId||(laneEl.dataset&&(laneEl.dataset.lane||laneEl.dataset.id))||laneEl.id||'lane';var active=null,timer=null,pid=null,startX=0,startY=0,lastX=0,lastY=0,startIdx=-1,downX=0,downY=0,pendingItem=null,curEntry=null,originEntry=null,scrollHost=null,prevSnap='',scrollRaf=0;")
+        append("function itemsOf(el,sel){var arr=Array.prototype.slice.call(el.children);return sel?arr.filter(function(n){return n.matches&&n.matches(sel);}):arr;}")
+        append("function getItems(){return itemsOf(box,itemSel);}")
+        append("function getOrder(){return getItems().map(function(n,i){return (n.dataset&&n.dataset.id)||n.id||String(i);});}")
+        append("var entry={box:box,laneEl:laneEl,laneId:laneId,itemSel:itemSel,getOrder:getOrder};")
+        append("if(grp){if(!GROUPS[grp])GROUPS[grp]=[];GROUPS[grp].push(entry);}")
+        append("function clearHold(){if(timer){clearTimeout(timer);timer=null;}pendingItem=null;}")
+        append("function stopAutoScroll(){if(scrollRaf){cancelAnimationFrame(scrollRaf);scrollRaf=0;}if(scrollHost){scrollHost.style.scrollSnapType=prevSnap;scrollHost=null;}}")
+        append("function clearLaneOver(){if(!grp)return;(GROUPS[grp]||[]).forEach(function(g){if(g.laneEl)g.laneEl.classList.remove('apsis-lane-over');});}")
+        append("function flipNodes(nodes,prevMap,skip){nodes.forEach(function(n){if(n===skip)return;var oldR=prevMap.get(n);if(!oldR)return;var nr=n.getBoundingClientRect();var dx=oldR.left-nr.left;var dy=oldR.top-nr.top;if(Math.abs(dx)>0.5||Math.abs(dy)>0.5){n.style.transition='none';n.style.transform='translate3d('+dx+'px,'+dy+'px,0)';void n.offsetWidth;n.style.transition='transform calc(.24s / var(--apsis-speed)) var(--apsis-spring)';n.style.transform='';}});}")
+        append("function findTargetEntry(cx,cy){if(!grp)return curEntry;var arr=GROUPS[grp]||[];var hit=null,best=null,bestD=1e9;for(var i=0;i<arr.length;i++){var g=arr[i];var r=g.laneEl.getBoundingClientRect();if(cx>=r.left-8&&cx<=r.right+8&&cy>=r.top-48&&cy<=r.bottom+48){hit=g;break;}var d=Math.abs(cx-(r.left+r.right)/2);if(cy>=r.top-80&&cy<=r.bottom+80&&d<bestD){bestD=d;best=g;}}return hit||best||curEntry;}")
+        append("function applyDragPos(cx,cy){if(!active)return;var sc=styleName==='retro'?1.01:1.022;var dx=grp?(cx-startX):0;var dy=cy-startY;active.style.transform='translate3d('+dx+'px,'+dy+'px,0) scale('+sc+')';var curRect=active.getBoundingClientRect();var midY=curRect.top+curRect.height/2;var targetE=findTargetEntry(cx,cy);")
+        append("if(grp&&targetE&&targetE!==curEntry){var oldList=itemsOf(curEntry.box,curEntry.itemSel);var newList=itemsOf(targetE.box,targetE.itemSel);var prev=new Map();oldList.concat(newList).forEach(function(n){var rr=n.getBoundingClientRect();prev.set(n,{left:rr.left,top:rr.top});});var beforeR=curRect;var insertBeforeNode=null;for(var j=0;j<newList.length;j++){var nr=newList[j].getBoundingClientRect();if(midY<nr.top+nr.height*0.5){insertBeforeNode=newList[j];break;}}if(insertBeforeNode){targetE.box.insertBefore(active,insertBeforeNode);}else{targetE.box.appendChild(active);}var oldE=curEntry;curEntry=targetE;clearLaneOver();if(targetE.laneEl)targetE.laneEl.classList.add('apsis-lane-over');var afterR=active.getBoundingClientRect();startX+=(afterR.left-beforeR.left);startY+=(afterR.top-beforeR.top);dx=cx-startX;dy=cy-startY;active.style.transform='translate3d('+dx+'px,'+dy+'px,0) scale('+sc+')';flipNodes(oldList.concat(newList),prev,active);fireHaptic(opts.haptic===false?false:'confirm');if(typeof opts.onLaneChange==='function'){try{opts.onLaneChange(oldE.laneId,targetE.laneId,active);}catch(_){}}return;}")
+        append("var list=itemsOf(curEntry.box,curEntry.itemSel);var curIdx=list.indexOf(active);var swapIdx=-1;for(var i=0;i<list.length;i++){if(i===curIdx)continue;var r=list[i].getBoundingClientRect();var smid=r.top+r.height/2;if(curIdx<i&&midY>smid){swapIdx=i;}else if(curIdx>i&&midY<smid){swapIdx=i;break;}}if(swapIdx>=0){var prev2=new Map();list.forEach(function(n){var rr=n.getBoundingClientRect();prev2.set(n,{left:rr.left,top:rr.top});});var beforeR2=curRect;var sib=list[swapIdx];if(curIdx<swapIdx){curEntry.box.insertBefore(active,sib.nextSibling);}else{curEntry.box.insertBefore(active,sib);}var afterR2=active.getBoundingClientRect();startX+=(afterR2.left-beforeR2.left);startY+=(afterR2.top-beforeR2.top);dx=grp?(cx-startX):0;dy=cy-startY;active.style.transform='translate3d('+dx+'px,'+dy+'px,0) scale('+sc+')';flipNodes(list,prev2,active);fireHaptic(opts.haptic===false?false:'light');if(typeof opts.onSwap==='function'){try{opts.onSwap(curIdx,swapIdx,active,curEntry.laneId);}catch(_){}}}}")
+        append("function autoScrollTick(){if(!active||!scrollHost){scrollRaf=0;return;}var sr=scrollHost.getBoundingClientRect();var zone=Math.min(54,sr.width*0.18);var vx=0;if(lastX>sr.right-zone){vx=Math.ceil(((lastX-(sr.right-zone))/Math.max(1,zone))*11);}else if(lastX<sr.left+zone){vx=-Math.ceil((((sr.left+zone)-lastX)/Math.max(1,zone))*11);}if(vx!==0){var psl=scrollHost.scrollLeft;scrollHost.scrollLeft+=vx;var ds=scrollHost.scrollLeft-psl;if(ds!==0){startX-=ds;applyDragPos(lastX,lastY);}}scrollRaf=requestAnimationFrame(autoScrollTick);}")
+        append("function beginDrag(item,e){var list=getItems();startIdx=list.indexOf(item);if(startIdx<0)return;active=item;originEntry=curEntry=entry;startX=lastX=e.clientX;startY=lastY=e.clientY;pid=e.pointerId;try{box.setPointerCapture(pid);}catch(_){}item.classList.add('apsis-drag-item','apsis-drag-active');item.style.transition='none';var sc=styleName==='retro'?1.01:1.022;item.style.transform='translate3d(0,0,0) scale('+sc+')';if(grp){clearLaneOver();if(laneEl)laneEl.classList.add('apsis-lane-over');scrollHost=findScrollHost(laneEl);if(scrollHost){prevSnap=scrollHost.style.scrollSnapType||'';scrollHost.style.scrollSnapType='none';scrollRaf=requestAnimationFrame(autoScrollTick);}}fireHaptic(opts.haptic===false?false:'medium');if(typeof opts.onStart==='function'){try{opts.onStart(item,startIdx,laneId);}catch(_){}}}")
+        append("function onDown(e){if(e.button!==undefined&&e.button!==0)return;var list=getItems();var item=list.find(function(n){return n===e.target||n.contains(e.target);});if(!item)return;var hasHandles=!!item.querySelector(handleSel);var hitHandle=e.target&&e.target.closest?e.target.closest(handleSel):null;if(hasHandles&&!hitHandle)return;if(hitHandle||opts.immediate===true||holdMs<=0){e.preventDefault();beginDrag(item,e);}else{pendingItem=item;downX=e.clientX;downY=e.clientY;pid=e.pointerId;timer=setTimeout(function(){var it=pendingItem;clearHold();if(it)beginDrag(it,{clientX:downX,clientY:downY,pointerId:pid});},holdMs);}}")
+        append("function onMove(e){if(pendingItem&&!active){if(Math.abs(e.clientX-downX)>8||Math.abs(e.clientY-downY)>8){clearHold();}return;}if(!active||(pid!=null&&e.pointerId!==pid))return;e.preventDefault();lastX=e.clientX;lastY=e.clientY;applyDragPos(lastX,lastY);}")
+        append("function onUp(e){clearHold();if(!active)return;var item=active;var endE=curEntry||entry;var origE=originEntry||entry;active=null;stopAutoScroll();clearLaneOver();try{if(pid!=null)box.releasePointerCapture(pid);}catch(_){}pid=null;item.style.transition='transform calc(.22s / var(--apsis-speed)) var(--apsis-spring)';item.style.transform='';setTimeout(function(){item.classList.remove('apsis-drag-active');item.style.transition='';},Math.round(240/cfg.speed));var endList=itemsOf(endE.box,endE.itemSel);var endIdx=endList.indexOf(item);var changed=(endE!==origE)||(endIdx!==startIdx&&endIdx>=0);if(changed){fireHaptic(opts.haptic===false?false:'confirm');var itemId=(item.dataset&&item.dataset.id)||item.id||'';var payload={item:item,moved:item,itemId:itemId,from:startIdx,to:endIdx,fromIndex:startIdx,toIndex:endIdx,fromLane:origE.laneId,toLane:endE.laneId,order:endE.getOrder(),items:endList,state:grp?groupState(grp):null};if(typeof opts.onMove==='function'){try{opts.onMove(payload);}catch(_){}}if(typeof opts.onReorder==='function'){try{opts.onReorder(payload);}catch(_){}}}}")
+        append("function onTouchMove(e){if(active&&e.cancelable)e.preventDefault();}")
+        append("box.addEventListener('pointerdown',onDown);box.addEventListener('pointermove',onMove);box.addEventListener('pointerup',onUp);box.addEventListener('pointercancel',onUp);box.addEventListener('touchmove',onTouchMove,{passive:false});")
+        append("var ctrl={laneId:laneId,getOrder:getOrder,destroy:function(){clearHold();stopAutoScroll();clearLaneOver();box.removeEventListener('pointerdown',onDown);box.removeEventListener('pointermove',onMove);box.removeEventListener('pointerup',onUp);box.removeEventListener('pointercancel',onUp);box.removeEventListener('touchmove',onTouchMove);if(grp&&GROUPS[grp]){GROUPS[grp]=GROUPS[grp].filter(function(g){return g!==entry;});if(!GROUPS[grp].length)delete GROUPS[grp];}delete box._apsisSortable;}};box._apsisSortable=ctrl;return ctrl;},")
+        append("kanban:function(target,opts){var board=resolveEl(target);if(!board)return null;opts=opts||{};if(board._apsisKanban&&board._apsisKanban.destroy){board._apsisKanban.destroy();}var grp=opts.group||('kb_'+(++kbSeq));var laneSel=opts.laneSelector||'[data-apsis-lane],.apsis-lane';var listSel=opts.listSelector||'[data-apsis-list],.apsis-lane-list';var laneEls=Array.prototype.slice.call(board.querySelectorAll(laneSel));var ctrls=laneEls.map(function(lane,idx){var listEl=lane.querySelector(listSel)||lane;var lid=(lane.dataset&&(lane.dataset.lane||lane.dataset.id))||lane.id||('lane_'+idx);return motion.sortable(listEl,{group:grp,laneEl:lane,laneId:lid,handle:opts.handle,itemSelector:opts.itemSelector,longPress:opts.longPress,immediate:opts.immediate,haptic:opts.haptic,onStart:opts.onStart,onSwap:opts.onSwap,onLaneChange:opts.onLaneChange,onMove:opts.onMove,onReorder:opts.onReorder});}).filter(Boolean);var api={group:grp,lanes:ctrls,getState:function(){return groupState(grp);},destroy:function(){ctrls.forEach(function(c){c.destroy();});delete board._apsisKanban;}};board._apsisKanban=api;return api;},")
+        append("animateChart:function(target,opts){var root=target?resolveEl(target):document;if(!root)return;opts=opts||{};var dur=Math.round((opts.duration||620)/cfg.speed);var lineDur=Math.round((opts.duration||780)/cfg.speed);var step=Math.round((typeof opts.step==='number'?opts.step:46)/cfg.speed);var easeOpt=opts.easing||(styleName==='retro'?'steps':'spring');var easeCss=easeOpt==='outBack'?'cubic-bezier(0.34,1.42,0.64,1)':(easeOpt==='steps'?'steps(6,end)':(easeOpt==='linear'?'linear':'cubic-bezier(0.22,1,0.36,1)'));if(root.classList)root.classList.remove('apsis-chart-idle');")
+        append("var bars=root.querySelectorAll('.apsis-bar,.apsis-bar-v,.apsis-bar-h,[data-apsis-bar]');bars.forEach(function(el,i){var isH=el.classList.contains('apsis-bar-h')||el.getAttribute('data-apsis-bar')==='h';var val=el.getAttribute('data-apsis-value');if(val){el.style[isH?'width':'height']=val;}el.style.transition='none';el.style.transform=isH?'scaleX(0)':'scaleY(0)';el.style.opacity='0.2';requestAnimationFrame(function(){requestAnimationFrame(function(){var dl=Math.min(i,14)*step;el.style.transition='transform '+dur+'ms '+easeCss+' '+dl+'ms, opacity '+Math.round(dur*0.55)+'ms ease '+dl+'ms';el.style.transform=isH?'scaleX(1)':'scaleY(1)';el.style.opacity='1';});});});")
+        append("var lines=root.querySelectorAll('.apsis-line,[data-apsis-line]');lines.forEach(function(el,i){var len=320;try{if(el.getTotalLength)len=Math.ceil(el.getTotalLength());}catch(_){}el.style.transition='none';el.style.strokeDasharray=String(len);el.style.strokeDashoffset=String(len);requestAnimationFrame(function(){requestAnimationFrame(function(){var dl=i*step;el.style.transition='stroke-dashoffset '+lineDur+'ms '+easeCss+' '+dl+'ms';el.style.strokeDashoffset='0';});});});")
+        append("var areas=root.querySelectorAll('.apsis-area,[data-apsis-area]');areas.forEach(function(el,i){el.style.transition='none';el.style.opacity='0';el.style.clipPath='inset(0 100% 0 0)';requestAnimationFrame(function(){requestAnimationFrame(function(){var dl=i*step;el.style.transition='clip-path '+lineDur+'ms '+easeCss+' '+dl+'ms, opacity '+Math.round(lineDur*0.7)+'ms ease '+dl+'ms';el.style.opacity='1';el.style.clipPath='inset(0 0 0 0)';});});});")
+        append("var dots=root.querySelectorAll('.apsis-dot,[data-apsis-dot]');dots.forEach(function(el,i){el.style.transition='none';el.style.transformBox='fill-box';el.style.transformOrigin='center';el.style.transform='scale(0)';el.style.opacity='0';requestAnimationFrame(function(){requestAnimationFrame(function(){var dl=Math.round(lineDur*0.25)+Math.min(i,16)*step;el.style.transition='transform '+Math.round(dur*0.52)+'ms var(--apsis-pop) '+dl+'ms, opacity 180ms ease '+dl+'ms';el.style.transform='scale(1)';el.style.opacity='1';});});});")
+        append("var rings=root.querySelectorAll('.apsis-ring,[data-apsis-ring]');rings.forEach(function(el,i){var c=251.3;try{if(el.getTotalLength&&el.getTotalLength()>0)c=el.getTotalLength();else if(el.getAttribute('r'))c=2*Math.PI*parseFloat(el.getAttribute('r'));}catch(_){}var pct=parseFloat(el.getAttribute('data-apsis-pct')||el.getAttribute('data-apsis-ring')||'75');if(isNaN(pct))pct=75;pct=Math.max(0,Math.min(100,pct));var off=c*(1-pct/100);el.style.transition='none';el.style.strokeDasharray=c.toFixed(2);el.style.strokeDashoffset=c.toFixed(2);requestAnimationFrame(function(){requestAnimationFrame(function(){var dl=i*step;el.style.transition='stroke-dashoffset '+dur+'ms '+easeCss+' '+dl+'ms';el.style.strokeDashoffset=off.toFixed(2);});});});")
+        append("fireHaptic(opts.haptic===undefined?'light':opts.haptic);}")
+        append("};")
+        append("window.apsis={theme:'$themeName',style:styleName,viewport:'$viewportName',artifactId:aid,version:ver,motion:motion,")
         append("sendAction:function(t){try{if(b&&t){b.sendAction(String(t));}}catch(_){}},")
         append("copyText:function(t){try{return !!(b&&t!=null&&b.copyText(String(t)));}catch(_){return false;}},")
         append("toast:function(m){try{if(b&&m){b.toast(String(m));}}catch(_){}},")
@@ -2607,6 +2850,9 @@ internal fun injectApsisArtifactShim(
         append("setState:function(k,v){try{localStorage.setItem(pfx+String(k),JSON.stringify(v));return true;}catch(_){return false;}},")
         append("getState:function(k,d){try{var r=localStorage.getItem(pfx+String(k));return r==null?d:JSON.parse(r);}catch(_){return d;}}")
         append("};")
+        append("function bootMotion(){try{document.querySelectorAll('.apsis-eq').forEach(function(e){if(!e.children.length){e.innerHTML='<i></i><i></i><i></i>';}});var rv=document.querySelectorAll('.apsis-reveal,[data-apsis-reveal]');if(rv.length){if('IntersectionObserver' in window){var io=new IntersectionObserver(function(es){var c=0;es.forEach(function(en){if(en.isIntersecting){en.target.style.transitionDelay=(Math.min(c++,7)*32)+'ms';en.target.classList.add('apsis-in');io.unobserve(en.target);}});},{threshold:0.06});rv.forEach(function(n){io.observe(n);});}else{motion.stagger();}}var ch=document.querySelectorAll('.apsis-chart,[data-apsis-chart]');if(ch.length){if('IntersectionObserver' in window){var cio=new IntersectionObserver(function(es){es.forEach(function(en){if(en.isIntersecting){motion.animateChart(en.target,{haptic:false});cio.unobserve(en.target);}});},{threshold:0.15});ch.forEach(function(n){n.classList.add('apsis-chart-idle');cio.observe(n);});}else{ch.forEach(function(n){motion.animateChart(n,{haptic:false});});}}document.querySelectorAll('[data-apsis-sortable]').forEach(function(el){if(!el._apsisSortable)motion.sortable(el);});document.querySelectorAll('[data-apsis-kanban]').forEach(function(el){if(!el._apsisKanban)motion.kanban(el);});}catch(_){}}")
+        append("if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',bootMotion,{once:true});}else{bootMotion();}")
+        append("document.addEventListener('pointerdown',function(ev){try{if(!cfg.haptics)return;var el=ev.target&&ev.target.closest?ev.target.closest('button,.apsis-press,[data-apsis-haptic]'):null;if(!el||el.disabled||el.hasAttribute('data-apsis-no-haptic'))return;var hs=el.getAttribute('data-apsis-haptic')||'light';if(b)b.haptic(hs);}catch(_){}},true);")
         append("document.addEventListener('click',function(ev){try{var el=ev.target&&ev.target.closest?ev.target.closest('a[download]'):null;if(!el)return;var href=el.getAttribute('href')||'';var name=el.getAttribute('download')||'download';if(/^data:/i.test(href)){ev.preventDefault();window.apsis.downloadFile(name,href,'');}else if(/^blob:/i.test(href)){ev.preventDefault();fetch(href).then(function(r){return r.blob();}).then(function(bl){var fr=new FileReader();fr.onload=function(){window.apsis.downloadFile(name,String(fr.result||''),bl.type||'');};fr.readAsDataURL(bl);}).catch(function(){});}}catch(_){}},true);")
         append("window.addEventListener('error',function(e){try{if(b){var m=(e&&e.message)?e.message:'Script error';b.reportError(String(m),(e&&e.lineno)|0);}}catch(_){}});")
         append("window.addEventListener('unhandledrejection',function(e){try{if(b){var r=e&&e.reason;var m=r?(r.message||String(r)):'Unhandled rejection';b.reportError('UnhandledRejection: '+m,0);}}catch(_){}});")

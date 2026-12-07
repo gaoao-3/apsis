@@ -1246,5 +1246,304 @@ class KeyCodeApi {
         return res.runs
     }
 
+    // --- P2-1: 回合代码检查点 & 回滚 ---
+
+    suspend fun listCheckpoints(
+        creds: ConnectionCredentials,
+        threadId: String,
+        limit: Int = 50,
+    ): List<TurnCheckpointItem> {
+        val res: TurnCheckpointsResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/$threadId/checkpoints?limit=$limit",
+        )
+        return res.checkpoints
+    }
+
+    suspend fun createCheckpoint(
+        creds: ConnectionCredentials,
+        threadId: String,
+        label: String? = null,
+    ): TurnCheckpointCreateResponse {
+        val body = buildJsonObject {
+            if (!label.isNullOrBlank()) put("label", JsonPrimitive(label.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/checkpoints",
+            body.toString(),
+        )
+    }
+
+    suspend fun getCheckpointDiff(
+        creds: ConnectionCredentials,
+        threadId: String,
+        checkpointId: String,
+    ): CheckpointDiffSummary = request(
+        creds.baseUrl,
+        creds.accessToken,
+        "GET",
+        "/api/threads/$threadId/checkpoints/$checkpointId/diff",
+    )
+
+    suspend fun restoreCheckpoint(
+        creds: ConnectionCredentials,
+        threadId: String,
+        checkpointId: String,
+    ): CheckpointRestoreResponse = request(
+        creds.baseUrl,
+        creds.accessToken,
+        "POST",
+        "/api/threads/$threadId/checkpoints/$checkpointId/restore",
+        "{}",
+    )
+
+    // --- P2-2: 消息排队 & 会话分叉 ---
+
+    suspend fun listQueuedMessages(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): List<QueuedMessageItem> {
+        val res: QueuedMessagesResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/$threadId/queue",
+        )
+        return res.items
+    }
+
+    suspend fun enqueueMessage(
+        creds: ConnectionCredentials,
+        threadId: String,
+        text: String,
+        mode: String = "follow_up",
+        attachmentIds: List<String> = emptyList(),
+    ): EnqueueMessageResponse {
+        val body = buildJsonObject {
+            put("text", JsonPrimitive(text))
+            put("mode", JsonPrimitive(mode))
+            if (attachmentIds.isNotEmpty()) {
+                put(
+                    "attachmentIds",
+                    buildJsonArray { attachmentIds.forEach { add(JsonPrimitive(it)) } },
+                )
+            }
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/queue",
+            body.toString(),
+        )
+    }
+
+    suspend fun removeQueuedMessage(
+        creds: ConnectionCredentials,
+        threadId: String,
+        itemId: String,
+    ): List<QueuedMessageItem> {
+        val res: QueuedMessagesResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/threads/$threadId/queue/$itemId",
+        )
+        return res.items
+    }
+
+    suspend fun clearQueuedMessages(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): List<QueuedMessageItem> {
+        val res: QueuedMessagesResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/threads/$threadId/queue",
+        )
+        return res.items
+    }
+
+    suspend fun sendQueuedMessageNow(
+        creds: ConnectionCredentials,
+        threadId: String,
+        itemId: String,
+    ): List<QueuedMessageItem> {
+        val res: QueuedMessagesResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/queue/$itemId/send-now",
+            "{}",
+        )
+        return res.items
+    }
+
+    suspend fun forkThread(
+        creds: ConnectionCredentials,
+        threadId: String,
+        upToMessageId: String? = null,
+        title: String? = null,
+        createWorktree: Boolean = false,
+        branchName: String? = null,
+    ): ForkThreadResponse {
+        val body = buildJsonObject {
+            if (!upToMessageId.isNullOrBlank()) put("upToMessageId", JsonPrimitive(upToMessageId))
+            if (!title.isNullOrBlank()) put("title", JsonPrimitive(title.trim()))
+            if (createWorktree) put("createWorktree", JsonPrimitive(true))
+            if (!branchName.isNullOrBlank()) put("branchName", JsonPrimitive(branchName.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/fork",
+            body.toString(),
+        )
+    }
+
+    // --- P2-3: 全引擎与宿主机环境体检 ---
+
+    suspend fun runDoctorReport(creds: ConnectionCredentials): DoctorReport =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/doctor")
+
+    // --- P2-4: 项目脚本发现 & Git 分支/同步/Stash/单文件撤销 ---
+
+    suspend fun listProjectActions(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): List<ProjectActionItem> {
+        val res: ProjectActionsResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/$threadId/project-actions",
+        )
+        return res.actions
+    }
+
+    suspend fun gitCheckoutBranch(
+        creds: ConnectionCredentials,
+        threadId: String,
+        branch: String,
+        create: Boolean = false,
+    ): GitSyncActionResponse {
+        val body = buildJsonObject {
+            put("branch", JsonPrimitive(branch.trim()))
+            if (create) put("create", JsonPrimitive(true))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/checkout",
+            body.toString(),
+        )
+    }
+
+    suspend fun gitPull(
+        creds: ConnectionCredentials,
+        threadId: String,
+        rebase: Boolean = true,
+    ): GitSyncActionResponse {
+        val body = buildJsonObject { put("rebase", JsonPrimitive(rebase)) }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/pull",
+            body.toString(),
+        )
+    }
+
+    suspend fun gitPush(
+        creds: ConnectionCredentials,
+        threadId: String,
+        setUpstream: Boolean = false,
+    ): GitSyncActionResponse {
+        val body = buildJsonObject {
+            if (setUpstream) put("setUpstream", JsonPrimitive(true))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/push",
+            body.toString(),
+        )
+    }
+
+    suspend fun listGitStashes(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): List<GitStashEntry> {
+        val res: GitStashesResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/threads/$threadId/git/stashes",
+        )
+        return res.stashes
+    }
+
+    suspend fun gitStashPush(
+        creds: ConnectionCredentials,
+        threadId: String,
+        message: String? = null,
+        includeUntracked: Boolean = true,
+    ): GitSyncActionResponse {
+        val body = buildJsonObject {
+            put("action", JsonPrimitive("push"))
+            put("includeUntracked", JsonPrimitive(includeUntracked))
+            if (!message.isNullOrBlank()) put("message", JsonPrimitive(message.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/stash",
+            body.toString(),
+        )
+    }
+
+    suspend fun gitStashPop(
+        creds: ConnectionCredentials,
+        threadId: String,
+        stashRef: String? = null,
+    ): GitSyncActionResponse {
+        val body = buildJsonObject {
+            put("action", JsonPrimitive("pop"))
+            if (!stashRef.isNullOrBlank()) put("stashRef", JsonPrimitive(stashRef.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/stash",
+            body.toString(),
+        )
+    }
+
+    suspend fun gitDiscardFile(
+        creds: ConnectionCredentials,
+        threadId: String,
+        path: String,
+    ): GitDiscardResponse {
+        val body = buildJsonObject { put("path", JsonPrimitive(path)) }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/discard",
+            body.toString(),
+        )
+    }
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

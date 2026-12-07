@@ -18,12 +18,20 @@ import {
   searchWorkspaceContent,
   searchWorkspaceFiles,
 } from "./files/FileService.ts";
+import { discoverProjectActions } from "./files/ProjectActionsService.ts";
 import {
+  checkoutBranch,
   commitChanges,
   createWorktree,
+  discardFileChanges,
   getGitStatus,
   getWorkingTreeDiff,
   listBranches,
+  listStashes,
+  pullChanges,
+  pushChanges,
+  stashPop,
+  stashPush,
 } from "./git/GitService.ts";
 import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import type { PiModelProviderStore } from "./channels/PiModelProviders.ts";
@@ -34,7 +42,10 @@ import { AgyAccountError } from "./agy/accounts.ts";
 import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
 import type { ExternalSessionService, ExternalSessionSource } from "./externalSessions/ExternalSessionService.ts";
+import type { DoctorService } from "./doctor/DoctorService.ts";
 import type { FcmPushService } from "./fcm.ts";
+import { forkThread } from "./fork/forkThread.ts";
+import type { CheckpointService } from "./git/CheckpointService.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import {
   PREVIEW_COOKIE_NAME,
@@ -44,6 +55,7 @@ import {
   extractPreviewRefererPort,
   proxyLoopbackRequest,
 } from "./preview/previewService.ts";
+import type { MessageQueueService } from "./queue/MessageQueueService.ts";
 import type { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
 import type { TerminalService } from "./terminal/TerminalService.ts";
@@ -71,6 +83,9 @@ export interface AppContext {
   readonly terminal?: TerminalService;
   readonly externalSessions?: ExternalSessionService;
   readonly scheduler?: ScheduledTaskService;
+  readonly checkpoints?: CheckpointService;
+  readonly messageQueue?: MessageQueueService;
+  readonly doctor?: DoctorService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
@@ -1293,12 +1308,23 @@ export function createApiRouter(ctx: AppContext): Hono {
       attachmentIds?: string[];
     };
     try {
+      let checkpointId: string | null = null;
+      if (ctx.checkpoints) {
+        const label = (body.text ?? "").trim().replace(/\s+/g, " ").slice(0, 48) || "回合快照";
+        const chk = await ctx.checkpoints
+          .capture({ threadId: id, label, kind: "turn" })
+          .catch(() => null);
+        checkpointId = chk?.id ?? null;
+      }
       const result = await ctx.engines.sendMessage({
         threadId: id,
         text: body.text ?? "",
         mode: body.mode ?? "auto",
         attachmentIds: body.attachmentIds,
       });
+      if (checkpointId && result.message?.id) {
+        ctx.checkpoints?.linkMessage(checkpointId, result.message.id);
+      }
       return c.json(result);
     } catch (err) {
       return c.json(
@@ -1753,6 +1779,99 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json(res);
   });
 
+  // --- P2-4: Project Actions & Git Branch/Sync/Stash/Discard ---
+
+  app.get("/api/threads/:id/project-actions", (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    return c.json({ actions: discoverProjectActions(cwd) });
+  });
+
+  app.post("/api/threads/:id/git/checkout", async (c) => {
+    const id = c.req.param("id");
+    const thread = ctx.db.getThreadSummary(id);
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      branch?: string;
+      create?: boolean;
+    };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await checkoutBranch({
+      cwd,
+      branch: body.branch ?? "",
+      create: body.create === true,
+    });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    ctx.db.updateThread(id, { branch: res.branch });
+    ctx.wsHub.broadcastAll({
+      type: "shell.snapshot",
+      payload: { threads: ctx.db.listThreadSummaries(false) },
+    });
+    return c.json(res);
+  });
+
+  app.post("/api/threads/:id/git/pull", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { rebase?: boolean };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await pullChanges({ cwd, rebase: body.rebase !== false });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    return c.json(res);
+  });
+
+  app.post("/api/threads/:id/git/push", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { setUpstream?: boolean };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await pushChanges({ cwd, setUpstream: body.setUpstream === true });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    return c.json(res);
+  });
+
+  app.get("/api/threads/:id/git/stashes", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const stashes = await listStashes(cwd);
+    return c.json({ stashes });
+  });
+
+  app.post("/api/threads/:id/git/stash", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      action?: "push" | "pop";
+      message?: string;
+      stashRef?: string;
+      includeUntracked?: boolean;
+    };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res =
+      body.action === "pop"
+        ? await stashPop({ cwd, stashRef: body.stashRef })
+        : await stashPush({
+            cwd,
+            message: body.message,
+            includeUntracked: body.includeUntracked !== false,
+          });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    const stashes = await listStashes(cwd);
+    return c.json({ ...res, stashes });
+  });
+
+  app.post("/api/threads/:id/git/discard", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { path?: string };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await discardFileChanges({ cwd, filePath: body.path ?? "" });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    return c.json(res);
+  });
+
   // --- Workspace Files & Attachments ---
 
   app.get("/api/threads/:id/files/tree", (c) => {
@@ -2033,6 +2152,160 @@ export function createApiRouter(ctx: AppContext): Hono {
       device && ctx.db.hasDevicePushToken(device.id) ? device.id : undefined,
     );
     return c.json(result, result.ok ? 200 : 400);
+  });
+
+  // --- P2-1: Turn Checkpoints & One-Click Rollback ---
+
+  app.get("/api/threads/:id/checkpoints", (c) => {
+    if (!ctx.checkpoints) return c.json({ checkpoints: [] });
+    const id = c.req.param("id");
+    if (!ctx.db.getThreadSummary(id)) return c.json({ error: "会话不存在" }, 404);
+    const limit = Number(c.req.query("limit") ?? 50);
+    return c.json({ checkpoints: ctx.checkpoints.list(id, limit) });
+  });
+
+  app.post("/api/threads/:id/checkpoints", async (c) => {
+    if (!ctx.checkpoints) return c.json({ error: "检查点模块未启用" }, 503);
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { label?: string };
+    try {
+      const checkpoint = await ctx.checkpoints.capture({
+        threadId: id,
+        label: typeof body.label === "string" && body.label.trim() ? body.label.trim() : "手动快照",
+        kind: "manual",
+      });
+      if (!checkpoint) {
+        return c.json({ error: "当前工作区不是有效的 Git 仓库，无法创建代码检查点" }, 400);
+      }
+      return c.json({ checkpoint, checkpoints: ctx.checkpoints.list(id) }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "创建检查点失败" }, 400);
+    }
+  });
+
+  app.get("/api/threads/:id/checkpoints/:checkpointId/diff", async (c) => {
+    if (!ctx.checkpoints) return c.json({ error: "检查点模块未启用" }, 503);
+    const id = c.req.param("id");
+    const checkpointId = c.req.param("checkpointId");
+    try {
+      const diff = await ctx.checkpoints.diffAgainstWorkingTree(id, checkpointId);
+      return c.json(diff);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "对比检查点失败" }, 400);
+    }
+  });
+
+  app.post("/api/threads/:id/checkpoints/:checkpointId/restore", async (c) => {
+    if (!ctx.checkpoints) return c.json({ error: "检查点模块未启用" }, 503);
+    const id = c.req.param("id");
+    const checkpointId = c.req.param("checkpointId");
+    try {
+      const result = await ctx.checkpoints.restore(id, checkpointId);
+      return c.json({
+        ...result,
+        checkpoints: ctx.checkpoints.list(id),
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "回滚检查点失败" }, 400);
+    }
+  });
+
+  // --- P2-2: Message Queue & Thread Fork ---
+
+  app.get("/api/threads/:id/queue", (c) => {
+    if (!ctx.messageQueue) return c.json({ items: [] });
+    const id = c.req.param("id");
+    if (!ctx.db.getThreadSummary(id)) return c.json({ error: "会话不存在" }, 404);
+    return c.json({ items: ctx.messageQueue.list(id) });
+  });
+
+  app.post("/api/threads/:id/queue", async (c) => {
+    if (!ctx.messageQueue) return c.json({ error: "消息队列模块未启用" }, 503);
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      text?: string;
+      mode?: "auto" | "steer" | "follow_up";
+      attachmentIds?: string[];
+    };
+    try {
+      const res = ctx.messageQueue.enqueue({
+        threadId: id,
+        text: body.text ?? "",
+        mode: body.mode ?? "follow_up",
+        attachmentIds: Array.isArray(body.attachmentIds) ? body.attachmentIds : [],
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "加入队列失败" }, 400);
+    }
+  });
+
+  app.delete("/api/threads/:id/queue/:itemId", (c) => {
+    if (!ctx.messageQueue) return c.json({ error: "消息队列模块未启用" }, 503);
+    const id = c.req.param("id");
+    const itemId = c.req.param("itemId");
+    try {
+      const items = ctx.messageQueue.remove(id, itemId);
+      return c.json({ items });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "移除排队项失败" }, 404);
+    }
+  });
+
+  app.delete("/api/threads/:id/queue", (c) => {
+    if (!ctx.messageQueue) return c.json({ items: [] });
+    const id = c.req.param("id");
+    const items = ctx.messageQueue.clear(id);
+    return c.json({ items });
+  });
+
+  app.post("/api/threads/:id/queue/:itemId/send-now", async (c) => {
+    if (!ctx.messageQueue) return c.json({ error: "消息队列模块未启用" }, 503);
+    const id = c.req.param("id");
+    const itemId = c.req.param("itemId");
+    try {
+      const res = await ctx.messageQueue.sendNow(id, itemId);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "插队发送失败" }, 400);
+    }
+  });
+
+  app.post("/api/threads/:id/fork", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      upToMessageId?: string | null;
+      title?: string | null;
+      createWorktree?: boolean;
+      branchName?: string | null;
+      baseRef?: string | null;
+    };
+    try {
+      const result = await forkThread(ctx.db, {
+        sourceThreadId: id,
+        upToMessageId: body.upToMessageId ?? null,
+        title: body.title ?? null,
+        createWorktree: body.createWorktree === true,
+        worktreesBaseDir: ctx.config.worktreesDir,
+        branchName: body.branchName ?? null,
+        baseRef: body.baseRef ?? null,
+      });
+      ctx.wsHub.broadcastAll({
+        type: "shell.snapshot",
+        payload: { threads: ctx.db.listThreadSummaries(false) },
+      });
+      return c.json(result, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "分叉会话失败" }, 400);
+    }
+  });
+
+  // --- P2-3: Engine & Host Environment Doctor ---
+
+  app.get("/api/doctor", async (c) => {
+    if (!ctx.doctor) return c.json({ error: "体检模块未启用" }, 503);
+    const report = await ctx.doctor.runReport();
+    return c.json(report);
   });
 
   // --- System Self-Update (GitHub Releases + git ff-only + systemd restart) ---

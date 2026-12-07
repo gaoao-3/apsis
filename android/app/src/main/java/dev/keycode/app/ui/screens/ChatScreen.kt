@@ -167,6 +167,11 @@ import dev.keycode.app.ui.components.parseHostFileLink
 import dev.keycode.app.ui.components.ComposerFloatingCapsulesBar
 import dev.keycode.app.ui.components.ContextDetailsSheet
 import dev.keycode.app.ui.components.EngineSwitchSheet
+import dev.keycode.app.data.QueuedMessageItem
+import dev.keycode.app.data.TurnCheckpointItem
+import dev.keycode.app.ui.components.CheckpointsSheet
+import dev.keycode.app.ui.components.ForkThreadDialog
+import dev.keycode.app.ui.components.QueuedMessagesStrip
 import dev.keycode.app.ui.components.PreviewBrowserDialog
 import dev.keycode.app.ui.components.PreviewBrowserDisplayMode
 import dev.keycode.app.ui.components.PreviewMiniPlayerOverlay
@@ -225,6 +230,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenFiles: (String) -> Unit,
     onOpenGit: (String) -> Unit,
+    onOpenThread: ((String) -> Unit)? = null,
     isDrawerRoot: Boolean = false,
     onOpenDrawer: (() -> Unit)? = null,
     onReturnHome: (() -> Unit)? = null,
@@ -254,6 +260,11 @@ fun ChatScreen(
     var showModelPicker by remember { mutableStateOf(false) }
     var showAgyQuotaSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
+    var showCheckpointsSheet by remember { mutableStateOf(false) }
+    var checkpoints by remember(threadId) { mutableStateOf<List<TurnCheckpointItem>>(emptyList()) }
+    var checkpointsLoading by remember(threadId) { mutableStateOf(false) }
+    var daemonQueueItems by remember(threadId) { mutableStateOf<List<QueuedMessageItem>>(emptyList()) }
+    var forkTarget by remember(threadId) { mutableStateOf<Pair<String?, String>?>(null) }
     var scopedPreviewToken by remember { mutableStateOf<String?>(null) }
     val activeCredsForPreview = store.currentCreds()
     LaunchedEffect(activeCredsForPreview?.baseUrl, activeCredsForPreview?.accessToken) {
@@ -1005,7 +1016,9 @@ fun ChatScreen(
                                     workspaceRoot = workspaceCwd,
                                     onOpenFilePreview = { target -> quickPreviewFile = target },
                                     onOpenGitDiff = { onOpenGit(threadId) },
+                                    onOpenCheckpoints = { showCheckpointsSheet = true },
                                     onQuoteText = { md -> quoteSourceMarkdown = md },
+                                    onForkFromMessage = { msgId, preview -> forkTarget = msgId to preview },
                                 )
                             }
                         }
@@ -1598,6 +1611,68 @@ fun ChatScreen(
                                     maxLines = 1,
                                 )
                             }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
+                                    .height(14.dp)
+                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
+                            )
+
+                            // P2-1: 代码检查点与回滚
+                            Row(
+                                modifier = Modifier
+                                    .springPress(0.94f)
+                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showCheckpointsSheet = true
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "快照",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                    color = palette.foreground.copy(alpha = 0.92f),
+                                    maxLines = 1,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
+                                    .height(14.dp)
+                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
+                            )
+
+                            // P2-2: 会话分叉
+                            Row(
+                                modifier = Modifier
+                                    .springPress(0.94f)
+                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        forkTarget = null to ""
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "分叉",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                    color = palette.foreground.copy(alpha = 0.92f),
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -1728,6 +1803,42 @@ fun ChatScreen(
                     LaunchedEffect(thread?.agyPermission) {
                         if (pendingAgyPermission != null && thread?.agyPermission == pendingAgyPermission) pendingAgyPermission = null
                     }
+                    LaunchedEffect(threadId, thread?.status, messages.size) {
+                        val creds = store.currentCreds() ?: return@LaunchedEffect
+                        runCatching { store.api.listQueuedMessages(creds, threadId) }
+                            .onSuccess { daemonQueueItems = it }
+                    }
+
+                    QueuedMessagesStrip(
+                        items = daemonQueueItems,
+                        onSendNow = { itemId ->
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                runCatching { store.api.sendQueuedMessageNow(creds, threadId, itemId) }
+                                    .onSuccess { updated ->
+                                        daemonQueueItems = updated
+                                        store.openThread(threadId)
+                                    }
+                                    .onFailure { Toast.makeText(context, it.message ?: "插队发送失败", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onRemove = { itemId ->
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                runCatching { store.api.removeQueuedMessage(creds, threadId, itemId) }
+                                    .onSuccess { daemonQueueItems = it }
+                                    .onFailure { Toast.makeText(context, it.message ?: "移除失败", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                        onClearAll = {
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                runCatching { store.api.clearQueuedMessages(creds, threadId) }
+                                    .onSuccess { daemonQueueItems = it }
+                                    .onFailure { Toast.makeText(context, it.message ?: "清空失败", Toast.LENGTH_SHORT).show() }
+                            }
+                        },
+                    )
 
                     ThreeTierComposer(
                     textState = inputText,
@@ -1887,8 +1998,30 @@ fun ChatScreen(
                             (thread?.status == "running" || thread?.status == "waiting") &&
                                 (mode == "follow_up" || (supportsHarnessModes && mode != "steer"))
                         if (shouldQueueLocally) {
-                            store.enqueueMessage(threadId, outgoing, pendingAttachmentsSnapshot)
-                            Toast.makeText(context, "已加入待发队列，本轮结束后自动发送", Toast.LENGTH_SHORT).show()
+                            val creds = store.currentCreds()
+                            if (creds != null) {
+                                scope.launch {
+                                    runCatching {
+                                        store.api.enqueueMessage(
+                                            creds = creds,
+                                            threadId = threadId,
+                                            text = outgoing,
+                                            mode = mode,
+                                            attachmentIds = pendingAttachmentsSnapshot.map { it.id },
+                                        )
+                                    }.onSuccess { res ->
+                                        daemonQueueItems = res.items
+                                        Toast.makeText(context, "已持久化加入宿主机待发队列（${res.items.size} 条）", Toast.LENGTH_SHORT).show()
+                                    }.onFailure {
+                                        // 兼容旧版未支持 /queue 的守护进程
+                                        store.enqueueMessage(threadId, outgoing, pendingAttachmentsSnapshot)
+                                        Toast.makeText(context, "已加入本地待发队列，本轮结束后自动发送", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            } else {
+                                store.enqueueMessage(threadId, outgoing, pendingAttachmentsSnapshot)
+                                Toast.makeText(context, "已加入待发队列，本轮结束后自动发送", Toast.LENGTH_SHORT).show()
+                            }
                         } else {
                             stickToBottom = true
                             forceScrollTrigger = SystemClock.uptimeMillis()
@@ -2131,6 +2264,10 @@ fun ChatScreen(
             onOpenUrl = { url ->
                 browserSession.openUrl(url, PreviewBrowserDisplayMode.MINI_PIP)
             },
+            onLoadProjectActions = {
+                val creds = store.currentCreds() ?: return@QuickBashSheet emptyList()
+                store.api.listProjectActions(creds, threadId)
+            },
             pty = PtyTerminalCallbacks(
                 onOpen = { restart ->
                     val creds = store.currentCreds() ?: error("未连接")
@@ -2272,6 +2409,81 @@ fun ChatScreen(
                 inputText.value = if (inputText.value.isBlank()) cited else "$cited${inputText.value}"
             },
             onDismiss = { quoteSourceMarkdown = null },
+        )
+    }
+
+    if (showCheckpointsSheet) {
+        CheckpointsSheet(
+            checkpoints = checkpoints,
+            loading = checkpointsLoading,
+            onRefresh = {
+                val creds = store.currentCreds() ?: return@CheckpointsSheet
+                checkpointsLoading = true
+                scope.launch {
+                    runCatching { store.api.listCheckpoints(creds, threadId) }
+                        .onSuccess { checkpoints = it }
+                        .onFailure { Toast.makeText(context, it.message ?: "读取检查点失败", Toast.LENGTH_SHORT).show() }
+                    checkpointsLoading = false
+                }
+            },
+            onCaptureManual = { label ->
+                val creds = store.currentCreds()
+                    ?: return@CheckpointsSheet Result.failure(IllegalStateException("尚未连接主机"))
+                runCatching {
+                    val res = store.api.createCheckpoint(creds, threadId, label)
+                    checkpoints = res.checkpoints
+                    res.checkpoint
+                }
+            },
+            onLoadDiff = { chkId ->
+                val creds = store.currentCreds()
+                    ?: return@CheckpointsSheet Result.failure(IllegalStateException("尚未连接主机"))
+                runCatching { store.api.getCheckpointDiff(creds, threadId, chkId) }
+            },
+            onRestore = { chkId ->
+                val creds = store.currentCreds()
+                    ?: return@CheckpointsSheet Result.failure(IllegalStateException("尚未连接主机"))
+                runCatching {
+                    val res = store.api.restoreCheckpoint(creds, threadId, chkId)
+                    checkpoints = res.checkpoints
+                    res
+                }
+            },
+            onDismiss = { showCheckpointsSheet = false },
+        )
+    }
+
+    forkTarget?.let { (upToMsgId, preview) ->
+        ForkThreadDialog(
+            sourceTitle = thread?.title ?: "当前会话",
+            upToMessagePreview = preview.takeIf { it.isNotBlank() },
+            onConfirm = { newTitle, createWorktree, branchName ->
+                forkTarget = null
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    runCatching {
+                        store.api.forkThread(
+                            creds = creds,
+                            threadId = threadId,
+                            upToMessageId = upToMsgId,
+                            title = newTitle,
+                            createWorktree = createWorktree,
+                            branchName = branchName,
+                        )
+                    }.onSuccess { res ->
+                        Toast.makeText(
+                            context,
+                            "已分叉新会话（复制 ${res.copiedMessages} 条消息）",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        store.refreshBootstrap()
+                        onOpenThread?.invoke(res.thread.id) ?: store.openThread(res.thread.id)
+                    }.onFailure { e ->
+                        Toast.makeText(context, e.message ?: "分叉会话失败", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onDismiss = { forkTarget = null },
         )
     }
     }

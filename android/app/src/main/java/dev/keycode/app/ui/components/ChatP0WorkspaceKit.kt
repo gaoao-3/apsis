@@ -3,6 +3,11 @@ package dev.keycode.app.ui.components
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +82,7 @@ import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -277,6 +284,7 @@ internal fun TurnChangedFilesStrip(
     files: List<TurnChangedFile>,
     onOpenFile: (HostFileLinkTarget) -> Unit,
     onOpenGitDiff: (() -> Unit)? = null,
+    onOpenCheckpoints: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (files.isEmpty()) return
@@ -287,6 +295,11 @@ internal fun TurnChangedFilesStrip(
     val retro = retroLcdTokens(isDark)
     val monoFont = LocalCodeFontFamily.current
     var expanded by remember(files) { mutableStateOf(files.size <= 3) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "changed-files-chevron",
+    )
 
     Column(
         modifier = modifier
@@ -339,20 +352,53 @@ internal fun TurnChangedFilesStrip(
                     maxLines = 1,
                 )
                 Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    imageVector = Icons.Rounded.ExpandMore,
                     contentDescription = if (expanded) "收起" else "展开",
                     tint = palette.mutedText,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = chevronRotation },
                 )
             }
-            if (onOpenGitDiff != null) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(if (isRetro) 4.dp else 99.dp))
-                        .background(if (isRetro) retro.lcdBg else palette.accentSoft)
-                        .border(
-                            if (isRetro) 1.dp else 0.5.dp,
-                            if (isRetro) retro.border else palette.accent.copy(alpha = 0.35f),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (onOpenCheckpoints != null) {
+                    Row(
+                        modifier = Modifier
+                            .springPress(0.94f)
+                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 99.dp))
+                            .background(if (isRetro) retro.card else palette.card)
+                            .border(
+                                if (isRetro) 1.dp else 0.5.dp,
+                                if (isRetro) retro.border else palette.border,
+                                RoundedCornerShape(if (isRetro) 4.dp else 99.dp),
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenCheckpoints()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "快照",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                            ),
+                            color = palette.secondaryText,
+                        )
+                    }
+                }
+                if (onOpenGitDiff != null) {
+                    Row(
+                        modifier = Modifier
+                            .springPress(0.94f)
+                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 99.dp))
+                            .background(if (isRetro) retro.lcdBg else palette.accentSoft)
+                            .border(
+                                if (isRetro) 1.dp else 0.5.dp,
+                                if (isRetro) retro.border else palette.accent.copy(alpha = 0.35f),
                             RoundedCornerShape(if (isRetro) 4.dp else 99.dp),
                         )
                         .clickable {
@@ -380,9 +426,14 @@ internal fun TurnChangedFilesStrip(
                     )
                 }
             }
+            }
         }
 
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = MotionTokens.AnimeCardSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 files.forEach { file ->
                     val isNew = file.kind == "NEW"
@@ -787,6 +838,7 @@ internal fun PromptStashSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetReveal = rememberSheetReveal(sheetState)
     val palette = LocalKeyCodePalette.current
     val isDark = palette.canvas.luminance() < 0.18f
     val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
@@ -798,6 +850,7 @@ internal fun PromptStashSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .heightIn(min = 280.dp, max = 540.dp)
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding()
@@ -814,6 +867,7 @@ internal fun PromptStashSheet(
                         val active = tab == idx
                         Row(
                             modifier = Modifier
+                                .springPress(0.95f)
                                 .then(
                                     if (isRetro && active) {
                                         Modifier.retroLcdScreen(dark = isDark, cornerRadius = 5.dp, borderWidth = 1.25.dp)
@@ -920,6 +974,7 @@ internal fun AssistantQuotePickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetReveal = rememberSheetReveal(sheetState)
     val palette = LocalKeyCodePalette.current
     val isDark = palette.canvas.luminance() < 0.18f
     val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
@@ -933,6 +988,7 @@ internal fun AssistantQuotePickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .heightIn(min = 300.dp, max = 560.dp)
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding()
@@ -955,11 +1011,14 @@ internal fun AssistantQuotePickerSheet(
                 modifier = Modifier.weight(1f, fill = false).heightIn(max = 260.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(paragraphs) { _, para ->
+                itemsIndexed(paragraphs) { idx, para ->
                     val isSelected = selectedText == para
+                    val rowReveal = rememberRevealProgress(key = "$idx:${para.hashCode()}", delayMs = idx.coerceAtMost(5) * 20)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .revealProgress(rowReveal, riseDp = 5)
+                            .springPress(0.98f)
                             .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
                             .background(if (isSelected) (if (isRetro) retro.lcdBg else palette.accentSoft) else palette.cardAlt.copy(alpha = 0.72f))
                             .border(

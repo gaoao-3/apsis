@@ -413,6 +413,10 @@ fun MainShellScreen(
                             },
                             onOpenFiles = onOpenWorkspace,
                             onOpenGit = onOpenGit,
+                            onOpenThread = { newId ->
+                                activeThreadId = newId
+                                scope.launch { store.openThread(newId) }
+                            },
                             isDrawerRoot = true,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onReturnHome = {

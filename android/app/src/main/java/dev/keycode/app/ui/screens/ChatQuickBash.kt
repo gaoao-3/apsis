@@ -78,6 +78,7 @@ import dev.keycode.app.ui.components.retroInputWell
 import dev.keycode.app.ui.components.retroLcdScreen
 import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.sheetReveal
+import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.components.stripAnsiCodes
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -117,6 +118,7 @@ internal fun QuickBashSheet(
     onSendToAgent: ((String) -> Unit)? = null,
     onOpenUrl: ((String) -> Unit)? = null,
     pty: PtyTerminalCallbacks? = null,
+    onLoadProjectActions: (suspend () -> List<dev.keycode.app.data.ProjectActionItem>)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -161,6 +163,14 @@ internal fun QuickBashSheet(
     val entries = remember { mutableStateListOf<QuickBashEntry>() }
     val history = remember { mutableStateListOf<String>() }
     val listState = rememberLazyListState()
+    var projectActions by remember { mutableStateOf<List<dev.keycode.app.data.ProjectActionItem>>(emptyList()) }
+
+    LaunchedEffect(onLoadProjectActions) {
+        if (onLoadProjectActions != null) {
+            runCatching { onLoadProjectActions() }
+                .onSuccess { projectActions = it }
+        }
+    }
 
     // 流式 PTY 挂载与增量拉取（每 260ms 同步增量输出，同时识别新建 localhost:xxxx 自动弹小窗）
     LaunchedEffect(ptyMode, pty) {
@@ -1060,9 +1070,54 @@ internal fun QuickBashSheet(
                         }
                     }
                 }
+                // P2-4: 工作区自动发现的项目脚本一键胶囊（点击立即跑，长按填入输入框微调）
+                projectActions.forEach { action ->
+                    Box(
+                        modifier = Modifier
+                            .springPress(0.93f)
+                            .then(
+                                if (isRetro) {
+                                    Modifier.retroLcdScreen(
+                                        dark = dark,
+                                        cornerRadius = 5.dp,
+                                        borderWidth = 1.25.dp,
+                                    )
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.accentSoft)
+                                        .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                },
+                            )
+                            .combinedClickable(
+                                enabled = !running,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    executeCommand(action.command)
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    cmd = action.command
+                                    Toast.makeText(context, "已填入输入框：${action.command}", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "▶ ${action.label}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = codeFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                            ),
+                            color = if (isRetro) retro.lcdInk else palette.accent,
+                        )
+                    }
+                }
                 QUICK_PRESETS.forEach { (label, actualCmd) ->
                     Box(
                         modifier = Modifier
+                            .springPress(0.93f)
                             .then(
                                 if (isRetro) {
                                     Modifier.retroHardBox(

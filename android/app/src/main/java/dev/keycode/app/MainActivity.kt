@@ -249,6 +249,7 @@ class MainActivity : ComponentActivity() {
                                     onBack = { navController.popBackStack() },
                                     onOpenFiles = { navController.navigate("files/$it") },
                                     onOpenGit = { navController.navigate("git/$it") },
+                                    onOpenThread = { navController.navigate("chat/$it") },
                                 )
                             }
                             composable(

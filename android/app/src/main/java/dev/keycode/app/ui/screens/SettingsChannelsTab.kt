@@ -82,6 +82,7 @@ import dev.keycode.app.data.AgentChannel
 import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.ChannelConfig
 import dev.keycode.app.data.ChannelProbeResult
+import dev.keycode.app.data.DoctorReport
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.KeyCodeUiState
 import dev.keycode.app.data.PiModelEntry
@@ -125,6 +126,26 @@ internal fun ChannelsTab(
     var editingAgyAccount by remember { mutableStateOf<AgyAccountInfo?>(null) }
     var deletingAgyAccount by remember { mutableStateOf<AgyAccountInfo?>(null) }
 
+    var doctorReport by remember { mutableStateOf<DoctorReport?>(null) }
+    var doctorLoading by remember { mutableStateOf(false) }
+    var doctorError by remember { mutableStateOf<String?>(null) }
+
+    fun triggerDoctor() {
+        if (doctorLoading) return
+        val creds = store.currentCreds() ?: run {
+            doctorError = "尚未连接宿主机"
+            return
+        }
+        doctorLoading = true
+        doctorError = null
+        scope.launch {
+            runCatching { store.api.runDoctorReport(creds) }
+                .onSuccess { doctorReport = it }
+                .onFailure { doctorError = it.message ?: "体检请求失败" }
+            doctorLoading = false
+        }
+    }
+
     LaunchedEffect(Unit) {
         store.refreshChannels()
         store.refreshPiProviders()
@@ -142,6 +163,17 @@ internal fun ChannelsTab(
                 .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // P2-3: 全引擎与宿主机环境一键体检卡片
+        dev.keycode.app.ui.components.DoctorHealthCard(
+            report = doctorReport,
+            loading = doctorLoading,
+            error = doctorError,
+            onRunDoctor = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                triggerDoctor()
+            },
+        )
+
         // Section 1: Agent 渠道列表
         SectionCard("Agent 渠道 (${state.channels.size})") {
             Column(

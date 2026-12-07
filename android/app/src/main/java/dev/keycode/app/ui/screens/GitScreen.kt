@@ -2,6 +2,13 @@ package dev.keycode.app.ui.screens
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -72,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -85,8 +94,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.GitDiffFile
+import dev.keycode.app.data.GitStashEntry
 import dev.keycode.app.data.GitStatusResponse
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.ui.components.GitBranchSheet
+import dev.keycode.app.ui.components.GitStashSheet
+import dev.keycode.app.ui.components.GitSyncActionStrip
 import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.KeyCodeHeader
@@ -100,6 +113,7 @@ import dev.keycode.app.ui.components.retroLcdScreen
 import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -149,6 +163,12 @@ fun GitScreen(
     var committing by remember { mutableStateOf(false) }
     var showCommitDialog by remember { mutableStateOf(false) }
     var showWorktreeDialog by remember { mutableStateOf(false) }
+    var showBranchSheet by remember { mutableStateOf(false) }
+    var showStashSheet by remember { mutableStateOf(false) }
+    var stashes by remember { mutableStateOf<List<GitStashEntry>>(emptyList()) }
+    var syncBusyAction by remember { mutableStateOf<String?>(null) }
+    var pendingDiscardFile by remember { mutableStateOf<GitDiffFile?>(null) }
+    var discarding by remember { mutableStateOf(false) }
     var showSendReviewDialog by remember { mutableStateOf(false) }
     var filterMode by remember { mutableStateOf(DiffFilterMode.ALL) }
 
@@ -168,10 +188,12 @@ fun GitScreen(
             runCatching {
                 val s = async { store.api.getGitStatus(creds, threadId) }
                 val d = async { store.api.getGitDiff(creds, threadId) }
-                s.await() to d.await()
-            }.onSuccess { (s, d) ->
+                val st = async { runCatching { store.api.listGitStashes(creds, threadId) }.getOrDefault(emptyList()) }
+                Triple(s.await(), d.await(), st.await())
+            }.onSuccess { (s, d, st) ->
                 statusResp = s
                 diffFiles = d.files
+                stashes = st
                 // 默认展开前 4 个文件（其余折叠防大提交卡顿）
                 d.files.forEachIndexed { idx, f ->
                     if (!expandedPaths.containsKey(f.path)) {
@@ -465,11 +487,55 @@ fun GitScreen(
             }
         },
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (isRetro) Modifier.retroGridCanvas(dark = dark) else Modifier)
                 .padding(padding),
+        ) {
+            if (!loading && status?.isRepo == true) {
+                GitSyncActionStrip(
+                    branch = status.branch,
+                    ahead = status.ahead,
+                    behind = status.behind,
+                    stashCount = stashes.size,
+                    busyAction = syncBusyAction,
+                    onOpenBranches = { showBranchSheet = true },
+                    onPull = {
+                        if (syncBusyAction != null) return@GitSyncActionStrip
+                        val creds = store.currentCreds() ?: return@GitSyncActionStrip
+                        syncBusyAction = "pull"
+                        scope.launch {
+                            runCatching { store.api.gitPull(creds, threadId, rebase = true) }
+                                .onSuccess { res ->
+                                    Toast.makeText(context, res.output.take(80).ifBlank { "Pull 完成" }, Toast.LENGTH_SHORT).show()
+                                    refresh()
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "Pull 失败", Toast.LENGTH_LONG).show() }
+                            syncBusyAction = null
+                        }
+                    },
+                    onPush = {
+                        if (syncBusyAction != null) return@GitSyncActionStrip
+                        val creds = store.currentCreds() ?: return@GitSyncActionStrip
+                        syncBusyAction = "push"
+                        scope.launch {
+                            runCatching { store.api.gitPush(creds, threadId) }
+                                .onSuccess { res ->
+                                    Toast.makeText(context, res.output.take(80).ifBlank { "Push 成功" }, Toast.LENGTH_SHORT).show()
+                                    refresh()
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "Push 失败", Toast.LENGTH_LONG).show() }
+                            syncBusyAction = null
+                        }
+                    },
+                    onOpenStash = { showStashSheet = true },
+                )
+            }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
             when {
                 loading -> CircularProgressIndicator(
@@ -780,12 +846,14 @@ fun GitScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         reviewComments.removeAll { it.id == id }
                                     },
+                                    onDiscardFile = { pendingDiscardFile = file },
                                 )
                             }
                         }
                     }
                 }
             }
+        }
         }
     }
 
@@ -1107,6 +1175,109 @@ fun GitScreen(
             },
         )
     }
+
+    if (showBranchSheet && status?.isRepo == true) {
+        GitBranchSheet(
+            currentBranch = status.branch,
+            branches = statusResp?.branches.orEmpty(),
+            busy = syncBusyAction == "checkout",
+            onCheckout = { targetBranch, createNew ->
+                val creds = store.currentCreds() ?: return@GitBranchSheet
+                syncBusyAction = "checkout"
+                scope.launch {
+                    runCatching { store.api.gitCheckoutBranch(creds, threadId, targetBranch, create = createNew) }
+                        .onSuccess { res ->
+                            showBranchSheet = false
+                            Toast.makeText(context, "已切换到分支 ${res.branch ?: targetBranch}", Toast.LENGTH_SHORT).show()
+                            refresh()
+                        }
+                        .onFailure { Toast.makeText(context, it.message ?: "切换分支失败", Toast.LENGTH_LONG).show() }
+                    syncBusyAction = null
+                }
+            },
+            onDismiss = { showBranchSheet = false },
+        )
+    }
+
+    if (showStashSheet && status?.isRepo == true) {
+        GitStashSheet(
+            stashes = stashes,
+            hasChanges = diffFiles.isNotEmpty(),
+            busy = syncBusyAction == "stash",
+            onPushStash = { memo ->
+                val creds = store.currentCreds() ?: return@GitStashSheet
+                syncBusyAction = "stash"
+                scope.launch {
+                    runCatching { store.api.gitStashPush(creds, threadId, message = memo) }
+                        .onSuccess { res ->
+                            stashes = res.stashes
+                            Toast.makeText(context, "已暂存工作区改动", Toast.LENGTH_SHORT).show()
+                            refresh()
+                        }
+                        .onFailure { Toast.makeText(context, it.message ?: "暂存失败", Toast.LENGTH_LONG).show() }
+                    syncBusyAction = null
+                }
+            },
+            onPopStash = { ref ->
+                val creds = store.currentCreds() ?: return@GitStashSheet
+                syncBusyAction = "stash"
+                scope.launch {
+                    runCatching { store.api.gitStashPop(creds, threadId, stashRef = ref) }
+                        .onSuccess { res ->
+                            stashes = res.stashes
+                            showStashSheet = false
+                            Toast.makeText(context, "已恢复 $ref", Toast.LENGTH_SHORT).show()
+                            refresh()
+                        }
+                        .onFailure { Toast.makeText(context, it.message ?: "恢复 Stash 失败", Toast.LENGTH_LONG).show() }
+                    syncBusyAction = null
+                }
+            },
+            onDismiss = { showStashSheet = false },
+        )
+    }
+
+    pendingDiscardFile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!discarding) pendingDiscardFile = null },
+            title = { Text(if (target.status == "untracked") "删除未跟踪文件？" else "撤销文件修改？") },
+            text = {
+                Text(
+                    text =
+                        if (target.status == "untracked") {
+                            "将永久删除未跟踪的新文件：\n${target.path}"
+                        } else {
+                            "将放弃该文件的所有未提交修改并恢复到 HEAD：\n${target.path}"
+                        },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !discarding,
+                    onClick = {
+                        val creds = store.currentCreds() ?: return@Button
+                        discarding = true
+                        scope.launch {
+                            runCatching { store.api.gitDiscardFile(creds, threadId, target.path) }
+                                .onSuccess {
+                                    Toast.makeText(context, "已撤销 ${target.path.substringAfterLast('/')}", Toast.LENGTH_SHORT).show()
+                                    pendingDiscardFile = null
+                                    refresh()
+                                }
+                                .onFailure { Toast.makeText(context, it.message ?: "撤销失败", Toast.LENGTH_LONG).show() }
+                            discarding = false
+                        }
+                    },
+                ) {
+                    Text(if (discarding) "处理中…" else "确认撤销")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !discarding, onClick = { pendingDiscardFile = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1121,6 +1292,7 @@ private fun DiffFileCard(
     onTapDiffLine: (ParsedDiffLine) -> Unit,
     onEditComment: (DiffReviewComment) -> Unit,
     onDeleteComment: (String) -> Unit,
+    onDiscardFile: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
@@ -1155,11 +1327,21 @@ private fun DiffFileCard(
 
     val isRetroCard = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val retroCard = retroLcdTokens(dark)
-    val borderColor = when {
+    val targetBorderColor = when {
         comments.isNotEmpty() -> if (isRetroCard) violetTint else violetTint.copy(alpha = if (dark) 0.45f else 0.35f)
         reviewed -> if (isRetroCard) emeraldTint else emeraldTint.copy(alpha = if (dark) 0.30f else 0.25f)
         else -> if (isRetroCard) retroCard.border else palette.border
     }
+    val borderColor by animateColorAsState(
+        targetValue = targetBorderColor,
+        animationSpec = tween(durationMillis = 160),
+        label = "diff-card-border",
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "diff-card-chevron",
+    )
 
     Column(
         modifier = Modifier
@@ -1276,6 +1458,16 @@ private fun DiffFileCard(
                 )
             }
 
+            // Single-file discard action (P2-4)
+            IconButton(onClick = onDiscardFile, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Undo,
+                    contentDescription = "撤销此文件改动",
+                    tint = palette.mutedText,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
             // Reviewed checkmark toggle
             IconButton(onClick = onToggleReviewed, modifier = Modifier.size(32.dp)) {
                 Icon(
@@ -1287,10 +1479,10 @@ private fun DiffFileCard(
             }
 
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                imageVector = Icons.Rounded.ExpandMore,
                 contentDescription = null,
                 tint = palette.mutedText,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevronRotation },
             )
         }
 
@@ -1314,7 +1506,11 @@ private fun DiffFileCard(
             }
         }
 
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

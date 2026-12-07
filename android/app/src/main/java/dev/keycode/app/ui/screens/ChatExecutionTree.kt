@@ -227,38 +227,81 @@ internal fun formatTreeDuration(ms: Long): String =
 private fun formatCharCount(length: Int): String =
     if (length >= 1000) String.format(Locale.US, "%.1fk", length / 1000.0) else "$length"
 
-/** 绘制一枚精致的二次元「Kira☆」四芒星矢量光点（无 emoji，纯 DrawScope 路径）。 */
-private fun DrawScope.drawKiraStar(
-    center: Offset,
-    outerRadius: Float,
+/**
+ * 16×12dp 实时工具执行遥测波形指示器（100% Draw 阶段直绘，0 重组）：
+ * - 掌机像素 LCD 模式：3 列 4 格堆叠荧光像素 LED，错相跳动；
+ * - 现代液态玻璃模式：3 根圆头谐波微条，按工具语义色平滑呼吸律动。
+ */
+@Composable
+internal fun ToolActivityEqualizer(
     color: Color,
-    alpha: Float,
-    rotationDeg: Float = 0f,
+    isRetro: Boolean,
+    modifier: Modifier = Modifier,
 ) {
-    if (alpha <= 0.01f || outerRadius <= 0.2f) return
-    val inner = outerRadius * 0.28f
-    val path = Path().apply {
-        moveTo(center.x, center.y - outerRadius)
-        quadraticTo(center.x, center.y, center.x + outerRadius, center.y)
-        quadraticTo(center.x, center.y, center.x, center.y + outerRadius)
-        quadraticTo(center.x, center.y, center.x - outerRadius, center.y)
-        quadraticTo(center.x, center.y, center.x, center.y - outerRadius)
-        close()
-    }
-    rotate(degrees = rotationDeg, pivot = center) {
-        drawPath(path = path, color = color.copy(alpha = alpha))
-        drawCircle(
-            color = Color.White.copy(alpha = (alpha * 0.7f).coerceAtMost(1f)),
-            radius = inner,
-            center = center,
-        )
-    }
+    val infinite = rememberInfiniteTransition(label = "tool-activity-eq")
+    val phaseState = infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "tool-eq-phase",
+    )
+
+    Spacer(
+        modifier = modifier
+            .size(width = 16.dp, height = 12.dp)
+            .drawBehind {
+                val p = phaseState.value
+                val phases = floatArrayOf(0f, 1.9f, 3.7f)
+                val cols = 3
+                val gapPx = 2.dp.toPx()
+                val barW = ((size.width - gapPx * (cols - 1)) / cols).coerceAtLeast(1.5.dp.toPx())
+
+                if (isRetro) {
+                    val rows = 4
+                    val cellGap = 1.dp.toPx()
+                    val cellH = ((size.height - cellGap * (rows - 1)) / rows).coerceAtLeast(1.dp.toPx())
+                    for (c in 0 until cols) {
+                        val norm = (0.5f + 0.5f * sin(p + phases[c])).coerceIn(0f, 1f)
+                        val litCount = (1 + (norm * rows).toInt()).coerceIn(1, rows)
+                        val x = c * (barW + gapPx)
+                        for (r in 0 until rows) {
+                            val fromBottom = rows - 1 - r
+                            val y = r * (cellH + cellGap)
+                            val isLit = fromBottom < litCount
+                            drawRect(
+                                color = color.copy(alpha = if (isLit) 0.92f else 0.16f),
+                                topLeft = Offset(x, y),
+                                size = Size(barW, cellH),
+                            )
+                        }
+                    }
+                } else {
+                    val radius = barW * 0.5f
+                    for (c in 0 until cols) {
+                        val norm = (0.28f + 0.72f * (0.5f + 0.5f * sin(p + phases[c]))).coerceIn(0.24f, 1f)
+                        val h = (size.height * norm).coerceAtLeast(barW)
+                        val x = c * (barW + gapPx) + radius
+                        val topY = (size.height - h) * 0.5f
+                        drawLine(
+                            color = color.copy(alpha = 0.88f),
+                            start = Offset(x, topY + radius),
+                            end = Offset(x, (topY + h - radius).coerceAtLeast(topY + radius)),
+                            strokeWidth = barW,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            },
+    )
 }
 
 /**
- * 22dp 双色语义 SVG 节点徽章：
- * 运行态不再用枯燥转圈盖住图标，而是保留语义图标做元气呼吸缩放，
- * 并在外圈绘制「双段非对称星轨 + 绕轨 Kira 四芒星」咏唱光环（全在 Draw 阶段，0 帧重组）。
+ * 22dp 双色语义 SVG 节点徽章（精密遥测双模动效，0 帧重组）：
+ * - 掌机像素 LCD 模式：外框 8 段像素追踪跑马灯（主荧光头 + 2 段余辉拖尾）+ 稳重图标微脉冲；
+ * - 现代液态玻璃模式：双段精密雷达扫描光弧 + 柔和语义色呼吸光晕（严格遵循工具自身语义色）。
  */
 @Composable
 internal fun TreeSemanticIconBadge(
@@ -271,14 +314,9 @@ internal fun TreeSemanticIconBadge(
 ) {
     val palette = LocalKeyCodePalette.current
     val isDark = palette.canvas.luminance() < 0.5f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val baseTint = spec.resolveTint(isDark)
-    val tint =
-        when {
-            isError -> palette.danger
-            isRunning -> baseTint
-            else -> baseTint
-        }
-    val orbitAccent = palette.accent
+    val tint = if (isError) palette.danger else baseTint
     val bgAlpha = if (isDark) 0.17f else 0.12f
 
     if (!isRunning) {
@@ -286,7 +324,7 @@ internal fun TreeSemanticIconBadge(
             modifier =
                 modifier
                     .size(size)
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(RoundedCornerShape(if (isRetro) 5.dp else 7.dp))
                     .background(tint.copy(alpha = bgAlpha)),
             contentAlignment = Alignment.Center,
         ) {
@@ -299,21 +337,21 @@ internal fun TreeSemanticIconBadge(
         return
     }
 
-    val infinite = rememberInfiniteTransition(label = "anime-badge-orbit")
-    val orbitDegState = infinite.animateFloat(
+    val infinite = rememberInfiniteTransition(label = "precision-badge-telemetry")
+    val phaseState = infinite.animateFloat(
         initialValue = 0f,
-        targetValue = 360f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1550, easing = LinearEasing),
+            animation = tween(durationMillis = 1280, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "badge-orbit-deg",
+        label = "badge-telemetry-phase",
     )
     val breathState = infinite.animateFloat(
-        initialValue = 0.90f,
-        targetValue = 1.08f,
+        initialValue = 0.94f,
+        targetValue = 1.04f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 760, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "badge-breath",
@@ -324,48 +362,79 @@ internal fun TreeSemanticIconBadge(
             modifier
                 .size(size)
                 .drawBehind {
-                    val deg = orbitDegState.value
-                    val strokePx = 1.45.dp.toPx()
-                    val inset = strokePx * 0.6f
-                    val arcSize = Size(this.size.width - inset * 2f, this.size.height - inset * 2f)
-                    val topLeft = Offset(inset, inset)
-                    // 双段非对称星轨光弧
-                    drawArc(
-                        color = tint.copy(alpha = 0.85f),
-                        startAngle = deg,
-                        sweepAngle = 115f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                    )
-                    drawArc(
-                        color = orbitAccent.copy(alpha = 0.45f),
-                        startAngle = deg + 185f,
-                        sweepAngle = 70f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokePx * 0.85f, cap = StrokeCap.Round),
-                    )
-                    // 绕轨飞行的四芒星芒
-                    val rad = Math.toRadians((deg + 115f).toDouble())
-                    val r = (this.size.minDimension * 0.5f) - inset
-                    val sparkCenter = Offset(
-                        x = this.size.width * 0.5f + (cos(rad) * r).toFloat(),
-                        y = this.size.height * 0.5f + (sin(rad) * r).toFloat(),
-                    )
-                    drawKiraStar(
-                        center = sparkCenter,
-                        outerRadius = 3.2.dp.toPx(),
-                        color = tint,
-                        alpha = 0.95f,
-                        rotationDeg = deg * 0.5f,
-                    )
+                    val t = phaseState.value
+                    if (isRetro) {
+                        // 8 段绕方框顺时针巡检的像素荧光块
+                        val segSize = 2.4.dp.toPx()
+                        val pad = 0.6.dp.toPx()
+                        val w = this.size.width
+                        val h = this.size.height
+                        val midX = (w - segSize) * 0.5f
+                        val midY = (h - segSize) * 0.5f
+                        val maxX = (w - segSize - pad).coerceAtLeast(pad)
+                        val maxY = (h - segSize - pad).coerceAtLeast(pad)
+                        val pts = arrayOf(
+                            Offset(pad, pad),
+                            Offset(midX, pad),
+                            Offset(maxX, pad),
+                            Offset(maxX, midY),
+                            Offset(maxX, maxY),
+                            Offset(midX, maxY),
+                            Offset(pad, maxY),
+                            Offset(pad, midY),
+                        )
+                        val head = ((t * pts.size).toInt()) % pts.size
+                        for (i in pts.indices) {
+                            val dist = (head - i + pts.size) % pts.size
+                            val alpha = when (dist) {
+                                0 -> 0.96f
+                                1 -> 0.58f
+                                2 -> 0.24f
+                                else -> 0.08f
+                            }
+                            drawRect(
+                                color = tint.copy(alpha = alpha),
+                                topLeft = pts[i],
+                                size = Size(segSize, segSize),
+                            )
+                        }
+                    } else {
+                        val deg = t * 360f
+                        val strokePx = 1.4.dp.toPx()
+                        val inset = strokePx * 0.65f
+                        val arcSize = Size(this.size.width - inset * 2f, this.size.height - inset * 2f)
+                        val topLeft = Offset(inset, inset)
+                        // 底层淡色轨环
+                        drawCircle(
+                            color = tint.copy(alpha = 0.14f),
+                            radius = (this.size.minDimension * 0.5f) - inset,
+                            style = Stroke(width = strokePx * 0.85f),
+                        )
+                        // 主雷达扫描弧（工具语义色）
+                        drawArc(
+                            color = tint.copy(alpha = 0.90f),
+                            startAngle = deg,
+                            sweepAngle = 108f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                        )
+                        // 对侧微弱平衡弧
+                        drawArc(
+                            color = tint.copy(alpha = 0.32f),
+                            startAngle = deg + 180f,
+                            sweepAngle = 44f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokePx * 0.8f, cap = StrokeCap.Round),
+                        )
+                    }
                 }
-                .padding(2.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(tint.copy(alpha = if (isDark) 0.22f else 0.14f)),
+                .padding(if (isRetro) 3.dp else 2.2.dp)
+                .clip(RoundedCornerShape(if (isRetro) 3.dp else 6.dp))
+                .background(tint.copy(alpha = if (isDark) 0.20f else 0.13f)),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -440,37 +509,51 @@ private fun Modifier.treeBranchConnector(
             )
         }
 
-        // 能量脉冲光点：从主干顶部滑过折角冲向正在执行的叶子
+        // 三段衰减信号包：从主干顺着贝塞尔折角流向当前活跃工具节点
         if (pulseProgressState != null) {
-            val t = pulseProgressState.value.coerceIn(0f, 1f)
-            val pos = when {
-                t < 0.55f -> {
-                    val u = t / 0.55f
-                    Offset(tx, u * (ay - r).coerceAtLeast(0f))
-                }
-                t < 0.75f -> {
-                    val u = (t - 0.55f) / 0.20f
-                    val inv = 1f - u
-                    val x = inv * inv * tx + 2f * inv * u * tx + u * u * (tx + r)
-                    val y = inv * inv * (ay - r).coerceAtLeast(0f) + 2f * inv * u * ay + u * u * ay
-                    Offset(x, y)
-                }
-                else -> {
-                    val u = (t - 0.75f) / 0.25f
-                    Offset(tx + r + u * (endX - (tx + r)), ay)
+            fun sampleAt(tRaw: Float): Offset {
+                val t = tRaw.coerceIn(0f, 1f)
+                return when {
+                    t < 0.55f -> {
+                        val u = t / 0.55f
+                        Offset(tx, u * (ay - r).coerceAtLeast(0f))
+                    }
+                    t < 0.75f -> {
+                        val u = (t - 0.55f) / 0.20f
+                        val inv = 1f - u
+                        val x = inv * inv * tx + 2f * inv * u * tx + u * u * (tx + r)
+                        val y = inv * inv * (ay - r).coerceAtLeast(0f) + 2f * inv * u * ay + u * u * ay
+                        Offset(x, y)
+                    }
+                    else -> {
+                        val u = (t - 0.75f) / 0.25f
+                        Offset(tx + r + u * (endX - (tx + r)), ay)
+                    }
                 }
             }
-            val glowAlpha = sin(t * PI).toFloat().coerceIn(0f, 1f)
-            drawCircle(
-                color = pulseColor.copy(alpha = 0.28f * glowAlpha),
-                radius = 4.2.dp.toPx(),
-                center = pos,
-            )
-            drawCircle(
-                color = pulseColor.copy(alpha = 0.92f * glowAlpha),
-                radius = 1.9.dp.toPx(),
-                center = pos,
-            )
+
+            val headT = pulseProgressState.value.coerceIn(0f, 1f)
+            val trailOffsets = floatArrayOf(0f, 0.055f, 0.11f)
+            val trailRadii = floatArrayOf(2.0.dp.toPx(), 1.45.dp.toPx(), 1.0.dp.toPx())
+            val trailAlphas = floatArrayOf(0.95f, 0.52f, 0.22f)
+            for (i in trailOffsets.indices) {
+                val segT = headT - trailOffsets[i]
+                if (segT <= 0.01f || segT >= 0.99f) continue
+                val pos = sampleAt(segT)
+                val env = sin(segT * PI).toFloat().coerceIn(0f, 1f)
+                if (i == 0) {
+                    drawCircle(
+                        color = pulseColor.copy(alpha = 0.26f * env),
+                        radius = 4.4.dp.toPx(),
+                        center = pos,
+                    )
+                }
+                drawCircle(
+                    color = pulseColor.copy(alpha = trailAlphas[i] * env),
+                    radius = trailRadii[i],
+                    center = pos,
+                )
+            }
         }
     }
 
@@ -672,11 +755,9 @@ internal fun AssistantExecutionTree(
         }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // 轻盈通透的根节点摘要行：运行期斜切流星扫光 + 完成瞬间四芒星绽放 + 出错轻颤（全在 Draw/graphicsLayer 阶段）
-        val shimmerAccent = palette.accent
-        val shimmerLavender = if (isDark) Color(0xFFB794F4) else Color(0xFF7C3AED)
-        val shimmerSakura = if (isDark) Color(0xFFF472B6) else Color(0xFFEC4899)
-        val clearStarColor = palette.success
+        // 精密遥测根节点摘要行：运行期语义色底轨光束 / LCD 分段追光 + 完成瞬间翡翠确认扫光 + 出错微颤
+        val activeSemanticColor = activeTool?.let { resolveToolIconSpec(it).resolveTint(isDark) } ?: palette.accent
+        val clearSweepColor = palette.success
         val isRetroTree = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
         val retroTree = retroLcdTokens(isDark)
         Row(
@@ -687,14 +768,14 @@ internal fun AssistantExecutionTree(
                     .graphicsLayer {
                         val b = clearBurstState.value
                         if (b > 0.001f) {
-                            val pop = 1f + 0.026f * sin(b * PI).toFloat()
-                            scaleX = pop
-                            scaleY = pop
+                            val settle = 1f + 0.015f * sin(b * PI).toFloat()
+                            scaleX = settle
+                            scaleY = settle
                         }
                         val sh = errorShakeState.value
                         if (sh > 0.001f) {
                             val damp = (1f - sh)
-                            translationX = sin(sh * 5f * PI).toFloat() * 4.dp.toPx() * damp
+                            translationX = sin(sh * 5f * PI).toFloat() * 3.5.dp.toPx() * damp
                         }
                     }
                     .springPress(0.985f)
@@ -717,55 +798,99 @@ internal fun AssistantExecutionTree(
                         },
                     )
                     .drawWithCache {
-                        val shimmerAlpha = if (isDark) 0.16f else 0.13f
+                        val sheenAlpha = if (isDark) 0.11f else 0.08f
                         onDrawWithContent {
                             drawContent()
-                            // 咏唱态斜向流星高光扫过
+                            // 运行态精密遥测底轨（掌机模式=10格分段LCD追光；现代模式=语义色流光束+轻质扫光）
                             val flow = activeFlowState?.value
                             if (flow != null) {
-                                val bandW = size.width * 0.44f
-                                val startX = -bandW + flow * (size.width + bandW * 2f)
-                                val brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        shimmerAccent.copy(alpha = shimmerAlpha),
-                                        shimmerLavender.copy(alpha = shimmerAlpha * 1.15f),
-                                        shimmerSakura.copy(alpha = shimmerAlpha * 0.75f),
-                                        Color.Transparent,
-                                    ),
-                                    start = Offset(startX, 0f),
-                                    end = Offset(startX + bandW, size.height),
-                                )
-                                drawRect(brush = brush)
-                            }
-                            // 完成瞬间「Kira☆」四芒星爆裂扩散
-                            val burst = clearBurstState.value
-                            if (burst > 0.005f && burst < 0.995f) {
-                                val origin = Offset(44.dp.toPx(), size.height * 0.5f)
-                                val fade = (1f - burst).coerceIn(0f, 1f)
-                                drawCircle(
-                                    color = clearStarColor.copy(alpha = 0.30f * fade),
-                                    radius = (10.dp + 24.dp * burst).toPx(),
-                                    center = origin,
-                                    style = Stroke(width = (1.6.dp * fade).toPx().coerceAtLeast(0.5f)),
-                                )
-                                val angles = floatArrayOf(-38f, 34f, 146f, 218f)
-                                val colors = arrayOf(clearStarColor, shimmerAccent, shimmerSakura, shimmerLavender)
-                                for (i in angles.indices) {
-                                    val rad = Math.toRadians(angles[i].toDouble())
-                                    val dist = (8.dp + 18.dp * burst).toPx()
-                                    val p = Offset(
-                                        x = origin.x + (cos(rad) * dist).toFloat(),
-                                        y = origin.y + (sin(rad) * dist).toFloat(),
+                                if (isRetroTree) {
+                                    val segCount = 10
+                                    val padX = 6.dp.toPx()
+                                    val gap = 2.dp.toPx()
+                                    val railH = 2.2.dp.toPx()
+                                    val railY = size.height - railH - 2.dp.toPx()
+                                    val usableW = (size.width - padX * 2f - gap * (segCount - 1)).coerceAtLeast(10f)
+                                    val segW = usableW / segCount
+                                    val head = flow * (segCount + 2) - 1f
+                                    for (i in 0 until segCount) {
+                                        val d = head - i
+                                        val a = when {
+                                            d in 0f..1.1f -> 0.88f
+                                            d in 1.1f..2.4f -> 0.44f
+                                            d in 2.4f..3.6f -> 0.18f
+                                            else -> 0.07f
+                                        }
+                                        drawRect(
+                                            color = retroTree.lcdInk.copy(alpha = a),
+                                            topLeft = Offset(padX + i * (segW + gap), railY),
+                                            size = Size(segW, railH),
+                                        )
+                                    }
+                                } else {
+                                    // 轻质单色语义扫光
+                                    val bandW = size.width * 0.36f
+                                    val startX = -bandW + flow * (size.width + bandW * 2f)
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                activeSemanticColor.copy(alpha = sheenAlpha),
+                                                Color.Transparent,
+                                            ),
+                                            startX = startX,
+                                            endX = startX + bandW,
+                                        ),
                                     )
-                                    drawKiraStar(
-                                        center = p,
-                                        outerRadius = (4.2.dp * (0.4f + 0.6f * fade)).toPx(),
-                                        color = colors[i],
-                                        alpha = 0.92f * fade,
-                                        rotationDeg = burst * 75f + i * 22f,
+                                    // 底部 2dp 精密流光进度线
+                                    val railH = 2.dp.toPx()
+                                    val railY = size.height - railH
+                                    drawRect(
+                                        color = activeSemanticColor.copy(alpha = 0.12f),
+                                        topLeft = Offset(0f, railY),
+                                        size = Size(size.width, railH),
+                                    )
+                                    val cometW = size.width * 0.32f
+                                    val cometX = -cometW + flow * (size.width + cometW * 1.4f)
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                activeSemanticColor.copy(alpha = 0.85f),
+                                                activeSemanticColor.copy(alpha = 0.35f),
+                                                Color.Transparent,
+                                            ),
+                                            startX = cometX,
+                                            endX = cometX + cometW,
+                                        ),
+                                        topLeft = Offset(0f, railY),
+                                        size = Size(size.width, railH),
                                     )
                                 }
+                            }
+                            // 完成瞬间：利落的翡翠确认横扫（替代四芒星散射）
+                            val sweep = clearBurstState.value
+                            if (sweep > 0.005f && sweep < 0.995f) {
+                                val fade = (1f - sweep).coerceIn(0f, 1f)
+                                val sweepW = size.width * 0.42f
+                                val sx = -sweepW * 0.5f + sweep * (size.width + sweepW)
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            clearSweepColor.copy(alpha = 0.24f * fade),
+                                            Color.Transparent,
+                                        ),
+                                        startX = sx,
+                                        endX = sx + sweepW,
+                                    ),
+                                )
+                                val railH = 2.dp.toPx()
+                                drawRect(
+                                    color = clearSweepColor.copy(alpha = 0.72f * fade),
+                                    topLeft = Offset(0f, size.height - railH),
+                                    size = Size(size.width * sweep.coerceIn(0f, 1f), railH),
+                                )
                             }
                         }
                     }
@@ -788,36 +913,50 @@ internal fun AssistantExecutionTree(
                         .graphicsLayer { rotationZ = chevronRotationState.value },
             )
 
-            when {
-                isActive -> {
-                    TreeSemanticIconBadge(
-                        spec = activeTool?.let { resolveToolIconSpec(it) } ?: TreeIcons.Graph,
-                        size = 22.dp,
-                        iconSize = 13.dp,
-                        isRunning = true,
-                    )
-                }
-
-                failedCount > 0 -> {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(palette.danger.copy(alpha = 0.15f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Error,
-                            contentDescription = null,
-                            tint = palette.danger,
-                            modifier = Modifier.size(14.dp),
+            val badgeMode = when {
+                isActive -> "running"
+                failedCount > 0 -> "error"
+                else -> "done"
+            }
+            AnimatedContent(
+                targetState = badgeMode,
+                transitionSpec = {
+                    (scaleIn(initialScale = 0.86f, animationSpec = MotionTokens.ScaleRevealSpring) + fadeIn(MotionTokens.FadeTween)) togetherWith
+                        (scaleOut(targetScale = 0.92f, animationSpec = tween(110)) + fadeOut(MotionTokens.ExitFadeTween))
+                },
+                label = "tree-root-badge-transition",
+            ) { mode ->
+                when (mode) {
+                    "running" -> {
+                        TreeSemanticIconBadge(
+                            spec = activeTool?.let { resolveToolIconSpec(it) } ?: TreeIcons.Graph,
+                            size = 22.dp,
+                            iconSize = 13.dp,
+                            isRunning = true,
                         )
                     }
-                }
 
-                else -> {
-                    StackedSemanticIconBadges(specs = stackedSpecs, palette = palette, expanded = expanded)
+                    "error" -> {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(if (isRetroTree) 5.dp else 7.dp))
+                                    .background(palette.danger.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Error,
+                                contentDescription = null,
+                                tint = palette.danger,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+
+                    else -> {
+                        StackedSemanticIconBadges(specs = stackedSpecs, palette = palette, expanded = expanded)
+                    }
                 }
             }
 
@@ -947,6 +1086,14 @@ internal fun AssistantExecutionTree(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        if (liveTool.status == "running") {
+                            ToolActivityEqualizer(
+                                color = if (isRetroTree) retroTree.lcdInk else activeSpec.resolveTint(isDark),
+                                isRetro = isRetroTree,
                             )
                         }
                     }
@@ -1600,6 +1747,14 @@ internal fun TreeToolCallNode(
                             .clip(RoundedCornerShape(5.dp))
                             .background(palette.warning.copy(alpha = 0.16f))
                             .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                )
+            }
+
+            if (tc.status == "running") {
+                val isRetroLeaf = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+                ToolActivityEqualizer(
+                    color = iconSpec.resolveTint(palette.canvas.luminance() < 0.5f),
+                    isRetro = isRetroLeaf,
                 )
             }
 

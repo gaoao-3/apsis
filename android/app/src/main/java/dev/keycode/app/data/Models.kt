@@ -1038,3 +1038,158 @@ data class ScheduledTaskRunsResponse(
 data class ScheduledTaskRunNowResponse(
     val run: ScheduledTaskRunItem,
 )
+
+// --- P2-1: Turn Checkpoints & Rollback ---
+
+@Immutable
+@Serializable
+data class TurnCheckpointItem(
+    val id: String,
+    val threadId: String,
+    val messageId: String? = null,
+    val seq: Int = 0,
+    val label: String = "",
+    val kind: String = "turn",
+    val treeSha: String = "",
+    val baseHead: String? = null,
+    val branch: String? = null,
+    val fileCount: Int = 0,
+    val createdAt: String = "",
+)
+
+@Serializable
+data class TurnCheckpointsResponse(
+    val checkpoints: List<TurnCheckpointItem> = emptyList(),
+)
+
+@Serializable
+data class TurnCheckpointCreateResponse(
+    val checkpoint: TurnCheckpointItem,
+    val checkpoints: List<TurnCheckpointItem> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class CheckpointDiffSummary(
+    val checkpointId: String = "",
+    val treeSha: String = "",
+    val filesChanged: Int = 0,
+    val insertions: Int = 0,
+    val deletions: Int = 0,
+    val statText: String = "",
+    val diffPreview: String = "",
+)
+
+@Serializable
+data class CheckpointRestoreResponse(
+    val restored: TurnCheckpointItem,
+    val safetyCheckpoint: TurnCheckpointItem? = null,
+    val removedFiles: Int = 0,
+    val restoredFiles: Int = 0,
+    val checkpoints: List<TurnCheckpointItem> = emptyList(),
+)
+
+// --- P2-2: Message Queue & Thread Fork ---
+
+@Immutable
+@Serializable
+data class QueuedMessageItem(
+    val id: String,
+    val threadId: String,
+    val text: String = "",
+    val mode: String = "follow_up",
+    val attachmentIds: List<String> = emptyList(),
+    val position: Int = 0,
+    val createdAt: String = "",
+)
+
+@Serializable
+data class QueuedMessagesResponse(
+    val items: List<QueuedMessageItem> = emptyList(),
+)
+
+@Serializable
+data class EnqueueMessageResponse(
+    val item: QueuedMessageItem,
+    val items: List<QueuedMessageItem> = emptyList(),
+)
+
+@Serializable
+data class ForkThreadResponse(
+    val thread: ThreadSummary,
+    val copiedMessages: Int = 0,
+    val sourceThreadId: String = "",
+    val upToMessageId: String? = null,
+)
+
+// --- P2-3: Engine & Host Doctor ---
+
+@Immutable
+@Serializable
+data class DoctorCheckItem(
+    val id: String,
+    val category: String = "engine",
+    val name: String = "",
+    val status: String = "ok",
+    val summary: String = "",
+    val detail: String? = null,
+    val version: String? = null,
+    val path: String? = null,
+    val fixCommand: String? = null,
+)
+
+@Immutable
+@Serializable
+data class DoctorReport(
+    val checkedAt: String = "",
+    val overallStatus: String = "ok",
+    val okCount: Int = 0,
+    val warnCount: Int = 0,
+    val errorCount: Int = 0,
+    val checks: List<DoctorCheckItem> = emptyList(),
+)
+
+// --- P2-4: Project Script Actions & Git Branch/Sync/Stash/Discard ---
+
+@Immutable
+@Serializable
+data class ProjectActionItem(
+    val id: String,
+    val label: String,
+    val command: String,
+    val source: String = "script",
+    val description: String? = null,
+)
+
+@Serializable
+data class ProjectActionsResponse(
+    val actions: List<ProjectActionItem> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class GitStashEntry(
+    val ref: String,
+    val summary: String = "",
+    val relativeTime: String = "",
+)
+
+@Serializable
+data class GitStashesResponse(
+    val stashes: List<GitStashEntry> = emptyList(),
+)
+
+@Serializable
+data class GitSyncActionResponse(
+    val ok: Boolean = true,
+    val branch: String? = null,
+    val output: String = "",
+    val stashes: List<GitStashEntry> = emptyList(),
+)
+
+@Serializable
+data class GitDiscardResponse(
+    val ok: Boolean = true,
+    val path: String = "",
+    val kind: String = "restored",
+)

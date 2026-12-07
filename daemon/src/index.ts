@@ -12,11 +12,14 @@ import { AgySessionManager } from "./agy/AgySessionManager.ts";
 import { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
+import { DoctorService } from "./doctor/DoctorService.ts";
 import { EngineRouter } from "./engines.ts";
 import { ExternalSessionService } from "./externalSessions/ExternalSessionService.ts";
 import { FcmPushService } from "./fcm.ts";
+import { CheckpointService } from "./git/CheckpointService.ts";
 import { CliHarnessSessionManager } from "./harness/CliHarnessSessionManager.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
+import { MessageQueueService } from "./queue/MessageQueueService.ts";
 import { createApiRouter, extractBearerToken } from "./routes.ts";
 import { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import { CompositeEventBus, SseHub } from "./sse.ts";
@@ -61,6 +64,7 @@ function main(): void {
   const wsHub = new WsHub();
   const sseHub = new SseHub();
   const fcm = new FcmPushService({ db, dataDir: config.dataDir });
+  let messageQueue: MessageQueueService | null = null;
   const eventBus = new CompositeEventBus(wsHub, sseHub, (event) => {
     if (event.type !== "thread.settled") return;
     const p = event.payload as {
@@ -74,6 +78,7 @@ function main(): void {
     if (!p?.threadId) return;
     const kind =
       p.kind === "failed" || p.kind === "needs-input" ? p.kind : "completed";
+    messageQueue?.onThreadSettled(p.threadId, kind);
     const title = p.title || "会话更新";
     const body = p.body || "点击查看结果";
     wsHub.recordSettledAlert({
@@ -111,6 +116,16 @@ function main(): void {
   const terminal = new TerminalService(eventBus);
   const externalSessions = new ExternalSessionService(db, channels);
   const scheduler = new ScheduledTaskService({ db, engines, fcm, eventBus });
+  const checkpoints = new CheckpointService(db);
+  messageQueue = new MessageQueueService({ db, dispatcher: engines, eventBus, checkpoints });
+  const doctor = new DoctorService({
+    config: runtimeConfig,
+    db,
+    engines,
+    channels,
+    providers,
+    fcm,
+  });
 
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
@@ -168,6 +183,9 @@ function main(): void {
       terminal,
       externalSessions,
       scheduler,
+      checkpoints,
+      messageQueue,
+      doctor,
       environmentId,
       localArtifactToken,
     }),
@@ -202,6 +220,7 @@ function main(): void {
 
   const gracefulStop = () => {
     scheduler.stop();
+    messageQueue?.dispose();
     terminal.disposeAll();
     agyLogSync.stop();
     engines.shutdown();

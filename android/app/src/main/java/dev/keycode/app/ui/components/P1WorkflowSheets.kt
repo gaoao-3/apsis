@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -117,6 +118,7 @@ fun ExternalSessionsSheet(
     onOpenThread: (String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetReveal = rememberSheetReveal(sheetState)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
@@ -154,6 +156,7 @@ fun ExternalSessionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .heightIn(min = 340.dp, max = 600.dp)
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding()
@@ -185,6 +188,7 @@ fun ExternalSessionsSheet(
                 }
                 Box(
                     modifier = Modifier
+                        .springPress(0.93f)
                         .clip(RoundedCornerShape(if (isRetro) 5.dp else 99.dp))
                         .background(palette.cardAlt)
                         .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 5.dp else 99.dp))
@@ -208,6 +212,7 @@ fun ExternalSessionsSheet(
                     val active = selectedSource == key
                     Box(
                         modifier = Modifier
+                            .springPress(0.94f)
                             .then(
                                 if (isRetro && active) {
                                     Modifier.retroLcdScreen(dark = dark, cornerRadius = 5.dp, borderWidth = 1.25.dp)
@@ -257,12 +262,17 @@ fun ExternalSessionsSheet(
                         modifier = Modifier.weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(sessions, key = { "${it.source}:${it.externalId}" }) { item ->
+                        itemsIndexed(sessions, key = { _, it -> "${it.source}:${it.externalId}" }) { idx, item ->
                             val isImported = !item.importedThreadId.isNullOrBlank()
                             val isBusy = importingId == item.externalId
+                            val rowReveal = rememberRevealProgress(
+                                key = "$selectedSource:${item.source}:${item.externalId}",
+                                delayMs = idx.coerceAtMost(5) * 24,
+                            )
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .revealProgress(rowReveal)
                                     .clip(RoundedCornerShape(if (isRetro) 6.dp else 12.dp))
                                     .background(palette.cardAlt.copy(alpha = 0.85f))
                                     .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 6.dp else 12.dp))
@@ -399,6 +409,7 @@ fun ScheduledTasksSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetReveal = rememberSheetReveal(sheetState)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
@@ -434,6 +445,7 @@ fun ScheduledTasksSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .sheetReveal(sheetReveal)
                 .heightIn(min = 340.dp, max = 620.dp)
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding()
@@ -465,6 +477,7 @@ fun ScheduledTasksSheet(
                 }
                 Box(
                     modifier = Modifier
+                        .springPress(0.93f)
                         .clip(RoundedCornerShape(if (isRetro) 5.dp else 99.dp))
                         .background(if (isRetro) retro.sendYellow else palette.accent)
                         .clickable { showCreateDialog = true }
@@ -503,8 +516,9 @@ fun ScheduledTasksSheet(
                     modifier = Modifier.weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(tasks, key = { it.id }) { task ->
+                    itemsIndexed(tasks, key = { _, it -> it.id }) { idx, task ->
                         val isRunning = runningTaskId == task.id || task.lastStatus == "running"
+                        val rowReveal = rememberRevealProgress(key = task.id, delayMs = idx.coerceAtMost(5) * 24)
                         val statusColor = when (task.lastStatus) {
                             "success" -> palette.success
                             "failed" -> palette.danger
@@ -520,6 +534,7 @@ fun ScheduledTasksSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .revealProgress(rowReveal)
                                 .clip(RoundedCornerShape(if (isRetro) 6.dp else 12.dp))
                                 .background(palette.cardAlt.copy(alpha = 0.85f))
                                 .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 6.dp else 12.dp))

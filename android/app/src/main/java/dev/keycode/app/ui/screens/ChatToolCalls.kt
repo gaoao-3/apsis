@@ -83,6 +83,10 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WarningAmber
 import dev.keycode.app.ui.components.KcIcon
+import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.springPress
+import dev.keycode.app.data.UiMaterialStyle
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -270,12 +274,20 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
     val context = LocalContext.current
 
     val toolIconRes = resolveToolIconRes(tc)
+    val toolIconSpec = resolveToolIconSpec(tc)
     val toolTitle = resolveToolTitle(tc)
     val actionLabel = resolveTaskActionLabel(tc.taskAction)
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "single-tool-chevron",
+    )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .springPress(0.985f)
             .clip(shape)
             .background(palette.card)
             .clickable {
@@ -296,15 +308,22 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
                 modifier = Modifier.weight(1f),
             ) {
                 when (tc.status) {
-                    "running" -> CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                    "running" -> TreeSemanticIconBadge(
+                        spec = toolIconSpec,
+                        size = 20.dp,
+                        iconSize = 12.dp,
+                        isRunning = true,
+                    )
                     "error" -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(15.dp))
                     else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
                 }
-                KcIcon(
-                    resId = toolIconRes,
-                    size = 14.dp,
-                    tint = palette.secondaryText,
-                )
+                if (tc.status != "running") {
+                    KcIcon(
+                        resId = toolIconRes,
+                        size = 14.dp,
+                        tint = palette.secondaryText,
+                    )
+                }
                 Text(
                     text = toolTitle,
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -338,6 +357,12 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
                             .padding(horizontal = 5.dp, vertical = 2.dp),
                     )
                 }
+                if (tc.status == "running") {
+                    ToolActivityEqualizer(
+                        color = toolIconSpec.resolveTint(palette.canvas.luminance() < 0.5f),
+                        isRetro = isRetro,
+                    )
+                }
                 if (tc.durationMs != null) {
                     Box(
                         modifier = Modifier
@@ -358,7 +383,7 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
                     tint = palette.mutedText,
                     modifier = Modifier
                         .size(16.dp)
-                        .graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+                        .graphicsLayer { rotationZ = chevronRot },
                 )
             }
         }

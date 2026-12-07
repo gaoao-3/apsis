@@ -1,0 +1,464 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
+import type { PiModelProviderStore } from "../channels/PiModelProviders.ts";
+import type { DaemonConfig } from "../config.ts";
+import type { KeyCodeDatabase } from "../db.ts";
+import type { EngineRouter } from "../engines.ts";
+import type { FcmPushService } from "../fcm.ts";
+import type { DoctorCheckItem, DoctorCheckStatus, DoctorReport } from "../types.ts";
+
+const execFileAsync = promisify(execFile);
+const PROBE_TIMEOUT_MS = 3500;
+
+async function whichBinary(cmd: string): Promise<string | null> {
+  if (!cmd) return null;
+  if (cmd.includes("/")) {
+    try {
+      fs.accessSync(cmd, fs.constants.X_OK);
+      return cmd;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const { stdout } = await execFileAsync("which", [cmd], { timeout: 2000 });
+    const resolved = stdout.trim().split(/\r?\n/)[0]?.trim();
+    return resolved || null;
+  } catch {
+    return null;
+  }
+}
+
+async function readCommandVersion(binPath: string, args: readonly string[] = ["--version"]): Promise<string | null> {
+  try {
+    const { stdout, stderr } = await execFileAsync(binPath, [...args], {
+      timeout: PROBE_TIMEOUT_MS,
+      maxBuffer: 256 * 1024,
+    });
+    const combined = `${stdout ?? ""}\n${stderr ?? ""}`.trim();
+    const firstLine = combined
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0);
+    return firstLine ? firstLine.slice(0, 96) : null;
+  } catch {
+    return null;
+  }
+}
+
+function redactProxyUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const auth = u.username || u.password ? "***@" : "";
+    return `${u.protocol}//${auth}${u.hostname}${u.port ? `:${u.port}` : ""}`;
+  } catch {
+    return raw.slice(0, 48);
+  }
+}
+
+function checkTcpReachable(host: string, port: number, timeoutMs = 1500): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host, port });
+    const done = (ok: boolean) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+    socket.once("timeout", () => done(false));
+  });
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export class DoctorService {
+  private readonly config: DaemonConfig;
+  private readonly db: KeyCodeDatabase;
+  private readonly engines?: EngineRouter;
+  private readonly channels?: ChannelRegistry;
+  private readonly providers?: PiModelProviderStore;
+  private readonly fcm?: FcmPushService;
+
+  constructor(deps: {
+    readonly config: DaemonConfig;
+    readonly db: KeyCodeDatabase;
+    readonly engines?: EngineRouter;
+    readonly channels?: ChannelRegistry;
+    readonly providers?: PiModelProviderStore;
+    readonly fcm?: FcmPushService;
+  }) {
+    this.config = deps.config;
+    this.db = deps.db;
+    this.engines = deps.engines;
+    this.channels = deps.channels;
+    this.providers = deps.providers;
+    this.fcm = deps.fcm;
+  }
+
+  async runReport(): Promise<DoctorReport> {
+    const checks = await Promise.all([
+      this.checkAgyEngine(),
+      this.checkPiEngine(),
+      this.checkClaudeEngine(),
+      this.checkCodexEngine(),
+      this.checkBinaryTool("tool_git", "Git", "git", ["--version"], "sudo apt install -y git"),
+      this.checkBinaryTool("tool_rg", "ripgrep (代码搜索)", "rg", ["--version"], "sudo apt install -y ripgrep"),
+      this.checkBinaryTool("tool_python3", "Python 3 (PTY 终端)", "python3", ["--version"], "sudo apt install -y python3"),
+      this.checkNodeRuntime(),
+      this.checkDatabaseRuntime(),
+      this.checkFcmRuntime(),
+      this.checkProxyNetwork(),
+    ]);
+
+    let okCount = 0;
+    let warnCount = 0;
+    let errorCount = 0;
+    for (const c of checks) {
+      if (c.status === "ok") okCount += 1;
+      else if (c.status === "warn") warnCount += 1;
+      else errorCount += 1;
+    }
+    const overallStatus: DoctorCheckStatus =
+      errorCount > 0 ? "error" : warnCount > 0 ? "warn" : "ok";
+
+    return {
+      checkedAt: new Date().toISOString(),
+      overallStatus,
+      okCount,
+      warnCount,
+      errorCount,
+      checks,
+    };
+  }
+
+  private async checkAgyEngine(): Promise<DoctorCheckItem> {
+    const bin = this.config.agyBin || "agy";
+    const resolved = await whichBinary(bin);
+    if (!resolved) {
+      return {
+        id: "engine_agy",
+        category: "engine",
+        name: "Antigravity (agy)",
+        status: "warn",
+        summary: "未检测到 agy 可执行文件",
+        detail: `配置路径: ${bin}`,
+        version: null,
+        path: null,
+        fixCommand: "which agy || echo '请安装 Antigravity CLI 并配置 KEYCODE_AGY_BIN'",
+      };
+    }
+    const version = await readCommandVersion(resolved);
+    const inventory = this.engines?.listAgyAccountInventory();
+    const enabledCount = inventory?.enabled.length ?? 0;
+    const defaultId = inventory?.defaultAccountId ?? null;
+    if (enabledCount === 0) {
+      return {
+        id: "engine_agy",
+        category: "engine",
+        name: "Antigravity (agy)",
+        status: "warn",
+        summary: "已安装但尚未登录可用账号",
+        detail: "账号池为空，无法直接使用 agy 引擎",
+        version,
+        path: resolved,
+        fixCommand: "agy auth login",
+      };
+    }
+    const disabledCount = inventory?.disabled.length ?? 0;
+    return {
+      id: "engine_agy",
+      category: "engine",
+      name: "Antigravity (agy)",
+      status: "ok",
+      summary: `就绪 · ${enabledCount} 个活跃账号${disabledCount > 0 ? `（${disabledCount} 个已停用）` : ""}`,
+      detail: defaultId ? `默认账号: ${defaultId}` : null,
+      version,
+      path: resolved,
+      fixCommand: null,
+    };
+  }
+
+  private async checkPiEngine(): Promise<DoctorCheckItem> {
+    const bin = this.config.piBin || "pi";
+    const resolved = await whichBinary(bin);
+    const providerCount = this.providers?.listProviders().length ?? 0;
+    if (!resolved) {
+      return {
+        id: "engine_pi",
+        category: "engine",
+        name: "Pi Coding Agent",
+        status: "warn",
+        summary: "未检测到 pi CLI",
+        detail: `已配置自定义 Provider: ${providerCount} 个`,
+        version: null,
+        path: null,
+        fixCommand: "npm i -g @mariozechner/pi-coding-agent",
+      };
+    }
+    const version = await readCommandVersion(resolved);
+    return {
+      id: "engine_pi",
+      category: "engine",
+      name: "Pi Coding Agent",
+      status: "ok",
+      summary: `就绪 · ${providerCount} 个模型提供商`,
+      detail: null,
+      version,
+      path: resolved,
+      fixCommand: null,
+    };
+  }
+
+  private async checkClaudeEngine(): Promise<DoctorCheckItem> {
+    const channel = this.channels?.listChannels().find((ch) => ch.driver === "claude");
+    const bin = channel?.config.binPath?.trim() || "claude";
+    const resolved = await whichBinary(bin);
+    if (!resolved) {
+      return {
+        id: "engine_claude",
+        category: "engine",
+        name: "Claude Code",
+        status: "warn",
+        summary: "未安装 claude CLI（可选引擎）",
+        detail: null,
+        version: null,
+        path: null,
+        fixCommand: "npm i -g @anthropic-ai/claude-code",
+      };
+    }
+    const version = await readCommandVersion(resolved);
+    const home = os.homedir();
+    const hasAuth =
+      Boolean(process.env.ANTHROPIC_API_KEY) ||
+      fs.existsSync(path.join(home, ".claude", ".credentials.json")) ||
+      fs.existsSync(path.join(home, ".claude.json"));
+    return {
+      id: "engine_claude",
+      category: "engine",
+      name: "Claude Code",
+      status: hasAuth ? "ok" : "warn",
+      summary: hasAuth ? "就绪 · 已检测到本机登录凭据" : "已安装但未检测到登录态/API Key",
+      detail: null,
+      version,
+      path: resolved,
+      fixCommand: hasAuth ? null : "claude login",
+    };
+  }
+
+  private async checkCodexEngine(): Promise<DoctorCheckItem> {
+    const channel = this.channels?.listChannels().find((ch) => ch.driver === "codex");
+    const bin = channel?.config.binPath?.trim() || "codex";
+    const resolved = await whichBinary(bin);
+    if (!resolved) {
+      return {
+        id: "engine_codex",
+        category: "engine",
+        name: "OpenAI Codex",
+        status: "warn",
+        summary: "未安装 codex CLI（可选引擎）",
+        detail: null,
+        version: null,
+        path: null,
+        fixCommand: "npm i -g @openai/codex",
+      };
+    }
+    const version = await readCommandVersion(resolved);
+    const home = os.homedir();
+    const hasAuth =
+      Boolean(process.env.OPENAI_API_KEY) ||
+      fs.existsSync(path.join(home, ".codex", "auth.json"));
+    return {
+      id: "engine_codex",
+      category: "engine",
+      name: "OpenAI Codex",
+      status: hasAuth ? "ok" : "warn",
+      summary: hasAuth ? "就绪 · 已检测到本机登录凭据" : "已安装但未检测到 auth.json / API Key",
+      detail: null,
+      version,
+      path: resolved,
+      fixCommand: hasAuth ? null : "codex login",
+    };
+  }
+
+  private async checkBinaryTool(
+    id: string,
+    name: string,
+    bin: string,
+    args: readonly string[],
+    fixCommand: string,
+  ): Promise<DoctorCheckItem> {
+    const resolved = await whichBinary(bin);
+    if (!resolved) {
+      return {
+        id,
+        category: "toolchain",
+        name,
+        status: id === "tool_git" || id === "tool_python3" ? "error" : "warn",
+        summary: `未找到 ${bin}`,
+        detail:
+          id === "tool_python3"
+            ? "交互式 PTY 终端依赖 python3 pty 模块"
+            : id === "tool_rg"
+              ? "缺少 ripgrep 时代码搜索会回退到较慢的 Node 遍历"
+              : "Git 检查点、Diff 审查与 Worktree 均依赖 git",
+        version: null,
+        path: null,
+        fixCommand,
+      };
+    }
+    const version = await readCommandVersion(resolved, args);
+    return {
+      id,
+      category: "toolchain",
+      name,
+      status: "ok",
+      summary: "可用",
+      detail: null,
+      version,
+      path: resolved,
+      fixCommand: null,
+    };
+  }
+
+  private async checkNodeRuntime(): Promise<DoctorCheckItem> {
+    const major = Number(process.versions.node.split(".")[0] ?? 0);
+    const ok = major >= 22;
+    return {
+      id: "runtime_node",
+      category: "runtime",
+      name: "Node.js 守护进程运行时",
+      status: ok ? "ok" : "error",
+      summary: ok ? `运行正常 (${process.version})` : `版本过低 (${process.version}，需要 Node ≥22)`,
+      detail: `PID ${process.pid} · 监听端口 ${this.config.port}`,
+      version: process.version,
+      path: process.execPath,
+      fixCommand: ok ? null : "nvm install 24 && nvm use 24",
+    };
+  }
+
+  private async checkDatabaseRuntime(): Promise<DoctorCheckItem> {
+    try {
+      const stat = fs.existsSync(this.config.dbPath) ? fs.statSync(this.config.dbPath) : null;
+      const threadCount = this.db.listThreadSummaries(true).length;
+      const taskCount = this.db.listScheduledTasks().length;
+      return {
+        id: "runtime_sqlite",
+        category: "runtime",
+        name: "SQLite 数据库",
+        status: "ok",
+        summary: `${stat ? formatBytes(stat.size) : "内存库"} · ${threadCount} 个会话 · ${taskCount} 个巡检任务`,
+        detail: path.basename(this.config.dbPath),
+        version: "WAL",
+        path: null,
+        fixCommand: null,
+      };
+    } catch (err) {
+      return {
+        id: "runtime_sqlite",
+        category: "runtime",
+        name: "SQLite 数据库",
+        status: "error",
+        summary: "数据库读取异常",
+        detail: err instanceof Error ? err.message : String(err),
+        version: null,
+        path: null,
+        fixCommand: null,
+      };
+    }
+  }
+
+  private async checkFcmRuntime(): Promise<DoctorCheckItem> {
+    const status = this.fcm?.getStatus();
+    if (!status) {
+      return {
+        id: "runtime_fcm",
+        category: "runtime",
+        name: "FCM 离线推送",
+        status: "warn",
+        summary: "推送模块未挂载",
+        detail: null,
+        version: null,
+        path: null,
+        fixCommand: null,
+      };
+    }
+    const configured = status.configured;
+    const tokens = status.registeredDevices;
+    return {
+      id: "runtime_fcm",
+      category: "runtime",
+      name: "FCM 离线推送",
+      status: configured ? "ok" : "warn",
+      summary: configured
+        ? `已启用 · 已注册 ${tokens} 台设备令牌`
+        : "未配置 Firebase 服务账号（离线通知不可用）",
+      detail: status.projectId ? `项目: ${status.projectId}` : null,
+      version: null,
+      path: null,
+      fixCommand: null,
+    };
+  }
+
+  private async checkProxyNetwork(): Promise<DoctorCheckItem> {
+    const rawProxy =
+      process.env.HTTPS_PROXY ||
+      process.env.https_proxy ||
+      process.env.HTTP_PROXY ||
+      process.env.http_proxy ||
+      "";
+    if (!rawProxy.trim()) {
+      return {
+        id: "net_proxy",
+        category: "network",
+        name: "宿主机出站代理",
+        status: "ok",
+        summary: "直连模式（未设置 HTTP_PROXY）",
+        detail: null,
+        version: null,
+        path: null,
+        fixCommand: null,
+      };
+    }
+    const display = redactProxyUrl(rawProxy.trim());
+    try {
+      const u = new URL(rawProxy.trim());
+      const host = u.hostname || "127.0.0.1";
+      const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+      const reachable = await checkTcpReachable(host, port);
+      return {
+        id: "net_proxy",
+        category: "network",
+        name: "宿主机出站代理",
+        status: reachable ? "ok" : "error",
+        summary: reachable ? `代理连通 (${display})` : `代理端口不可达 (${display})`,
+        detail: reachable ? null : "模型 API 与 FCM 推送可能因代理离线而超时",
+        version: null,
+        path: null,
+        fixCommand: reachable ? null : `ss -tlnp | grep ${port}`,
+      };
+    } catch {
+      return {
+        id: "net_proxy",
+        category: "network",
+        name: "宿主机出站代理",
+        status: "warn",
+        summary: `代理地址格式异常 (${display})`,
+        detail: null,
+        version: null,
+        path: null,
+        fixCommand: null,
+      };
+    }
+  }
+}

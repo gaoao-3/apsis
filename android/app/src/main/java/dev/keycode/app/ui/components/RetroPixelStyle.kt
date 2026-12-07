@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
@@ -44,6 +45,7 @@ import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 val LocalUiMaterialStyle = staticCompositionLocalOf { UiMaterialStyle.RETRO_LCD }
+val LocalRetroLcdTokens = staticCompositionLocalOf { RetroLcdLight }
 
 @Immutable
 data class RetroLcdTokens(
@@ -121,10 +123,97 @@ private val RetroLcdDark = RetroLcdTokens(
     mutedText = Color(0xFF768872),
 )
 
-fun retroLcdTokens(dark: Boolean): RetroLcdTokens = if (dark) RetroLcdDark else RetroLcdLight
+@Composable
+fun retroLcdTokens(dark: Boolean): RetroLcdTokens = LocalRetroLcdTokens.current
 
-fun applyRetroLcdPalette(base: KeyCodePalette, dark: Boolean): KeyCodePalette {
-    val t = retroLcdTokens(dark)
+/**
+ * 按当前主题色板动态派生 Retro LCD 掌机令牌：
+ * - 当处于默认 `T3_CODE` 且无自定义覆盖时，完整保留经典 Playdate × Casio 灰绿反射式 LCD 配色；
+ * - 当用户切换任意主题预设（Ocean / Grove / Ember / Iris / Material You / 自定义）或调色盘覆盖时，
+ *   保持掌机硬像素描边/点阵网格/内凹 LCD 几何质感，同时让画布、卡片、LCD 屏与实体主按钮完整响应新主题色。
+ */
+fun deriveRetroLcdTokens(
+    palette: KeyCodePalette,
+    dark: Boolean,
+    useClassicRetroPalette: Boolean,
+): RetroLcdTokens {
+    if (useClassicRetroPalette) return if (dark) RetroLcdDark else RetroLcdLight
+    val consoleShell = if (dark) {
+        lerp(palette.card, palette.canvas, 0.32f)
+    } else {
+        lerp(palette.cardAlt, palette.canvas, 0.42f)
+    }
+    val inputWell = if (dark) {
+        lerp(palette.canvas, Color.Black, 0.30f)
+    } else {
+        lerp(palette.card, Color.White, 0.65f)
+    }
+    val border = if (dark) {
+        lerp(palette.border, palette.accent, 0.32f).copy(alpha = 0.88f)
+    } else {
+        lerp(palette.foreground, palette.accent, 0.18f).copy(alpha = 0.86f)
+    }
+    val hardShadow = if (dark) {
+        Color(0xFF060708)
+    } else {
+        lerp(palette.foreground, Color.Black, 0.35f)
+    }
+    val lcdBg = if (dark) {
+        lerp(palette.canvas, palette.accent, 0.16f)
+    } else {
+        lerp(palette.accentSoft, palette.cardAlt, 0.35f)
+    }
+    val lcdInk = if (dark) {
+        lerp(palette.foreground, palette.accent, 0.28f)
+    } else {
+        lerp(palette.foreground, palette.accent, 0.16f)
+    }
+    val lcdBarOn = if (dark) {
+        lerp(palette.accent, Color.White, 0.18f)
+    } else {
+        palette.accent
+    }
+    return RetroLcdTokens(
+        canvas = palette.canvas,
+        gridLine = (if (dark) palette.accent else palette.foreground).copy(alpha = if (dark) 0.06f else 0.055f),
+        card = palette.card,
+        consoleShell = consoleShell,
+        inputWell = inputWell,
+        border = border,
+        hardShadow = hardShadow,
+        lcdBg = lcdBg,
+        lcdGrid = (if (dark) palette.accent else palette.foreground).copy(alpha = 0.075f),
+        lcdInsetShadow = if (dark) Color.Black.copy(alpha = 0.55f) else palette.foreground.copy(alpha = 0.18f),
+        lcdInk = lcdInk,
+        lcdInkMuted = palette.secondaryText,
+        lcdBarOn = lcdBarOn,
+        lcdBarOff = palette.accent.copy(alpha = 0.18f),
+        sendYellow = palette.accent,
+        sendYellowInk = palette.onAccent,
+        sendYellowHighlight = Color.White.copy(alpha = if (dark) 0.36f else 0.48f),
+        stopRed = palette.danger,
+        topBevel = Color.White.copy(alpha = if (dark) 0.10f else 0.68f),
+        foreground = palette.foreground,
+        secondaryText = palette.secondaryText,
+        mutedText = palette.mutedText,
+    )
+}
+
+fun applyRetroLcdPalette(
+    base: KeyCodePalette,
+    dark: Boolean,
+    useClassicRetroPalette: Boolean = true,
+): KeyCodePalette {
+    val t = deriveRetroLcdTokens(base, dark, useClassicRetroPalette)
+    if (!useClassicRetroPalette) {
+        return base.copy(
+            chrome = t.consoleShell,
+            composer = t.consoleShell,
+            border = t.border,
+            prominentAction = t.sendYellow,
+            onProminentAction = t.sendYellowInk,
+        )
+    }
     return base.copy(
         canvas = t.canvas,
         chrome = t.consoleShell,
@@ -169,6 +258,9 @@ private object RetroGridTileCache {
         val safeStep = stepPx.coerceIn(4, 128)
         val argb = lineColor.toArgb()
         val key = (safeStep.toLong() shl 32) or (argb.toLong() and 0xFFFF_FFFFL)
+        if (cache.size > 24 && !cache.containsKey(key)) {
+            cache.clear()
+        }
         return cache.getOrPut(key) {
             val bmp = android.graphics.Bitmap.createBitmap(
                 safeStep,
@@ -195,9 +287,10 @@ internal fun clearRetroGridTileCache(): Int = RetroGridTileCache.clear()
 /**
  * Playdate × Casio 掌机网格底纹画布：GPU 纹理平铺、零模糊、1 次 drawRect 稳帧 120Hz。
  */
-fun Modifier.retroGridCanvas(dark: Boolean): Modifier =
-    this.drawWithCache {
-        val t = retroLcdTokens(dark)
+@Composable
+fun Modifier.retroGridCanvas(dark: Boolean): Modifier {
+    val t = retroLcdTokens(dark)
+    return this.drawWithCache {
         val stepPx = 12.dp.toPx().roundToInt().coerceAtLeast(4)
         val gridBrush = RetroGridTileCache.getOrCreate(stepPx, t.gridLine)
         onDrawBehind {
@@ -205,6 +298,7 @@ fun Modifier.retroGridCanvas(dark: Boolean): Modifier =
             drawRect(gridBrush)
         }
     }
+}
 
 /**
  * S1-B 2dp 硬像素描边 + 硬偏移阴影物理容器（零模糊，按下可收缩影距）。
@@ -254,6 +348,7 @@ fun Modifier.retroHardBox(
 /**
  * 标志性灰绿反射式 LCD 点阵副屏（浅色：#C8D2B6；深色：#1D291E 夜光背光）。
  */
+@Composable
 fun Modifier.retroLcdScreen(
     dark: Boolean,
     cornerRadius: Dp = 5.dp,
@@ -307,6 +402,7 @@ fun Modifier.retroLcdScreen(
 /**
  * 内凹纸质/像素书写输入槽（带顶/左硬内影与 1.75dp 像素边框）。
  */
+@Composable
 fun Modifier.retroInputWell(
     dark: Boolean,
     cornerRadius: Dp = 5.dp,

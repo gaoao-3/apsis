@@ -29,8 +29,10 @@ import androidx.core.view.WindowCompat
 import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.data.ThemePreset
 import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.LocalRetroLcdTokens
 import dev.keycode.app.ui.components.LocalUiMaterialStyle
 import dev.keycode.app.ui.components.applyRetroLcdPalette
+import dev.keycode.app.ui.components.deriveRetroLcdTokens
 
 private fun buildKeyCodeTypography(fontFamily: FontFamily, weightOffset: Int = 0) = Typography(
     titleLarge = TextStyle(fontFamily = fontFamily, fontSize = 20.sp, lineHeight = 27.sp, fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset)),
@@ -83,13 +85,21 @@ fun KeyCodeTheme(
         staticPalette(themePreset, isDark, customAccentArgb = themeOptions.customAccentArgb)
     }
     val customizedPalette = applyThemeCustomization(basePalette, themeOptions, isDark)
+    val useClassicRetro = uiMaterialStyle == UiMaterialStyle.RETRO_LCD &&
+        themePreset == ThemePreset.T3_CODE &&
+        !themeOptions.hasAdvancedOverrides
     val palette =
         if (uiMaterialStyle == UiMaterialStyle.RETRO_LCD) {
-            applyRetroLcdPalette(customizedPalette, isDark)
+            applyRetroLcdPalette(customizedPalette, isDark, useClassicRetroPalette = useClassicRetro)
         } else {
             customizedPalette
         }
-    val scheme = if (dynamicScheme != null && !themeOptions.hasAdvancedOverrides && uiMaterialStyle != UiMaterialStyle.RETRO_LCD) {
+    val retroTokens = deriveRetroLcdTokens(
+        palette = palette,
+        dark = isDark,
+        useClassicRetroPalette = useClassicRetro,
+    )
+    val scheme = if (dynamicScheme != null && !themeOptions.hasAdvancedOverrides && !useClassicRetro) {
         dynamicScheme
     } else if (isDark) {
         darkColorScheme(
@@ -183,6 +193,7 @@ fun KeyCodeTheme(
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
         LocalKeyCodePalette provides palette,
+        LocalRetroLcdTokens provides retroTokens,
         LocalCodeFontFamily provides codeFontFamily,
         LocalFontWeightOffset provides fontConfig.fontWeightOffset,
         LocalUiMaterialStyle provides uiMaterialStyle,

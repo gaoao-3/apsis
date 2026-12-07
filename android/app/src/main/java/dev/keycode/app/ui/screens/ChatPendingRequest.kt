@@ -234,7 +234,7 @@ internal fun PendingRequestBanner(
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = remember(dark) { retroLcdTokens(dark) }
+    val retro = retroLcdTokens(dark)
     val codeFont = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
     val presentation = remember(request.id, request.title, request.message) { analyzePendingRequest(request) }
     var inputVal by remember(request.id) { mutableStateOf(request.prefill.orEmpty()) }
@@ -492,7 +492,7 @@ private fun ElicitationFormContent(
     onCancel: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val retro = remember(dark) { retroLcdTokens(dark) }
+    val retro = retroLcdTokens(dark)
     val singleAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
     val multiAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, List<String>>() }
     val boolAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
@@ -776,7 +776,7 @@ private fun FormOptionRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val retro = remember(dark) { retroLcdTokens(dark) }
+    val retro = retroLcdTokens(dark)
     Row(
         modifier = Modifier
             .fillMaxWidth()

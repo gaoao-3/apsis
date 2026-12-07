@@ -45,4 +45,14 @@ class AnsiTextParserTest {
         assertEquals("hello", out.text)
         assertEquals(1, out.spanStyles.size)
     }
+
+    @Test
+    fun normalizesPtyCarriageReturnRedrawsAndPreservesSgrColors() {
+        val raw = "Loading 10%\rLoading 50%\r\u001B[32mDone 100%\u001B[0m\r\n\u001B[?2004h\u001B]0;bash\u0007prompt> \rprompt> ls\r\nab\bc"
+        val lines = normalizePtyLines(raw)
+        assertEquals(3, lines.size)
+        assertEquals("\u001B[32mDone 100%\u001B[0m", lines[0])
+        assertEquals("prompt> ls", lines[1])
+        assertEquals("ac", lines[2])
+    }
 }

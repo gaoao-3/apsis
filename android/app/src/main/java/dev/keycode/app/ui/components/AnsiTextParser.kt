@@ -17,10 +17,60 @@ import androidx.compose.ui.text.style.TextDecoration
  */
 private val OSC_REGEX = Regex("\u001B\\][^\\u0007\\u001B]*(?:\\u0007|\u001B\\\\)")
 private val CSI_REGEX = Regex("\u001B\\[([0-9;?]*)([A-Za-z])")
+private val CHARSET_ESC_REGEX = Regex("\u001B[()][0-9A-Za-z]")
+private val NON_SGR_CSI_REGEX = Regex("\u001B\\[[0-9;?]*[A-LN-Za-ln-z]")
 
 fun stripAnsiCodes(raw: String): String {
-    if (!raw.contains('\u001B')) return raw
-    return CSI_REGEX.replace(OSC_REGEX.replace(raw, ""), "")
+    if (!raw.contains('\u001B') && !raw.contains('\u0007')) return raw
+    return CSI_REGEX.replace(CHARSET_ESC_REGEX.replace(OSC_REGEX.replace(raw, ""), ""), "")
+        .replace("\u0007", "")
+}
+
+/**
+ * 清洗交互式 PTY 原始字节流：
+ * - 剥离 OSC 标题、字符集切换与非 SGR 的 CSI 控制序列（保留 `\u001B[...m` 真彩 ANSI）；
+ * - 正确折叠同行的 `\r` 覆盖重绘（如进度条、Starship 提示符刷新），避免双行重复；
+ * - 清理响铃 `\u0007` 与退格符 `\u0008`。
+ */
+fun normalizePtyLines(rawBuffer: String, maxLines: Int = 360): List<String> {
+    if (rawBuffer.isEmpty()) return emptyList()
+    val sanitized = NON_SGR_CSI_REGEX.replace(
+        CHARSET_ESC_REGEX.replace(OSC_REGEX.replace(rawBuffer, ""), ""),
+        "",
+    ).replace("\u0007", "")
+
+    val normalized = sanitized.replace("\r\n", "\n")
+    val rawLines = normalized.split('\n')
+    val out = ArrayList<String>(minOf(rawLines.size, maxLines))
+    val startIdx = (rawLines.size - maxLines).coerceAtLeast(0)
+    for (i in startIdx until rawLines.size) {
+        val rawLine = rawLines[i]
+        val crCollapsed = if (rawLine.contains('\r')) {
+            val parts = rawLine.split('\r')
+            parts.lastOrNull { stripAnsiCodes(it).isNotEmpty() } ?: parts.last()
+        } else {
+            rawLine
+        }
+        val cleanedLine = if (crCollapsed.contains('\b')) {
+            applyBackspaces(crCollapsed)
+        } else {
+            crCollapsed
+        }
+        out.add(cleanedLine)
+    }
+    return out
+}
+
+private fun applyBackspaces(input: String): String {
+    val sb = StringBuilder(input.length)
+    for (ch in input) {
+        if (ch == '\b') {
+            if (sb.isNotEmpty()) sb.deleteCharAt(sb.length - 1)
+        } else {
+            sb.append(ch)
+        }
+    }
+    return sb.toString()
 }
 
 fun parseAnsiToAnnotatedString(

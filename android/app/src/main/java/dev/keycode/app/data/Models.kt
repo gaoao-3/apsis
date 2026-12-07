@@ -934,3 +934,107 @@ data class PushTestResponse(
     val pruned: Int = 0,
     val error: String? = null,
 )
+
+// --- P1-1: 交互式 PTY 流式终端 ---
+
+@Immutable
+@Serializable
+data class TerminalSnapshotResponse(
+    val sessionId: String = "",
+    val threadId: String = "",
+    val cwd: String = "",
+    val running: Boolean = false,
+    val exitCode: Int? = null,
+    val cols: Int = 88,
+    val rows: Int = 26,
+    val buffer: String = "",
+    val delta: String = "",
+    val fullReset: Boolean = false,
+    val seq: Int = 0,
+    val startedAt: String = "",
+)
+
+// --- P1-2: 电脑端会话接力导入 ---
+
+@Immutable
+@Serializable
+data class ExternalSessionItem(
+    val externalId: String,
+    val source: String,
+    val engine: String,
+    val title: String,
+    val preview: String = "",
+    val cwd: String = "",
+    val modelId: String? = null,
+    val messageCount: Int = 0,
+    val updatedAt: String = "",
+    val importedThreadId: String? = null,
+)
+
+@Serializable
+data class ExternalSessionsResponse(
+    val sessions: List<ExternalSessionItem> = emptyList(),
+)
+
+@Serializable
+data class ExternalSessionImportResponse(
+    val thread: ThreadSummary,
+    val importedMessages: Int = 0,
+    val alreadyImported: Boolean = false,
+)
+
+// --- P1-3: 定时巡检任务（ScheduledTaskService） ---
+
+@Immutable
+@Serializable
+data class ScheduledTaskItem(
+    val id: String,
+    val name: String,
+    val projectId: String? = null,
+    val cwd: String = "",
+    val cronExpr: String,
+    val actionType: String = "shell",
+    val payload: String,
+    val enabled: Boolean = true,
+    val notifyMode: String = "on_error",
+    val threadId: String? = null,
+    val lastRunAt: String? = null,
+    val lastStatus: String = "idle",
+    val lastSummary: String? = null,
+    val nextRunAt: String? = null,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class ScheduledTasksResponse(
+    val tasks: List<ScheduledTaskItem> = emptyList(),
+)
+
+@Serializable
+data class ScheduledTaskMutationResponse(
+    val task: ScheduledTaskItem,
+)
+
+@Immutable
+@Serializable
+data class ScheduledTaskRunItem(
+    val id: String,
+    val taskId: String,
+    val status: String = "running",
+    val exitCode: Int? = null,
+    val output: String = "",
+    val startedAt: String = "",
+    val finishedAt: String? = null,
+    val durationMs: Long? = null,
+)
+
+@Serializable
+data class ScheduledTaskRunsResponse(
+    val runs: List<ScheduledTaskRunItem> = emptyList(),
+)
+
+@Serializable
+data class ScheduledTaskRunNowResponse(
+    val run: ScheduledTaskRunItem,
+)

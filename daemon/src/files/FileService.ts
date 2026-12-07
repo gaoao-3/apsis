@@ -39,12 +39,30 @@ export interface FilePreview {
 
 const IGNORED_DIRS = new Set([".git", "node_modules", ".gradle", "build", "dist", ".next"]);
 
+export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
+const MAX_REGEX_QUERY_LEN = 200;
+const NODE_SEARCH_BUDGET_MS = 3_000;
+
 export function resolveInsideRoot(root: string, relPath = ""): string | null {
   const resolvedRoot = path.resolve(root);
   const cleaned = relPath.replace(/^\/+/, "");
   const target = path.resolve(resolvedRoot, cleaned);
   const rel = path.relative(resolvedRoot, target);
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    return null;
+  }
+  // 校验真实路径防止工作区内软链接逃逸到敏感系统目录
+  try {
+    const realRoot = fs.realpathSync(resolvedRoot);
+    if (fs.existsSync(target)) {
+      const realTarget = fs.realpathSync(target);
+      const realRel = path.relative(realRoot, realTarget);
+      if (realRel.startsWith("..") || path.isAbsolute(realRel)) {
+        return null;
+      }
+      return realTarget;
+    }
+  } catch {
     return null;
   }
   return target;
@@ -99,6 +117,9 @@ export function listWorkspaceDirectory(root: string, relPath = ""): FileEntry[] 
   for (const d of dirents) {
     if (d.name === ".git" || d.name === "node_modules") continue;
     const full = path.join(target, d.name);
+    if (d.isSymbolicLink() && !resolveInsideRoot(resolvedRoot, path.relative(resolvedRoot, full))) {
+      continue;
+    }
     const kind = d.isDirectory() ? "directory" : "file";
     let sizeBytes = 0;
     if (kind === "file") {
@@ -330,9 +351,13 @@ function nodeFallbackSearch(
   const MAX_FILE_BYTES = 512 * 1024;
   const MAX_FILES_SCANNED = 2500;
   const MAX_PER_FILE = 12;
+  const deadline = Date.now() + NODE_SEARCH_BUDGET_MS;
 
   let regex: RegExp | null = null;
   if (opts.regex) {
+    if (query.length > MAX_REGEX_QUERY_LEN) {
+      return { matches: [], truncated: false };
+    }
     try {
       regex = new RegExp(query, opts.caseSensitive ? "" : "i");
     } catch {
@@ -347,6 +372,10 @@ function nodeFallbackSearch(
 
   const walk = (dir: string, depth: number) => {
     if (depth > 12 || truncated || scannedFiles >= MAX_FILES_SCANNED) return;
+    if (Date.now() > deadline) {
+      truncated = true;
+      return;
+    }
     let dirents: fs.Dirent[];
     try {
       dirents = fs.readdirSync(dir, { withFileTypes: true });
@@ -429,11 +458,19 @@ export function saveUploadedAttachment(input: {
   readonly mimeType: string;
   readonly dataBase64: string;
 }): AttachmentRef {
+  // 解码前按 Base64 长度预拦截，避免超大请求瞬间撑爆内存
+  const maxBase64Len = Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 16;
+  if (input.dataBase64.length > maxBase64Len) {
+    throw new Error(`附件体积超过服务端上限（${Math.round(MAX_ATTACHMENT_BYTES / (1024 * 1024))} MB）`);
+  }
+  const buffer = Buffer.from(input.dataBase64, "base64");
+  if (buffer.length > MAX_ATTACHMENT_BYTES) {
+    throw new Error(`附件体积超过服务端上限（${Math.round(MAX_ATTACHMENT_BYTES / (1024 * 1024))} MB）`);
+  }
   const id = crypto.randomUUID();
   const safeBase = path.basename(input.name).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_") || "file";
   const dest = path.join(input.uploadsDir, `${id}-${safeBase}`);
-  const buffer = Buffer.from(input.dataBase64, "base64");
-  fs.writeFileSync(dest, buffer);
+  fs.writeFileSync(dest, buffer, { mode: 0o600 });
   return {
     id,
     name: input.name,

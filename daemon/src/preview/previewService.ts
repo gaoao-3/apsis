@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -23,6 +24,56 @@ export interface DiscoveredLocalServer {
 
 export const PREVIEW_COOKIE_NAME = "apsis_preview_token";
 
+/**
+ * 短期只读预览令牌仓库（`pv_...`）：
+ * - 严格限定仅可访问 `/api/preview/proxy/*` 与同源静态子资源兜底，绝不授予主设备 `/api/*` 权限；
+ * - 使用常量时间比对并按 TTL 自动淘汰，杜绝主设备 `kc_...` 长期凭证暴露给被代理网页。
+ */
+export class PreviewTokenStore {
+  private readonly tokens = new Map<string, number>();
+  private readonly ttlMs: number;
+  private readonly maxTokens: number;
+
+  constructor(opts?: { readonly ttlMs?: number; readonly maxTokens?: number }) {
+    this.ttlMs = opts?.ttlMs ?? 4 * 60 * 60 * 1000;
+    this.maxTokens = opts?.maxTokens ?? 128;
+  }
+
+  mint(nowMs: number = Date.now()): { readonly token: string; readonly expiresAt: string } {
+    this.prune(nowMs);
+    const token = `pv_${crypto.randomBytes(24).toString("hex")}`;
+    const expiresAtMs = nowMs + this.ttlMs;
+    this.tokens.set(token, expiresAtMs);
+    while (this.tokens.size > this.maxTokens) {
+      const oldest = this.tokens.keys().next().value;
+      if (!oldest) break;
+      this.tokens.delete(oldest);
+    }
+    return { token, expiresAt: new Date(expiresAtMs).toISOString() };
+  }
+
+  verify(candidate: string | null | undefined, nowMs: number = Date.now()): boolean {
+    if (!candidate || !candidate.startsWith("pv_")) return false;
+    this.prune(nowMs);
+    const candBuf = Buffer.from(candidate, "utf8");
+    let matched = false;
+    for (const [stored, exp] of this.tokens) {
+      if (exp <= nowMs) continue;
+      const storedBuf = Buffer.from(stored, "utf8");
+      if (storedBuf.length === candBuf.length && crypto.timingSafeEqual(storedBuf, candBuf)) {
+        matched = true;
+      }
+    }
+    return matched;
+  }
+
+  private prune(nowMs: number): void {
+    for (const [tok, exp] of this.tokens) {
+      if (exp <= nowMs) this.tokens.delete(tok);
+    }
+  }
+}
+
 const IGNORED_PROCESS_NAMES = new Set([
   "sshd",
   "cupsd",
@@ -43,8 +94,11 @@ const IGNORED_PROCESS_NAMES = new Set([
 ]);
 
 const IGNORED_PORTS = new Set([
-  22, 25, 53, 80, 111, 443, 631, 3306, 5353, 5432, 6379, 27017,
+  22, 25, 53, 80, 111, 443, 631, 2375, 2376, 3306, 5353, 5432, 6379, 7890, 7891, 9090, 9222, 11211, 27017,
 ]);
+
+/** 禁止通过预览代理访问的宿主机敏感服务/数据库/代理管理端口（防止同源 SSRF）。 */
+export const BLOCKED_PROXY_PORTS: ReadonlySet<number> = IGNORED_PORTS;
 
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
@@ -323,6 +377,12 @@ export async function proxyLoopbackRequest(
       headers: { "content-type": "application/json; charset=utf-8" },
     });
   }
+  if (BLOCKED_PROXY_PORTS.has(port)) {
+    return new Response(JSON.stringify({ error: `端口 ${port} 属于受保护的宿主机敏感服务端口，已禁止代理访问` }), {
+      status: 403,
+      headers: { "content-type": "application/json; charset=utf-8" },
+    });
+  }
 
   const proxyPrefix = `/api/preview/proxy/${port}`;
   const cleanUpstreamPath = upstreamPathWithQuery.startsWith("/")
@@ -379,7 +439,7 @@ export async function proxyLoopbackRequest(
   if (opts.authToken) {
     resHeaders.append(
       "set-cookie",
-      `${PREVIEW_COOKIE_NAME}=${encodeURIComponent(opts.authToken)}; Path=/; HttpOnly; SameSite=Lax`,
+      `${PREVIEW_COOKIE_NAME}=${encodeURIComponent(opts.authToken)}; Path=/; HttpOnly; SameSite=Strict`,
     );
   }
 

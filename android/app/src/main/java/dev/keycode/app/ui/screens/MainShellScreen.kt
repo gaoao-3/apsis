@@ -151,6 +151,10 @@ import dev.keycode.app.ui.components.liquidGlassComposer
 import dev.keycode.app.ui.components.liquidGlassDrawer
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.springPress
+import androidx.compose.material.icons.rounded.MoveToInbox
+import androidx.compose.material.icons.rounded.Schedule
+import dev.keycode.app.ui.components.ExternalSessionsSheet
+import dev.keycode.app.ui.components.ScheduledTasksSheet
 import dev.keycode.app.ui.components.VoiceFloatingPreviewIsland
 import dev.keycode.app.ui.components.VoiceInlineBarCenter
 import dev.keycode.app.ui.components.VoiceLockedActionCluster
@@ -192,6 +196,8 @@ fun MainShellScreen(
     var showNewThreadSheet by remember { mutableStateOf(false) }
     var newThreadPresetProjectId by remember { mutableStateOf<String?>(null) }
     var showAddProjectSheet by remember { mutableStateOf(false) }
+    var showExternalSessionsSheet by remember { mutableStateOf(false) }
+    var showScheduledTasksSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
 
     // 统一单壳层会话跳转：承接来自用量页 / 主机页 / 通知深链的会话打开请求
@@ -336,6 +342,14 @@ fun MainShellScreen(
                     scope.launch { drawerState.close() }
                     onOpenBrowser()
                 },
+                onOpenExternalSessions = {
+                    scope.launch { drawerState.close() }
+                    showExternalSessionsSheet = true
+                },
+                onOpenScheduledTasks = {
+                    scope.launch { drawerState.close() }
+                    showScheduledTasksSheet = true
+                },
                 onOpenSettings = {
                     scope.launch { drawerState.close() }
                     onOpenSettings()
@@ -468,6 +482,27 @@ fun MainShellScreen(
         )
     }
 
+    if (showExternalSessionsSheet) {
+        ExternalSessionsSheet(
+            store = store,
+            onDismiss = { showExternalSessionsSheet = false },
+            onOpenThread = { tid ->
+                activeThreadId = tid
+                lastVisitedThreadId = tid
+                allowHomeExit = false
+            },
+        )
+    }
+
+    if (showScheduledTasksSheet) {
+        ScheduledTasksSheet(
+            store = store,
+            projects = state.projects,
+            defaultCwd = state.homeDir,
+            onDismiss = { showScheduledTasksSheet = false },
+        )
+    }
+
     renamingThread?.let { target ->
         var nextTitle by remember(target.id) { mutableStateOf(target.title) }
         AlertDialog(
@@ -546,6 +581,8 @@ private fun GeminiFloatingDrawerContent(
     onOpenHost: () -> Unit,
     onOpenUsage: () -> Unit,
     onOpenBrowser: () -> Unit,
+    onOpenExternalSessions: () -> Unit,
+    onOpenScheduledTasks: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1421,6 +1458,54 @@ private fun GeminiFloatingDrawerContent(
                             contentDescription = null,
                             tint = palette.mutedText,
                             modifier = Modifier.size(15.dp),
+                        )
+                    }
+
+                    EditorialHairline(startIndent = 10.dp, endIndent = 10.dp)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DrawerDockActionTile(
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoveToInbox,
+                                    contentDescription = "电脑接力",
+                                    tint = palette.secondaryText,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                            label = "电脑接力",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenExternalSessions()
+                            },
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(if (isRetro) 1.5.dp else 0.5.dp)
+                                .height(18.dp)
+                                .background(if (isRetro) retro.border else palette.border),
+                        )
+                        DrawerDockActionTile(
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = "定时巡检",
+                                    tint = palette.secondaryText,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                            label = "定时巡检",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenScheduledTasks()
+                            },
                         )
                     }
 

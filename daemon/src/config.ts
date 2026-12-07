@@ -45,7 +45,7 @@ export function loadConfig(): DaemonConfig {
   const uploadsDir = path.join(dataDir, "uploads");
 
   for (const dir of [dataDir, sessionsDir, worktreesDir, uploadsDir]) {
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
   const portRaw = Number.parseInt(process.env.KEYCODE_PORT ?? "3888", 10);

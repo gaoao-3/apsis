@@ -13,11 +13,14 @@ import { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import { EngineRouter } from "./engines.ts";
+import { ExternalSessionService } from "./externalSessions/ExternalSessionService.ts";
 import { FcmPushService } from "./fcm.ts";
 import { CliHarnessSessionManager } from "./harness/CliHarnessSessionManager.ts";
 import { PiSessionManager } from "./pi/PiSessionManager.ts";
 import { createApiRouter, extractBearerToken } from "./routes.ts";
+import { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import { CompositeEventBus, SseHub } from "./sse.ts";
+import { TerminalService } from "./terminal/TerminalService.ts";
 import { WsHub } from "./ws.ts";
 
 function main(): void {
@@ -105,6 +108,9 @@ function main(): void {
     disabledAgyAccountsDir: runtimeConfig.agyDisabledAccountsDir,
   });
   const engines = new EngineRouter(runtimeConfig, db, eventBus, pi, agy, channels, harness);
+  const terminal = new TerminalService(eventBus);
+  const externalSessions = new ExternalSessionService(db, channels);
+  const scheduler = new ScheduledTaskService({ db, engines, fcm, eventBus });
 
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
@@ -159,6 +165,9 @@ function main(): void {
       sseHub,
       fcm,
       agyLogSync,
+      terminal,
+      externalSessions,
+      scheduler,
       environmentId,
       localArtifactToken,
     }),
@@ -180,6 +189,10 @@ function main(): void {
       void pi.warmCatalog(os.homedir());
       // 后台增量同步本机 Antigravity（CLI/IDE/多账号）会话日志至 usage_ledger
       agyLogSync.startBackground();
+      // 后台增量同步本机 Claude Code / Codex 会话用量至 usage_ledger
+      void externalSessions.syncExternalUsageToLedger().catch(() => null);
+      // 启动定时巡检任务调度器
+      scheduler.start();
       // 按用户配置的周期（默认 30 分钟，可自由调整/关闭）串行自动刷新 Antigravity 账号额度
       engines.startAgyQuotaAutoRefresh();
     },
@@ -188,6 +201,8 @@ function main(): void {
   injectWebSocket(server);
 
   const gracefulStop = () => {
+    scheduler.stop();
+    terminal.disposeAll();
     agyLogSync.stop();
     engines.shutdown();
     server.close(() => process.exit(0));

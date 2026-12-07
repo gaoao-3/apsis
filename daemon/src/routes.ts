@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { streamSSE } from "hono/streaming";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,15 +33,20 @@ import type { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
 import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
+import type { ExternalSessionService, ExternalSessionSource } from "./externalSessions/ExternalSessionService.ts";
 import type { FcmPushService } from "./fcm.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
 import {
+  PREVIEW_COOKIE_NAME,
+  PreviewTokenStore,
   discoverLocalWebServers,
   extractPreviewCookieToken,
   extractPreviewRefererPort,
   proxyLoopbackRequest,
 } from "./preview/previewService.ts";
+import type { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
+import type { TerminalService } from "./terminal/TerminalService.ts";
 import type {
   ChannelConfig,
   ChannelDriverId,
@@ -62,6 +68,9 @@ export interface AppContext {
   readonly sseHub: SseHub;
   readonly fcm?: FcmPushService;
   readonly agyLogSync?: AgyLogSyncService;
+  readonly terminal?: TerminalService;
+  readonly externalSessions?: ExternalSessionService;
+  readonly scheduler?: ScheduledTaskService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
@@ -157,38 +166,84 @@ function buildThreadDetail(ctx: AppContext, thread: ThreadSummary, limit: number
   };
 }
 
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function resolveClientIp(c: {
+  readonly req: { header(name: string): string | undefined };
+  readonly env?: unknown;
+}): string {
+  const trustProxy = process.env.KEYCODE_TRUST_PROXY === "1";
+  if (trustProxy) {
+    const fwd = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip")?.trim();
+    if (fwd) return fwd;
+  }
+  const incoming = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming;
+  const sockAddr = incoming?.socket?.remoteAddress?.trim();
+  return sockAddr || "direct";
+}
+
 export function createApiRouter(ctx: AppContext): Hono {
   const app = new Hono();
+  const previewTokens = new PreviewTokenStore();
   // 大响应（会话历史单次可能几 MB）统一 gzip。SSE 路由带 Cache-Control: no-transform，
   // compress() 会自动跳过，不影响流式输出。
   app.use("*", compress());
 
   app.get("/health", (c) => {
+    const bearer = extractBearerToken(c.req.header("authorization")) ?? c.req.query("token")?.trim() ?? null;
+    const isAuthed = Boolean(bearer && ctx.db.findDeviceByTokenHash(sha256(bearer)));
     return c.json({
       ok: true,
       name: "keycode-daemon",
       version: "0.1.0",
       environmentId: ctx.environmentId,
-      hostname: os.hostname(),
-      urls: detectAdvertiseUrls(ctx.config.port),
+      hostname: isAuthed ? os.hostname() : "",
+      urls: isAuthed ? detectAdvertiseUrls(ctx.config.port) : [],
     });
   });
 
-  // Rate limiter for pairing code exchange to prevent brute-force attacks
+  // Rate limiter for pairing code exchange: uses real socket remoteAddress (ignoring spoofable
+  // X-Forwarded-For unless KEYCODE_TRUST_PROXY=1), prunes expired buckets, and enforces a global cap.
   const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
   const PAIR_RATE_LIMIT = 6;
+  const PAIR_GLOBAL_LIMIT = 24;
   const PAIR_WINDOW_MS = 5 * 60 * 1000;
+  const MAX_RATE_LIMIT_BUCKETS = 1000;
+  let globalPairBucket = { count: 0, resetAt: 0 };
 
   app.use("/api/pair/exchange", async (c, next) => {
-    const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "unknown";
+    const ip = resolveClientIp(c);
     const now = Date.now();
+    if (now >= globalPairBucket.resetAt) {
+      globalPairBucket = { count: 1, resetAt: now + PAIR_WINDOW_MS };
+    } else if (globalPairBucket.count >= PAIR_GLOBAL_LIMIT) {
+      return c.json({ error: "全局配对尝试过于频繁，请 5 分钟后再试" }, 429);
+    } else {
+      globalPairBucket.count += 1;
+    }
+
+    if (rateLimitMap.size >= MAX_RATE_LIMIT_BUCKETS) {
+      for (const [k, v] of rateLimitMap) {
+        if (now >= v.resetAt) rateLimitMap.delete(k);
+      }
+      if (rateLimitMap.size >= MAX_RATE_LIMIT_BUCKETS) {
+        const oldestKey = rateLimitMap.keys().next().value;
+        if (oldestKey) rateLimitMap.delete(oldestKey);
+      }
+    }
+
     const entry = rateLimitMap.get(ip);
     if (entry) {
       if (now < entry.resetAt) {
         if (entry.count >= PAIR_RATE_LIMIT) {
           return c.json({ error: "尝试次数过多，请 5 分钟后再试" }, 429);
         }
-        entry.count++;
+        entry.count += 1;
       } else {
         rateLimitMap.set(ip, { count: 1, resetAt: now + PAIR_WINDOW_MS });
       }
@@ -229,7 +284,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const refPort = extractPreviewRefererPort(c.req.header("referer"));
     if (refPort !== null) {
       const cookieToken = extractPreviewCookieToken(c.req.header("cookie"));
-      if (cookieToken && ctx.db.findDeviceByTokenHash(sha256(cookieToken))) {
+      if (previewTokens.verify(cookieToken)) {
         const rawUrl = new URL(c.req.url);
         const qs = rawUrl.searchParams.toString();
         return proxyLoopbackRequest(c.req.raw, refPort, qs ? `${rawUrl.pathname}?${qs}` : rawUrl.pathname, {
@@ -243,7 +298,8 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   // Auth middleware for all remaining /api/* routes
   app.use("/api/*", async (c, next) => {
-    const previewCookieToken = c.req.path.startsWith("/api/preview/proxy/")
+    const isPreviewProxyPath = c.req.path.startsWith("/api/preview/proxy/");
+    const previewCookieToken = isPreviewProxyPath
       ? extractPreviewCookieToken(c.req.header("cookie"))
       : null;
     const token =
@@ -254,11 +310,16 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!token) {
       return c.json({ error: "未提供认证令牌" }, 401);
     }
+    // 预览代理路由接受短期受限预览令牌（pv_...），绝不放行其他任何 /api/*
+    if (isPreviewProxyPath && previewTokens.verify(token)) {
+      await next();
+      return;
+    }
     // 允许本机子进程持临时受限令牌访问页面产物接口（不放开其它任何 API）
     if (
       ctx.localArtifactToken &&
-      token === ctx.localArtifactToken &&
-      c.req.path.startsWith("/api/artifacts")
+      c.req.path.startsWith("/api/artifacts") &&
+      timingSafeStringEqual(token, ctx.localArtifactToken)
     ) {
       await next();
       return;
@@ -756,6 +817,12 @@ export function createApiRouter(ctx: AppContext): Hono {
         ]);
       }
     }
+    if (ctx.externalSessions) {
+      await Promise.race([
+        ctx.externalSessions.syncExternalUsageToLedger({ force: forceSync }).catch(() => null),
+        new Promise((resolve) => setTimeout(resolve, forceSync ? 2_500 : 800)),
+      ]);
+    }
 
     const stats = ctx.db.getUsageAggregation(days, scope);
     return c.json({
@@ -792,40 +859,69 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json({ servers });
   });
 
-  app.all("/api/preview/proxy/:port", async (c) => {
-    const port = Number.parseInt(c.req.param("port"), 10);
-    const rawUrl = new URL(c.req.url);
-    rawUrl.searchParams.delete("token");
-    const qs = rawUrl.searchParams.toString();
-    const authToken =
-      extractBearerToken(c.req.header("authorization")) ??
-      c.req.query("token")?.trim() ??
-      extractPreviewCookieToken(c.req.header("cookie")) ??
-      null;
-    return proxyLoopbackRequest(c.req.raw, port, qs ? `/?${qs}` : "/", {
-      selfPort: ctx.config.port,
-      authToken,
-    });
+  // 为内置浏览器签发短期受限预览令牌（pv_...），避免主设备 kc_... 令牌进入 WebView URL 或 Cookie
+  app.post("/api/preview/session", (c) => {
+    const issued = previewTokens.mint();
+    return c.json({ previewToken: issued.token, expiresAt: issued.expiresAt });
   });
 
-  app.all("/api/preview/proxy/:port/*", async (c) => {
+  const handlePreviewProxy = async (
+    c: {
+      readonly req: {
+        param(name: string): string;
+        header(name: string): string | undefined;
+        query(name: string): string | undefined;
+        readonly url: string;
+        readonly method: string;
+        readonly raw: Request;
+      };
+    },
+    restPath: string,
+  ) => {
     const port = Number.parseInt(c.req.param("port"), 10);
+    const rawUrl = new URL(c.req.url);
+    const hadQueryToken = rawUrl.searchParams.has("token");
+    rawUrl.searchParams.delete("token");
+    const qs = rawUrl.searchParams.toString();
+
+    const existingCookie = extractPreviewCookieToken(c.req.header("cookie"));
+    const incomingToken =
+      extractBearerToken(c.req.header("authorization")) ??
+      c.req.query("token")?.trim() ??
+      existingCookie;
+    // 始终仅向浏览器下发短期受限 pv_... 预览令牌，绝不把主设备 kc_... 写入 Cookie
+    const scopedCookieToken = previewTokens.verify(incomingToken)
+      ? incomingToken!
+      : previewTokens.mint().token;
+
+    // GET 请求若 URL 含 ?token=，立刻 302 剥离查询串并写入 HttpOnly Cookie，防止页面 JS / 外链 Referer 窃取
+    if (hadQueryToken && c.req.method.toUpperCase() === "GET") {
+      const cleanLocation = qs ? `${rawUrl.pathname}?${qs}` : rawUrl.pathname;
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: cleanLocation,
+          "set-cookie": `${PREVIEW_COOKIE_NAME}=${encodeURIComponent(scopedCookieToken)}; Path=/; HttpOnly; SameSite=Strict`,
+          "cache-control": "no-store",
+        },
+      });
+    }
+
+    return proxyLoopbackRequest(c.req.raw, port, qs ? `${restPath}?${qs}` : restPath, {
+      selfPort: ctx.config.port,
+      authToken: existingCookie === scopedCookieToken ? null : scopedCookieToken,
+    });
+  };
+
+  app.all("/api/preview/proxy/:port", async (c) => handlePreviewProxy(c, "/"));
+
+  app.all("/api/preview/proxy/:port/*", async (c) => {
     const rawUrl = new URL(c.req.url);
     const prefix = `/api/preview/proxy/${c.req.param("port")}`;
     const restPath = rawUrl.pathname.startsWith(prefix)
       ? rawUrl.pathname.slice(prefix.length) || "/"
       : "/";
-    rawUrl.searchParams.delete("token");
-    const qs = rawUrl.searchParams.toString();
-    const authToken =
-      extractBearerToken(c.req.header("authorization")) ??
-      c.req.query("token")?.trim() ??
-      extractPreviewCookieToken(c.req.header("cookie")) ??
-      null;
-    return proxyLoopbackRequest(c.req.raw, port, qs ? `${restPath}?${qs}` : restPath, {
-      selfPort: ctx.config.port,
-      authToken,
-    });
+    return handlePreviewProxy(c, restPath);
   });
 
   // --- Host folder browser & projects ---
@@ -1386,6 +1482,212 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  // --- P1-1: 交互式 PTY 流式终端 ---
+
+  app.post("/api/threads/:id/terminal/open", async (c) => {
+    if (!ctx.terminal) return c.json({ error: "PTY 终端服务未启用" }, 503);
+    const id = c.req.param("id");
+    const thread = ctx.db.getThreadSummary(id);
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      cols?: number;
+      rows?: number;
+      restart?: boolean;
+    };
+    const cwd = thread.worktreePath?.trim() || thread.cwd;
+    const snap = ctx.terminal.openOrAttach(id, cwd, {
+      cols: body.cols,
+      rows: body.rows,
+      restart: body.restart === true,
+    });
+    return c.json(snap);
+  });
+
+  app.get("/api/threads/:id/terminal", (c) => {
+    if (!ctx.terminal) return c.json({ error: "PTY 终端服务未启用" }, 503);
+    const id = c.req.param("id");
+    const sinceRaw = c.req.query("since");
+    const since = sinceRaw !== undefined ? Number(sinceRaw) : undefined;
+    return c.json(ctx.terminal.getSnapshot(id, Number.isFinite(since) ? since : undefined));
+  });
+
+  app.post("/api/threads/:id/terminal/input", async (c) => {
+    if (!ctx.terminal) return c.json({ error: "PTY 终端服务未启用" }, 503);
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { data?: string };
+    if (typeof body.data !== "string") return c.json({ error: "缺少 data" }, 400);
+    const ok = ctx.terminal.writeInput(id, body.data);
+    if (!ok) return c.json({ error: "终端会话未运行，请先打开或重启 Shell" }, 409);
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/threads/:id/terminal/signal", async (c) => {
+    if (!ctx.terminal) return c.json({ error: "PTY 终端服务未启用" }, 503);
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { signal?: string };
+    const sig = body.signal === "SIGTERM" ? "SIGTERM" : "SIGINT";
+    const ok = ctx.terminal.sendSignal(id, sig);
+    return c.json({ ok });
+  });
+
+  app.post("/api/threads/:id/terminal/resize", async (c) => {
+    if (!ctx.terminal) return c.json({ error: "PTY 终端服务未启用" }, 503);
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { cols?: number; rows?: number };
+    const ok = ctx.terminal.resize(id, Number(body.cols ?? 88), Number(body.rows ?? 26));
+    return c.json({ ok });
+  });
+
+  app.post("/api/threads/:id/terminal/clear", (c) => {
+    if (!ctx.terminal) return c.json({ error: "PTY 终端服务未启用" }, 503);
+    const id = c.req.param("id");
+    return c.json({ ok: ctx.terminal.clearBuffer(id) });
+  });
+
+  app.delete("/api/threads/:id/terminal", (c) => {
+    if (!ctx.terminal) return c.json({ error: "PTY 终端服务未启用" }, 503);
+    const id = c.req.param("id");
+    return c.json({ ok: ctx.terminal.close(id) });
+  });
+
+  // --- P1-2: 电脑端 Claude / Codex / Agy 会话接力导入 ---
+
+  app.get("/api/external-sessions", async (c) => {
+    if (!ctx.externalSessions) return c.json({ sessions: [] });
+    const srcRaw = (c.req.query("source") ?? "all").trim().toLowerCase();
+    const source: ExternalSessionSource | "all" =
+      srcRaw === "claude" || srcRaw === "codex" || srcRaw === "agy" ? srcRaw : "all";
+    const limit = Number(c.req.query("limit") ?? "40");
+    const sessions = await ctx.externalSessions.listSessions({
+      source,
+      limit: Number.isFinite(limit) ? limit : 40,
+    });
+    return c.json({ sessions });
+  });
+
+  app.post("/api/external-sessions/import", async (c) => {
+    if (!ctx.externalSessions) return c.json({ error: "会话导入服务未启用" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      source?: string;
+      externalId?: string;
+    };
+    const source = body.source?.trim().toLowerCase();
+    const externalId = body.externalId?.trim() ?? "";
+    if ((source !== "claude" && source !== "codex" && source !== "agy") || !externalId) {
+      return c.json({ error: "参数无效：需提供 source (claude/codex/agy) 与 externalId" }, 400);
+    }
+    try {
+      const result = await ctx.externalSessions.importSession(source, externalId);
+      ctx.wsHub.broadcastAll({
+        type: "shell.snapshot",
+        payload: { threads: ctx.db.listThreadSummaries(false) },
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "导入会话失败" }, 400);
+    }
+  });
+
+  // --- P1-3: 定时巡检任务（ScheduledTaskService） ---
+
+  app.get("/api/scheduled-tasks", (c) => {
+    if (!ctx.scheduler) return c.json({ tasks: [] });
+    return c.json({ tasks: ctx.scheduler.listTasks() });
+  });
+
+  app.post("/api/scheduled-tasks", async (c) => {
+    if (!ctx.scheduler) return c.json({ error: "定时巡检服务未启用" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      projectId?: string | null;
+      cwd?: string;
+      cronExpr?: string;
+      actionType?: string;
+      payload?: string;
+      enabled?: boolean;
+      notifyMode?: string;
+    };
+    try {
+      const task = ctx.scheduler.createTask({
+        name: body.name ?? "",
+        projectId: body.projectId ?? null,
+        cwd: body.cwd ?? os.homedir(),
+        cronExpr: body.cronExpr ?? "",
+        actionType: body.actionType === "prompt" ? "prompt" : "shell",
+        payload: body.payload ?? "",
+        enabled: body.enabled,
+        notifyMode:
+          body.notifyMode === "always" || body.notifyMode === "never" ? body.notifyMode : "on_error",
+      });
+      return c.json({ task }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "创建定时任务失败" }, 400);
+    }
+  });
+
+  app.patch("/api/scheduled-tasks/:id", async (c) => {
+    if (!ctx.scheduler) return c.json({ error: "定时巡检服务未启用" }, 503);
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      projectId?: string | null;
+      cwd?: string;
+      cronExpr?: string;
+      actionType?: string;
+      payload?: string;
+      enabled?: boolean;
+      notifyMode?: string;
+    };
+    try {
+      const task = ctx.scheduler.updateTask(id, {
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.projectId !== undefined ? { projectId: body.projectId } : {}),
+        ...(body.cwd !== undefined ? { cwd: body.cwd } : {}),
+        ...(body.cronExpr !== undefined ? { cronExpr: body.cronExpr } : {}),
+        ...(body.actionType !== undefined
+          ? { actionType: body.actionType === "prompt" ? "prompt" : "shell" }
+          : {}),
+        ...(body.payload !== undefined ? { payload: body.payload } : {}),
+        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+        ...(body.notifyMode !== undefined
+          ? {
+              notifyMode:
+                body.notifyMode === "always" || body.notifyMode === "never"
+                  ? body.notifyMode
+                  : "on_error",
+            }
+          : {}),
+      });
+      return c.json({ task });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "更新定时任务失败" }, 400);
+    }
+  });
+
+  app.delete("/api/scheduled-tasks/:id", (c) => {
+    if (!ctx.scheduler) return c.json({ error: "定时巡检服务未启用" }, 503);
+    const id = c.req.param("id");
+    return c.json({ ok: ctx.scheduler.deleteTask(id) });
+  });
+
+  app.post("/api/scheduled-tasks/:id/run", async (c) => {
+    if (!ctx.scheduler) return c.json({ error: "定时巡检服务未启用" }, 503);
+    const id = c.req.param("id");
+    try {
+      const run = await ctx.scheduler.runNow(id);
+      return c.json({ run });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "立即执行失败" }, 400);
+    }
+  });
+
+  app.get("/api/scheduled-tasks/:id/runs", (c) => {
+    if (!ctx.scheduler) return c.json({ runs: [] });
+    const id = c.req.param("id");
+    const limit = Number(c.req.query("limit") ?? "15");
+    return c.json({ runs: ctx.scheduler.listRuns(id, Number.isFinite(limit) ? limit : 15) });
+  });
+
   // --- Git & Worktree ---
 
   app.get("/api/threads/:id/git/status", async (c) => {
@@ -1508,14 +1810,18 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!body.name || !body.dataBase64) {
       return c.json({ error: "缺少附件内容" }, 400);
     }
-    const attachment = saveUploadedAttachment({
-      uploadsDir: ctx.config.uploadsDir,
-      name: body.name,
-      mimeType: body.mimeType ?? "application/octet-stream",
-      dataBase64: body.dataBase64,
-    });
-    ctx.db.saveAttachment(attachment);
-    return c.json({ attachment });
+    try {
+      const attachment = saveUploadedAttachment({
+        uploadsDir: ctx.config.uploadsDir,
+        name: body.name,
+        mimeType: body.mimeType ?? "application/octet-stream",
+        dataBase64: body.dataBase64,
+      });
+      ctx.db.saveAttachment(attachment);
+      return c.json({ attachment });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "附件上传失败" }, 413);
+    }
   });
 
   // --- Page Artifacts (Kettu-style versioned interactive pages) ---

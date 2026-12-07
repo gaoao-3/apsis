@@ -207,7 +207,7 @@ class PreferencesStore(
     val flow: Flow<AppPreferences> =
         context.keyCodeDataStore.data.map { prefs ->
             val url = prefs[Keys.BASE_URL]?.trim().orEmpty()
-            val token = prefs[Keys.ACCESS_TOKEN]?.trim().orEmpty()
+            val token = SecureTokenCipher.decrypt(prefs[Keys.ACCESS_TOKEN]?.trim().orEmpty())
             val creds =
                 if (url.isNotEmpty() && token.isNotEmpty()) {
                     ConnectionCredentials(
@@ -222,7 +222,11 @@ class PreferencesStore(
             val savedHostsRaw = prefs[Keys.SAVED_HOSTS].orEmpty()
             val parsedHosts =
                 if (savedHostsRaw.isNotBlank()) {
-                    runCatching { Json.decodeFromString<List<ConnectionCredentials>>(savedHostsRaw) }.getOrDefault(emptyList())
+                    runCatching {
+                        Json.decodeFromString<List<ConnectionCredentials>>(savedHostsRaw).map { host ->
+                            host.copy(accessToken = SecureTokenCipher.decrypt(host.accessToken))
+                        }
+                    }.getOrDefault(emptyList())
                 } else {
                     emptyList()
                 }
@@ -293,7 +297,7 @@ class PreferencesStore(
                 savedHosts = allHosts,
                 endpointCandidates = (prefs[Keys.ENDPOINT_CANDIDATES] ?: emptySet()).toList(),
             tsnetEnabled = prefs[Keys.TSNET_ENABLED] ?: false,
-            tsnetAuthKey = prefs[Keys.TSNET_AUTH_KEY].orEmpty(),
+            tsnetAuthKey = SecureTokenCipher.decrypt(prefs[Keys.TSNET_AUTH_KEY].orEmpty()),
                 collapsedProjects = prefs[Keys.COLLAPSED_PROJECTS] ?: emptySet(),
                 renderMath = prefs[Keys.RENDER_MATH] ?: true,
                 voiceEngine = prefs[Keys.VOICE_ENGINE] ?: "system",
@@ -326,13 +330,14 @@ class PreferencesStore(
     }
 
     suspend fun setTsnetAuthKey(key: String) {
-        context.keyCodeDataStore.edit { it[Keys.TSNET_AUTH_KEY] = key.trim() }
+        context.keyCodeDataStore.edit { it[Keys.TSNET_AUTH_KEY] = SecureTokenCipher.encrypt(key.trim()) }
     }
 
     suspend fun saveCredentials(creds: ConnectionCredentials) {
         context.keyCodeDataStore.edit { prefs ->
+            val encToken = SecureTokenCipher.encrypt(creds.accessToken)
             prefs[Keys.BASE_URL] = creds.baseUrl.trimEnd('/')
-            prefs[Keys.ACCESS_TOKEN] = creds.accessToken
+            prefs[Keys.ACCESS_TOKEN] = encToken
             prefs[Keys.ENV_ID] = creds.environmentId
             prefs[Keys.HOSTNAME] = creds.hostname
 
@@ -344,7 +349,8 @@ class PreferencesStore(
                     emptyList()
                 }
             val filtered = existing.filterNot { it.environmentId == creds.environmentId || it.baseUrl == creds.baseUrl }
-            val updated = listOf(creds) + filtered
+            val encryptedEntry = creds.copy(accessToken = encToken)
+            val updated = listOf(encryptedEntry) + filtered.map { it.copy(accessToken = SecureTokenCipher.encrypt(it.accessToken)) }
             prefs[Keys.SAVED_HOSTS] = Json.encodeToString(updated)
         }
     }
@@ -352,7 +358,7 @@ class PreferencesStore(
     suspend fun switchHost(target: ConnectionCredentials) {
         context.keyCodeDataStore.edit { prefs ->
             prefs[Keys.BASE_URL] = target.baseUrl.trimEnd('/')
-            prefs[Keys.ACCESS_TOKEN] = target.accessToken
+            prefs[Keys.ACCESS_TOKEN] = SecureTokenCipher.encrypt(target.accessToken)
             prefs[Keys.ENV_ID] = target.environmentId
             prefs[Keys.HOSTNAME] = target.hostname
         }
@@ -375,7 +381,7 @@ class PreferencesStore(
                 val next = filtered.firstOrNull()
                 if (next != null) {
                     prefs[Keys.BASE_URL] = next.baseUrl
-                    prefs[Keys.ACCESS_TOKEN] = next.accessToken
+                    prefs[Keys.ACCESS_TOKEN] = SecureTokenCipher.encrypt(next.accessToken)
                     prefs[Keys.ENV_ID] = next.environmentId
                     prefs[Keys.HOSTNAME] = next.hostname
                 } else {

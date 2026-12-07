@@ -280,10 +280,13 @@ export async function createWorktree(input: {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
 
   const base = input.baseRef?.trim() || "HEAD";
-  const branchExists = await runGit(repoRoot, ["show-ref", "--verify", `refs/heads/${cleanBranch}`]);
+  if (base.startsWith("-") || /[\s~^:?*\[\\]/.test(base)) {
+    return { ok: false, error: "基准引用名格式无效" };
+  }
+  const branchExists = await runGit(repoRoot, ["show-ref", "--verify", "--", `refs/heads/${cleanBranch}`]);
   const args = branchExists.ok
-    ? ["worktree", "add", dest, cleanBranch]
-    : ["worktree", "add", "-b", cleanBranch, dest, base];
+    ? ["worktree", "add", "--", dest, cleanBranch]
+    : ["worktree", "add", "-b", cleanBranch, "--", dest, base];
 
   const res = await runGit(repoRoot, args);
   if (!res.ok) {

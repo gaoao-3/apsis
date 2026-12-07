@@ -1,10 +1,13 @@
 package dev.keycode.app.ui.screens
 
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,15 +58,18 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.BashResponse
+import dev.keycode.app.data.TerminalSnapshotResponse
 import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.LocalUiMaterialStyle
 import dev.keycode.app.ui.components.extractLocalPreviewUrls
+import dev.keycode.app.ui.components.normalizePtyLines
 import dev.keycode.app.ui.components.parseAnsiToAnnotatedString
 import dev.keycode.app.ui.components.rememberSheetReveal
 import dev.keycode.app.ui.components.retroGridCanvas
@@ -75,7 +81,17 @@ import dev.keycode.app.ui.components.sheetReveal
 import dev.keycode.app.ui.components.stripAnsiCodes
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+internal data class PtyTerminalCallbacks(
+    val onOpen: suspend (restart: Boolean) -> TerminalSnapshotResponse,
+    val onPoll: suspend (sinceSeq: Int?) -> TerminalSnapshotResponse,
+    val onWrite: suspend (String) -> Unit,
+    val onSignal: suspend (String) -> Unit,
+    val onClear: suspend () -> Unit,
+)
 
 private data class QuickBashEntry(
     val id: Long,
@@ -87,12 +103,12 @@ private data class QuickBashEntry(
 
 private val QUICK_PRESETS = listOf(
     "git status -sb" to "git -c color.status=always status -sb",
-    "git log" to "git log -n 8 --oneline --decorate --color=always",
+    "git log" to "git --no-pager log -n 8 --oneline --decorate --color=always",
     "ls -la" to "ls -la --color=always",
     "pwd" to "pwd",
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun QuickBashSheet(
     workspaceLabel: String = "",
@@ -100,6 +116,7 @@ internal fun QuickBashSheet(
     onRun: suspend (String) -> BashResponse,
     onSendToAgent: ((String) -> Unit)? = null,
     onOpenUrl: ((String) -> Unit)? = null,
+    pty: PtyTerminalCallbacks? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -112,6 +129,29 @@ internal fun QuickBashSheet(
     val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val retro = retroLcdTokens(dark)
 
+    var ptyMode by remember { mutableStateOf(pty != null) }
+    var ptyBuffer by remember { mutableStateOf("") }
+    var ptySeq by remember { mutableStateOf<Int?>(null) }
+    var ptyRunning by remember { mutableStateOf(false) }
+    var ptyExitCode by remember { mutableStateOf<Int?>(null) }
+    var ptyError by remember { mutableStateOf<String?>(null) }
+    var autoPopPreview by remember { mutableStateOf(true) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var fontSizeStep by remember { mutableStateOf(1) } // 0=10.5sp, 1=11.5sp, 2=13sp
+    val termFontSize = when (fontSizeStep) {
+        0 -> 10.5.sp
+        2 -> 13.sp
+        else -> 11.5.sp
+    }
+    val termLineHeight = when (fontSizeStep) {
+        0 -> 14.5.sp
+        2 -> 18.sp
+        else -> 16.sp
+    }
+    val seenPtyUrls = remember { LinkedHashSet<String>() }
+    var seededPtyUrls by remember { mutableStateOf(false) }
+    val ptyScrollState = rememberLazyListState()
+
     var cmd by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var runningCommand by remember { mutableStateOf<String?>(null) }
@@ -122,8 +162,116 @@ internal fun QuickBashSheet(
     val history = remember { mutableStateListOf<String>() }
     val listState = rememberLazyListState()
 
+    // 流式 PTY 挂载与增量拉取（每 260ms 同步增量输出，同时识别新建 localhost:xxxx 自动弹小窗）
+    LaunchedEffect(ptyMode, pty) {
+        if (!ptyMode || pty == null) return@LaunchedEffect
+        ptyError = null
+        runCatching { pty.onOpen(false) }
+            .onSuccess { snap ->
+                ptyBuffer = snap.buffer
+                ptySeq = snap.seq
+                ptyRunning = snap.running
+                ptyExitCode = snap.exitCode
+                if (snap.cwd.isNotBlank()) activeCwd = snap.cwd
+                if (!seededPtyUrls) {
+                    extractLocalPreviewUrls(stripAnsiCodes(snap.buffer)).forEach { seenPtyUrls.add(it) }
+                    seededPtyUrls = true
+                }
+            }
+            .onFailure { err ->
+                ptyError = err.message ?: "PTY 连接失败（可切回「单次 Bash」模式）"
+            }
+
+        while (isActive && ptyMode) {
+            delay(260L)
+            val snap = runCatching { pty.onPoll(ptySeq) }.getOrNull() ?: continue
+            ptyRunning = snap.running
+            ptyExitCode = snap.exitCode
+            if (snap.cwd.isNotBlank()) activeCwd = snap.cwd
+            val chunk = if (snap.fullReset) {
+                ptyBuffer = snap.buffer
+                snap.buffer
+            } else if (snap.delta.isNotEmpty()) {
+                val merged = ptyBuffer + snap.delta
+                ptyBuffer = if (merged.length > 48_000) merged.takeLast(48_000) else merged
+                snap.delta
+            } else {
+                ""
+            }
+            ptySeq = snap.seq
+            if (chunk.isNotEmpty() && onOpenUrl != null) {
+                val fresh = extractLocalPreviewUrls(stripAnsiCodes(chunk)).firstOrNull { it !in seenPtyUrls }
+                if (fresh != null) {
+                    seenPtyUrls.add(fresh)
+                    if (autoPopPreview) {
+                        onOpenUrl(fresh)
+                    }
+                }
+            }
+        }
+    }
+
+    val ptyLines = remember(ptyBuffer) {
+        normalizePtyLines(ptyBuffer, maxLines = 360)
+    }
+    val ptyDetectedUrls = remember(ptyBuffer) {
+        extractLocalPreviewUrls(stripAnsiCodes(ptyBuffer)).takeLast(3).reversed()
+    }
+
+    LaunchedEffect(ptyLines.size, ptyMode) {
+        if (ptyMode && ptyLines.isNotEmpty()) {
+            ptyScrollState.scrollToItem(ptyLines.lastIndex)
+        }
+    }
+
+    fun sendPtyRaw(raw: String) {
+        if (pty == null) return
+        scope.launch {
+            runCatching { pty.onWrite(raw) }
+                .onFailure { Toast.makeText(context, it.message ?: "发送失败", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    fun sendPtySignal(sig: String) {
+        if (pty == null) return
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        scope.launch {
+            runCatching { pty.onSignal(sig) }
+                .onFailure { Toast.makeText(context, it.message ?: "中断失败", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    fun restartPty() {
+        if (pty == null) return
+        scope.launch {
+            ptyError = null
+            runCatching { pty.onOpen(true) }
+                .onSuccess { snap ->
+                    ptyBuffer = snap.buffer
+                    ptySeq = snap.seq
+                    ptyRunning = snap.running
+                    ptyExitCode = snap.exitCode
+                    Toast.makeText(context, "PTY Shell 已重启", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { ptyError = it.message ?: "重启失败" }
+        }
+    }
+
     fun executeCommand(rawCmd: String) {
         val trimmed = rawCmd.trim()
+        if (ptyMode && pty != null) {
+            if (trimmed.isEmpty()) {
+                sendPtyRaw("\r")
+                return
+            }
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            history.remove(trimmed)
+            history.add(0, trimmed)
+            if (history.size > 12) history.removeAt(history.lastIndex)
+            cmd = ""
+            sendPtyRaw("$trimmed\r")
+            return
+        }
         if (trimmed.isEmpty() || running) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         history.remove(trimmed)
@@ -225,7 +373,7 @@ internal fun QuickBashSheet(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "QUICK TERMINAL · ANSI",
+                        text = if (ptyMode) "LIVE PTY · ANSI" else "QUICK TERMINAL · ANSI",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontFamily = codeFont,
                             fontWeight = FontWeight.Bold,
@@ -298,15 +446,236 @@ internal fun QuickBashSheet(
                     }
                 }
 
+                if (pty != null) {
+                    ConsoleKey(label = if (ptyMode) "PTY" else "单次", active = ptyMode) {
+                        ptyMode = !ptyMode
+                    }
+                }
+                ConsoleKey(
+                    label = when (fontSizeStep) {
+                        0 -> "A-"
+                        2 -> "A+"
+                        else -> "A"
+                    },
+                    active = fontSizeStep != 1,
+                ) {
+                    fontSizeStep = (fontSizeStep + 1) % 3
+                }
                 ConsoleKey(label = if (wrapLines) "折行" else "横滚", active = wrapLines) {
                     wrapLines = !wrapLines
                 }
                 ConsoleKey(iconRes = R.drawable.ic_px_fullscreen, active = fullScreen) {
                     fullScreen = !fullScreen
                 }
-                if (entries.isNotEmpty()) {
+                if (ptyMode && pty != null) {
+                    ConsoleKey(iconRes = R.drawable.ic_px_trash) {
+                        ptyBuffer = ""
+                        scope.launch { runCatching { pty.onClear() } }
+                    }
+                } else if (entries.isNotEmpty()) {
                     ConsoleKey(iconRes = R.drawable.ic_px_trash) {
                         entries.clear()
+                    }
+                }
+            }
+
+            if (ptyMode && pty != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val liveColor = if (ptyRunning) Color(0xFF82F27A) else Color(0xFFFF8A80)
+                    Text(
+                        text = if (ptyRunning) "● LIVE" else "■ EXIT ${ptyExitCode ?: 0}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = codeFont,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.sp,
+                        ),
+                        color = liveColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(liveColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                    // 红色 Ctrl+C 物理中断键
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xFF471B1B))
+                            .border(1.dp, Color(0xFFFF6B6B), RoundedCornerShape(4.dp))
+                            .clickable { sendPtySignal("SIGINT") }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "Ctrl+C",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = codeFont,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 10.5.sp,
+                            ),
+                            color = Color(0xFFFF9B9B),
+                        )
+                    }
+                    listOf(
+                        "Ctrl+Z" to "\u001A",
+                        "Ctrl+D" to "\u0004",
+                        "Ctrl+L" to "\u000C",
+                        "ESC" to "\u001B",
+                        "Tab" to "\t",
+                        "↑" to "\u001B[A",
+                        "↓" to "\u001B[B",
+                        "←" to "\u001B[D",
+                        "→" to "\u001B[C",
+                    ).forEach { (lbl, seq) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.card)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
+                                .clickable { sendPtyRaw(seq) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = lbl,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                                color = palette.foreground,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (selectionMode) palette.accentSoft else palette.card)
+                            .border(0.75.dp, if (selectionMode) palette.accent else palette.border, RoundedCornerShape(4.dp))
+                            .clickable {
+                                selectionMode = !selectionMode
+                                Toast.makeText(
+                                    context,
+                                    if (selectionMode) "选区模式已开：可拖选多行复制" else "已回到长按单行复制模式",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = if (selectionMode) "选区:开" else "选区",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                            color = if (selectionMode) palette.accent else palette.foreground,
+                        )
+                    }
+                    if (ptyBuffer.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.card)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
+                                .clickable {
+                                    val cleanAll = ptyLines.joinToString("\n") { stripAnsiCodes(it) }.trim()
+                                    clipboard.setText(AnnotatedString(cleanAll))
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    Toast.makeText(context, "已复制全部终端输出", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = "复制全部",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                                color = palette.foreground,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (autoPopPreview) Color(0xFF1A3420) else palette.card)
+                            .border(0.75.dp, if (autoPopPreview) Color(0xFF5FE664) else palette.border, RoundedCornerShape(4.dp))
+                            .clickable { autoPopPreview = !autoPopPreview }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = if (autoPopPreview) "自动弹小窗:开" else "自动弹小窗:关",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                            color = if (autoPopPreview) Color(0xFF82F27A) else palette.mutedText,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.card)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
+                            .clickable { restartPty() }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "重启Shell",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
+                            color = palette.secondaryText,
+                        )
+                    }
+                    if (onSendToAgent != null && ptyBuffer.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF282616))
+                                .border(1.dp, termPrompt.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                .clickable {
+                                    val plain = stripAnsiCodes(ptyBuffer).takeLast(2400)
+                                    onSendToAgent("以下是我在流式 PTY 终端中的最新输出：\n```\n$plain\n```\n")
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = "发给 Agent",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = codeFont,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                ),
+                                color = termPrompt,
+                            )
+                        }
+                    }
+                }
+                if (ptyDetectedUrls.isNotEmpty() && onOpenUrl != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ptyDetectedUrls.forEach { localUrl ->
+                            val shortPort = localUrl.removePrefix("http://").removePrefix("https://").trimEnd('/')
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF1A3420))
+                                    .border(1.dp, Color(0xFF5FE664), RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenUrl(localUrl)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                KcIcon(resId = R.drawable.ic_px_web, size = 11.dp, tint = Color(0xFF82F27A))
+                                Text(
+                                    text = "悬浮小窗预览 $shortPort ›",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = codeFont,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.5.sp,
+                                    ),
+                                    color = Color(0xFF82F27A),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -335,7 +704,80 @@ internal fun QuickBashSheet(
                         },
                     ),
             ) {
-                if (entries.isEmpty() && !running) {
+                if (ptyMode && pty != null) {
+                    if (ptyError != null) {
+                        Box(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Text(
+                                text = ptyError ?: "PTY 连接失败",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont),
+                                color = Color(0xFFFF8A80),
+                            )
+                        }
+                    } else if (ptyLines.isEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "APSIS LIVE PTY · 正在连接交互式 Shell…",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = codeFont),
+                                color = Color(0xFF82F27A),
+                            )
+                            Text(
+                                text = "支持 npm run dev、tail -f、流式构建与 Ctrl+C 实时中断；检测到 localhost:xxxx 自动弹悬浮小窗。",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                                color = Color(0xFF8EA18A),
+                            )
+                        }
+                    } else {
+                        val hScroll = rememberScrollState()
+                        val listContent: @Composable () -> Unit = {
+                            LazyColumn(
+                                state = ptyScrollState,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                itemsIndexed(ptyLines) { _, rawLine ->
+                                    val plainLine = remember(rawLine) { stripAnsiCodes(rawLine) }
+                                    val lineModifier = (if (wrapLines) Modifier.fillMaxWidth() else Modifier.horizontalScroll(hScroll))
+                                        .then(
+                                            if (selectionMode) {
+                                                Modifier
+                                            } else {
+                                                Modifier.combinedClickable(
+                                                    onClick = {},
+                                                    onLongClick = {
+                                                        if (plainLine.isNotBlank()) {
+                                                            clipboard.setText(AnnotatedString(plainLine))
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            Toast.makeText(context, "已复制该行", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    Text(
+                                        text = parseAnsiToAnnotatedString(raw = rawLine, dark = true, defaultForeground = termFg),
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = codeFont,
+                                            fontSize = termFontSize,
+                                            lineHeight = termLineHeight,
+                                        ),
+                                        color = termFg,
+                                        softWrap = wrapLines,
+                                        modifier = lineModifier,
+                                    )
+                                }
+                            }
+                        }
+                        if (selectionMode) {
+                            SelectionContainer { listContent() }
+                        } else {
+                            listContent()
+                        }
+                    }
+                } else if (entries.isEmpty() && !running) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -585,7 +1027,7 @@ internal fun QuickBashSheet(
                 }
             }
 
-            // Preset + Recent History Capsules
+            // Preset + Mobile Shell Symbol Keys + Recent History Capsules
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -593,6 +1035,31 @@ internal fun QuickBashSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (ptyMode && pty != null) {
+                    listOf("|", "~", "/", ">", "-", "&&").forEach { sym ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(palette.cardAlt)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(5.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    cmd = if (sym == "|" || sym == "&&") "$cmd $sym " else "$cmd$sym"
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = sym,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = codeFont,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.sp,
+                                ),
+                                color = palette.foreground,
+                            )
+                        }
+                    }
+                }
                 QUICK_PRESETS.forEach { (label, actualCmd) ->
                     Box(
                         modifier = Modifier
@@ -695,14 +1162,18 @@ internal fun QuickBashSheet(
                                 fontFeatureSettings = "calt, liga",
                             ),
                             cursorBrush = SolidColor(palette.accent),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Send,
+                            ),
                             keyboardActions = KeyboardActions(onSend = { executeCommand(cmd) }),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
 
-                val canRun = !running && cmd.isNotBlank()
+                val canRun = if (ptyMode && pty != null) true else (!running && cmd.isNotBlank())
                 Box(
                     modifier = Modifier
                         .height(40.dp)

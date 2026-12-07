@@ -43,6 +43,53 @@ export interface AgyLogLedgerRowInput {
   readonly createdAt: string;
 }
 
+export interface ExternalUsageLedgerRowInput {
+  readonly messageId: string;
+  readonly source: "claude_cli" | "codex_cli";
+  readonly engine: "claude" | "codex";
+  readonly provider: string;
+  readonly externalSessionId: string;
+  readonly threadTitle: string;
+  readonly modelId: string | null;
+  readonly inputTokens: number;
+  readonly cachedTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly thinkingTokens: number;
+  readonly responseTokens: number;
+  readonly outputTokens: number;
+  readonly createdAt: string;
+}
+
+export interface ScheduledTaskRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly projectId: string | null;
+  readonly cwd: string;
+  readonly cronExpr: string;
+  readonly actionType: "shell" | "prompt";
+  readonly payload: string;
+  readonly enabled: boolean;
+  readonly notifyMode: "always" | "on_error" | "never";
+  readonly threadId: string | null;
+  readonly lastRunAt: string | null;
+  readonly lastStatus: "idle" | "running" | "success" | "failed";
+  readonly lastSummary: string | null;
+  readonly nextRunAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ScheduledTaskRunRecord {
+  readonly id: string;
+  readonly taskId: string;
+  readonly status: "running" | "success" | "failed";
+  readonly exitCode: number | null;
+  readonly output: string;
+  readonly startedAt: string;
+  readonly finishedAt: string | null;
+  readonly durationMs: number | null;
+}
+
 export interface UsageScanCursor {
   readonly filePath: string;
   readonly source: string;
@@ -400,6 +447,37 @@ export class KeyCodeDatabase {
         created_at TEXT NOT NULL,
         PRIMARY KEY (artifact_id, version)
       );
+
+      CREATE TABLE IF NOT EXISTS scheduled_tasks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        cwd TEXT NOT NULL,
+        cron_expr TEXT NOT NULL,
+        action_type TEXT NOT NULL DEFAULT 'shell',
+        payload TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        notify_mode TEXT NOT NULL DEFAULT 'on_error',
+        thread_id TEXT,
+        last_run_at TEXT,
+        last_status TEXT NOT NULL DEFAULT 'idle',
+        last_summary TEXT,
+        next_run_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS scheduled_task_runs (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'running',
+        exit_code INTEGER,
+        output TEXT NOT NULL DEFAULT '',
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        duration_ms INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_task ON scheduled_task_runs(task_id, started_at DESC);
     `);
 
     // 0.9.17：会话可以选引擎（pi / agy）并记录 ACP 会话与所用账号。
@@ -2415,5 +2493,298 @@ export class KeyCodeDatabase {
       .prepare("UPDATE artifacts SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL")
       .run(now, now, id);
     return res.changes > 0;
+  }
+
+  // --- 外部会话接力 & 全引擎用量写入 ---
+
+  findThreadByExternalSession(engine: "claude" | "codex" | "agy", externalId: string): ThreadSummary | null {
+    const clean = externalId.trim();
+    if (!clean) return null;
+    const row =
+      engine === "agy"
+        ? (this.sqlite
+            .prepare("SELECT id FROM threads WHERE LOWER(agy_session_id) = LOWER(?) LIMIT 1")
+            .get(clean) as { id: string } | undefined)
+        : (this.sqlite
+            .prepare("SELECT id FROM threads WHERE engine = ? AND harness_session_id = ? LIMIT 1")
+            .get(engine, clean) as { id: string } | undefined);
+    return row ? this.getThreadSummary(row.id) : null;
+  }
+
+  upsertExternalUsageLedgerEntries(
+    rows: readonly ExternalUsageLedgerRowInput[],
+    cursor: { readonly filePath: string; readonly source: string; readonly size: number; readonly mtimeNs: string },
+  ): void {
+    const now = new Date().toISOString();
+    const stmt = this.sqlite.prepare(
+      `INSERT OR REPLACE INTO usage_ledger (
+        message_id, source, agy_session_id, thread_id, thread_title, project_id, provider, engine, model_id, agy_account,
+        input_tokens, cached_tokens, cache_write_tokens, thinking_tokens, response_tokens, output_tokens,
+        reported_cost_usd, effective_cost_usd, api_paid_cost_usd, subscription_cost_usd,
+        input_cost_usd, cache_read_cost_usd, cache_write_cost_usd, output_cost_usd, cache_saved_usd,
+        input_per_million, cache_read_per_million, cache_write_per_million, output_per_million,
+        pricing_known, is_subscription, created_at
+      ) VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const cursorStmt = this.sqlite.prepare(
+      `INSERT OR REPLACE INTO usage_scan_cursors (file_path, source, size, mtime_ns, synced_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    this.sqlite.exec("BEGIN");
+    try {
+      for (const r of rows) {
+        const cb = computeMessageCostBreakdown({
+          engine: r.engine,
+          provider: r.provider,
+          modelId: r.modelId,
+          inputTokens: r.inputTokens,
+          cachedTokens: r.cachedTokens,
+          cacheWriteTokens: r.cacheWriteTokens,
+          outputTokens: r.outputTokens,
+          reportedCostUsd: 0,
+        });
+        const pricing = cb.pricing;
+        stmt.run(
+          r.messageId,
+          r.source,
+          `${r.engine}:${r.externalSessionId}`,
+          r.threadTitle || `${r.engine.toUpperCase()} ${r.externalSessionId.slice(0, 8)}`,
+          r.provider,
+          r.engine,
+          r.modelId,
+          r.inputTokens,
+          r.cachedTokens,
+          r.cacheWriteTokens,
+          r.thinkingTokens,
+          r.responseTokens,
+          r.outputTokens,
+          cb.effectiveCostUsd,
+          cb.apiPaidCostUsd,
+          cb.subscriptionCostUsd,
+          cb.inputCostUsd,
+          cb.cacheReadCostUsd,
+          cb.cacheWriteCostUsd,
+          cb.outputCostUsd,
+          cb.cacheSavedUsd,
+          pricing?.inputPerMillion ?? 0,
+          pricing?.cacheReadPerMillion ?? 0,
+          pricing?.cacheWritePerMillion ?? 0,
+          pricing?.outputPerMillion ?? 0,
+          pricing ? 1 : 0,
+          cb.isSubscription ? 1 : 0,
+          r.createdAt,
+        );
+      }
+      cursorStmt.run(cursor.filePath, cursor.source, cursor.size, cursor.mtimeNs, now);
+      this.sqlite.exec("COMMIT");
+    } catch (err) {
+      this.sqlite.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  // --- 定时巡检任务（ScheduledTaskService） ---
+
+  private mapScheduledTaskRow(row: Record<string, unknown>): ScheduledTaskRecord {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      projectId: (row.project_id as string | null) ?? null,
+      cwd: String(row.cwd),
+      cronExpr: String(row.cron_expr),
+      actionType: row.action_type === "prompt" ? "prompt" : "shell",
+      payload: String(row.payload),
+      enabled: Number(row.enabled) !== 0,
+      notifyMode:
+        row.notify_mode === "always" || row.notify_mode === "never" ? row.notify_mode : "on_error",
+      threadId: (row.thread_id as string | null) ?? null,
+      lastRunAt: (row.last_run_at as string | null) ?? null,
+      lastStatus:
+        row.last_status === "running" || row.last_status === "success" || row.last_status === "failed"
+          ? row.last_status
+          : "idle",
+      lastSummary: (row.last_summary as string | null) ?? null,
+      nextRunAt: (row.next_run_at as string | null) ?? null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  listScheduledTasks(): ScheduledTaskRecord[] {
+    const rows = this.sqlite
+      .prepare("SELECT * FROM scheduled_tasks ORDER BY created_at DESC")
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.mapScheduledTaskRow(r));
+  }
+
+  getScheduledTask(id: string): ScheduledTaskRecord | null {
+    const row = this.sqlite
+      .prepare("SELECT * FROM scheduled_tasks WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapScheduledTaskRow(row) : null;
+  }
+
+  createScheduledTask(input: {
+    readonly name: string;
+    readonly projectId?: string | null;
+    readonly cwd: string;
+    readonly cronExpr: string;
+    readonly actionType: "shell" | "prompt";
+    readonly payload: string;
+    readonly enabled?: boolean;
+    readonly notifyMode?: "always" | "on_error" | "never";
+    readonly nextRunAt?: string | null;
+  }): ScheduledTaskRecord {
+    const id = `task_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const now = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        `INSERT INTO scheduled_tasks (
+          id, name, project_id, cwd, cron_expr, action_type, payload, enabled, notify_mode,
+          thread_id, last_run_at, last_status, last_summary, next_run_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'idle', NULL, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.name.trim(),
+        input.projectId ?? null,
+        input.cwd.trim(),
+        input.cronExpr.trim(),
+        input.actionType,
+        input.payload.trim(),
+        input.enabled === false ? 0 : 1,
+        input.notifyMode ?? "on_error",
+        input.nextRunAt ?? null,
+        now,
+        now,
+      );
+    return this.getScheduledTask(id)!;
+  }
+
+  updateScheduledTask(
+    id: string,
+    patch: {
+      readonly name?: string;
+      readonly projectId?: string | null;
+      readonly cwd?: string;
+      readonly cronExpr?: string;
+      readonly actionType?: "shell" | "prompt";
+      readonly payload?: string;
+      readonly enabled?: boolean;
+      readonly notifyMode?: "always" | "on_error" | "never";
+      readonly threadId?: string | null;
+      readonly lastRunAt?: string | null;
+      readonly lastStatus?: "idle" | "running" | "success" | "failed";
+      readonly lastSummary?: string | null;
+      readonly nextRunAt?: string | null;
+    },
+  ): ScheduledTaskRecord | null {
+    const current = this.getScheduledTask(id);
+    if (!current) return null;
+    const now = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        `UPDATE scheduled_tasks
+         SET name = ?, project_id = ?, cwd = ?, cron_expr = ?, action_type = ?, payload = ?,
+             enabled = ?, notify_mode = ?, thread_id = ?, last_run_at = ?, last_status = ?,
+             last_summary = ?, next_run_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.name !== undefined ? patch.name.trim() : current.name,
+        patch.projectId !== undefined ? patch.projectId : current.projectId,
+        patch.cwd !== undefined ? patch.cwd.trim() : current.cwd,
+        patch.cronExpr !== undefined ? patch.cronExpr.trim() : current.cronExpr,
+        patch.actionType !== undefined ? patch.actionType : current.actionType,
+        patch.payload !== undefined ? patch.payload.trim() : current.payload,
+        patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : current.enabled ? 1 : 0,
+        patch.notifyMode !== undefined ? patch.notifyMode : current.notifyMode,
+        patch.threadId !== undefined ? patch.threadId : current.threadId,
+        patch.lastRunAt !== undefined ? patch.lastRunAt : current.lastRunAt,
+        patch.lastStatus !== undefined ? patch.lastStatus : current.lastStatus,
+        patch.lastSummary !== undefined ? patch.lastSummary : current.lastSummary,
+        patch.nextRunAt !== undefined ? patch.nextRunAt : current.nextRunAt,
+        now,
+        id,
+      );
+    return this.getScheduledTask(id);
+  }
+
+  deleteScheduledTask(id: string): boolean {
+    const res = this.sqlite.prepare("DELETE FROM scheduled_tasks WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  recordScheduledTaskRunStart(taskId: string): ScheduledTaskRunRecord {
+    const id = `run_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const now = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        `INSERT INTO scheduled_task_runs (id, task_id, status, exit_code, output, started_at, finished_at, duration_ms)
+         VALUES (?, ?, 'running', NULL, '', ?, NULL, NULL)`,
+      )
+      .run(id, taskId, now);
+    this.updateScheduledTask(taskId, { lastRunAt: now, lastStatus: "running" });
+    return {
+      id,
+      taskId,
+      status: "running",
+      exitCode: null,
+      output: "",
+      startedAt: now,
+      finishedAt: null,
+      durationMs: null,
+    };
+  }
+
+  finishScheduledTaskRun(input: {
+    readonly runId: string;
+    readonly taskId: string;
+    readonly status: "success" | "failed";
+    readonly exitCode: number | null;
+    readonly output: string;
+    readonly summary: string;
+    readonly durationMs: number;
+    readonly nextRunAt?: string | null;
+  }): void {
+    const now = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        `UPDATE scheduled_task_runs
+         SET status = ?, exit_code = ?, output = ?, finished_at = ?, duration_ms = ?
+         WHERE id = ?`,
+      )
+      .run(input.status, input.exitCode, input.output.slice(0, 24_000), now, input.durationMs, input.runId);
+    // 仅保留最近 30 条运行记录避免库膨胀
+    this.sqlite
+      .prepare(
+        `DELETE FROM scheduled_task_runs
+         WHERE task_id = ? AND id NOT IN (
+           SELECT id FROM scheduled_task_runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 30
+         )`,
+      )
+      .run(input.taskId, input.taskId);
+    this.updateScheduledTask(input.taskId, {
+      lastStatus: input.status,
+      lastSummary: input.summary.slice(0, 400),
+      ...(input.nextRunAt !== undefined ? { nextRunAt: input.nextRunAt } : {}),
+    });
+  }
+
+  listScheduledTaskRuns(taskId: string, limit = 15): ScheduledTaskRunRecord[] {
+    const clamped = Math.max(1, Math.min(50, Math.trunc(limit) || 15));
+    const rows = this.sqlite
+      .prepare("SELECT * FROM scheduled_task_runs WHERE task_id = ? ORDER BY started_at DESC LIMIT ?")
+      .all(taskId, clamped) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      taskId: String(r.task_id),
+      status: r.status === "success" || r.status === "failed" ? r.status : "running",
+      exitCode: typeof r.exit_code === "number" ? r.exit_code : null,
+      output: String(r.output ?? ""),
+      startedAt: String(r.started_at),
+      finishedAt: (r.finished_at as string | null) ?? null,
+      durationMs: typeof r.duration_ms === "number" ? r.duration_ms : null,
+    }));
   }
 }

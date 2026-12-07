@@ -414,12 +414,14 @@ class PreviewBrowserSessionState(
             )
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
             settings.setSupportZoom(true)
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             CookieManager.getInstance().setAcceptCookie(true)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             applyViewportAndZoom(this, viewportPreset, textZoomPercent)
 
             addJavascriptInterface(
@@ -427,6 +429,8 @@ class PreviewBrowserSessionState(
                     mainHandler = mainHandler,
                     onConsoleCallback = { lv, msg, src -> appendConsole(tabId, lv, msg, src) },
                     onPickedCallback = { el ->
+                        // 仅在用户主动开启元素拾取模式时接收回调，防止恶意外部网页伪造弹窗诱导 Prompt 注入
+                        if (!pickerActive) return@ApsisBrowserJsBridge
                         pickerActive = false
                         pickedElement = el
                         pickedNote = ""

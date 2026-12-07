@@ -1401,8 +1401,8 @@ private fun createConfiguredWebView(context: Context): KeyCodePreviewWebView {
             useWideViewPort = true
             loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
-            // CDN libraries (Tailwind, Chart.js, Mermaid) load over https from the local origin.
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            // 禁止 HTTPS 上下文混载明文 HTTP 资源
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             builtInZoomControls = false
             displayZoomControls = false
             setSupportZoom(false)

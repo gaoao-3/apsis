@@ -607,6 +607,21 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(PreviewPortsResponse.serializer(), raw).servers
     }
 
+    /**
+     * Mint a short-lived, preview-scoped token (`pv_...`) so WebView URLs / cookies never hold
+     * the main device access token (`kc_...`). Falls back to `null` on older daemons.
+     */
+    suspend fun mintPreviewSessionToken(creds: ConnectionCredentials): String? {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/preview/session", "{}")
+        return runCatching {
+            KeyCodeJson.instance.parseToJsonElement(raw)
+                .jsonObject["previewToken"]
+                ?.jsonPrimitive
+                ?.contentOrNull
+                ?.takeIf { it.startsWith("pv_") }
+        }.getOrNull()
+    }
+
     suspend fun getGitStatus(
         creds: ConnectionCredentials,
         threadId: String,
@@ -1087,6 +1102,149 @@ class KeyCodeApi {
 
     suspend fun sendTestPush(creds: ConnectionCredentials): PushTestResponse =
         request(creds.baseUrl, creds.accessToken, "POST", "/api/push/test", "{}")
+
+    // --- P1-1: 交互式 PTY 流式终端 ---
+
+    suspend fun openTerminal(
+        creds: ConnectionCredentials,
+        threadId: String,
+        cols: Int = 88,
+        rows: Int = 26,
+        restart: Boolean = false,
+    ): TerminalSnapshotResponse {
+        val body = buildJsonObject {
+            put("cols", JsonPrimitive(cols))
+            put("rows", JsonPrimitive(rows))
+            put("restart", JsonPrimitive(restart))
+        }
+        return request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/terminal/open", body.toString())
+    }
+
+    suspend fun pollTerminal(
+        creds: ConnectionCredentials,
+        threadId: String,
+        sinceSeq: Int? = null,
+    ): TerminalSnapshotResponse {
+        val q = if (sinceSeq != null) "?since=$sinceSeq" else ""
+        return request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/terminal$q", fastRead = true)
+    }
+
+    suspend fun writeTerminalInput(
+        creds: ConnectionCredentials,
+        threadId: String,
+        data: String,
+    ) {
+        val body = buildJsonObject { put("data", JsonPrimitive(data)) }
+        request<JsonObject>(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/terminal/input", body.toString())
+    }
+
+    suspend fun sendTerminalSignal(
+        creds: ConnectionCredentials,
+        threadId: String,
+        signal: String = "SIGINT",
+    ) {
+        val body = buildJsonObject { put("signal", JsonPrimitive(signal)) }
+        request<JsonObject>(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/terminal/signal", body.toString())
+    }
+
+    suspend fun clearTerminal(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ) {
+        request<JsonObject>(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/terminal/clear", "{}")
+    }
+
+    // --- P1-2: 电脑端会话接力导入 ---
+
+    suspend fun listExternalSessions(
+        creds: ConnectionCredentials,
+        source: String = "all",
+        limit: Int = 40,
+    ): List<ExternalSessionItem> {
+        val res: ExternalSessionsResponse = request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/external-sessions?source=${enc(source)}&limit=$limit",
+        )
+        return res.sessions
+    }
+
+    suspend fun importExternalSession(
+        creds: ConnectionCredentials,
+        source: String,
+        externalId: String,
+    ): ExternalSessionImportResponse {
+        val body = buildJsonObject {
+            put("source", JsonPrimitive(source))
+            put("externalId", JsonPrimitive(externalId))
+        }
+        return request(creds.baseUrl, creds.accessToken, "POST", "/api/external-sessions/import", body.toString())
+    }
+
+    // --- P1-3: 定时巡检任务 ---
+
+    suspend fun listScheduledTasks(creds: ConnectionCredentials): List<ScheduledTaskItem> {
+        val res: ScheduledTasksResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/scheduled-tasks")
+        return res.tasks
+    }
+
+    suspend fun createScheduledTask(
+        creds: ConnectionCredentials,
+        name: String,
+        projectId: String?,
+        cwd: String,
+        cronExpr: String,
+        actionType: String,
+        payload: String,
+        notifyMode: String,
+    ): ScheduledTaskItem {
+        val body = buildJsonObject {
+            put("name", JsonPrimitive(name))
+            if (!projectId.isNullOrBlank()) put("projectId", JsonPrimitive(projectId))
+            put("cwd", JsonPrimitive(cwd))
+            put("cronExpr", JsonPrimitive(cronExpr))
+            put("actionType", JsonPrimitive(actionType))
+            put("payload", JsonPrimitive(payload))
+            put("notifyMode", JsonPrimitive(notifyMode))
+        }
+        val res: ScheduledTaskMutationResponse = request(creds.baseUrl, creds.accessToken, "POST", "/api/scheduled-tasks", body.toString())
+        return res.task
+    }
+
+    suspend fun toggleScheduledTask(
+        creds: ConnectionCredentials,
+        taskId: String,
+        enabled: Boolean,
+    ): ScheduledTaskItem {
+        val body = buildJsonObject { put("enabled", JsonPrimitive(enabled)) }
+        val res: ScheduledTaskMutationResponse = request(creds.baseUrl, creds.accessToken, "PATCH", "/api/scheduled-tasks/$taskId", body.toString())
+        return res.task
+    }
+
+    suspend fun deleteScheduledTask(
+        creds: ConnectionCredentials,
+        taskId: String,
+    ) {
+        request<JsonObject>(creds.baseUrl, creds.accessToken, "DELETE", "/api/scheduled-tasks/$taskId")
+    }
+
+    suspend fun runScheduledTaskNow(
+        creds: ConnectionCredentials,
+        taskId: String,
+    ): ScheduledTaskRunItem {
+        val res: ScheduledTaskRunNowResponse = request(creds.baseUrl, creds.accessToken, "POST", "/api/scheduled-tasks/$taskId/run", "{}")
+        return res.run
+    }
+
+    suspend fun listScheduledTaskRuns(
+        creds: ConnectionCredentials,
+        taskId: String,
+        limit: Int = 15,
+    ): List<ScheduledTaskRunItem> {
+        val res: ScheduledTaskRunsResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/scheduled-tasks/$taskId/runs?limit=$limit")
+        return res.runs
+    }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

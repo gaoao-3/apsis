@@ -254,10 +254,20 @@ fun ChatScreen(
     var showModelPicker by remember { mutableStateOf(false) }
     var showAgyQuotaSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
+    var scopedPreviewToken by remember { mutableStateOf<String?>(null) }
+    val activeCredsForPreview = store.currentCreds()
+    LaunchedEffect(activeCredsForPreview?.baseUrl, activeCredsForPreview?.accessToken) {
+        val creds = activeCredsForPreview
+        if (creds == null) {
+            scopedPreviewToken = null
+        } else {
+            scopedPreviewToken = runCatching { store.api.mintPreviewSessionToken(creds) }.getOrNull()
+        }
+    }
     val browserSession = rememberPreviewBrowserSession(
         threadId = threadId,
         daemonBaseUrlProvider = { store.currentCreds()?.baseUrl },
-        accessTokenProvider = { store.currentCreds()?.accessToken },
+        accessTokenProvider = { scopedPreviewToken ?: store.currentCreds()?.accessToken },
     )
     var openArtifactId by remember { mutableStateOf<String?>(null) }
     var showArtifactLibrary by remember { mutableStateOf(false) }
@@ -2121,6 +2131,28 @@ fun ChatScreen(
             onOpenUrl = { url ->
                 browserSession.openUrl(url, PreviewBrowserDisplayMode.MINI_PIP)
             },
+            pty = PtyTerminalCallbacks(
+                onOpen = { restart ->
+                    val creds = store.currentCreds() ?: error("未连接")
+                    store.api.openTerminal(creds, threadId, restart = restart)
+                },
+                onPoll = { sinceSeq ->
+                    val creds = store.currentCreds() ?: error("未连接")
+                    store.api.pollTerminal(creds, threadId, sinceSeq = sinceSeq)
+                },
+                onWrite = { data ->
+                    val creds = store.currentCreds() ?: error("未连接")
+                    store.api.writeTerminalInput(creds, threadId, data)
+                },
+                onSignal = { sig ->
+                    val creds = store.currentCreds() ?: error("未连接")
+                    store.api.sendTerminalSignal(creds, threadId, sig)
+                },
+                onClear = {
+                    val creds = store.currentCreds() ?: error("未连接")
+                    store.api.clearTerminal(creds, threadId)
+                },
+            ),
         )
     }
 
@@ -2129,7 +2161,7 @@ fun ChatScreen(
         PreviewBrowserDialog(
             session = browserSession,
             daemonBaseUrl = creds?.baseUrl,
-            accessToken = creds?.accessToken,
+            accessToken = scopedPreviewToken ?: creds?.accessToken,
             onFetchLocalServers = {
                 val activeCreds = store.currentCreds() ?: return@PreviewBrowserDialog emptyList()
                 store.api.fetchPreviewPorts(activeCreds)

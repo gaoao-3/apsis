@@ -29,4 +29,4 @@ fi
 
 echo "Using Node.js $("$node_bin" --version): $node_bin"
 "$node_bin" node_modules/typescript/bin/tsc --noEmit
-"$node_bin" --test src/*.test.ts src/pi/*.test.ts src/agy/*.test.ts src/channels/*.test.ts src/files/*.test.ts src/harness/*.test.ts src/preview/*.test.ts
+"$node_bin" --test src/*.test.ts src/pi/*.test.ts src/agy/*.test.ts src/channels/*.test.ts src/files/*.test.ts src/harness/*.test.ts src/preview/*.test.ts src/terminal/*.test.ts src/externalSessions/*.test.ts src/scheduler/*.test.ts

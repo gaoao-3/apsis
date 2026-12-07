@@ -469,6 +469,12 @@ private object PreparedHtmlCache {
         }
         return prepared
     }
+
+    fun evictAll(): Int {
+        val count = cache.size()
+        cache.evictAll()
+        return if (count > 0) 1 else 0
+    }
 }
 
 /**
@@ -1254,40 +1260,45 @@ internal object EmbeddedWebWarmer {
     private var idleWarmScheduled = false
     private var underMemoryPressure = false
 
+    /**
+     * 响应应用级 onTrimMemory：
+     * - 退后台（BACKGROUND_IDLE）：彻底释放所有空闲池化 WebView（不再后台常驻 1 个空闲 Chromium 渲染实例）
+     * - 中/重度压力（MODERATE / AGGRESSIVE）：额外清空预处理 HTML 字符串缓存并抑制空闲预热
+     */
+    fun trimForMemory(action: dev.keycode.app.data.MemoryTrimAction): Int {
+        var released = 0
+        when (action) {
+            dev.keycode.app.data.MemoryTrimAction.NONE -> return 0
+            dev.keycode.app.data.MemoryTrimAction.BACKGROUND_IDLE -> {
+                underMemoryPressure = false
+                while (pool.isNotEmpty()) {
+                    runCatching { pool.removeLast().destroy() }
+                    released++
+                }
+                prepared = false
+            }
+            dev.keycode.app.data.MemoryTrimAction.MODERATE,
+            dev.keycode.app.data.MemoryTrimAction.AGGRESSIVE,
+            -> {
+                underMemoryPressure = true
+                while (pool.isNotEmpty()) {
+                    runCatching { pool.removeLast().destroy() }
+                    released++
+                }
+                prepared = false
+                released += PreparedHtmlCache.evictAll()
+            }
+        }
+        return released
+    }
+
     private fun ensureMemoryCallbacks(appCtx: Context) {
         if (callbacksRegistered) return
         callbacksRegistered = true
-        appCtx.registerComponentCallbacks(
-            object : ComponentCallbacks2 {
-                override fun onTrimMemory(level: Int) {
-                    when {
-                        level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
-                            underMemoryPressure = false
-                            while (pool.size > 1) {
-                                pool.removeLast().destroy()
-                            }
-                        }
-
-                        level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
-                            underMemoryPressure = true
-                            while (pool.isNotEmpty()) {
-                                pool.removeLast().destroy()
-                            }
-                        }
-                    }
-                }
-
-                override fun onConfigurationChanged(newConfig: Configuration) = Unit
-
-                @Deprecated("Deprecated in Java")
-                override fun onLowMemory() {
-                    underMemoryPressure = true
-                    while (pool.isNotEmpty()) {
-                        pool.removeLast().destroy()
-                    }
-                }
-            },
-        )
+        // 内存回收统一由 KeyCodeApp.onTrimMemory -> AppMemoryTrimmer 调度，避免重复注册 ComponentCallbacks2
+        dev.keycode.app.data.AppMemoryTrimmer.register("embedded-web-warmer") { action ->
+            trimForMemory(action)
+        }
     }
 
     private fun scheduleIdleReplenish(appCtx: Context) {

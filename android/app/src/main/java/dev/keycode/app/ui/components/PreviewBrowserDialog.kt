@@ -369,6 +369,14 @@ class PreviewBrowserSessionState(
     internal val tabs = mutableStateListOf(BrowserTabState())
     internal var activeTabId by mutableStateOf(tabs.first().id)
     internal val webViews = mutableMapOf<String, WebView>()
+    private val trimmedTabIds = mutableSetOf<String>()
+    private val trimmerKey = "preview-browser-${System.identityHashCode(this)}"
+
+    init {
+        dev.keycode.app.data.AppMemoryTrimmer.register(trimmerKey) { action ->
+            trimHiddenWebViews(action)
+        }
+    }
 
     internal var viewportPreset by mutableStateOf(BrowserViewportPreset.MOBILE)
     internal var textZoomPercent by mutableIntStateOf(100)
@@ -405,8 +413,9 @@ class PreviewBrowserSessionState(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    internal fun obtainWebView(tabId: String): WebView {
+    internal fun obtainWebView(tabId: String, autoRestore: Boolean = true): WebView {
         webViews[tabId]?.let { return it }
+        val wasTrimmed = trimmedTabIds.remove(tabId)
         val wv = WebView(appContext).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -527,6 +536,13 @@ class PreviewBrowserSessionState(
             }
         }
         webViews[tabId] = wv
+        if (wasTrimmed && autoRestore) {
+            val savedUrl = tabs.firstOrNull { it.id == tabId }?.displayUrl.orEmpty()
+            if (savedUrl.isNotBlank()) {
+                val loadUrl = toWebViewLoadUrl(savedUrl, daemonBaseUrlProvider(), accessTokenProvider())
+                wv.loadUrl(loadUrl)
+            }
+        }
         return wv
     }
 
@@ -573,7 +589,7 @@ class PreviewBrowserSessionState(
                 errorText = null,
             )
         }
-        val wv = obtainWebView(tabId)
+        val wv = obtainWebView(tabId, autoRestore = false)
         val loadUrl = toWebViewLoadUrl(resolved, daemonBaseUrlProvider(), accessTokenProvider())
         wv.loadUrl(loadUrl)
     }
@@ -625,7 +641,36 @@ class PreviewBrowserSessionState(
         return true
     }
 
+    fun trimHiddenWebViews(action: dev.keycode.app.data.MemoryTrimAction): Int {
+        if (action == dev.keycode.app.data.MemoryTrimAction.NONE || webViews.isEmpty()) return 0
+        val toRelease = when {
+            displayMode == PreviewBrowserDisplayMode.HIDDEN -> webViews.keys.toList()
+            action >= dev.keycode.app.data.MemoryTrimAction.MODERATE ->
+                webViews.keys.filter { it != activeTabId }
+            else -> emptyList()
+        }
+        var released = 0
+        for (tabId in toRelease) {
+            val wv = webViews.remove(tabId) ?: continue
+            val tab = tabs.firstOrNull { it.id == tabId }
+            if (tab != null && tab.displayUrl.isNotBlank()) {
+                trimmedTabIds.add(tabId)
+            }
+            runCatching {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.stopLoading()
+                wv.removeJavascriptInterface("ApsisBrowser")
+                wv.loadUrl("about:blank")
+                wv.destroy()
+            }
+            released++
+        }
+        return released
+    }
+
     fun dispose() {
+        dev.keycode.app.data.AppMemoryTrimmer.unregister(trimmerKey)
+        trimmedTabIds.clear()
         webViews.values.forEach { wv ->
             runCatching {
                 wv.stopLoading()

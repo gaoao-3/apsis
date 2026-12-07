@@ -159,6 +159,12 @@ fun applyRetroLcdPalette(base: KeyCodePalette, dark: Boolean): KeyCodePalette {
 private object RetroGridTileCache {
     private val cache = ConcurrentHashMap<Long, ShaderBrush>()
 
+    fun clear(): Int {
+        val count = cache.size
+        cache.clear()
+        return count
+    }
+
     fun getOrCreate(stepPx: Int, lineColor: Color): ShaderBrush {
         val safeStep = stepPx.coerceIn(4, 128)
         val argb = lineColor.toArgb()
@@ -183,6 +189,8 @@ private object RetroGridTileCache {
         }
     }
 }
+
+internal fun clearRetroGridTileCache(): Int = RetroGridTileCache.clear()
 
 /**
  * Playdate × Casio 掌机网格底纹画布：GPU 纹理平铺、零模糊、1 次 drawRect 稳帧 120Hz。

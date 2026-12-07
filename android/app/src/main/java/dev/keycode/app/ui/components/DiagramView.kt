@@ -191,6 +191,45 @@ object DiagramRenderer {
 
     fun peekCache(cacheKey: String): RenderedDiagram? = memoryCache.get(cacheKey)
 
+    /**
+     * 响应 onTrimMemory：
+     * - 仅当无进行中的图表 JS 渲染任务时安全销毁常驻无头 Mermaid WebView
+     * - 后台（BACKGROUND_IDLE）收缩 L1 位图缓存至 4MB；中/重度压力直接清空 L1（由 L2 磁盘缓存 4~8ms 无损恢复）
+     */
+    fun trimMemory(action: dev.keycode.app.data.MemoryTrimAction): Int {
+        var released = 0
+        when (action) {
+            dev.keycode.app.data.MemoryTrimAction.NONE -> return 0
+            dev.keycode.app.data.MemoryTrimAction.BACKGROUND_IDLE -> {
+                if (memoryCache.size() > 4 * 1024 * 1024) {
+                    memoryCache.trimToSize(4 * 1024 * 1024)
+                    released++
+                }
+            }
+            dev.keycode.app.data.MemoryTrimAction.MODERATE,
+            dev.keycode.app.data.MemoryTrimAction.AGGRESSIVE,
+            -> {
+                if (memoryCache.size() > 0) {
+                    memoryCache.evictAll()
+                    released++
+                }
+            }
+        }
+        val currentWv = webView
+        if (currentWv != null && pendingJs.isEmpty() && inFlight.isEmpty()) {
+            webView = null
+            pageReady = null
+            runCatching {
+                currentWv.stopLoading()
+                currentWv.removeJavascriptInterface("ApsisDiagram")
+                currentWv.loadUrl("about:blank")
+                currentWv.destroy()
+            }
+            released++
+        }
+        return released
+    }
+
     fun buildCacheKey(
         kind: DiagramKind,
         source: String,

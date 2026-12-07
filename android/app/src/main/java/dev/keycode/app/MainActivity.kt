@@ -359,6 +359,18 @@ class MainActivity : ComponentActivity() {
         frameRateController.stop()
         NotificationHelper.isAppForeground = false
         (application as KeyCodeApp).store.onAppBackground()
+        if (!isChangingConfigurations) {
+            // Android 14/15 在存在前台保活服务时可能跳过 Application.onTrimMemory(UI_HIDDEN)，
+            // 因此在非配置变更的退后台时主动回收空闲与隐藏态 WebView。
+            dev.keycode.app.data.AppMemoryTrimmer.dispatchTrim(
+                android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            )
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        dev.keycode.app.data.AppMemoryTrimmer.dispatchTrim(level)
     }
 
     override fun onDestroy() {

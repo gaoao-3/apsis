@@ -1,6 +1,13 @@
 package dev.keycode.app.ui.components
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -17,6 +25,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,16 +34,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -51,16 +56,24 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.ContextStats
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.KeyCodePalette
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.util.Locale
@@ -68,6 +81,7 @@ import kotlin.math.roundToInt
 
 private val BreakdownCyan = Color(0xFF38BDF8)
 private val BreakdownViolet = Color(0xFFA78BFA)
+private val BreakdownRose = Color(0xFFF472B6)
 
 internal fun fmtTokens(n: Int): String {
     return when {
@@ -173,9 +187,9 @@ internal fun evaluatePromptCacheWarmth(
         pillText = pillText,
         headline = if (isWarm) "提示词缓存温热" else "提示词缓存可能已过期",
         detail = if (isWarm) {
-            "已缓存 ${fmtTokens(cachedTokens)} tokens（上次回复 $agoText）。过期前续聊可节省约 90% 输入开销。"
+            "${agoText}缓存 · 过期前续聊省约 90% 输入开销"
         } else {
-            "上次回复距今 $agoText。下条消息将重新读取约 ${fmtTokens(cachedTokens)} tokens，不续上下文可直接新开会话。"
+            "${agoText}回复 · 续聊将重读约 ${fmtTokens(cachedTokens)} tokens"
         },
     )
 }
@@ -186,13 +200,16 @@ fun isPromptCacheWarm(stats: ContextStats, nowMs: Long = System.currentTimeMilli
     return stats.turnCacheHitRate > 0.5 || stats.cumulativeCacheHitRate > 0.5
 }
 
+/**
+ * 5 类上下文明细采用互不碰撞的语义色，彻底消除复古深色主题下工具定义与工具输出撞色问题。
+ */
 private fun breakdownCategoryColor(id: String, palette: KeyCodePalette): Color =
     when (id) {
         "system" -> BreakdownCyan
-        "tools_mcp" -> palette.accent
+        "tools_mcp" -> BreakdownViolet
         "conversation" -> palette.success
         "tool_outputs" -> palette.warning
-        "thinking" -> BreakdownViolet
+        "thinking" -> BreakdownRose
         else -> palette.mutedText
     }
 
@@ -202,7 +219,7 @@ private fun healthBadgeSpec(
     palette: KeyCodePalette,
 ): Triple<String, Color, Color> =
     when (level) {
-        ContextHealthLevel.AMPLED -> Triple("充裕", palette.success.copy(alpha = 0.14f), palette.success)
+        ContextHealthLevel.AMPLED -> Triple("充裕", palette.success.copy(alpha = 0.16f), palette.success)
         ContextHealthLevel.MODERATE -> Triple("适中", palette.accentSoft, palette.accent)
         ContextHealthLevel.HIGH -> Triple(
             if (canCompact) "偏高 · 建议压缩" else "偏高",
@@ -229,9 +246,15 @@ fun ContextDetailsSheet(
     onClear: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val palette = LocalKeyCodePalette.current
+    val mono = LocalCodeFontFamily.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(stats.lastRequestAt) {
@@ -242,12 +265,25 @@ fun ContextDetailsSheet(
     }
 
     var breakdownExpanded by remember { mutableStateOf(true) }
+    var gaugeEntered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { gaugeEntered = true }
 
     val safeWindow = stats.contextWindow.coerceAtLeast(0)
     val windowKnown = safeWindow > 0
     val safeUsed = stats.contextTokens.coerceAtLeast(0)
     val remainingTokens = if (windowKnown) (safeWindow - safeUsed).coerceAtLeast(0) else 0
     val safePercent = if (windowKnown) stats.contextPercent.coerceIn(0.0, 100.0) else 0.0
+
+    val gaugeAnimProgress by animateFloatAsState(
+        targetValue = if (gaugeEntered) 1f else 0f,
+        animationSpec = tween(durationMillis = 420),
+        label = "context-gauge-reveal",
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (breakdownExpanded) 180f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "context-breakdown-chevron",
+    )
 
     val cacheWarmth = remember(stats, nowMs) { evaluatePromptCacheWarmth(stats, nowMs) }
     val hasCacheMetrics = stats.turnCachedTokens > 0 || stats.totalCachedTokens > 0 || stats.cumulativeCacheHitRate > 0.0
@@ -262,11 +298,13 @@ fun ContextDetailsSheet(
     } else {
         Triple("容量未知", palette.chrome, palette.secondaryText)
     }
-    val accentPctColor = when {
-        !windowKnown -> palette.accent
+    // 百分比主色调与健康度徽章完全对齐，避免“充裕(绿)”配“黄色百分比”的视觉割裂
+    val heroPctColor = when {
+        !windowKnown -> if (isRetro) retro.lcdInk else palette.accent
         healthLevel == ContextHealthLevel.CRITICAL -> palette.danger
         healthLevel == ContextHealthLevel.HIGH -> palette.warning
-        else -> palette.accent
+        healthLevel == ContextHealthLevel.MODERATE -> palette.accent
+        else -> if (isRetro) retro.lcdInk else palette.success
     }
 
     val breakdownItems = remember(stats.breakdown) { stats.breakdown.filter { it.tokens > 0 } }
@@ -278,18 +316,33 @@ fun ContextDetailsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = if (isRetro) retro.consoleShell else palette.canvas,
+        shape = RoundedCornerShape(
+            topStart = if (isRetro) 12.dp else 24.dp,
+            topEnd = if (isRetro) 12.dp else 24.dp,
+        ),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .width(if (isRetro) 40.dp else 36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(if (isRetro) 1.dp else 2.dp))
+                    .background(if (isRetro) retro.border else palette.separator),
+            )
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .sheetReveal(sheetReveal)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .navigationBarsPadding()
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Header + Health Badge
+            // ── Header + Status Badge ───────────────────────────────────────
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -297,8 +350,8 @@ fun ContextDetailsSheet(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (hasCacheMetrics || cacheWarmth != null) "上下文与缓存详情" else "上下文窗口详情",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        text = if (hasCacheMetrics || cacheWarmth != null) "上下文与缓存" else "上下文窗口",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = palette.foreground,
                     )
                     val sourceLabel = formatWindowSourceLabel(stats.contextWindowSource)
@@ -308,24 +361,41 @@ fun ContextDetailsSheet(
                     }
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                         color = palette.secondaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                QuotaPill(text = healthText, bg = healthBg, fg = healthFg)
+                ContextStatusBadge(
+                    text = healthText,
+                    bg = healthBg,
+                    fg = healthFg,
+                    isRetro = isRetro,
+                )
             }
 
-            // Main Context Window & Multi-Segment Breakdown Card
-            Column(
-                modifier = Modifier
+            // ── Zone 1 · Hero Context Gauge Panel (Retro LCD Screen / Glass Card) ──
+            val heroModifier = if (isRetro) {
+                Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .retroLcdScreen(dark = dark, cornerRadius = 6.dp, hardShadowOffset = 2.dp)
+                    .padding(13.dp)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
                     .background(palette.card)
-                    .border(0.5.dp, palette.border, RoundedCornerShape(20.dp))
-                    .padding(14.dp),
+                    .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
+                    .padding(14.dp)
+            }
+            val heroLabelColor = if (isRetro) retro.lcdInkMuted else palette.mutedText
+            val heroSecondaryColor = if (isRetro) retro.lcdInkMuted else palette.secondaryText
+            val heroPrimaryTextColor = if (isRetro) retro.lcdInk else palette.foreground
+
+            Column(
+                modifier = heroModifier,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
@@ -335,9 +405,9 @@ fun ContextDetailsSheet(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "上下文窗口已用",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.mutedText,
+                            text = "上下文已用",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = heroLabelColor,
                         )
                         Row(
                             verticalAlignment = Alignment.Bottom,
@@ -351,14 +421,14 @@ fun ContextDetailsSheet(
                                 },
                                 style = MaterialTheme.typography.headlineMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                    fontFamily = mono,
                                 ),
-                                color = accentPctColor,
+                                color = heroPctColor,
                             )
                             Text(
                                 text = if (windowKnown) "${fmtTokens(safeUsed)} / ${fmtTokens(safeWindow)}" else "上限未知",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
-                                color = palette.secondaryText,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono),
+                                color = heroSecondaryColor,
                                 modifier = Modifier.padding(bottom = 3.dp),
                             )
                         }
@@ -369,65 +439,133 @@ fun ContextDetailsSheet(
                             Text(
                                 text = "剩余可用",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = palette.mutedText,
+                                color = heroLabelColor,
                             )
                             Text(
                                 text = fmtTokens(remainingTokens),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                    fontFamily = mono,
                                 ),
-                                color = palette.success,
+                                color = if (isRetro) retro.lcdInk else palette.success,
                             )
                         }
                     }
                 }
 
-                // Multi-segment bar (or single fill bar when breakdown unavailable) + 85% auto-compact marker
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val trackColor = palette.separator.copy(alpha = 0.65f)
-                    val thresholdColor = palette.warning.copy(alpha = 0.85f)
+                // Multi-segment telemetry bar (28-cell pixel LCD matrix in RETRO_LCD / sleek segmented bar in GLASS)
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    val trackColor = if (isRetro) retro.lcdBarOff else palette.separator.copy(alpha = 0.55f)
+                    val thresholdColor = palette.warning.copy(alpha = 0.90f)
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(11.dp),
+                            .height(if (isRetro) 12.dp else 9.dp),
                     ) {
-                        val radius = CornerRadius(5.5.dp.toPx(), 5.5.dp.toPx())
-                        drawRoundRect(
-                            color = trackColor,
-                            topLeft = Offset.Zero,
-                            size = size,
-                            cornerRadius = radius,
-                        )
-                        if (windowKnown && safeUsed > 0) {
-                            val totalFillRatio = (safePercent / 100.0).toFloat().coerceIn(0f, 1f)
-                            val totalFillW = (size.width * totalFillRatio).coerceAtLeast(8.dp.toPx()).coerceAtMost(size.width)
-                            if (breakdownItems.isNotEmpty()) {
-                                var cursorX = 0f
-                                val gap = 1.5.dp.toPx()
-                                breakdownItems.forEachIndexed { index, item ->
-                                    val segFrac = item.tokens.toFloat() / breakdownTotal.toFloat()
-                                    val segW = (totalFillW * segFrac).coerceAtLeast(3.dp.toPx())
-                                    val drawW = (segW - if (index < breakdownItems.lastIndex) gap else 0f)
-                                        .coerceAtLeast(2.dp.toPx())
-                                        .coerceAtMost((size.width - cursorX).coerceAtLeast(0f))
-                                    if (drawW > 0f) {
-                                        drawRoundRect(
-                                            color = breakdownCategoryColor(item.id, palette),
-                                            topLeft = Offset(cursorX, 0f),
-                                            size = Size(drawW, size.height),
-                                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                        )
-                                        cursorX += drawW + gap
+                        val animFillRatio = ((safePercent / 100.0).toFloat().coerceIn(0f, 1f)) * gaugeAnimProgress
+                        if (isRetro) {
+                            val cellCount = 28
+                            val gap = 2.dp.toPx()
+                            val cellW = ((size.width - gap * (cellCount - 1)) / cellCount).coerceAtLeast(3f)
+                            val activeCells = if (windowKnown && safeUsed > 0) {
+                                (animFillRatio * cellCount).roundToInt().coerceIn(1, cellCount)
+                            } else {
+                                0
+                            }
+                            // 按构成占比分配像素格：保证占比最高的项主导进度条，同时极小项（如系统指令/MCP）在格数充足时也可见 1 格
+                            val cellColors: List<Color> = if (breakdownItems.isNotEmpty() && activeCells > 0) {
+                                val itemSum = breakdownItems.sumOf { it.tokens }.coerceAtLeast(1).toDouble()
+                                val counts = IntArray(breakdownItems.size)
+                                if (activeCells >= breakdownItems.size) {
+                                    // 先给每个非零项保底 1 格，再按占比分配剩余格数
+                                    counts.fill(1)
+                                    var remain = activeCells - breakdownItems.size
+                                    val exactExtra = breakdownItems.map { (it.tokens / itemSum) * remain }
+                                    exactExtra.forEachIndexed { idx, v ->
+                                        val whole = v.toInt()
+                                        counts[idx] += whole
+                                        remain -= whole
+                                    }
+                                    if (remain > 0) {
+                                        exactExtra.indices
+                                            .sortedByDescending { exactExtra[it] - exactExtra[it].toInt() }
+                                            .take(remain)
+                                            .forEach { counts[it] += 1 }
+                                    }
+                                } else {
+                                    var remain = activeCells
+                                    val exact = breakdownItems.map { (it.tokens / itemSum) * activeCells }
+                                    exact.forEachIndexed { idx, v ->
+                                        val whole = v.toInt()
+                                        counts[idx] = whole
+                                        remain -= whole
+                                    }
+                                    if (remain > 0) {
+                                        exact.indices
+                                            .sortedByDescending { exact[it] - exact[it].toInt() }
+                                            .take(remain)
+                                            .forEach { counts[it] += 1 }
+                                    }
+                                }
+                                buildList(activeCells) {
+                                    breakdownItems.forEachIndexed { idx, item ->
+                                        val c = breakdownCategoryColor(item.id, palette)
+                                        repeat(counts[idx]) { add(c) }
                                     }
                                 }
                             } else {
+                                emptyList()
+                            }
+                            for (i in 0 until cellCount) {
+                                val cellColor = if (i < activeCells) {
+                                    cellColors.getOrElse(i) { heroPctColor }
+                                } else {
+                                    trackColor
+                                }
                                 drawRoundRect(
-                                    color = accentPctColor,
-                                    topLeft = Offset.Zero,
-                                    size = Size(totalFillW, size.height),
-                                    cornerRadius = radius,
+                                    color = cellColor,
+                                    topLeft = Offset(i * (cellW + gap), 0f),
+                                    size = Size(cellW, size.height),
+                                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
                                 )
+                            }
+                        } else {
+                            val radius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
+                            drawRoundRect(
+                                color = trackColor,
+                                topLeft = Offset.Zero,
+                                size = size,
+                                cornerRadius = radius,
+                            )
+                            if (windowKnown && safeUsed > 0 && animFillRatio > 0f) {
+                                val totalFillW = (size.width * animFillRatio).coerceAtLeast(6.dp.toPx()).coerceAtMost(size.width)
+                                if (breakdownItems.isNotEmpty()) {
+                                    var cursorX = 0f
+                                    val gap = 1.5.dp.toPx()
+                                    breakdownItems.forEachIndexed { index, item ->
+                                        val segFrac = item.tokens.toFloat() / breakdownTotal.toFloat()
+                                        val segW = (totalFillW * segFrac).coerceAtLeast(3.dp.toPx())
+                                        val drawW = (segW - if (index < breakdownItems.lastIndex) gap else 0f)
+                                            .coerceAtLeast(2.dp.toPx())
+                                            .coerceAtMost((size.width - cursorX).coerceAtLeast(0f))
+                                        if (drawW > 0f) {
+                                            drawRoundRect(
+                                                color = breakdownCategoryColor(item.id, palette),
+                                                topLeft = Offset(cursorX, 0f),
+                                                size = Size(drawW, size.height),
+                                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                                            )
+                                            cursorX += drawW + gap
+                                        }
+                                    }
+                                } else {
+                                    drawRoundRect(
+                                        color = heroPctColor,
+                                        topLeft = Offset.Zero,
+                                        size = Size(totalFillW, size.height),
+                                        cornerRadius = radius,
+                                    )
+                                }
                             }
                         }
                         if (canCompact && windowKnown) {
@@ -436,7 +574,7 @@ fun ContextDetailsSheet(
                                 color = thresholdColor,
                                 start = Offset(markerX, 0f),
                                 end = Offset(markerX, size.height),
-                                strokeWidth = 1.5.dp.toPx(),
+                                strokeWidth = 1.75.dp.toPx(),
                             )
                         }
                     }
@@ -447,7 +585,7 @@ fun ContextDetailsSheet(
                     ) {
                         val leftCaption = when {
                             isCompacting -> "正在压缩上下文…"
-                            stats.breakdownSource == "measured" -> "本地实测构成（零外网）"
+                            stats.breakdownSource == "measured" -> "实测窗口构成"
                             stats.breakdownSource == "estimated" -> "按消息与工具输出估算"
                             windowKnown -> "已用 ${fmtTokens(safeUsed)} · 剩 ${fmtTokens(remainingTokens)}"
                             else -> "已用 ${fmtTokens(safeUsed)} tokens"
@@ -455,45 +593,57 @@ fun ContextDetailsSheet(
                         Text(
                             text = leftCaption,
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryText,
+                            color = heroSecondaryColor,
                         )
                         Text(
                             text = when {
-                                !windowKnown -> "模型未上报窗口上限"
+                                !windowKnown -> "窗口上限未上报"
                                 canCompact -> "自动压缩线 85%"
-                                else -> "窗口上限 ${fmtTokens(safeWindow)}"
+                                else -> "上限 ${fmtTokens(safeWindow)}"
                             },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                            color = heroLabelColor,
                         )
                     }
                 }
 
-                // Collapsible Context Breakdown Category List
+                // Collapsible Breakdown List with rotating chevron + inline proportional indicator
                 if (breakdownItems.isNotEmpty()) {
-                    HorizontalDivider(color = palette.separator.copy(alpha = 0.55f), thickness = 0.5.dp)
+                    HorizontalDivider(
+                        color = if (isRetro) retro.border.copy(alpha = 0.55f) else palette.separator.copy(alpha = 0.5f),
+                        thickness = 0.75.dp,
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { breakdownExpanded = !breakdownExpanded }
+                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                breakdownExpanded = !breakdownExpanded
+                            }
                             .padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "窗口构成明细（${breakdownItems.size} 项）",
+                            text = "构成明细 · ${breakdownItems.size} 项",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.secondaryText,
+                            color = heroSecondaryColor,
                         )
                         Icon(
-                            imageVector = if (breakdownExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            imageVector = Icons.Rounded.ExpandMore,
                             contentDescription = null,
-                            tint = palette.mutedText,
-                            modifier = Modifier.size(18.dp),
+                            tint = heroLabelColor,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer { rotationZ = chevronRotation },
                         )
                     }
-                    if (breakdownExpanded) {
+                    AnimatedVisibility(
+                        visible = breakdownExpanded,
+                        enter = expandVertically(MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
+                        exit = shrinkVertically(MotionTokens.ExpandSpring) + fadeOut(MotionTokens.FadeTween),
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             breakdownItems.forEach { item ->
                                 val itemColor = breakdownCategoryColor(item.id, palette)
@@ -511,13 +661,13 @@ fun ContextDetailsSheet(
                                         Box(
                                             modifier = Modifier
                                                 .size(7.dp)
-                                                .clip(CircleShape)
+                                                .clip(if (isRetro) RoundedCornerShape(1.5.dp) else CircleShape)
                                                 .background(itemColor),
                                         )
                                         Text(
                                             text = item.label,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = palette.foreground,
+                                            color = heroPrimaryTextColor,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -529,16 +679,18 @@ fun ContextDetailsSheet(
                                         Text(
                                             text = fmtTokens(item.tokens),
                                             style = MaterialTheme.typography.labelMedium.copy(
-                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                fontFamily = mono,
                                                 fontWeight = FontWeight.SemiBold,
                                             ),
-                                            color = palette.secondaryText,
+                                            color = heroPrimaryTextColor,
                                         )
                                         if (windowKnown) {
                                             Text(
                                                 text = if (pctOfWindow > 0.0 && pctOfWindow < 0.1) "<0.1%" else String.format(Locale.US, "%.1f%%", pctOfWindow),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
-                                                color = palette.mutedText,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                                color = heroLabelColor,
+                                                textAlign = TextAlign.End,
+                                                modifier = Modifier.widthIn(min = 42.dp),
                                             )
                                         }
                                     }
@@ -549,152 +701,268 @@ fun ContextDetailsSheet(
                 }
             }
 
-            // Prompt Cache Warmth Card
+            // ── Zone 2A · Compact Prompt Cache Warmth Card (Left Accent Strip) ──
             if (cacheWarmth != null) {
                 val warmthAccent = if (cacheWarmth.isWarm) palette.success else palette.warning
-                Column(
-                    modifier = Modifier
+                val cacheCardMod = if (isRetro) {
+                    Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(warmthAccent.copy(alpha = 0.09f))
-                        .border(0.8.dp, warmthAccent.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
-                        .padding(13.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(warmthAccent),
-                            )
-                            Text(
-                                text = cacheWarmth.headline,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = warmthAccent,
-                            )
-                        }
-                        QuotaPill(
-                            text = cacheWarmth.pillText,
-                            bg = warmthAccent.copy(alpha = 0.16f),
-                            fg = warmthAccent,
+                        .retroHardBox(
+                            cornerRadius = 6.dp,
+                            backgroundColor = retro.card,
+                            borderColor = retro.border,
+                            shadowColor = retro.hardShadow,
+                            borderWidth = 1.5.dp,
+                            shadowOffsetX = 1.5.dp,
+                            shadowOffsetY = 2.dp,
+                            topBevelColor = retro.topBevel,
                         )
-                    }
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, warmthAccent.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                }
+                Row(
+                    modifier = cacheCardMod.height(IntrinsicSize.Min),
+                ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(palette.chrome),
+                            .width(3.5.dp)
+                            .fillMaxHeight()
+                            .background(warmthAccent),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        if (cacheWarmth.progressFraction > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(cacheWarmth.progressFraction)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(warmthAccent),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(if (isRetro) RoundedCornerShape(1.dp) else CircleShape)
+                                        .background(warmthAccent),
+                                )
+                                Text(
+                                    text = cacheWarmth.headline,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = warmthAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = fmtTokens(cacheWarmth.cachedTokens),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = mono,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = palette.secondaryText,
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            ContextStatusBadge(
+                                text = cacheWarmth.pillText,
+                                bg = warmthAccent.copy(alpha = 0.14f),
+                                fg = warmthAccent,
+                                isRetro = isRetro,
                             )
                         }
-                    }
-                    Text(
-                        text = cacheWarmth.detail,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryText,
-                    )
-                }
-            }
 
-            // 3-Column Performance & Cache Strip
-            if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TelemetryMiniCard(
-                        label = "本轮缓存命中",
-                        value = if (hasCacheMetrics) String.format(Locale.US, "%.1f%%", stats.turnCacheHitRate.coerceIn(0.0, 100.0)) else "—",
-                        sub = if (hasCacheMetrics) String.format(Locale.US, "累计 %.1f%%", stats.cumulativeCacheHitRate.coerceIn(0.0, 100.0)) else "暂无缓存",
-                        valueColor = if (hasCacheMetrics) palette.success else palette.mutedText,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TelemetryMiniCard(
-                        label = "输出速率",
-                        value = stats.lastTurnSpeedTps?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.0f t/s", it) } ?: "—",
-                        sub = if ((stats.lastTurnSpeedTps ?: 0.0) > 0.0) "流式实测" else "等待回复",
-                        valueColor = palette.foreground,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (hasCostMetrics) {
-                        TelemetryMiniCard(
-                            label = "累计费用",
-                            value = String.format(Locale.US, "$%.3f", stats.totalCostUsd),
-                            sub = "按量估算",
-                            valueColor = palette.warning,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        TelemetryMiniCard(
-                            label = "首字延迟",
-                            value = stats.lastTurnTtftMs?.takeIf { it > 0L }?.let { ms ->
-                                if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
-                            } ?: "—",
-                            sub = "TTFT",
-                            valueColor = palette.foreground,
-                            modifier = Modifier.weight(1f),
+                        // Slim decay bar
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (isRetro) 5.dp else 4.dp),
+                        ) {
+                            val frac = (cacheWarmth.progressFraction * gaugeAnimProgress).coerceIn(0f, 1f)
+                            if (isRetro) {
+                                val segs = 20
+                                val gap = 2.dp.toPx()
+                                val segW = ((size.width - gap * (segs - 1)) / segs).coerceAtLeast(3f)
+                                val lit = (frac * segs).roundToInt().coerceIn(0, segs)
+                                for (i in 0 until segs) {
+                                    drawRect(
+                                        color = if (i < lit) warmthAccent else retro.lcdBarOff,
+                                        topLeft = Offset(i * (segW + gap), 0f),
+                                        size = Size(segW, size.height),
+                                    )
+                                }
+                            } else {
+                                val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                                drawRoundRect(color = palette.chrome, size = size, cornerRadius = r)
+                                if (frac > 0f) {
+                                    drawRoundRect(
+                                        color = warmthAccent,
+                                        size = Size(size.width * frac, size.height),
+                                        cornerRadius = r,
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = cacheWarmth.detail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
 
-            // 4-Part Session Cumulative Token Strip
-            if (hasTokenSummary) {
-                val totalResponse = (stats.totalOutputTokens - stats.totalThinkingTokens).coerceAtLeast(0)
-                Row(
-                    modifier = Modifier
+            // ── Zone 2B · Unified Telemetry & Cumulative Token Instrument Card ──
+            if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics || hasTokenSummary) {
+                val deckMod = if (isRetro) {
+                    Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.cardAlt)
-                        .padding(horizontal = 10.dp, vertical = 11.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    MiniStat("新输入", fmtTokens(stats.totalInputTokens), palette.accent)
-                    MiniStat("缓存读", fmtTokens(stats.totalCachedTokens), palette.success)
-                    MiniStat("思考", fmtTokens(stats.totalThinkingTokens), BreakdownViolet)
-                    MiniStat("正文输出", fmtTokens(totalResponse), palette.foreground)
+                        .retroHardBox(
+                            cornerRadius = 6.dp,
+                            backgroundColor = retro.card,
+                            borderColor = retro.border,
+                            shadowColor = retro.hardShadow,
+                            borderWidth = 1.5.dp,
+                            shadowOffsetX = 1.5.dp,
+                            shadowOffsetY = 2.dp,
+                            topBevelColor = retro.topBevel,
+                        )
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(16.dp))
+                }
+                val dividerColor = if (isRetro) retro.border.copy(alpha = 0.55f) else palette.separator.copy(alpha = 0.55f)
+
+                Column(modifier = deckMod) {
+                    if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                                .padding(vertical = 11.dp),
+                        ) {
+                            TelemetryCell(
+                                label = "本轮缓存命中",
+                                value = if (hasCacheMetrics) String.format(Locale.US, "%.1f%%", stats.turnCacheHitRate.coerceIn(0.0, 100.0)) else "—",
+                                sub = if (hasCacheMetrics) String.format(Locale.US, "累计 %.1f%%", stats.cumulativeCacheHitRate.coerceIn(0.0, 100.0)) else "暂无缓存",
+                                valueColor = if (hasCacheMetrics) palette.success else palette.mutedText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(0.75.dp)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 2.dp)
+                                    .background(dividerColor),
+                            )
+                            TelemetryCell(
+                                label = "输出速率",
+                                value = stats.lastTurnSpeedTps?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.0f t/s", it) } ?: "—",
+                                sub = if ((stats.lastTurnSpeedTps ?: 0.0) > 0.0) "流式实测" else "等待回复",
+                                valueColor = palette.foreground,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(0.75.dp)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 2.dp)
+                                    .background(dividerColor),
+                            )
+                            if (hasCostMetrics) {
+                                TelemetryCell(
+                                    label = "累计费用",
+                                    value = String.format(Locale.US, "$%.3f", stats.totalCostUsd),
+                                    sub = "按量估算",
+                                    valueColor = palette.warning,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                TelemetryCell(
+                                    label = "首字延迟",
+                                    value = stats.lastTurnTtftMs?.takeIf { it > 0L }?.let { ms ->
+                                        if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
+                                    } ?: "—",
+                                    sub = "TTFT",
+                                    valueColor = palette.foreground,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+
+                    if ((hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) && hasTokenSummary) {
+                        HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
+                    }
+
+                    if (hasTokenSummary) {
+                        val totalResponse = (stats.totalOutputTokens - stats.totalThinkingTokens).coerceAtLeast(0)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isRetro) retro.inputWell.copy(alpha = 0.72f) else palette.cardAlt)
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        ) {
+                            MiniStat("新输入", fmtTokens(stats.totalInputTokens), BreakdownCyan)
+                            MiniStat("缓存读", fmtTokens(stats.totalCachedTokens), palette.success)
+                            MiniStat("思考", fmtTokens(stats.totalThinkingTokens), BreakdownViolet)
+                            MiniStat("正文", fmtTokens(totalResponse), palette.foreground)
+                        }
+                    }
                 }
             }
 
-            // Action Buttons
+            // ── Zone 3 · Dual-Mode Tactile Action Footer ────────────────────
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (canCompact) {
-                    FilledTonalButton(
+                    ContextActionButton(
+                        label = if (isCompacting) "压缩中…" else "压缩",
+                        icon = Icons.Rounded.Compress,
+                        enabled = !isBusy && !isCompacting,
+                        bg = if (isRetro) retro.sendYellow else palette.accent,
+                        fg = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                        borderColor = if (isRetro) retro.border else palette.accent,
+                        isRetro = isRetro,
+                        retroShadow = retro.hardShadow,
+                        modifier = Modifier.weight(1f),
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onCompact()
                             onDismiss()
                         },
-                        enabled = !isBusy && !isCompacting,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.Compress, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("压缩")
-                    }
+                    )
                 }
 
-                OutlinedButton(
+                ContextActionButton(
+                    label = "复制",
+                    icon = Icons.Rounded.ContentCopy,
+                    enabled = true,
+                    bg = if (isRetro) retro.card else palette.card,
+                    fg = palette.foreground,
+                    borderColor = if (isRetro) retro.border else palette.border,
+                    isRetro = isRetro,
+                    retroShadow = retro.hardShadow,
+                    modifier = Modifier.weight(1f),
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val summary = buildString {
                             appendLine("模型: $modelLabel")
                             if (windowKnown) {
@@ -724,33 +992,58 @@ fun ContextDetailsSheet(
                         clipboard.setText(AnnotatedString(summary))
                         Toast.makeText(context, "上下文统计已复制", Toast.LENGTH_SHORT).show()
                     },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("复制")
-                }
+                )
 
-                OutlinedButton(
+                ContextActionButton(
+                    label = "清空",
+                    icon = Icons.Rounded.DeleteSweep,
+                    enabled = !isBusy,
+                    bg = palette.danger.copy(alpha = if (isRetro) 0.14f else 0.10f),
+                    fg = palette.danger,
+                    borderColor = palette.danger.copy(alpha = if (isRetro) 0.72f else 0.35f),
+                    isRetro = isRetro,
+                    retroShadow = retro.hardShadow,
+                    modifier = Modifier.weight(1f),
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onClear()
                         onDismiss()
                     },
-                    enabled = !isBusy,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.danger),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("清空")
-                }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TelemetryMiniCard(
+private fun ContextStatusBadge(
+    text: String,
+    bg: Color,
+    fg: Color,
+    isRetro: Boolean,
+) {
+    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(bg)
+            .border(if (isRetro) 1.dp else 0.5.dp, fg.copy(alpha = if (isRetro) 0.55f else 0.22f), shape)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Bold,
+                fontFamily = LocalCodeFontFamily.current,
+            ),
+            color = fg,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun TelemetryCell(
     label: String,
     value: String,
     sub: String,
@@ -759,39 +1052,87 @@ private fun TelemetryMiniCard(
 ) {
     val palette = LocalKeyCodePalette.current
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(15.dp))
-            .background(palette.card)
-            .border(0.5.dp, palette.border, RoundedCornerShape(15.dp))
-            .padding(11.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = modifier.padding(horizontal = 10.dp),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = palette.mutedText, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = palette.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             value,
             style = MaterialTheme.typography.titleMedium.copy(
                 fontWeight = FontWeight.Bold,
-                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                fontFamily = LocalCodeFontFamily.current,
             ),
             color = valueColor,
             maxLines = 1,
         )
-        Text(sub, style = MaterialTheme.typography.labelSmall, color = palette.secondaryText, maxLines = 1)
+        Text(sub, style = MaterialTheme.typography.labelSmall, color = palette.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun MiniStat(label: String, value: String, valueColor: Color) {
     val palette = LocalKeyCodePalette.current
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontWeight = FontWeight.Bold,
-                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                fontFamily = LocalCodeFontFamily.current,
             ),
             color = valueColor,
+        )
+    }
+}
+
+@Composable
+private fun ContextActionButton(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    bg: Color,
+    fg: Color,
+    borderColor: Color,
+    isRetro: Boolean,
+    retroShadow: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(if (isRetro) 6.dp else 12.dp)
+    val surfaceMod = if (isRetro) {
+        Modifier.retroHardBox(
+            cornerRadius = 6.dp,
+            backgroundColor = bg,
+            borderColor = borderColor,
+            shadowColor = retroShadow,
+            borderWidth = 1.5.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 2.dp,
+        )
+    } else {
+        Modifier
+            .clip(shape)
+            .background(bg)
+            .border(0.75.dp, borderColor, shape)
+    }
+    Row(
+        modifier = modifier
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .then(surfaceMod)
+            .springPress(targetScale = 0.95f)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = fg,
+            maxLines = 1,
         )
     }
 }

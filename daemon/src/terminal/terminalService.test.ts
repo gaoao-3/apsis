@@ -26,8 +26,8 @@ test("TerminalService 启动交互式 PTY、保留状态、流式输出并支持
     assert.equal(snap.running, true);
     assert.equal(snap.cols, 90);
 
-    // 执行命令并验证输出与增量 seq
-    assert.equal(svc.writeInput("t-pty-1", "echo HELLO_APSIS_PTY\r"), true);
+    // 执行命令并验证输出与增量 seq（用空引号拆开字面量，避免匹配到 PTY 输入回显而非真实命令输出）
+    assert.equal(svc.writeInput("t-pty-1", 'echo HELLO_APSIS""_PTY\r'), true);
     await waitFor(() => svc.getSnapshot("t-pty-1").buffer.includes("HELLO_APSIS_PTY"));
     await waitFor(() => events.some((e) => e.type === "terminal.output"));
     const afterEcho = svc.getSnapshot("t-pty-1");
@@ -35,7 +35,7 @@ test("TerminalService 启动交互式 PTY、保留状态、流式输出并支持
 
     // 验证增量 delta 只返回新内容
     const markSeq = afterEcho.seq;
-    svc.writeInput("t-pty-1", "echo SECOND_MARKER_42\r");
+    svc.writeInput("t-pty-1", 'echo SECOND_MARKER""_42\r');
     await waitFor(() => svc.getSnapshot("t-pty-1", markSeq).delta.includes("SECOND_MARKER_42"));
     const deltaSnap = svc.getSnapshot("t-pty-1", markSeq);
     assert.equal(deltaSnap.fullReset, false);
@@ -46,7 +46,7 @@ test("TerminalService 启动交互式 PTY、保留状态、流式输出并支持
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(svc.sendSignal("t-pty-1", "SIGINT"), true);
     await new Promise((r) => setTimeout(r, 200));
-    svc.writeInput("t-pty-1", "echo ALIVE_AFTER_SIGINT\r");
+    svc.writeInput("t-pty-1", 'echo ALIVE_AFTER""_SIGINT\r');
     await waitFor(() => svc.getSnapshot("t-pty-1").buffer.includes("ALIVE_AFTER_SIGINT"));
     assert.equal(svc.getSnapshot("t-pty-1").running, true);
 

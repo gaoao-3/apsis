@@ -272,6 +272,8 @@ test("P3-4 Git Worktree 管理器支持列出、脏文件统计、合并回主�
       }).toString("utf8");
 
     git(repoDir, ["init", "-b", "main"]);
+    git(repoDir, ["config", "user.name", "Test"]);
+    git(repoDir, ["config", "user.email", "test@example.com"]);
     fs.writeFileSync(path.join(repoDir, "README.md"), "hello\n");
     git(repoDir, ["add", "README.md"]);
     git(repoDir, ["commit", "-m", "init"]);

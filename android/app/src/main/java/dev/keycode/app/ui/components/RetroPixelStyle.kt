@@ -26,11 +26,19 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -145,24 +153,48 @@ fun applyRetroLcdPalette(base: KeyCodePalette, dark: Boolean): KeyCodePalette {
 }
 
 /**
- * Playdate × Casio 掌机网格底纹画布：零模糊、零分配、120Hz 稳帧。
+ * 进程级平铺网格 ShaderBrush 缓存：将原先每帧 116~227 次 drawLine 合并为 1 次 GPU 平铺 drawRect，
+ * 显著降低 Retro LCD 画布与副屏在 120Hz 滚动/抽屉弹入/路由转场期间的 UI 线程 draw 指令开销。
+ */
+private object RetroGridTileCache {
+    private val cache = ConcurrentHashMap<Long, ShaderBrush>()
+
+    fun getOrCreate(stepPx: Int, lineColor: Color): ShaderBrush {
+        val safeStep = stepPx.coerceIn(4, 128)
+        val argb = lineColor.toArgb()
+        val key = (safeStep.toLong() shl 32) or (argb.toLong() and 0xFFFF_FFFFL)
+        return cache.getOrPut(key) {
+            val bmp = android.graphics.Bitmap.createBitmap(
+                safeStep,
+                safeStep,
+                android.graphics.Bitmap.Config.ARGB_8888,
+            )
+            val canvas = android.graphics.Canvas(bmp)
+            val paint = android.graphics.Paint().apply {
+                color = argb
+                strokeWidth = 1f
+                isAntiAlias = false
+            }
+            // 上沿 1px 横线 + 左沿 1px 竖线，平铺后与原 while(x/y += step) 格栅像素级一致
+            canvas.drawLine(0f, 0.5f, safeStep.toFloat(), 0.5f, paint)
+            canvas.drawLine(0.5f, 0f, 0.5f, safeStep.toFloat(), paint)
+            val img: ImageBitmap = bmp.asImageBitmap()
+            ShaderBrush(ImageShader(img, TileMode.Repeated, TileMode.Repeated))
+        }
+    }
+}
+
+/**
+ * Playdate × Casio 掌机网格底纹画布：GPU 纹理平铺、零模糊、1 次 drawRect 稳帧 120Hz。
  */
 fun Modifier.retroGridCanvas(dark: Boolean): Modifier =
     this.drawWithCache {
         val t = retroLcdTokens(dark)
-        val step = 12.dp.toPx()
+        val stepPx = 12.dp.toPx().roundToInt().coerceAtLeast(4)
+        val gridBrush = RetroGridTileCache.getOrCreate(stepPx, t.gridLine)
         onDrawBehind {
             drawRect(t.canvas)
-            var x = 0f
-            while (x <= size.width) {
-                drawLine(t.gridLine, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-                x += step
-            }
-            var y = 0f
-            while (y <= size.height) {
-                drawLine(t.gridLine, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-                y += step
-            }
+            drawRect(gridBrush)
         }
     }
 
@@ -241,21 +273,13 @@ fun Modifier.retroLcdScreen(
         )
         .clip(shape)
         .drawWithCache {
-            val step = 3.dp.toPx()
+            val stepPx = 3.dp.toPx().roundToInt().coerceAtLeast(4)
             val insetDepth = 2.dp.toPx()
+            val lcdGridBrush = RetroGridTileCache.getOrCreate(stepPx, t.lcdGrid)
             onDrawBehind {
                 drawRect(t.lcdBg)
-                // 3dp 点阵像素格栅
-                var x = step
-                while (x < size.width) {
-                    drawLine(t.lcdGrid, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-                    x += step
-                }
-                var y = step
-                while (y < size.height) {
-                    drawLine(t.lcdGrid, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-                    y += step
-                }
+                // 3dp 点阵像素格栅（单次 GPU 平铺绘制，替代 ~227 次 drawLine）
+                drawRect(lcdGridBrush)
                 // 上沿与左沿真实内凹投影
                 drawRect(
                     color = t.lcdInsetShadow,

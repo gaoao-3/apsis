@@ -116,8 +116,11 @@ import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 private enum class DiffFilterMode(val label: String) {
@@ -160,6 +163,7 @@ fun GitScreen(
 
     var statusResp by remember { mutableStateOf<GitStatusResponse?>(null) }
     var diffFiles by remember { mutableStateOf<List<GitDiffFile>>(emptyList()) }
+    var parsedDiffByPath by remember { mutableStateOf<Map<String, List<ParsedDiffLine>>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
     var commitMessage by remember { mutableStateOf("") }
     var committing by remember { mutableStateOf(false) }
@@ -181,8 +185,9 @@ fun GitScreen(
     val expandedPaths = remember(threadId) { mutableStateMapOf<String, Boolean>() }
     var activeCommentTarget by remember { mutableStateOf<CommentDraftTarget?>(null) }
 
-    fun refresh() {
+    fun refresh(waitForRouteTransition: Boolean = false) {
         scope.launch {
+            val startedAt = android.os.SystemClock.uptimeMillis()
             loading = true
             val creds = store.currentCreds() ?: run {
                 loading = false
@@ -192,15 +197,30 @@ fun GitScreen(
                 val s = async { store.api.getGitStatus(creds, threadId) }
                 val d = async { store.api.getGitDiff(creds, threadId) }
                 val st = async { runCatching { store.api.listGitStashes(creds, threadId) }.getOrDefault(emptyList()) }
-                Triple(s.await(), d.await(), st.await())
-            }.onSuccess { (s, d, st) ->
+                val statusVal = s.await()
+                val diffVal = d.await()
+                val stashVal = st.await()
+                // 在后台线程预先解析全部 Unified Diff，避免 UI 线程首帧同步解析引发掉帧
+                val parsedMap = withContext(Dispatchers.Default) {
+                    diffVal.files.associate { f -> f.path to UnifiedDiffParser.parse(f.patch) }
+                }
+                Triple(Triple(statusVal, diffVal, stashVal), parsedMap, startedAt)
+            }.onSuccess { (triple, parsedMap, t0) ->
+                if (waitForRouteTransition) {
+                    // 等 PredictiveBackNavHost 路由滑入动效（~240ms）落地后再提交重型列表状态，消除切页首帧 150ms 毛刺
+                    val elapsed = android.os.SystemClock.uptimeMillis() - t0
+                    val remain = 240L - elapsed
+                    if (remain > 0L) delay(remain)
+                }
+                val (s, d, st) = triple
                 statusResp = s
                 diffFiles = d.files
+                parsedDiffByPath = parsedMap
                 stashes = st
-                // 默认展开前 4 个文件（其余折叠防大提交卡顿）
+                // 默认展开前 3 个文件（其余折叠防大提交卡顿）
                 d.files.forEachIndexed { idx, f ->
                     if (!expandedPaths.containsKey(f.path)) {
-                        expandedPaths[f.path] = idx < 4
+                        expandedPaths[f.path] = idx < 3
                     }
                 }
             }.onFailure {
@@ -211,7 +231,7 @@ fun GitScreen(
     }
 
     LaunchedEffect(threadId) {
-        refresh()
+        refresh(waitForRouteTransition = true)
     }
 
     val status = statusResp?.status
@@ -875,6 +895,7 @@ fun GitScreen(
                                 val isExpanded = expandedPaths[file.path] != false
                                 DiffFileCard(
                                     file = file,
+                                    preParsedLines = parsedDiffByPath[file.path],
                                     expanded = isExpanded,
                                     reviewed = isReviewed,
                                     comments = fileComments,
@@ -1359,6 +1380,7 @@ fun GitScreen(
 @Composable
 private fun DiffFileCard(
     file: GitDiffFile,
+    preParsedLines: List<ParsedDiffLine>? = null,
     expanded: Boolean,
     reviewed: Boolean,
     comments: List<DiffReviewComment>,
@@ -1393,7 +1415,8 @@ private fun DiffFileCard(
         val idx = file.path.lastIndexOf('/')
         if (idx > 0) file.path.substring(0, idx) else ""
     }
-    val parsedLines = remember(file.patch) { UnifiedDiffParser.parse(file.patch) }
+    val parsedLines = remember(file.patch, preParsedLines) { preParsedLines ?: UnifiedDiffParser.parse(file.patch) }
+    var showAllDiffLines by remember(file.path) { mutableStateOf(false) }
     val lang = remember(file.path) { UnifiedDiffParser.guessLangFromPath(file.path) }
     val highlightColors = rememberHighlightColors(palette)
     val fileLevelComments = comments.filter { it.lineIndex == null }
@@ -1602,12 +1625,18 @@ private fun DiffFileCard(
                     )
                 } else {
                     val hScroll = rememberScrollState()
+                    val initialCap = 80
+                    val visibleLines = if (showAllDiffLines || parsedLines.size <= initialCap) {
+                        parsedLines
+                    } else {
+                        parsedLines.take(initialCap)
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 6.dp),
                     ) {
-                        for (line in parsedLines) {
+                        for (line in visibleLines) {
                             val lineComments = commentsByLineIdx[line.index].orEmpty()
                             val hasComments = lineComments.isNotEmpty()
                             val bg = when {
@@ -1747,6 +1776,21 @@ private fun DiffFileCard(
                                         }
                                     }
                                 }
+                            }
+                        }
+                        if (!showAllDiffLines && parsedLines.size > initialCap) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showAllDiffLines = true }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "展开剩余 ${parsedLines.size - initialCap} 行差异",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accent,
+                                )
                             }
                         }
                     }

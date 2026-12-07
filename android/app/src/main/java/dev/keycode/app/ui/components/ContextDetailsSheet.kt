@@ -15,10 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -52,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -266,7 +265,11 @@ fun ContextDetailsSheet(
 
     var breakdownExpanded by remember { mutableStateOf(true) }
     var gaugeEntered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { gaugeEntered = true }
+    LaunchedEffect(Unit) {
+        // 等 ModalBottomSheet 首帧 DialogWindow 挂载并滑入后再启动 420ms 进度条动画，避免首帧叠加长组合
+        delay(48L)
+        gaugeEntered = true
+    }
 
     val safeWindow = stats.contextWindow.coerceAtLeast(0)
     val windowKnown = safeWindow > 0
@@ -274,12 +277,13 @@ fun ContextDetailsSheet(
     val remainingTokens = if (windowKnown) (safeWindow - safeUsed).coerceAtLeast(0) else 0
     val safePercent = if (windowKnown) stats.contextPercent.coerceIn(0.0, 100.0) else 0.0
 
-    val gaugeAnimProgress by animateFloatAsState(
+    // 保留 State<Float> 仅在 Canvas draw 阶段读取 .value，动画全程 0 次触发整页重组
+    val gaugeAnimProgressState = animateFloatAsState(
         targetValue = if (gaugeEntered) 1f else 0f,
         animationSpec = tween(durationMillis = 420),
         label = "context-gauge-reveal",
     )
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (breakdownExpanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "context-breakdown-chevron",
@@ -442,29 +446,23 @@ fun ContextDetailsSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     val trackColor = if (isRetro) retro.lcdBarOff else palette.separator.copy(alpha = 0.55f)
                     val thresholdColor = palette.warning.copy(alpha = 0.90f)
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(if (isRetro) 12.dp else 9.dp),
-                    ) {
-                        val animFillRatio = ((safePercent / 100.0).toFloat().coerceIn(0f, 1f)) * gaugeAnimProgress
-                        if (isRetro) {
+                    // 预计算最终满格状态下的 28 格配色表，draw 阶段零排序、零集合分配
+                    val precomputedRetroCells = remember(isRetro, windowKnown, safeUsed, safePercent, breakdownItems, heroPctColor, palette) {
+                        if (!isRetro || !windowKnown || safeUsed <= 0) {
+                            emptyList()
+                        } else {
                             val cellCount = 28
-                            val gap = 2.dp.toPx()
-                            val cellW = ((size.width - gap * (cellCount - 1)) / cellCount).coerceAtLeast(3f)
-                            val activeCells = if (windowKnown && safeUsed > 0) {
-                                (animFillRatio * cellCount).roundToInt().coerceIn(1, cellCount)
+                            val targetCells = ((safePercent / 100.0).toFloat().coerceIn(0f, 1f) * cellCount)
+                                .roundToInt()
+                                .coerceIn(1, cellCount)
+                            if (breakdownItems.isEmpty()) {
+                                List(targetCells) { heroPctColor }
                             } else {
-                                0
-                            }
-                            // 按构成占比分配像素格：保证占比最高的项主导进度条，同时极小项（如系统指令/MCP）在格数充足时也可见 1 格
-                            val cellColors: List<Color> = if (breakdownItems.isNotEmpty() && activeCells > 0) {
                                 val itemSum = breakdownItems.sumOf { it.tokens }.coerceAtLeast(1).toDouble()
                                 val counts = IntArray(breakdownItems.size)
-                                if (activeCells >= breakdownItems.size) {
-                                    // 先给每个非零项保底 1 格，再按占比分配剩余格数
+                                if (targetCells >= breakdownItems.size) {
                                     counts.fill(1)
-                                    var remain = activeCells - breakdownItems.size
+                                    var remain = targetCells - breakdownItems.size
                                     val exactExtra = breakdownItems.map { (it.tokens / itemSum) * remain }
                                     exactExtra.forEachIndexed { idx, v ->
                                         val whole = v.toInt()
@@ -478,8 +476,8 @@ fun ContextDetailsSheet(
                                             .forEach { counts[it] += 1 }
                                     }
                                 } else {
-                                    var remain = activeCells
-                                    val exact = breakdownItems.map { (it.tokens / itemSum) * activeCells }
+                                    var remain = targetCells
+                                    val exact = breakdownItems.map { (it.tokens / itemSum) * targetCells }
                                     exact.forEachIndexed { idx, v ->
                                         val whole = v.toInt()
                                         counts[idx] = whole
@@ -492,18 +490,35 @@ fun ContextDetailsSheet(
                                             .forEach { counts[it] += 1 }
                                     }
                                 }
-                                buildList(activeCells) {
+                                buildList(targetCells) {
                                     breakdownItems.forEachIndexed { idx, item ->
                                         val c = breakdownCategoryColor(item.id, palette)
                                         repeat(counts[idx]) { add(c) }
                                     }
                                 }
-                            } else {
-                                emptyList()
                             }
+                        }
+                    }
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (isRetro) 12.dp else 9.dp),
+                    ) {
+                        val animFillRatio = ((safePercent / 100.0).toFloat().coerceIn(0f, 1f)) * gaugeAnimProgressState.value
+                        if (isRetro) {
+                            val cellCount = 28
+                            val gap = 2.dp.toPx()
+                            val cellW = ((size.width - gap * (cellCount - 1)) / cellCount).coerceAtLeast(3f)
+                            val activeCells = if (windowKnown && safeUsed > 0 && gaugeAnimProgressState.value > 0f) {
+                                (precomputedRetroCells.size * gaugeAnimProgressState.value).roundToInt()
+                                    .coerceIn(1, precomputedRetroCells.size.coerceAtLeast(1))
+                            } else {
+                                0
+                            }
+                            val cellRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
                             for (i in 0 until cellCount) {
                                 val cellColor = if (i < activeCells) {
-                                    cellColors.getOrElse(i) { heroPctColor }
+                                    precomputedRetroCells.getOrElse(i) { heroPctColor }
                                 } else {
                                     trackColor
                                 }
@@ -511,7 +526,7 @@ fun ContextDetailsSheet(
                                     color = cellColor,
                                     topLeft = Offset(i * (cellW + gap), 0f),
                                     size = Size(cellW, size.height),
-                                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                                    cornerRadius = cellRadius,
                                 )
                             }
                         } else {
@@ -621,7 +636,7 @@ fun ContextDetailsSheet(
                             tint = heroLabelColor,
                             modifier = Modifier
                                 .size(18.dp)
-                                .graphicsLayer { rotationZ = chevronRotation },
+                                .graphicsLayer { rotationZ = chevronRotationState.value },
                         )
                     }
                     AnimatedVisibility(
@@ -709,21 +724,20 @@ fun ContextDetailsSheet(
                         .background(palette.card)
                         .border(0.75.dp, warmthAccent.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
                 }
-                Row(
-                    modifier = cacheCardMod.height(IntrinsicSize.Min),
+                // 用 drawWithContent 绘制左侧 3.5dp 强调条，消除 IntrinsicSize.Min 二次测量开销
+                Column(
+                    modifier = cacheCardMod
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                color = warmthAccent,
+                                topLeft = Offset.Zero,
+                                size = Size(3.5.dp.toPx(), size.height),
+                            )
+                        }
+                        .padding(start = 15.5.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.5.dp)
-                            .fillMaxHeight()
-                            .background(warmthAccent),
-                    )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -771,7 +785,7 @@ fun ContextDetailsSheet(
                                 .fillMaxWidth()
                                 .height(if (isRetro) 5.dp else 4.dp),
                         ) {
-                            val frac = (cacheWarmth.progressFraction * gaugeAnimProgress).coerceIn(0f, 1f)
+                            val frac = (cacheWarmth.progressFraction * gaugeAnimProgressState.value).coerceIn(0f, 1f)
                             if (isRetro) {
                                 val segs = 20
                                 val gap = 2.dp.toPx()
@@ -805,7 +819,6 @@ fun ContextDetailsSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                }
             }
 
             // ── Zone 2B · Unified Telemetry & Cumulative Token Instrument Card ──
@@ -837,7 +850,16 @@ fun ContextDetailsSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(IntrinsicSize.Min)
+                                .drawWithContent {
+                                    drawContent()
+                                    val strokeW = 0.75.dp.toPx()
+                                    val padY = 13.dp.toPx()
+                                    val h = (size.height - padY * 2f).coerceAtLeast(0f)
+                                    val x1 = size.width / 3f
+                                    val x2 = size.width * 2f / 3f
+                                    drawRect(dividerColor, Offset(x1, padY), Size(strokeW, h))
+                                    drawRect(dividerColor, Offset(x2, padY), Size(strokeW, h))
+                                }
                                 .padding(vertical = 11.dp),
                         ) {
                             TelemetryCell(
@@ -847,26 +869,12 @@ fun ContextDetailsSheet(
                                 valueColor = if (hasCacheMetrics) palette.success else palette.mutedText,
                                 modifier = Modifier.weight(1f),
                             )
-                            Box(
-                                modifier = Modifier
-                                    .width(0.75.dp)
-                                    .fillMaxHeight()
-                                    .padding(vertical = 2.dp)
-                                    .background(dividerColor),
-                            )
                             TelemetryCell(
                                 label = "输出速率",
                                 value = stats.lastTurnSpeedTps?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.0f t/s", it) } ?: "—",
                                 sub = if ((stats.lastTurnSpeedTps ?: 0.0) > 0.0) "流式实测" else "等待回复",
                                 valueColor = palette.foreground,
                                 modifier = Modifier.weight(1f),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(0.75.dp)
-                                    .fillMaxHeight()
-                                    .padding(vertical = 2.dp)
-                                    .background(dividerColor),
                             )
                             if (hasCostMetrics) {
                                 TelemetryCell(

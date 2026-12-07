@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -104,6 +105,7 @@ fun WorkspaceFilesScreen(
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var preview by remember { mutableStateOf<FilePreviewResponse?>(null) }
     var previewHighlightLine by remember { mutableStateOf<Int?>(null) }
+    var editingPreviewFile by remember { mutableStateOf<FilePreviewResponse?>(null) }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -287,10 +289,17 @@ fun WorkspaceFilesScreen(
                     }
                 },
                 actions = {
-                    if (preview != null && !preview!!.content.isNullOrEmpty()) {
-                        RetroOrIconAction(R.drawable.ic_px_copy, Icons.Rounded.ContentCopy, "复制文件内容") {
-                            clipboard.setText(AnnotatedString(preview!!.content!!))
-                            Toast.makeText(context, "文件内容已复制", Toast.LENGTH_SHORT).show()
+                    if (preview != null && !preview!!.isBinary && preview!!.content != null) {
+                        if (!preview!!.truncated) {
+                            RetroOrIconAction(R.drawable.ic_px_file_edit, Icons.Rounded.Edit, "编辑文件") {
+                                editingPreviewFile = preview
+                            }
+                        }
+                        if (!preview!!.content.isNullOrEmpty()) {
+                            RetroOrIconAction(R.drawable.ic_px_copy, Icons.Rounded.ContentCopy, "复制文件内容") {
+                                clipboard.setText(AnnotatedString(preview!!.content!!))
+                                Toast.makeText(context, "文件内容已复制", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     } else if (mode == WorkspaceFilesMode.BROWSE) {
                         if (currentPath.isNotEmpty()) {
@@ -878,6 +887,33 @@ fun WorkspaceFilesScreen(
                 }
             }
         }
+    }
+
+    editingPreviewFile?.let { targetFile ->
+        dev.keycode.app.ui.components.QuickEditFileDialog(
+            file = targetFile,
+            onSave = { newContent, expectedSha256 ->
+                val creds = store.currentCreds()
+                    ?: return@QuickEditFileDialog Result.failure(IllegalStateException("未连接宿主机"))
+                runCatching {
+                    val saved = store.api.writeWorkspaceFile(
+                        creds = creds,
+                        threadId = threadId,
+                        relPath = targetFile.relativePath,
+                        content = newContent,
+                        expectedSha256 = expectedSha256,
+                    )
+                    val refreshed = targetFile.copy(
+                        content = newContent,
+                        sizeBytes = saved.sizeBytes.toLong(),
+                        sha256 = saved.sha256,
+                    )
+                    preview = refreshed
+                    refreshed
+                }
+            },
+            onDismiss = { editingPreviewFile = null },
+        )
     }
 }
 

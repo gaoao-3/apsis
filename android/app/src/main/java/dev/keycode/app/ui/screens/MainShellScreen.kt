@@ -1875,6 +1875,7 @@ private fun GeminiWelcomeCanvas(
     var heroText by remember { mutableStateOf("") }
     var heroFocused by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
+    var showHostFleetSheet by remember { mutableStateOf(false) }
 
     val lastVisitedThread = remember(threads, lastVisitedThreadId) {
         lastVisitedThreadId?.let { id -> threads.find { it.id == id } }
@@ -2279,7 +2280,13 @@ private fun GeminiWelcomeCanvas(
                 homeUsage != null && homeUsage.apiPaidCostUsd > 0.0 -> "${homeUsageRangeTag}消耗"
                 else -> "${homeUsageRangeTag}等价"
             }
-            val hostLabel = state.hostname.ifBlank { state.preferences.credentials?.hostname ?: "开发主机" }
+            val activeCreds = state.preferences.credentials
+            val hostLabel = activeCreds?.label?.takeIf { it.isNotBlank() }
+                ?: state.hostname.ifBlank { activeCreds?.hostname ?: "开发主机" }
+            val hostBadgeColor = dev.keycode.app.ui.components.resolveHostBadgeColor(
+                activeCreds?.badgeColorHex,
+                if (connectionState == ConnectionState.CONNECTED) palette.success else palette.warning,
+            )
             val hostOnline = connectionState == ConnectionState.CONNECTED
             Row(
                 modifier = Modifier
@@ -2409,7 +2416,7 @@ private fun GeminiWelcomeCanvas(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(if (hostOnline) palette.success else palette.warning),
+                                    .background(if (hostOnline) hostBadgeColor else palette.warning),
                             )
                             Text(
                                 text = "开发主机",
@@ -2417,11 +2424,15 @@ private fun GeminiWelcomeCanvas(
                                 color = palette.mutedText,
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = palette.mutedText.copy(alpha = 0.6f),
-                            modifier = Modifier.size(14.dp),
+                        Text(
+                            text = if (state.preferences.savedHosts.size > 1) "切换(${state.preferences.savedHosts.size})" else "切换",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(if (isRetro) 4.dp else 999.dp))
+                                .background(palette.accentSoft)
+                                .clickable { showHostFleetSheet = true }
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
                         )
                     }
                     Spacer(Modifier.height(6.dp))
@@ -2444,6 +2455,15 @@ private fun GeminiWelcomeCanvas(
                     )
                 }
             }
+        }
+
+        if (showHostFleetSheet) {
+            dev.keycode.app.ui.components.HostFleetSheet(
+                store = store,
+                savedHosts = state.preferences.savedHosts,
+                activeHost = state.preferences.credentials,
+                onDismiss = { showHostFleetSheet = false },
+            )
         }
 
         // Top Floating Liquid Glass Chrome + Edge & Bottom Dock Masks

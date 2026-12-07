@@ -35,6 +35,20 @@ export interface FilePreview {
   readonly truncated: boolean;
   readonly sizeBytes: number;
   readonly content: string | null;
+  readonly sha256?: string | null;
+}
+
+export interface FileWriteResult {
+  readonly ok: true;
+  readonly relativePath: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+}
+
+export interface FileWriteError {
+  readonly ok: false;
+  readonly error: string;
+  readonly conflict?: boolean;
 }
 
 const IGNORED_DIRS = new Set([".git", "node_modules", ".gradle", "build", "dist", ".next"]);
@@ -163,6 +177,10 @@ export function readWorkspaceFilePreview(root: string, relPath: string): FilePre
 
   const sample = buf.subarray(0, Math.min(4096, buf.length));
   const isBinary = sample.includes(0);
+  const sha256 =
+    !isBinary && !truncated
+      ? crypto.createHash("sha256").update(buf).digest("hex")
+      : null;
 
   return {
     relativePath: path.relative(path.resolve(root), target),
@@ -171,6 +189,89 @@ export function readWorkspaceFilePreview(root: string, relPath: string): FilePre
     truncated,
     sizeBytes: stat.size,
     content: isBinary ? null : buf.toString("utf8"),
+    sha256,
+  };
+}
+
+export function writeWorkspaceFile(input: {
+  readonly root: string;
+  readonly relPath: string;
+  readonly content: string;
+  readonly expectedSha256?: string | null;
+}): FileWriteResult | FileWriteError {
+  const cleanRel = input.relPath.replace(/\\/g, "/").trim().replace(/^\/+/, "");
+  if (!cleanRel) {
+    return { ok: false, error: "缺少目标文件路径" };
+  }
+  const segments = cleanRel.split("/").filter(Boolean);
+  if (segments.includes("..") || segments.includes(".git")) {
+    return { ok: false, error: "禁止写入受保护目录或越界路径" };
+  }
+  if (input.content.includes("\u0000")) {
+    return { ok: false, error: "不支持写入包含二进制空字节的内容" };
+  }
+  const buf = Buffer.from(input.content, "utf8");
+  const MAX_EDIT_BYTES = 512 * 1024;
+  if (buf.length > MAX_EDIT_BYTES) {
+    return { ok: false, error: "文件体积超过 512 KB 移动端编辑上限" };
+  }
+
+  const target = resolveInsideRoot(input.root, cleanRel);
+  if (!target) {
+    return { ok: false, error: "文件路径越界或命中非法软链接" };
+  }
+
+  // 若目标尚不存在，也校验父目录真实路径仍在工作区内
+  const parentDir = path.dirname(target);
+  const resolvedParent = resolveInsideRoot(input.root, path.relative(path.resolve(input.root), parentDir));
+  if (!resolvedParent) {
+    return { ok: false, error: "父目录路径越界或命中非法软链接" };
+  }
+
+  let existingMode: number | null = null;
+  if (fs.existsSync(target)) {
+    const stat = fs.lstatSync(target);
+    if (stat.isSymbolicLink()) {
+      return { ok: false, error: "拒绝直接覆盖符号链接目标" };
+    }
+    if (!stat.isFile()) {
+      return { ok: false, error: "目标路径不是普通文件" };
+    }
+    existingMode = stat.mode & 0o777;
+    if (input.expectedSha256 && input.expectedSha256.trim().length > 0) {
+      const currentHash = crypto.createHash("sha256").update(fs.readFileSync(target)).digest("hex");
+      if (currentHash !== input.expectedSha256.trim().toLowerCase()) {
+        return {
+          ok: false,
+          conflict: true,
+          error: "文件已在宿主端发生外部修改，请重新加载后再保存",
+        };
+      }
+    }
+  } else {
+    fs.mkdirSync(resolvedParent, { recursive: true });
+  }
+
+  // 同目录临时文件 + rename 原子落盘，防写入中断损坏源码
+  const tmpPath = path.join(resolvedParent, `.apsis-edit-${crypto.randomBytes(6).toString("hex")}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, buf, existingMode !== null ? { mode: existingMode } : undefined);
+    fs.renameSync(tmpPath, target);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    return { ok: false, error: err instanceof Error ? err.message : "写入文件失败" };
+  }
+
+  const nextHash = crypto.createHash("sha256").update(buf).digest("hex");
+  return {
+    ok: true,
+    relativePath: path.relative(path.resolve(input.root), target).replace(/\\/g, "/"),
+    sizeBytes: buf.length,
+    sha256: nextHash,
   };
 }
 

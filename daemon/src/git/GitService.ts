@@ -299,6 +299,7 @@ export async function commitChanges(input: {
   readonly cwd: string;
   readonly message: string;
   readonly files?: readonly string[];
+  readonly stagedOnly?: boolean;
 }): Promise<{ readonly ok: true; readonly hash: string; readonly summary: string } | { readonly ok: false; readonly error: string }> {
   const status = await getGitStatus(input.cwd);
   if (!status.isRepo) {
@@ -308,20 +309,33 @@ export async function commitChanges(input: {
     return { ok: false, error: "工作区没有可提交的改动" };
   }
 
-  const stageArgs =
-    input.files && input.files.length > 0
-      ? ["add", "--", ...input.files]
-      : ["add", "-A"];
-  const addRes = await runGit(input.cwd, stageArgs);
-  if (!addRes.ok) {
-    return { ok: false, error: addRes.stderr.trim() || "git add 失败" };
+  const selectedFiles = (input.files ?? []).map((f) => f.trim()).filter((f) => f.length > 0 && !f.startsWith("-"));
+  if (input.stagedOnly) {
+    // 仅提交暂存区已有改动（适用于逐 Hunk / 选择性暂存）
+    const stagedDiff = await runGit(input.cwd, ["diff", "--cached", "--name-only"]);
+    if (!stagedDiff.ok || !stagedDiff.stdout.trim()) {
+      return { ok: false, error: "暂存区为空，请先暂存至少一个文件或代码片段" };
+    }
+  } else {
+    const stageArgs =
+      selectedFiles.length > 0
+        ? ["add", "--", ...selectedFiles]
+        : ["add", "-A"];
+    const addRes = await runGit(input.cwd, stageArgs);
+    if (!addRes.ok) {
+      return { ok: false, error: addRes.stderr.trim() || "git add 失败" };
+    }
   }
 
   const msg =
     input.message.trim() ||
-    `chore: update ${input.files?.length ? input.files.length : status.files.length} file(s)`;
+    `chore: update ${selectedFiles.length > 0 ? selectedFiles.length : status.files.length} file(s)`;
 
-  const commitRes = await runGit(input.cwd, ["commit", "-m", msg]);
+  const commitArgs =
+    !input.stagedOnly && selectedFiles.length > 0
+      ? ["commit", "-m", msg, "--", ...selectedFiles]
+      : ["commit", "-m", msg];
+  const commitRes = await runGit(input.cwd, commitArgs);
   if (!commitRes.ok) {
     return { ok: false, error: commitRes.stderr.trim() || "git commit 失败" };
   }
@@ -760,4 +774,100 @@ export async function removeWorktree(input: {
     mainRoot,
     branchDeleted,
   };
+}
+
+// --- P4-1: Selective File & Inline Hunk Staging / Unstaging ---
+
+function runGitWithStdin(
+  cwd: string,
+  args: readonly string[],
+  stdinText: string,
+): Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      "git",
+      [...args],
+      {
+        cwd,
+        maxBuffer: 10 * 1024 * 1024,
+        env: { ...process.env, LC_ALL: "C" },
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          resolve({
+            ok: false,
+            stdout: stdout ?? "",
+            stderr: stderr || error.message || "git command failed",
+          });
+        } else {
+          resolve({ ok: true, stdout: stdout ?? "", stderr: stderr ?? "" });
+        }
+      },
+    );
+    child.stdin?.end(stdinText, "utf8");
+  });
+}
+
+export async function stageFileChanges(input: {
+  readonly cwd: string;
+  readonly filePath: string;
+  readonly unstage?: boolean;
+}): Promise<{ readonly ok: true; readonly path: string; readonly staged: boolean } | { readonly ok: false; readonly error: string }> {
+  const cleanRel = input.filePath.replace(/\\/g, "/").trim().replace(/^\.\//, "");
+  if (!cleanRel || cleanRel.startsWith("/") || cleanRel.startsWith("-") || cleanRel.split("/").includes("..")) {
+    return { ok: false, error: "文件路径无效" };
+  }
+  const rootRes = await runGit(input.cwd, ["rev-parse", "--show-toplevel"]);
+  if (!rootRes.ok) {
+    return { ok: false, error: "当前目录不是 Git 仓库" };
+  }
+  const repoRoot = rootRes.stdout.trim();
+  if (input.unstage) {
+    const resetRes = await runGit(repoRoot, ["reset", "HEAD", "--", cleanRel]);
+    if (!resetRes.ok) {
+      // 兼容尚未产生首次提交（unborn HEAD）的仓库
+      const rmRes = await runGit(repoRoot, ["rm", "--cached", "--", cleanRel]);
+      if (!rmRes.ok) {
+        return { ok: false, error: resetRes.stderr.trim() || rmRes.stderr.trim() || "取消暂存失败" };
+      }
+    }
+    return { ok: true, path: cleanRel, staged: false };
+  }
+
+  const addRes = await runGit(repoRoot, ["add", "--", cleanRel]);
+  if (!addRes.ok) {
+    return { ok: false, error: addRes.stderr.trim() || "暂存文件失败" };
+  }
+  return { ok: true, path: cleanRel, staged: true };
+}
+
+export async function stageHunkPatch(input: {
+  readonly cwd: string;
+  readonly patch: string;
+  readonly unstage?: boolean;
+}): Promise<{ readonly ok: true; readonly staged: boolean } | { readonly ok: false; readonly error: string }> {
+  const raw = input.patch;
+  if (!raw || raw.length > 256 * 1024) {
+    return { ok: false, error: "补丁内容为空或超过 256 KB 限制" };
+  }
+  if (!raw.includes("--- ") || !raw.includes("+++ ") || !raw.includes("@@ ")) {
+    return { ok: false, error: "补丁缺少标准的 Unified Diff 头部或 Hunk 标记" };
+  }
+  const rootRes = await runGit(input.cwd, ["rev-parse", "--show-toplevel"]);
+  if (!rootRes.ok) {
+    return { ok: false, error: "当前目录不是 Git 仓库" };
+  }
+  const repoRoot = rootRes.stdout.trim();
+  const normalized = raw.endsWith("\n") ? raw : `${raw}\n`;
+  const args = input.unstage
+    ? ["apply", "--cached", "--reverse", "--whitespace=nowarn", "-"]
+    : ["apply", "--cached", "--whitespace=nowarn", "-"];
+  const res = await runGitWithStdin(repoRoot, args, normalized);
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.stderr.trim() || (input.unstage ? "取消暂存片段失败" : "暂存片段失败"),
+    };
+  }
+  return { ok: true, staged: !input.unstage };
 }

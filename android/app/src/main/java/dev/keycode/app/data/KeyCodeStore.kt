@@ -626,6 +626,32 @@ class KeyCodeStore(private val appContext: Context) {
         prefs.clearCredentials()
     }
 
+    /**
+     * P4-2: 1 秒热切换宿主机：隔离旧主机内存缓存、关闭旧长连接、重建新主机 WebSocket 并拉取引导数据。
+     */
+    suspend fun switchToHost(target: ConnectionCredentials) {
+        disconnectWs()
+        synchronized(detailCacheLock) { threadDetailCache.clear() }
+        activeCredentials = target
+        _state.update {
+            it.copy(
+                connectionState = ConnectionState.CONNECTING,
+                connectionError = null,
+                hostname = target.label.ifBlank { target.hostname },
+                latencyMs = null,
+                projects = emptyList(),
+                threads = emptyList(),
+                archivedThreads = emptyList(),
+                activeThreadDetail = null,
+                activityFeed = null,
+            )
+        }
+        prefs.switchHost(target)
+        openWebSocket(target)
+        refreshBootstrap()
+        refreshActivity()
+    }
+
     suspend fun refreshBootstrap(includeArchived: Boolean = _state.value.showArchived) {
         val creds = activeCredentials ?: return
         val start = SystemClock.elapsedRealtime()

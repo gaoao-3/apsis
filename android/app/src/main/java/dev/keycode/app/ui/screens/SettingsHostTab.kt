@@ -355,7 +355,7 @@ internal fun HostTab(
                                 if (!isCurrent) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch {
-                                        store.prefs.switchHost(host)
+                                        store.switchToHost(host)
                                         Toast.makeText(context, "已切换到主机 ${host.hostname}", Toast.LENGTH_SHORT).show()
                                     }
                                 }

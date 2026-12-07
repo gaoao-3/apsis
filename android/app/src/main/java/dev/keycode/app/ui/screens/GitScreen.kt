@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.GitDiffFile
+import dev.keycode.app.data.GitFileChange
 import dev.keycode.app.data.GitStashEntry
 import dev.keycode.app.data.GitStatusResponse
 import dev.keycode.app.data.KeyCodeStore
@@ -893,8 +894,10 @@ fun GitScreen(
                                 val fileComments = reviewComments.filter { it.filePath == file.path }
                                 val isReviewed = reviewedPaths[file.path] == true
                                 val isExpanded = expandedPaths[file.path] != false
+                                val fileChange = status?.files?.firstOrNull { it.path == file.path }
                                 DiffFileCard(
                                     file = file,
+                                    fileChange = fileChange,
                                     preParsedLines = parsedDiffByPath[file.path],
                                     expanded = isExpanded,
                                     reviewed = isReviewed,
@@ -905,6 +908,47 @@ fun GitScreen(
                                         val next = !isReviewed
                                         reviewedPaths[file.path] = next
                                         if (next) expandedPaths[file.path] = false
+                                    },
+                                    onToggleStageFile = { shouldUnstage ->
+                                        val creds = store.currentCreds() ?: return@DiffFileCard
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        scope.launch {
+                                            runCatching {
+                                                store.api.gitStageFile(creds, threadId, file.path, unstage = shouldUnstage)
+                                            }.onSuccess { res ->
+                                                if (res.status != null && statusResp != null) {
+                                                    statusResp = statusResp!!.copy(status = res.status)
+                                                }
+                                                Toast.makeText(
+                                                    context,
+                                                    if (shouldUnstage) "已取消暂存 ${file.path.substringAfterLast('/')}" else "已暂存 ${file.path.substringAfterLast('/')}",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }.onFailure { e ->
+                                                Toast.makeText(context, e.message ?: "暂存操作失败", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    },
+                                    onStageHunk = { hunkHeader ->
+                                        val creds = store.currentCreds() ?: return@DiffFileCard
+                                        val hunkPatch = dev.keycode.app.ui.components.P4CodeEditHelper.extractHunkPatch(file.patch, hunkHeader)
+                                        if (hunkPatch == null) {
+                                            Toast.makeText(context, "无法提取该片段补丁", Toast.LENGTH_SHORT).show()
+                                            return@DiffFileCard
+                                        }
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        scope.launch {
+                                            runCatching {
+                                                store.api.gitStageHunk(creds, threadId, hunkPatch, unstage = false)
+                                            }.onSuccess { res ->
+                                                if (res.status != null && statusResp != null) {
+                                                    statusResp = statusResp!!.copy(status = res.status)
+                                                }
+                                                Toast.makeText(context, "已暂存该代码片段", Toast.LENGTH_SHORT).show()
+                                            }.onFailure { e ->
+                                                Toast.makeText(context, e.message ?: "暂存片段失败（可能已暂存）", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
                                     },
                                     onAddFileComment = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1163,18 +1207,47 @@ fun GitScreen(
         )
     }
 
-    // Compact Commit Dialog
+    // Compact Commit Dialog (P4-1: 支持「仅提交已暂存」或「全部提交」)
     if (showCommitDialog) {
+        val stagedCount = status?.files?.count { it.staged } ?: 0
+        var commitStagedOnly by remember(showCommitDialog, stagedCount) { mutableStateOf(stagedCount > 0) }
         AlertDialog(
             onDismissRequest = { if (!committing) showCommitDialog = false },
-            title = { Text("暂存并提交 (${diffFiles.size} 个文件)") },
+            title = {
+                Text(
+                    if (commitStagedOnly && stagedCount > 0) "提交已暂存 ($stagedCount 个文件)" else "暂存全部并提交 (${diffFiles.size} 个文件)",
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "当前变动：+$totalInsertions / -$totalDeletions",
+                        text = "当前变动：+$totalInsertions / -$totalDeletions" + if (stagedCount > 0) " · 已暂存 $stagedCount 项" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondaryText,
                     )
+                    if (stagedCount > 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(true to "仅提交已暂存 ($stagedCount)", false to "全部提交 (${diffFiles.size})").forEach { (isStagedMode, label) ->
+                                val picked = commitStagedOnly == isStagedMode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (picked) palette.accentSoft else palette.cardAlt)
+                                        .border(1.dp, if (picked) palette.accent else palette.border, RoundedCornerShape(8.dp))
+                                        .clickable { commitStagedOnly = isStagedMode }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (picked) palette.accent else palette.secondaryText,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = commitMessage,
                         onValueChange = { commitMessage = it },
@@ -1194,7 +1267,14 @@ fun GitScreen(
                                 committing = false
                                 return@launch
                             }
-                            runCatching { store.api.commitGitChanges(creds, threadId, commitMessage) }
+                            runCatching {
+                                store.api.commitGitChanges(
+                                    creds = creds,
+                                    threadId = threadId,
+                                    message = commitMessage,
+                                    stagedOnly = commitStagedOnly && stagedCount > 0,
+                                )
+                            }
                                 .onSuccess { res ->
                                     commitMessage = ""
                                     showCommitDialog = false
@@ -1380,12 +1460,15 @@ fun GitScreen(
 @Composable
 private fun DiffFileCard(
     file: GitDiffFile,
+    fileChange: GitFileChange? = null,
     preParsedLines: List<ParsedDiffLine>? = null,
     expanded: Boolean,
     reviewed: Boolean,
     comments: List<DiffReviewComment>,
     onToggleExpand: () -> Unit,
     onToggleReviewed: () -> Unit,
+    onToggleStageFile: (unstage: Boolean) -> Unit = {},
+    onStageHunk: (hunkHeader: String) -> Unit = {},
     onAddFileComment: () -> Unit,
     onTapDiffLine: (ParsedDiffLine) -> Unit,
     onEditComment: (DiffReviewComment) -> Unit,
@@ -1530,6 +1613,45 @@ private fun DiffFileCard(
                             color = coralTint,
                         )
                     }
+                    // P4-1: 单文件暂存状态切换芯片
+                    val isStaged = fileChange?.staged == true
+                    val isPartial = isStaged && fileChange?.unstaged == true
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(if (isRetroCard) 4.dp else 999.dp))
+                            .background(
+                                when {
+                                    isPartial -> amberTint.copy(alpha = if (dark) 0.22f else 0.14f)
+                                    isStaged -> emeraldTint.copy(alpha = if (dark) 0.22f else 0.14f)
+                                    else -> palette.cardAlt
+                                },
+                            )
+                            .border(
+                                0.75.dp,
+                                when {
+                                    isPartial -> amberTint.copy(alpha = 0.6f)
+                                    isStaged -> emeraldTint.copy(alpha = 0.6f)
+                                    else -> palette.border
+                                },
+                                RoundedCornerShape(if (isRetroCard) 4.dp else 999.dp),
+                            )
+                            .clickable { onToggleStageFile(isStaged && !isPartial) }
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    ) {
+                        Text(
+                            text = when {
+                                isPartial -> "部分暂存"
+                                isStaged -> "已暂存"
+                                else -> "+ 暂存"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = when {
+                                isPartial -> amberTint
+                                isStaged -> emeraldTint
+                                else -> palette.secondaryText
+                            },
+                        )
+                    }
                     if (comments.isNotEmpty()) {
                         Box(
                             modifier = Modifier
@@ -1648,20 +1770,38 @@ private fun DiffFileCard(
                             }
 
                             if (line.kind == DiffLineKind.HUNK) {
-                                Text(
-                                    text = line.content,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                        lineHeight = 18.sp,
-                                    ),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(bg)
                                         .padding(horizontal = 10.dp, vertical = 3.dp),
-                                )
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = line.content,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                            lineHeight = 18.sp,
+                                        ),
+                                        color = palette.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (file.status != "untracked") {
+                                        Text(
+                                            text = "+ 暂存片段",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                            color = emeraldTint,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(emeraldTint.copy(alpha = if (dark) 0.18f else 0.12f))
+                                                .clickable { onStageHunk(line.content) }
+                                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
                             } else {
                                 val prefixColor = when (line.kind) {
                                     DiffLineKind.ADD -> emeraldTint

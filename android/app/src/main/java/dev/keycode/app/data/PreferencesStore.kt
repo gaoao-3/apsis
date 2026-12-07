@@ -26,6 +26,7 @@ data class ConnectionCredentials(
     val environmentId: String,
     val hostname: String,
     val label: String = "",
+    val badgeColorHex: String = "",
     val addedAt: Long = System.currentTimeMillis(),
 )
 
@@ -225,25 +226,37 @@ class PreferencesStore(
             val parsedHosts =
                 if (savedHostsRaw.isNotBlank()) {
                     runCatching {
-                        Json.decodeFromString<List<ConnectionCredentials>>(savedHostsRaw).map { host ->
+                        outboxJson.decodeFromString<List<ConnectionCredentials>>(savedHostsRaw).map { host ->
                             host.copy(accessToken = SecureTokenCipher.decrypt(host.accessToken))
                         }
                     }.getOrDefault(emptyList())
                 } else {
                     emptyList()
                 }
+            val enrichedCreds = creds?.let { c ->
+                val matched = parsedHosts.firstOrNull { it.environmentId == c.environmentId || it.baseUrl == c.baseUrl }
+                if (matched != null) {
+                    c.copy(
+                        label = matched.label,
+                        badgeColorHex = matched.badgeColorHex,
+                        addedAt = matched.addedAt,
+                    )
+                } else {
+                    c
+                }
+            }
             val allHosts =
-                if (creds != null && parsedHosts.none { it.environmentId == creds.environmentId || it.baseUrl == creds.baseUrl }) {
-                    listOf(creds) + parsedHosts
+                if (enrichedCreds != null && parsedHosts.none { it.environmentId == enrichedCreds.environmentId || it.baseUrl == enrichedCreds.baseUrl }) {
+                    listOf(enrichedCreds) + parsedHosts
                 } else if (parsedHosts.isNotEmpty()) {
                     parsedHosts
-                } else if (creds != null) {
-                    listOf(creds)
+                } else if (enrichedCreds != null) {
+                    listOf(enrichedCreds)
                 } else {
                     emptyList()
                 }
             AppPreferences(
-                credentials = creds,
+                credentials = enrichedCreds,
                 backgroundNotificationsEnabled = prefs[Keys.BG_NOTIFICATIONS] ?: true,
                 keepAliveMode =
                     prefs[Keys.KEEP_ALIVE_MODE]?.let {
@@ -346,14 +359,62 @@ class PreferencesStore(
             val raw = prefs[Keys.SAVED_HOSTS].orEmpty()
             val existing =
                 if (raw.isNotBlank()) {
-                    runCatching { Json.decodeFromString<List<ConnectionCredentials>>(raw) }.getOrDefault(emptyList())
+                    runCatching { outboxJson.decodeFromString<List<ConnectionCredentials>>(raw) }.getOrDefault(emptyList())
                 } else {
                     emptyList()
                 }
+            val prevMeta = existing.firstOrNull { it.environmentId == creds.environmentId || it.baseUrl == creds.baseUrl }
             val filtered = existing.filterNot { it.environmentId == creds.environmentId || it.baseUrl == creds.baseUrl }
-            val encryptedEntry = creds.copy(accessToken = encToken)
-            val updated = listOf(encryptedEntry) + filtered.map { it.copy(accessToken = SecureTokenCipher.encrypt(it.accessToken)) }
-            prefs[Keys.SAVED_HOSTS] = Json.encodeToString(updated)
+            val encryptedEntry = creds.copy(
+                accessToken = encToken,
+                label = creds.label.ifBlank { prevMeta?.label.orEmpty() },
+                badgeColorHex = creds.badgeColorHex.ifBlank { prevMeta?.badgeColorHex.orEmpty() },
+            )
+            // existing 中的 token 已加密保存，避免重复加密
+            val updated = listOf(encryptedEntry) + filtered
+            prefs[Keys.SAVED_HOSTS] = outboxJson.encodeToString(updated)
+        }
+    }
+
+    suspend fun updateHostProfile(environmentId: String, label: String, badgeColorHex: String) {
+        context.keyCodeDataStore.edit { prefs ->
+            val raw = prefs[Keys.SAVED_HOSTS].orEmpty()
+            val existing =
+                if (raw.isNotBlank()) {
+                    runCatching { outboxJson.decodeFromString<List<ConnectionCredentials>>(raw) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+            val hasEntry = existing.any { it.environmentId == environmentId }
+            val updated = if (hasEntry) {
+                existing.map { host ->
+                    if (host.environmentId == environmentId) {
+                        host.copy(label = label.trim(), badgeColorHex = badgeColorHex.trim())
+                    } else {
+                        host
+                    }
+                }
+            } else {
+                val url = prefs[Keys.BASE_URL]?.trim().orEmpty()
+                val encToken = prefs[Keys.ACCESS_TOKEN]?.trim().orEmpty()
+                val curEnv = prefs[Keys.ENV_ID].orEmpty()
+                val curHost = prefs[Keys.HOSTNAME].orEmpty()
+                if (curEnv == environmentId && url.isNotEmpty() && encToken.isNotEmpty()) {
+                    listOf(
+                        ConnectionCredentials(
+                            baseUrl = url,
+                            accessToken = encToken,
+                            environmentId = curEnv,
+                            hostname = curHost,
+                            label = label.trim(),
+                            badgeColorHex = badgeColorHex.trim(),
+                        ),
+                    ) + existing
+                } else {
+                    existing
+                }
+            }
+            prefs[Keys.SAVED_HOSTS] = outboxJson.encodeToString(updated)
         }
     }
 

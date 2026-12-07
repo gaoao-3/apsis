@@ -707,6 +707,23 @@ data class FilePreviewResponse(
     val truncated: Boolean = false,
     val sizeBytes: Long = 0,
     val content: String? = null,
+    val sha256: String? = null,
+)
+
+@Serializable
+data class FileWriteResponse(
+    val ok: Boolean = true,
+    val relativePath: String = "",
+    val sizeBytes: Long = 0,
+    val sha256: String = "",
+)
+
+@Serializable
+data class GitStageResponse(
+    val ok: Boolean = true,
+    val path: String? = null,
+    val staged: Boolean = true,
+    val status: GitStatusReport? = null,
 )
 
 @Serializable

@@ -653,15 +653,43 @@ class KeyCodeApi {
         threadId: String,
         message: String,
         files: List<String> = emptyList(),
+        stagedOnly: Boolean = false,
     ): GitCommitResponse {
         val body =
             buildJsonObject {
                 put("message", JsonPrimitive(message))
+                if (stagedOnly) put("stagedOnly", JsonPrimitive(true))
                 if (files.isNotEmpty()) {
                     put("files", buildJsonArray { files.forEach { add(JsonPrimitive(it)) } })
                 }
             }
         return request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/commit", body.toString())
+    }
+
+    suspend fun gitStageFile(
+        creds: ConnectionCredentials,
+        threadId: String,
+        filePath: String,
+        unstage: Boolean = false,
+    ): GitStageResponse {
+        val body = buildJsonObject {
+            put("path", JsonPrimitive(filePath))
+            put("unstage", JsonPrimitive(unstage))
+        }
+        return request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/stage", body.toString())
+    }
+
+    suspend fun gitStageHunk(
+        creds: ConnectionCredentials,
+        threadId: String,
+        patch: String,
+        unstage: Boolean = false,
+    ): GitStageResponse {
+        val body = buildJsonObject {
+            put("patch", JsonPrimitive(patch))
+            put("unstage", JsonPrimitive(unstage))
+        }
+        return request(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/stage", body.toString())
     }
 
     suspend fun listFilesTree(
@@ -678,6 +706,23 @@ class KeyCodeApi {
         threadId: String,
         relPath: String,
     ): FilePreviewResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/files/content?path=${enc(relPath)}")
+
+    suspend fun writeWorkspaceFile(
+        creds: ConnectionCredentials,
+        threadId: String,
+        relPath: String,
+        content: String,
+        expectedSha256: String? = null,
+    ): FileWriteResponse {
+        val body = buildJsonObject {
+            put("path", JsonPrimitive(relPath))
+            put("content", JsonPrimitive(content))
+            if (!expectedSha256.isNullOrBlank()) {
+                put("expectedSha256", JsonPrimitive(expectedSha256))
+            }
+        }
+        return request(creds.baseUrl, creds.accessToken, "PUT", "/api/threads/$threadId/files/content", body.toString())
+    }
 
     suspend fun searchWorkspaceFiles(
         creds: ConnectionCredentials,

@@ -193,6 +193,7 @@ fun HomeScreen(
             state.connectionState != ConnectionState.DISCONNECTED
     var showUsageSheet by remember { mutableStateOf(false) }
     var showActivityInbox by remember { mutableStateOf(false) }
+    var showHostFleetSheet by remember { mutableStateOf(false) }
     var activeOnly by rememberSaveable { mutableStateOf(false) }
     var globalSearchHits by remember { mutableStateOf<List<dev.keycode.app.data.GlobalSearchHit>>(emptyList()) }
     var globalSearchLoading by remember { mutableStateOf(false) }
@@ -292,28 +293,26 @@ fun HomeScreen(
                 ) {
                     val latency = state.latencyMs
                     val isConnected = state.connectionState == ConnectionState.CONNECTED
-                    val dotColor = when {
-                        !isConnected -> palette.danger
-                        latency == null -> palette.mutedText
-                        latency < 80L -> palette.success
-                        latency < 250L -> palette.warning
-                        else -> palette.danger
-                    }
-                    StatusDot(dotColor)
-                    val hostText = buildString {
-                        append(state.hostname.ifBlank { "hina-SER" })
-                        if (isConnected && latency != null) {
-                            append(" · ${latency}ms")
-                        } else if (!isConnected) {
-                            append(" · 未连接")
-                        }
-                    }
-                    Text(
-                        hostText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    val activeCreds = state.preferences.credentials
+                    val hostBadgeColor = dev.keycode.app.ui.components.resolveHostBadgeColor(
+                        activeCreds?.badgeColorHex,
+                        when {
+                            !isConnected -> palette.danger
+                            latency == null -> palette.mutedText
+                            latency < 80L -> palette.success
+                            latency < 250L -> palette.warning
+                            else -> palette.danger
+                        },
+                    )
+                    val displayHost = activeCreds?.label?.takeIf { it.isNotBlank() }
+                        ?: state.hostname.ifBlank { "未命名主机" }
+                    dev.keycode.app.ui.components.HostSwitcherPill(
+                        hostLabel = displayHost,
+                        badgeColor = hostBadgeColor,
+                        isConnected = isConnected,
+                        latencyMs = latency,
+                        hostCount = state.preferences.savedHosts.size,
+                        onClick = { showHostFleetSheet = true },
                     )
                 }
             },
@@ -827,6 +826,15 @@ fun HomeScreen(
             },
         )
     }
+
+        if (showHostFleetSheet) {
+            dev.keycode.app.ui.components.HostFleetSheet(
+                store = store,
+                savedHosts = state.preferences.savedHosts,
+                activeHost = state.preferences.credentials,
+                onDismiss = { showHostFleetSheet = false },
+            )
+        }
 
         if (showActivityInbox) {
             ActivityInboxSheet(

@@ -17,6 +17,7 @@ import {
   saveUploadedAttachment,
   searchWorkspaceContent,
   searchWorkspaceFiles,
+  writeWorkspaceFile,
 } from "./files/FileService.ts";
 import { discoverProjectActions } from "./files/ProjectActionsService.ts";
 import {
@@ -33,6 +34,8 @@ import {
   pullChanges,
   pushChanges,
   removeWorktree,
+  stageFileChanges,
+  stageHunkPatch,
   stashPop,
   stashPush,
 } from "./git/GitService.ts";
@@ -1775,15 +1778,37 @@ export function createApiRouter(ctx: AppContext): Hono {
     const body = (await c.req.json().catch(() => ({}))) as {
       message?: string;
       files?: string[];
+      stagedOnly?: boolean;
     };
     const cwd = thread.worktreePath || thread.cwd;
     const res = await commitChanges({
       cwd,
       message: body.message ?? "",
       files: body.files,
+      stagedOnly: body.stagedOnly === true,
     });
     if (!res.ok) return c.json({ error: res.error }, 400);
     return c.json(res);
+  });
+
+  // --- P4-1: Selective File & Inline Hunk Staging ---
+
+  app.post("/api/threads/:id/git/stage", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      path?: string;
+      patch?: string;
+      unstage?: boolean;
+    };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res =
+      typeof body.patch === "string" && body.patch.trim().length > 0
+        ? await stageHunkPatch({ cwd, patch: body.patch, unstage: body.unstage === true })
+        : await stageFileChanges({ cwd, filePath: body.path ?? "", unstage: body.unstage === true });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    const status = await getGitStatus(cwd);
+    return c.json({ ...res, status });
   });
 
   // --- P2-4: Project Actions & Git Branch/Sync/Stash/Discard ---
@@ -1991,6 +2016,32 @@ export function createApiRouter(ctx: AppContext): Hono {
     const preview = readWorkspaceFilePreview(root, relPath);
     if (!preview) return c.json({ error: "文件不存在" }, 404);
     return c.json(preview);
+  });
+
+  // --- P4-1: Safe Workspace File Quick-Edit ---
+
+  app.put("/api/threads/:id/files/content", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      path?: string;
+      content?: string;
+      expectedSha256?: string | null;
+    };
+    if (typeof body.path !== "string" || typeof body.content !== "string") {
+      return c.json({ error: "缺少 path 或 content 参数" }, 400);
+    }
+    const root = thread.worktreePath || thread.cwd;
+    const res = writeWorkspaceFile({
+      root,
+      relPath: body.path,
+      content: body.content,
+      expectedSha256: body.expectedSha256,
+    });
+    if (!res.ok) {
+      return c.json({ error: res.error, conflict: res.conflict === true }, res.conflict ? 409 : 400);
+    }
+    return c.json(res);
   });
 
   app.get("/api/threads/:id/files/search", (c) => {

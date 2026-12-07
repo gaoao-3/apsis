@@ -46,9 +46,48 @@ object NotificationHelper {
     const val ACTION_ALERT_DISMISSED = "dev.keycode.app.action.ALERT_DISMISSED"
     const val ACTION_ALERT_MARK_READ = "dev.keycode.app.action.ALERT_MARK_READ"
     const val ACTION_ALERT_QUICK_REPLY = "dev.keycode.app.action.ALERT_QUICK_REPLY"
+    const val ACTION_ALERT_RESPOND_INPUT = "dev.keycode.app.action.ALERT_RESPOND_INPUT"
     const val EXTRA_THREAD_ID = "extra_thread_id"
+    const val EXTRA_REQUEST_ID = "extra_request_id"
     const val KEY_ALERT_REPLY_TEXT = "key_alert_reply_text"
     private const val EXTRA_ALERT_KIND = "apsis.alert_kind"
+
+    /** P4-3 通知栏交互动作路由方案（单测可独立验证）。 */
+    internal enum class AlertActionLayout {
+        /** 无需快捷按钮（测试推送或无效 threadId）。 */
+        NONE,
+        /** 待审批（confirm 或未指明 method）：批准 + 拒绝 + 快捷追问。 */
+        APPROVE_DENY_AND_REPLY,
+        /** 待输入/选择（input / editor / select）：内联提交决策 + 取消。 */
+        INPUT_AND_CANCEL,
+        /** 完成/异常/普通提醒：快捷追问（含预设回复胶囊） + 已读。 */
+        REPLY_AND_MARK_READ,
+    }
+
+    internal fun resolveAlertActionLayout(
+        kind: String,
+        threadId: String,
+        requestId: String?,
+        requestMethod: String?,
+    ): AlertActionLayout {
+        if (kind == "test" || threadId.isBlank()) return AlertActionLayout.NONE
+        val reqId = requestId?.trim()?.takeIf { it.isNotEmpty() }
+        if (kind == "needs-input" && reqId != null) {
+            val method = requestMethod?.trim()?.lowercase().orEmpty()
+            return when (method) {
+                "input", "editor", "select" -> AlertActionLayout.INPUT_AND_CANCEL
+                else -> AlertActionLayout.APPROVE_DENY_AND_REPLY
+            }
+        }
+        return AlertActionLayout.REPLY_AND_MARK_READ
+    }
+
+    internal fun quickReplyChoicesForKind(kind: String): Array<CharSequence> = when (kind) {
+        "completed" -> arrayOf("继续下一步", "运行测试验证", "总结本次改动")
+        "failed" -> arrayOf("分析报错并修复", "重试上一步", "查看日志定位")
+        "needs-input" -> arrayOf("按推荐方案继续", "先暂停并说明风险")
+        else -> arrayOf("继续执行", "查看当前进度")
+    }
 
     private const val NOTIFICATION_ID_ALERT_SUMMARY = 0x4150_5300
 
@@ -434,18 +473,45 @@ object NotificationHelper {
             builder.setVibrate(longArrayOf(0))
         }
 
-        // 非测试会话提醒挂载直达操作：
-        // - 等待确认类（confirm）直接给「批准 / 拒绝」（离线 FCM 唤醒也能一键审批）
-        // - 其他会话提醒挂载「回复 + 已读」
-        if (!isTest && alert.threadId.isNotBlank()) {
-            val reqId = alert.requestId?.takeIf { it.isNotBlank() }
-            if (alert.kind == "needs-input" && reqId != null && alert.requestMethod == "confirm") {
-                builder.addAction(buildApprovalAction(context, alert.threadId, reqId, notifId, approve = true))
-                builder.addAction(buildApprovalAction(context, alert.threadId, reqId, notifId, approve = false))
-            } else {
-                builder.addAction(buildAlertQuickReplyAction(context, alert.threadId, notifId))
+        // 非测试会话提醒挂载直达操作（P4-3 通知栏直批与快捷追问）：
+        // - confirm 类待审批：直接提供「批准 / 拒绝 / 追问」三联直达（离线 FCM 唤醒也可一键处理）
+        // - input/editor/select 类待决策：提供「回复决策（直接回填 pendingRequest）/ 取消」
+        // - 完成/异常提醒：提供「追问（含系统快捷回复胶囊）+ 已读」
+        val actionLayout = resolveAlertActionLayout(
+            kind = alert.kind,
+            threadId = alert.threadId,
+            requestId = alert.requestId,
+            requestMethod = alert.requestMethod,
+        )
+        val reqId = alert.requestId?.trim()?.takeIf { it.isNotEmpty() }
+        when (actionLayout) {
+            AlertActionLayout.APPROVE_DENY_AND_REPLY -> {
+                if (reqId != null) {
+                    builder.addAction(buildApprovalAction(context, alert.threadId, reqId, notifId, approve = true))
+                    builder.addAction(buildApprovalAction(context, alert.threadId, reqId, notifId, approve = false))
+                }
+                builder.addAction(buildAlertQuickReplyAction(context, alert.threadId, notifId, alert.kind))
+            }
+            AlertActionLayout.INPUT_AND_CANCEL -> {
+                if (reqId != null) {
+                    builder.addAction(buildRespondInputAction(context, alert.threadId, reqId, notifId))
+                    builder.addAction(
+                        buildApprovalAction(
+                            context = context,
+                            threadId = alert.threadId,
+                            requestId = reqId,
+                            notifId = notifId,
+                            approve = false,
+                            customLabel = "取消",
+                        ),
+                    )
+                }
+            }
+            AlertActionLayout.REPLY_AND_MARK_READ -> {
+                builder.addAction(buildAlertQuickReplyAction(context, alert.threadId, notifId, alert.kind))
                 builder.addAction(buildMarkReadAction(context, alert.threadId, notifId))
             }
+            AlertActionLayout.NONE -> Unit
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -465,9 +531,11 @@ object NotificationHelper {
         context: Context,
         threadId: String,
         notifId: Int,
+        kind: String = "completed",
     ): NotificationCompat.Action {
         val remoteInput = RemoteInput.Builder(KEY_ALERT_REPLY_TEXT)
-            .setLabel("回复此会话…")
+            .setLabel(if (kind == "needs-input") "发送追问或补充说明…" else "追问或回复此会话…")
+            .setChoices(quickReplyChoicesForKind(kind))
             .build()
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_ALERT_QUICK_REPLY
@@ -479,9 +547,37 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
         val pi = PendingIntent.getBroadcast(context, notifId xor 0x3C4D, intent, flags)
-        return NotificationCompat.Action.Builder(0, "回复", pi)
+        return NotificationCompat.Action.Builder(0, "追问", pi)
             .addRemoteInput(remoteInput)
             .setAllowGeneratedReplies(true)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setAuthenticationRequired(true)
+            .build()
+    }
+
+    private fun buildRespondInputAction(
+        context: Context,
+        threadId: String,
+        requestId: String,
+        notifId: Int,
+    ): NotificationCompat.Action {
+        val remoteInput = RemoteInput.Builder(KEY_ALERT_REPLY_TEXT)
+            .setLabel("输入你的决策或回答…")
+            .build()
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_ALERT_RESPOND_INPUT
+            putExtra(EXTRA_THREAD_ID, threadId)
+            putExtra(EXTRA_REQUEST_ID, requestId)
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pi = PendingIntent.getBroadcast(context, notifId xor 0x6B8C, intent, flags)
+        return NotificationCompat.Action.Builder(0, "回复决策", pi)
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(false)
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
             .setAuthenticationRequired(true)
             .build()
@@ -493,6 +589,7 @@ object NotificationHelper {
         requestId: String,
         notifId: Int,
         approve: Boolean,
+        customLabel: String? = null,
     ): NotificationCompat.Action {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = if (approve) FluidCloudLiveUpdates.ACTION_APPROVE_REQUEST else FluidCloudLiveUpdates.ACTION_DENY_REQUEST
@@ -505,10 +602,68 @@ object NotificationHelper {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Action.Builder(0, if (approve) "批准" else "拒绝", pi)
+        return NotificationCompat.Action.Builder(0, customLabel ?: if (approve) "批准" else "拒绝", pi)
             .setAuthenticationRequired(true)
             .setShowsUserInterface(false)
             .build()
+    }
+
+    /**
+     * P4-3 通知栏直批 / 追问执行后的静默回执或失败提示：
+     * - 成功：原地静默更新为回执卡片并在 4 秒后自动收起，立即结束内联回复转圈；
+     * - 失败：保留卡片并提示原因，点击直达对应会话处理，杜绝静默吞错。
+     */
+    fun postActionFeedback(
+        context: Context,
+        threadId: String,
+        title: String,
+        body: String,
+        success: Boolean,
+    ) {
+        if (threadId.isBlank() || !hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val notifId = alertNotificationId(threadId)
+        val channelId = if (success) CHANNEL_ALERT_COMPLETED else CHANNEL_ALERT_FAILED
+        val accent = if (success) COLOR_COMPLETED else COLOR_FAILED
+        val deepLinkIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("keycode://threads/${Uri.encode(threadId)}"),
+            context,
+            MainActivity::class.java,
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            notifId xor 0x2F10,
+            deepLinkIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(accent)
+            .setSubText(if (success) "操作已送达" else "操作失败")
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setSilent(success)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setGroup(GROUP_ALERTS)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setContentIntent(pi)
+        if (success) {
+            builder.setTimeoutAfter(4_000L)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+            syncAlertGroupSummary(context)
+        }
     }
 
     private fun buildMarkReadAction(

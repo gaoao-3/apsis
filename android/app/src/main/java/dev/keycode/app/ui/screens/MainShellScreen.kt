@@ -211,6 +211,16 @@ fun MainShellScreen(
         }
     }
 
+    // P4-3 桌面小组件一键新会话：清空当前选中线程直达欢迎新对话画布
+    LaunchedEffect(state.pendingOpenNewSession) {
+        if (!state.pendingOpenNewSession) return@LaunchedEffect
+        activeThreadId = null
+        store.consumePendingOpenNewSession()
+        if (drawerState.isOpen) {
+            drawerState.close()
+        }
+    }
+
     // 主页 2 秒防误退计时窗口
     LaunchedEffect(allowHomeExit) {
         if (allowHomeExit) {

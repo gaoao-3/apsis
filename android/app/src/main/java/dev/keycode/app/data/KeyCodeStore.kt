@@ -90,6 +90,8 @@ data class KeyCodeUiState(
     val queuedMessagesByThread: Map<String, List<QueuedMessageItem>> = emptyMap(),
     /** 从用量页 / 主机页 / 通知深链跳转到主壳层会话的待消费线程 ID，消除双 ChatScreen 分裂。 */
     val pendingShellThreadId: String? = null,
+    /** P4-3 桌面小组件一键新会话深链标记。 */
+    val pendingOpenNewSession: Boolean = false,
     /** P3-2 全局活动中心汇总（跨会话待审批、运行中、排队、巡检告警与刚完成回合）。 */
     val activityFeed: ActivityFeedResponse? = null,
     val activityLoading: Boolean = false,
@@ -435,10 +437,13 @@ class KeyCodeStore(private val appContext: Context) {
     }
 
     private fun syncHomeScreenWidgets(st: KeyCodeUiState) {
-        val hostLabel = st.hostname.ifBlank { st.preferences.credentials?.hostname.orEmpty() }.ifBlank { "KeyCode" }
+        val creds = st.preferences.credentials
+        val hostLabel = creds?.label?.takeIf { it.isNotBlank() }
+            ?: st.hostname.ifBlank { creds?.hostname.orEmpty() }.ifBlank { "Apsis" }
         val activeThreads = st.threads.filter { it.archivedAt == null }
         val waitingCount = activeThreads.count { it.status == "waiting" || it.pendingRequest != null }
         val runningCount = activeThreads.count { it.status == "running" && it.pendingRequest == null }
+        val clockLabel = dev.keycode.app.widget.WidgetFormatter.formatClockLabel()
         val top = activeThreads
             .sortedWith(
                 compareByDescending<ThreadSummary> { it.status == "waiting" || it.pendingRequest != null }
@@ -447,24 +452,33 @@ class KeyCodeStore(private val appContext: Context) {
             )
             .take(3)
             .map { t ->
+                val req = t.pendingRequest
                 WidgetSessionItem(
                     id = t.id,
                     title = t.title.ifBlank { "未命名会话" },
                     subtitle = listOfNotNull(
                         t.projectName?.takeIf { it.isNotBlank() },
-                        t.todoSummary.activeSubject?.takeIf { it.isNotBlank() }
+                        req?.title?.takeIf { it.isNotBlank() }
+                            ?: t.todoSummary.activeSubject?.takeIf { it.isNotBlank() }
                             ?: t.latestAssistantPreview?.take(30)?.takeIf { it.isNotBlank() },
                     ).joinToString(" · ").ifBlank { t.engine.uppercase() },
-                    waiting = t.status == "waiting" || t.pendingRequest != null,
+                    waiting = t.status == "waiting" || req != null,
                     running = t.status == "running",
+                    pendingRequestId = req?.id,
+                    pendingRequestMethod = req?.method,
+                    pendingRequestTitle = req?.title,
                 )
             }
+        val isOnline = st.connectionState == ConnectionState.CONNECTED
         WidgetSnapshotStore.saveSessions(
             appContext,
             WidgetSessionsSnapshot(
                 hostname = hostLabel,
+                connected = isOnline,
                 waitingCount = waitingCount,
                 runningCount = runningCount,
+                updatedAtLabel = clockLabel,
+                statusBanner = null,
                 topSessions = top,
             ),
         )
@@ -502,7 +516,8 @@ class KeyCodeStore(private val appContext: Context) {
             appContext,
             WidgetQuotaSnapshot(
                 hostname = hostLabel,
-                updatedAt = "",
+                connected = isOnline,
+                updatedAt = clockLabel,
                 entries = quotaEntries,
             ),
         )
@@ -565,34 +580,67 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
-    suspend fun stopThreadFromNotification(threadId: String) {
-        val creds = runCatching { awaitCredentialsForOpen() }.getOrNull() ?: return
+    suspend fun stopThreadFromNotification(threadId: String): Result<Unit> = runCatching {
+        val creds = awaitCredentialsForOpen() ?: error("尚未配对宿主机")
         awaitTsnetIfNeeded(creds)
-        runCatching { api.abortThread(creds, threadId) }
+        api.abortThread(creds, threadId)
+        refreshWidgetsFromBackground()
     }
 
-    suspend fun quickReplyFromNotification(threadId: String, text: String, isRunning: Boolean) {
-        val creds = runCatching { awaitCredentialsForOpen() }.getOrNull() ?: return
+    suspend fun quickReplyFromNotification(threadId: String, text: String, isRunning: Boolean): Result<Unit> = runCatching {
+        val creds = awaitCredentialsForOpen() ?: error("尚未配对宿主机")
         awaitTsnetIfNeeded(creds)
         val mode = if (isRunning) "steer" else "auto"
         fluidCloud.recordQuickReply(threadId, text)
-        runCatching { api.sendMessage(creds, threadId, text, mode, emptyList()) }
+        api.sendMessage(creds, threadId, text, mode, emptyList())
         syncKeepAliveService()
+        refreshWidgetsFromBackground()
     }
 
-    suspend fun respondApprovalFromNotification(threadId: String, requestId: String, confirmed: Boolean) {
-        val creds = runCatching { awaitCredentialsForOpen() }.getOrNull() ?: return
+    suspend fun respondApprovalFromNotification(threadId: String, requestId: String, confirmed: Boolean): Result<Unit> = runCatching {
+        val creds = awaitCredentialsForOpen() ?: error("尚未配对宿主机")
         awaitTsnetIfNeeded(creds)
-        runCatching {
-            api.respondUiRequest(
-                creds = creds,
-                threadId = threadId,
-                requestId = requestId,
-                value = null,
-                confirmed = confirmed,
-                cancelled = !confirmed,
+        api.respondUiRequest(
+            creds = creds,
+            threadId = threadId,
+            requestId = requestId,
+            value = null,
+            confirmed = confirmed,
+            cancelled = !confirmed,
+        )
+        refreshWidgetsFromBackground()
+    }
+
+    suspend fun respondInputFromNotification(threadId: String, requestId: String, value: String): Result<Unit> = runCatching {
+        val creds = awaitCredentialsForOpen() ?: error("尚未配对宿主机")
+        awaitTsnetIfNeeded(creds)
+        api.respondUiRequest(
+            creds = creds,
+            threadId = threadId,
+            requestId = requestId,
+            value = value,
+            confirmed = null,
+            cancelled = false,
+        )
+        refreshWidgetsFromBackground()
+    }
+
+    /** P4-3 桌面小组件 / 通知栏后台静默拉取最新 bootstrap 并即时刷新小组件快照。 */
+    suspend fun refreshWidgetsFromBackground(): Result<Unit> = runCatching {
+        val creds = awaitCredentialsForOpen() ?: error("尚未配对宿主机")
+        awaitTsnetIfNeeded(creds)
+        val boot = api.bootstrap(creds, archived = false)
+        _state.update { st ->
+            st.copy(
+                hostname = boot.hostname,
+                connectionState = ConnectionState.CONNECTED,
+                connectionError = null,
+                projects = boot.projects,
+                threads = boot.threads,
+                agyAccounts = boot.agyAccounts,
             )
         }
+        syncHomeScreenWidgets(_state.value)
     }
 
     fun parsePairingInput(raw: String): Pair<String, String>? {
@@ -747,11 +795,19 @@ class KeyCodeStore(private val appContext: Context) {
 
     fun requestOpenThreadInShell(threadId: String) {
         if (threadId.isBlank()) return
-        _state.update { it.copy(pendingShellThreadId = threadId) }
+        _state.update { it.copy(pendingShellThreadId = threadId, pendingOpenNewSession = false) }
     }
 
     fun consumePendingShellThreadId() {
         _state.update { if (it.pendingShellThreadId != null) it.copy(pendingShellThreadId = null) else it }
+    }
+
+    fun requestOpenNewSessionInShell() {
+        _state.update { it.copy(pendingShellThreadId = null, pendingOpenNewSession = true) }
+    }
+
+    fun consumePendingOpenNewSession() {
+        _state.update { if (it.pendingOpenNewSession) it.copy(pendingOpenNewSession = false) else it }
     }
 
     fun triggerManualPing() {

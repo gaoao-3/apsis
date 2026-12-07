@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Apsis Retro Handheld LCD Palette (Light Mode) -->
+    <color name="widget_shell_bg">#DBD7C8</color>
+    <color name="widget_shell_border">#232721</color>
+    <color name="widget_lcd_bg">#C8D2B6</color>
+    <color name="widget_lcd_border">#3F4E36</color>
+    <color name="widget_lcd_ink">#1B2416</color>
+    <color name="widget_lcd_muted">#3F4E36</color>
+    <color name="widget_lcd_divider">#331B2416</color>
+    <color name="widget_shell_title">#1C1F1A</color>
+    <color name="widget_shell_sub">#474D43</color>
+    <color name="widget_btn_yellow_bg">#F5B400</color>
+    <color name="widget_btn_yellow_ink">#1C1F1A</color>
+    <color name="widget_btn_outline_bg">#F5F3EA</color>
+    <color name="widget_btn_outline_ink">#1C1F1A</color>
+    <color name="widget_alert_bg">#F3E2A9</color>
+    <color name="widget_alert_border">#B4690E</color>
+    <color name="widget_alert_ink">#5C3202</color>
+    <color name="widget_approve_bg">#1E7B34</color>
+    <color name="widget_approve_ink">#F5F3EA</color>
+    <color name="widget_deny_bg">#E04B3E</color>
+    <color name="widget_deny_ink">#FFFDF8</color>
+    <color name="widget_status_online">#1E7B34</color>
+    <color name="widget_status_running">#1D4ED8</color>
+    <color name="widget_status_waiting">#B4690E</color>
+    <color name="widget_status_offline">#6B7166</color>
+</resources>

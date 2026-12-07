@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.RemoteInput as CompatRemoteInput
 import dev.keycode.app.KeyCodeApp
+import dev.keycode.app.widget.WidgetSnapshotStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -45,10 +46,61 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
-                        store.quickReplyFromNotification(threadId, replyText, isRunning = false)
+                        val res = store.quickReplyFromNotification(threadId, replyText, isRunning = false)
+                        if (res.isSuccess) {
+                            NotificationHelper.postActionFeedback(
+                                context = context.applicationContext,
+                                threadId = threadId,
+                                title = "✓ 已发送追问",
+                                body = replyText.take(120),
+                                success = true,
+                            )
+                        } else {
+                            NotificationHelper.postActionFeedback(
+                                context = context.applicationContext,
+                                threadId = threadId,
+                                title = "追问未送达 · 点此打开会话",
+                                body = res.exceptionOrNull()?.message?.take(120) ?: "网络连接不可用，请打开会话重试",
+                                success = false,
+                            )
+                        }
                     } finally {
-                        // 结束内联回复转圈并同步更新/撤销提醒分组摘要
-                        NotificationHelper.cancelThreadAlert(context.applicationContext, threadId)
+                        pending.finish()
+                    }
+                }
+            }
+
+            NotificationHelper.ACTION_ALERT_RESPOND_INPUT -> {
+                val threadId = intent.getStringExtra(NotificationHelper.EXTRA_THREAD_ID) ?: return
+                val requestId = intent.getStringExtra(NotificationHelper.EXTRA_REQUEST_ID) ?: return
+                val replyText = CompatRemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(NotificationHelper.KEY_ALERT_REPLY_TEXT)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                if (replyText.isEmpty()) return
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val res = store.respondInputFromNotification(threadId, requestId, replyText)
+                        if (res.isSuccess) {
+                            NotificationHelper.postActionFeedback(
+                                context = context.applicationContext,
+                                threadId = threadId,
+                                title = "✓ 已提交决策回复",
+                                body = replyText.take(120),
+                                success = true,
+                            )
+                        } else {
+                            NotificationHelper.postActionFeedback(
+                                context = context.applicationContext,
+                                threadId = threadId,
+                                title = "回复决策失败 · 点此打开会话",
+                                body = res.exceptionOrNull()?.message?.take(120) ?: "请求可能已过期或网络断开",
+                                success = false,
+                            )
+                        }
+                    } finally {
                         pending.finish()
                     }
                 }
@@ -93,9 +145,76 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
-                        store.respondApprovalFromNotification(threadId, requestId, confirmed)
+                        val res = store.respondApprovalFromNotification(threadId, requestId, confirmed)
+                        if (res.isSuccess) {
+                            NotificationHelper.postActionFeedback(
+                                context = context.applicationContext,
+                                threadId = threadId,
+                                title = if (confirmed) "✓ 已批准请求" else "已拒绝请求",
+                                body = if (confirmed) "智能体正在继续执行任务…" else "已取消本次待审批操作",
+                                success = true,
+                            )
+                        } else {
+                            NotificationHelper.postActionFeedback(
+                                context = context.applicationContext,
+                                threadId = threadId,
+                                title = "审批未送达 · 点此打开会话",
+                                body = res.exceptionOrNull()?.message?.take(120) ?: "网络连接不可用或审批已过期",
+                                success = false,
+                            )
+                        }
                     } finally {
-                        NotificationHelper.cancelThreadAlert(context.applicationContext, threadId)
+                        pending.finish()
+                    }
+                }
+            }
+
+            WidgetSnapshotStore.ACTION_WIDGET_REFRESH -> {
+                val appCtx = context.applicationContext
+                WidgetSnapshotStore.setTransientBanner(appCtx, "↻ 正在同步宿主机状态…")
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val res = store.refreshWidgetsFromBackground()
+                        if (res.isFailure) {
+                            WidgetSnapshotStore.setTransientBanner(
+                                appCtx,
+                                "离线 · ${res.exceptionOrNull()?.message?.take(28) ?: "同步失败"}",
+                            )
+                        }
+                    } finally {
+                        pending.finish()
+                    }
+                }
+            }
+
+            WidgetSnapshotStore.ACTION_WIDGET_APPROVE,
+            WidgetSnapshotStore.ACTION_WIDGET_DENY -> {
+                val appCtx = context.applicationContext
+                val threadId = intent.getStringExtra(WidgetSnapshotStore.EXTRA_WIDGET_THREAD_ID) ?: return
+                val requestId = intent.getStringExtra(WidgetSnapshotStore.EXTRA_WIDGET_REQUEST_ID) ?: return
+                val confirmed = action == WidgetSnapshotStore.ACTION_WIDGET_APPROVE
+                WidgetSnapshotStore.setTransientBanner(
+                    appCtx,
+                    if (confirmed) "⏳ 正在批准请求…" else "⏳ 正在拒绝请求…",
+                )
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val res = store.respondApprovalFromNotification(threadId, requestId, confirmed)
+                        if (res.isSuccess) {
+                            NotificationHelper.cancelThreadAlert(appCtx, threadId)
+                            WidgetSnapshotStore.setTransientBanner(
+                                appCtx,
+                                if (confirmed) "✓ 已批准 · 智能体继续执行中" else "已拒绝本次审批",
+                            )
+                        } else {
+                            WidgetSnapshotStore.setTransientBanner(
+                                appCtx,
+                                "✗ 审批失败 · 点击打开会话",
+                            )
+                        }
+                    } finally {
                         pending.finish()
                     }
                 }

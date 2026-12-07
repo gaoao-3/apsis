@@ -135,13 +135,19 @@ class MainActivity : ComponentActivity() {
             val deepLink = pendingDeepLink.value
             LaunchedEffect(deepLink, state.preferences.credentials) {
                 val uriStr = deepLink ?: return@LaunchedEffect
-                if (uriStr.startsWith("keycode://threads/", ignoreCase = true) &&
-                    state.preferences.credentials != null
-                ) {
-                    val threadId = uriStr.removePrefix("keycode://threads/").substringBefore('?')
-                    if (threadId.isNotBlank()) {
+                if (state.preferences.credentials == null) return@LaunchedEffect
+                when {
+                    uriStr.startsWith("keycode://threads/", ignoreCase = true) -> {
+                        val threadId = uriStr.removePrefix("keycode://threads/").substringBefore('?')
+                        if (threadId.isNotBlank()) {
+                            pendingDeepLink.value = null
+                            store.requestOpenThreadInShell(threadId)
+                            navController.popBackStack("home", inclusive = false)
+                        }
+                    }
+                    uriStr.startsWith("keycode://new-session", ignoreCase = true) -> {
                         pendingDeepLink.value = null
-                        store.requestOpenThreadInShell(threadId)
+                        store.requestOpenNewSessionInShell()
                         navController.popBackStack("home", inclusive = false)
                     }
                 }

@@ -89,7 +89,7 @@
         <receiver
             android:name=".widget.SessionsWidgetProvider"
             android:exported="true"
-            android:label="KeyCode 会话状态">
+            android:label="Apsis · LCD 会话终端">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -101,7 +101,7 @@
         <receiver
             android:name=".widget.QuotaWidgetProvider"
             android:exported="true"
-            android:label="KeyCode 配额与用量">
+            android:label="Apsis · LCD 配额看板">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

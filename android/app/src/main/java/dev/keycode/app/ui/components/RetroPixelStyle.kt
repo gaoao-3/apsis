@@ -3,9 +3,17 @@ package dev.keycode.app.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -20,10 +28,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.KeyCodePalette
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 val LocalUiMaterialStyle = staticCompositionLocalOf { UiMaterialStyle.RETRO_LCD }
 
@@ -341,5 +351,85 @@ fun PixelSegmentBar(
                 cornerRadius = CornerRadius(r, r),
             )
         }
+    }
+}
+
+/**
+ * 统一的双材质底部抽屉壳层：
+ * - RETRO_LCD：使用 consoleShell 底色、12dp 硬朗像素顶角与 40x4dp 像素拖柄
+ * - GLASS：使用 canvas 底色、24dp 柔和顶角与药丸拖柄
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ApsisModalBottomSheet(
+    onDismissRequest: () -> Unit,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    modifier: Modifier = Modifier,
+    showDragHandle: Boolean = true,
+    glassContainerColor: Color? = null,
+    retroContainerColor: Color? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val retro = retroLcdTokens(dark)
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        modifier = modifier,
+        containerColor = if (isRetro) (retroContainerColor ?: retro.consoleShell) else (glassContainerColor ?: palette.canvas),
+        contentColor = palette.foreground,
+        shape = RoundedCornerShape(
+            topStart = if (isRetro) 12.dp else 24.dp,
+            topEnd = if (isRetro) 12.dp else 24.dp,
+        ),
+        dragHandle = if (showDragHandle) {
+            {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 10.dp, bottom = 6.dp)
+                        .width(if (isRetro) 40.dp else 36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(if (isRetro) 1.dp else 2.dp))
+                        .background(if (isRetro) retro.border else palette.separator),
+                )
+            }
+        } else {
+            null
+        },
+        content = content,
+    )
+}
+
+/**
+ * 底部抽屉内部统一双材质卡片：RETRO_LCD 下为硬描边硬阴影像素盒，GLASS 下为柔和圆角边框卡。
+ */
+@Composable
+fun Modifier.apsisSheetCard(
+    glassCornerRadius: Dp = 16.dp,
+    accentBorder: Color? = null,
+): Modifier {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    return if (isRetro) {
+        val retro = retroLcdTokens(dark)
+        this.retroHardBox(
+            cornerRadius = 6.dp,
+            backgroundColor = retro.card,
+            borderColor = accentBorder ?: retro.border,
+            shadowColor = retro.hardShadow,
+            borderWidth = 1.5.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 2.dp,
+            topBevelColor = retro.topBevel,
+        )
+    } else {
+        val shape = RoundedCornerShape(glassCornerRadius)
+        this
+            .clip(shape)
+            .background(palette.card)
+            .border(0.75.dp, accentBorder ?: palette.border, shape)
     }
 }

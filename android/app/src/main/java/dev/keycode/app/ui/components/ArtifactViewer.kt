@@ -1322,10 +1322,10 @@ fun ArtifactViewerDialog(
         val cur = detail!!
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val sheetReveal = rememberSheetReveal(sheetState)
-        ModalBottomSheet(
+        ApsisModalBottomSheet(
             onDismissRequest = { showVersionSheet = false },
             sheetState = sheetState,
-            containerColor = palette.card,
+            glassContainerColor = palette.card,
         ) {
             Column(
                 modifier = Modifier
@@ -3056,11 +3056,11 @@ fun ArtifactLibrarySheet(
     val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val retro = retroLcdTokens(isDark)
 
-    ModalBottomSheet(
+    ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (isRetro) retro.canvas else palette.card,
-        shape = RoundedCornerShape(topStart = if (isRetro) 10.dp else 24.dp, topEnd = if (isRetro) 10.dp else 24.dp),
+        glassContainerColor = palette.card,
+        retroContainerColor = retro.canvas,
     ) {
         Column(
             modifier = Modifier

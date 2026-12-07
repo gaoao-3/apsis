@@ -50,7 +50,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import dev.keycode.app.ui.components.ApsisModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -1185,10 +1185,10 @@ private fun ChannelEditorSheet(
         )
     }
 
-    ModalBottomSheet(
+    ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.chrome,
+        glassContainerColor = palette.chrome,
     ) {
         Column(
             modifier =
@@ -1702,10 +1702,10 @@ private fun PiProviderEditorSheet(
         return map
     }
 
-    ModalBottomSheet(
+    ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.chrome,
+        glassContainerColor = palette.chrome,
     ) {
         Column(
             modifier =

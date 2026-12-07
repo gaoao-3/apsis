@@ -34,7 +34,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import dev.keycode.app.ui.components.ApsisModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -340,12 +340,12 @@ internal fun QuickBashSheet(
     val termErrFg = Color(0xFFFF8A80)
 
     val sheetReveal = rememberSheetReveal(sheetState)
-    ModalBottomSheet(
+    ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (isRetro) retro.canvas else palette.chrome,
-        shape = RoundedCornerShape(topStart = if (isRetro) 10.dp else 22.dp, topEnd = if (isRetro) 10.dp else 22.dp),
-        dragHandle = null,
+        showDragHandle = false,
+        glassContainerColor = palette.chrome,
+        retroContainerColor = retro.canvas,
     ) {
         Column(
             modifier = Modifier

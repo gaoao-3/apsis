@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AgentChannel
 import dev.keycode.app.data.AgyAccountInfo
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
@@ -112,19 +114,22 @@ fun EngineSwitchSheet(
             onLoadQuotas?.invoke()
         }
     }
-    ModalBottomSheet(
+    val sheetReveal = rememberSheetReveal(sheetState)
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.chrome,
+        glassContainerColor = palette.chrome,
     ) {
         Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
+                    .sheetReveal(sheetReveal)
+                    .padding(horizontal = 16.dp)
                     .padding(bottom = 20.dp)
                     .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
                 text = "切换 Agent 渠道",
@@ -361,8 +366,8 @@ fun EngineSwitchSheet(
                     !isBusy &&
                         (selectedChannel?.enabled ?: true) &&
                         !(selectedDriver == "agy" && usableAccounts.isEmpty()),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(if (isRetro) 6.dp else 12.dp),
+                modifier = Modifier.fillMaxWidth().springPress(targetScale = 0.96f),
             ) {
                 val isSameChannel = selectedChannel != null && selectedChannel.id == effectiveCurrentId
                 Text(if (isSameChannel) "应用" else "切换渠道")
@@ -387,8 +392,13 @@ private fun ChannelSwitchOption(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .apsisSheetCard(
+                    glassCornerRadius = 12.dp,
+                    accentBorder = if (selected) palette.accent.copy(alpha = 0.85f) else null,
+                )
+                .springPress(targetScale = 0.98f)
                 .selectable(selected = selected, enabled = enabled, onClick = onClick)
-                .padding(vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, enabled = enabled, onClick = onClick)
@@ -432,11 +442,14 @@ private fun SmallChannelBadge(
     containerColor: Color,
     contentColor: Color,
 ) {
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val shape = RoundedCornerShape(if (isRetro) 4.dp else 6.dp)
     Box(
         modifier =
             Modifier
-                .clip(RoundedCornerShape(6.dp))
+                .clip(shape)
                 .background(containerColor)
+                .then(if (isRetro) Modifier.border(1.dp, contentColor.copy(alpha = 0.45f), shape) else Modifier)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(

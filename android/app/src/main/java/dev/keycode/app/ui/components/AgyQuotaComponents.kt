@@ -2,12 +2,14 @@ package dev.keycode.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,8 +34,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -44,6 +44,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +57,7 @@ import dev.keycode.app.data.AgyAccountQuota
 import dev.keycode.app.data.AgyQuotaBucket
 import dev.keycode.app.data.AgyQuotaCredit
 import dev.keycode.app.data.AgyQuotaGroup
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import java.time.Instant
@@ -284,21 +289,19 @@ fun AgyAccountQuotaCard(
     val hasDistinctLabel =
         !account.label.isNullOrBlank() && account.label.trim() != account.email
     val hasActions = onSetDefault != null || onEditLabel != null || onDelete != null
-    val borderColor =
+    val accentBorder =
         when {
-            highlightCurrent -> palette.accent.copy(alpha = 0.7f)
-            account.isDefault && !isArchived -> palette.accent.copy(alpha = 0.5f)
-            isHealthDisabled && !isArchived -> palette.danger.copy(alpha = 0.45f)
-            else -> palette.separator
+            highlightCurrent -> palette.accent.copy(alpha = 0.85f)
+            account.isDefault && !isArchived -> palette.accent.copy(alpha = 0.6f)
+            isHealthDisabled && !isArchived -> palette.danger.copy(alpha = 0.55f)
+            else -> null
         }
 
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.card)
-                .border(if (highlightCurrent || (account.isDefault && !isArchived)) 1.dp else 0.5.dp, borderColor, RoundedCornerShape(14.dp))
+                .apsisSheetCard(glassCornerRadius = 14.dp, accentBorder = accentBorder)
                 .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -519,16 +522,22 @@ fun AgyAccountQuotaCard(
                         color = palette.mutedText,
                     )
                 } else if (!isArchived && !account.isDefault && !isHealthDisabled && onSetDefault != null) {
-                    OutlinedButton(
+                    QuotaActionButton(
+                        enabled = true,
                         onClick = onSetDefault,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Star,
                             contentDescription = null,
+                            tint = palette.accent,
                             modifier = Modifier.size(15.dp),
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("设为默认", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = "设为默认",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
                     }
                 }
 
@@ -643,24 +652,36 @@ private fun AgyQuotaBucketRow(
             )
         }
 
-        // Crisp rounded progress bar
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(palette.separator.copy(alpha = 0.45f)),
-        ) {
-            if (fraction > 0.0) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(fraction.toFloat().coerceIn(0.02f, 1f))
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(barColor),
-                )
+        // Dual-mode progress bar (20-cell PixelSegmentBar in RETRO_LCD / smooth bar in GLASS)
+        val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+        if (isRetro) {
+            val retro = retroLcdTokens(palette.canvas.luminance() < 0.18f)
+            PixelSegmentBar(
+                fraction = fraction,
+                onColor = barColor,
+                offColor = retro.lcdBarOff,
+                segments = 20,
+                height = 7.dp,
+            )
+        } else {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(palette.separator.copy(alpha = 0.45f)),
+            ) {
+                if (fraction > 0.0) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(fraction.toFloat().coerceIn(0.02f, 1f))
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(barColor),
+                    )
+                }
             }
         }
     }
@@ -672,11 +693,14 @@ internal fun QuotaPill(
     bg: Color,
     fg: Color,
 ) {
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val shape = RoundedCornerShape(if (isRetro) 4.dp else 6.dp)
     Box(
         modifier =
             Modifier
-                .clip(RoundedCornerShape(6.dp))
+                .clip(shape)
                 .background(bg)
+                .then(if (isRetro) Modifier.border(1.dp, fg.copy(alpha = 0.45f), shape) else Modifier)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(
@@ -721,7 +745,7 @@ fun AgyQuotaSheet(
         }
     }
 
-    ModalBottomSheet(
+    ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
@@ -764,21 +788,32 @@ fun AgyQuotaSheet(
                         )
                     }
                 }
-                OutlinedButton(
-                    onClick = onRefreshAll,
+                Spacer(Modifier.width(8.dp))
+                QuotaActionButton(
                     enabled = !isRefreshingAll && accounts.isNotEmpty(),
+                    onClick = onRefreshAll,
                 ) {
                     if (isRefreshingAll) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            tint = palette.foreground,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
-                    Spacer(Modifier.width(4.dp))
-                    Text("刷新", maxLines = 1)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "刷新",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = palette.foreground,
+                        maxLines = 1,
+                    )
                 }
             }
 
@@ -809,4 +844,50 @@ fun AgyQuotaSheet(
             }
         }
     }
+}
+
+@Composable
+private fun QuotaActionButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val dark = palette.canvas.luminance() < 0.18f
+    val surfaceMod = if (isRetro) {
+        val retro = retroLcdTokens(dark)
+        Modifier.retroHardBox(
+            cornerRadius = 6.dp,
+            backgroundColor = retro.card,
+            borderColor = retro.border,
+            shadowColor = retro.hardShadow,
+            borderWidth = 1.5.dp,
+            shadowOffsetX = 1.5.dp,
+            shadowOffsetY = 2.dp,
+            topBevelColor = retro.topBevel,
+        )
+    } else {
+        val shape = RoundedCornerShape(10.dp)
+        Modifier
+            .clip(shape)
+            .background(palette.card)
+            .border(0.75.dp, palette.border, shape)
+    }
+    Row(
+        modifier =
+            Modifier
+                .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+                .then(surfaceMod)
+                .springPress(targetScale = 0.94f)
+                .clickable(enabled = enabled) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        content = content,
+    )
 }

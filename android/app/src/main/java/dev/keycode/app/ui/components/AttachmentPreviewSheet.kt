@@ -59,7 +59,7 @@ fun AttachmentPreviewSheet(
             else -> Icons.Rounded.InsertDriveFile
         }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier =
                 Modifier

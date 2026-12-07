@@ -152,7 +152,7 @@ fun ExternalSessionsSheet(
 
     LaunchedEffect(selectedSource) { reload() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -441,7 +441,7 @@ fun ScheduledTasksSheet(
 
     LaunchedEffect(Unit) { reload() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

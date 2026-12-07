@@ -20,7 +20,6 @@ import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -28,8 +27,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 /**
@@ -56,16 +58,16 @@ fun MessageActionSheet(
     val reveal = rememberSheetReveal(sheetState)
     val palette = LocalKeyCodePalette.current
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .sheetReveal(reveal)
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = 16.dp)
                     .navigationBarsPadding()
                     .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = "消息操作",
@@ -146,13 +148,19 @@ private fun ActionRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .apsisSheetCard(glassCornerRadius = 13.dp)
+                .springPress(targetScale = 0.97f)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+                .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -160,7 +168,7 @@ private fun ActionRow(
             modifier =
                 Modifier
                     .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
                     .background(palette.accent.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {

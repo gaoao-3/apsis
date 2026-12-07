@@ -211,7 +211,7 @@ fun CheckpointsSheet(
 
     LaunchedEffect(Unit) { onRefresh() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier =
                 Modifier
@@ -1169,7 +1169,7 @@ fun GitBranchSheet(
     val palette = LocalKeyCodePalette.current
     var newBranch by remember { mutableStateOf("") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier =
                 Modifier
@@ -1268,7 +1268,7 @@ fun GitStashSheet(
     val palette = LocalKeyCodePalette.current
     var memo by remember { mutableStateOf("") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier =
                 Modifier

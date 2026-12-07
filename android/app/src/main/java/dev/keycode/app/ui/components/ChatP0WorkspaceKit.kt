@@ -846,7 +846,7 @@ internal fun PromptStashSheet(
     val monoFont = LocalCodeFontFamily.current
     var tab by remember { mutableIntStateOf(if (stashedDrafts.isNotEmpty()) 0 else 1) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -984,7 +984,7 @@ internal fun AssistantQuotePickerSheet(
     val paragraphs = remember(sourceMarkdown) { extractQuoteParagraphs(sourceMarkdown) }
     var selectedText by remember(sourceMarkdown) { mutableStateOf(paragraphs.firstOrNull().orEmpty()) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

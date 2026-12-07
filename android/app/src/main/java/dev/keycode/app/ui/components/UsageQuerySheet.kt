@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.ContextStats
 import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.data.UsageResponse
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -296,7 +297,7 @@ fun UsageQuerySheet(
     }
 
     val sheetReveal = rememberSheetReveal(sheetState)
-    ModalBottomSheet(
+    ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
@@ -380,21 +381,29 @@ fun UsageQuerySheet(
             }
 
             // Primary Tabs: 限额 / Token / 费用
+            val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.groupedCard)
+                    .apsisSheetCard(glassCornerRadius = 14.dp)
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 listOf("limit" to "限额", "token" to "Token", "cost" to "费用").forEach { (tabKey, label) ->
                     val selected = selectedMetricTab == tabKey
+                    val tabShape = RoundedCornerShape(if (isRetro) 4.dp else 10.dp)
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(tabShape)
                             .background(if (selected) palette.accentSoft else Color.Transparent)
+                            .then(
+                                if (isRetro && selected) {
+                                    Modifier.border(1.dp, palette.accent.copy(alpha = 0.65f), tabShape)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 selectedMetricTab = tabKey

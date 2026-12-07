@@ -1767,7 +1767,7 @@ fun ModelPickerSheet(
     }
 
     val sheetReveal = rememberSheetReveal(sheetState)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

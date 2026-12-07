@@ -313,24 +313,9 @@ fun ContextDetailsSheet(
     }
 
     val sheetReveal = rememberSheetReveal(sheetState)
-    ModalBottomSheet(
+    ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (isRetro) retro.consoleShell else palette.canvas,
-        shape = RoundedCornerShape(
-            topStart = if (isRetro) 12.dp else 24.dp,
-            topEnd = if (isRetro) 12.dp else 24.dp,
-        ),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .width(if (isRetro) 40.dp else 36.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(if (isRetro) 1.dp else 2.dp))
-                    .background(if (isRetro) retro.border else palette.separator),
-            )
-        },
     ) {
         Column(
             modifier = Modifier

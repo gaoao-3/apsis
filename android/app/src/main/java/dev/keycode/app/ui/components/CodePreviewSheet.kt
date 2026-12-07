@@ -75,7 +75,7 @@ fun CodePreviewSheet(
             lineHeight = 18.sp,
         )
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier =
                 Modifier

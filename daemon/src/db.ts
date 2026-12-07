@@ -605,6 +605,49 @@ export class KeyCodeDatabase {
 
     // 幂等将历史 messages.usage_json 迁移至独立持久化账本 usage_ledger（删会话/清消息不再丢用量）
     this.backfillUsageLedgerFromMessages();
+
+    // P3-4: 全历史消息 FTS5 索引 + 自动触发器 + 一次性存量回填
+    this.ensureMessagesFtsIndex();
+  }
+
+  private ensureMessagesFtsIndex(): void {
+    this.sqlite.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+        message_id UNINDEXED,
+        thread_id UNINDEXED,
+        role UNINDEXED,
+        text,
+        tokenize='unicode61'
+      );
+
+      CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ai AFTER INSERT ON messages BEGIN
+        INSERT INTO messages_fts(message_id, thread_id, role, text)
+        VALUES (new.id, new.thread_id, new.role, new.text);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ad AFTER DELETE ON messages BEGIN
+        DELETE FROM messages_fts WHERE message_id = old.id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_messages_fts_au AFTER UPDATE OF text ON messages BEGIN
+        DELETE FROM messages_fts WHERE message_id = old.id;
+        INSERT INTO messages_fts(message_id, thread_id, role, text)
+        VALUES (new.id, new.thread_id, new.role, new.text);
+      END;
+    `);
+
+    const backfilled = this.sqlite
+      .prepare("SELECT value FROM meta WHERE key = 'fts5_messages_backfilled_v1'")
+      .get() as { value: string } | undefined;
+    if (!backfilled) {
+      this.sqlite.exec("DELETE FROM messages_fts;");
+      this.sqlite.exec(
+        "INSERT INTO messages_fts(message_id, thread_id, role, text) SELECT id, thread_id, role, text FROM messages;",
+      );
+      this.sqlite
+        .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('fts5_messages_backfilled_v1', '1')")
+        .run();
+    }
   }
 
   getOrCreateEnvironmentId(): string {
@@ -3074,5 +3117,254 @@ export class KeyCodeDatabase {
       this.updateThread(targetThreadId, { latestAssistantPreview: lastAssistantPreview });
     }
     return cloned;
+  }
+
+  // --- P3-4: Global Full-Text Search across Threads, Messages (FTS5 + CJK), and Artifacts ---
+
+  searchGlobalHistory(
+    rawQuery: string,
+    limit = 30,
+  ): {
+    readonly query: string;
+    readonly total: number;
+    readonly hits: ReadonlyArray<{
+      readonly kind: "thread" | "message" | "artifact";
+      readonly id: string;
+      readonly threadId: string | null;
+      readonly threadTitle: string;
+      readonly projectName: string | null;
+      readonly role: string | null;
+      readonly artifactId: string | null;
+      readonly artifactKind: string | null;
+      readonly snippet: string;
+      readonly timestamp: string;
+    }>;
+  } {
+    const query = rawQuery.trim();
+    if (!query) {
+      return { query: "", total: 0, hits: [] };
+    }
+    const maxTotal = Math.max(1, Math.min(60, Math.floor(limit || 30)));
+    const escapedLike = `%${query.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_")}%`;
+
+    const buildSnippet = (source: string, needle: string): string => {
+      const normalized = source.replace(/\s+/g, " ").trim();
+      if (!normalized) return "";
+      const lower = normalized.toLowerCase();
+      const idx = lower.indexOf(needle.toLowerCase());
+      if (idx === -1) {
+        return normalized.length > 120 ? `${normalized.slice(0, 120)}…` : normalized;
+      }
+      const start = Math.max(0, idx - 36);
+      const end = Math.min(normalized.length, idx + needle.length + 72);
+      const prefix = start > 0 ? "…" : "";
+      const suffix = end < normalized.length ? "…" : "";
+      return `${prefix}${normalized.slice(start, end)}${suffix}`;
+    };
+
+    type SearchHit = {
+      readonly kind: "thread" | "message" | "artifact";
+      readonly id: string;
+      readonly threadId: string | null;
+      readonly threadTitle: string;
+      readonly projectName: string | null;
+      readonly role: string | null;
+      readonly artifactId: string | null;
+      readonly artifactKind: string | null;
+      readonly snippet: string;
+      readonly timestamp: string;
+    };
+
+    const hits: SearchHit[] = [];
+
+    // 1. Thread titles & branch matches
+    const threadLimit = Math.min(8, maxTotal);
+    const threadRows = this.sqlite
+      .prepare(
+        `SELECT t.id, t.title, t.branch, t.latest_assistant_preview, t.updated_at, p.name AS project_name
+         FROM threads t
+         LEFT JOIN projects p ON p.id = t.project_id
+         WHERE t.title LIKE ? ESCAPE '\\'
+            OR COALESCE(t.branch, '') LIKE ? ESCAPE '\\'
+            OR COALESCE(t.latest_assistant_preview, '') LIKE ? ESCAPE '\\'
+         ORDER BY t.updated_at DESC
+         LIMIT ?`,
+      )
+      .all(escapedLike, escapedLike, escapedLike, threadLimit) as Array<{
+      id: string;
+      title: string;
+      branch: string | null;
+      latest_assistant_preview: string | null;
+      updated_at: string;
+      project_name: string | null;
+    }>;
+
+    for (const r of threadRows) {
+      const snippetSource =
+        r.latest_assistant_preview?.trim() || (r.branch ? `分支 ${r.branch}` : r.title);
+      hits.push({
+        kind: "thread",
+        id: `thread:${r.id}`,
+        threadId: r.id,
+        threadTitle: r.title,
+        projectName: r.project_name,
+        role: null,
+        artifactId: null,
+        artifactKind: null,
+        snippet: buildSnippet(snippetSource, query),
+        timestamp: r.updated_at,
+      });
+    }
+
+    // 2. Artifact title / note / latest version content matches
+    const artifactLimit = Math.min(10, Math.max(4, maxTotal - hits.length));
+    const artifactRows = this.sqlite
+      .prepare(
+        `SELECT a.id, a.title, a.kind, a.thread_id, a.latest_note, a.updated_at,
+                t.title AS thread_title, p.name AS project_name,
+                v.content AS version_content
+         FROM artifacts a
+         LEFT JOIN threads t ON t.id = a.thread_id
+         LEFT JOIN projects p ON p.id = t.project_id
+         LEFT JOIN artifact_versions v ON v.artifact_id = a.id AND v.version = a.current_version
+         WHERE a.deleted_at IS NULL
+           AND (
+             a.title LIKE ? ESCAPE '\\'
+             OR COALESCE(a.latest_note, '') LIKE ? ESCAPE '\\'
+             OR COALESCE(v.content, '') LIKE ? ESCAPE '\\'
+           )
+         ORDER BY a.updated_at DESC
+         LIMIT ?`,
+      )
+      .all(escapedLike, escapedLike, escapedLike, artifactLimit) as Array<{
+      id: string;
+      title: string;
+      kind: string;
+      thread_id: string | null;
+      latest_note: string | null;
+      updated_at: string;
+      thread_title: string | null;
+      project_name: string | null;
+      version_content: string | null;
+    }>;
+
+    for (const a of artifactRows) {
+      const snippetSource =
+        (a.latest_note && a.latest_note.toLowerCase().includes(query.toLowerCase()) ? a.latest_note : null) ||
+        (a.version_content && a.version_content.toLowerCase().includes(query.toLowerCase())
+          ? a.version_content.replace(/<[^>]+>/g, " ")
+          : null) ||
+        a.latest_note ||
+        a.title;
+      hits.push({
+        kind: "artifact",
+        id: `artifact:${a.id}`,
+        threadId: a.thread_id,
+        threadTitle: a.title,
+        projectName: a.project_name ?? a.thread_title,
+        role: null,
+        artifactId: a.id,
+        artifactKind: a.kind,
+        snippet: buildSnippet(snippetSource, query),
+        timestamp: a.updated_at,
+      });
+    }
+
+    // 3. Message full-text search: FTS5 for Latin/alphanumeric tokens + CJK-safe LIKE fallback
+    const remaining = Math.max(0, maxTotal - hits.length);
+    if (remaining > 0) {
+      const seenMsgIds = new Set<string>();
+      const hasCjk = /[\u3400-\u9fff\uf900-\ufaff]/.test(query);
+      const asciiTokens = query
+        .split(/\s+/)
+        .map((t) => t.replace(/["'()*^~]/g, "").trim())
+        .filter((t) => /^[a-zA-Z0-9_]{2,}$/.test(t));
+
+      const pushMsgRows = (
+        rows: Array<{
+          id: string;
+          thread_id: string;
+          role: string;
+          text: string;
+          created_at: string;
+          thread_title: string;
+          project_name: string | null;
+        }>,
+      ) => {
+        for (const m of rows) {
+          if (seenMsgIds.has(m.id) || hits.length >= maxTotal) continue;
+          seenMsgIds.add(m.id);
+          hits.push({
+            kind: "message",
+            id: `msg:${m.id}`,
+            threadId: m.thread_id,
+            threadTitle: m.thread_title,
+            projectName: m.project_name,
+            role: m.role,
+            artifactId: null,
+            artifactKind: null,
+            snippet: buildSnippet(m.text, query),
+            timestamp: m.created_at,
+          });
+        }
+      };
+
+      if (!hasCjk && asciiTokens.length > 0 && asciiTokens.join(" ").length >= 2) {
+        const ftsExpr = asciiTokens.map((t) => `"${t}"*`).join(" AND ");
+        try {
+          const ftsRows = this.sqlite
+            .prepare(
+              `SELECT m.id, m.thread_id, m.role, m.text, m.created_at,
+                      t.title AS thread_title, p.name AS project_name
+               FROM messages_fts f
+               JOIN messages m ON m.id = f.message_id
+               JOIN threads t ON t.id = m.thread_id
+               LEFT JOIN projects p ON p.id = t.project_id
+               WHERE messages_fts MATCH ?
+               ORDER BY m.created_at DESC
+               LIMIT ?`,
+            )
+            .all(ftsExpr, remaining) as Array<{
+            id: string;
+            thread_id: string;
+            role: string;
+            text: string;
+            created_at: string;
+            thread_title: string;
+            project_name: string | null;
+          }>;
+          pushMsgRows(ftsRows);
+        } catch {
+          // FTS5 expression fallback to LIKE below
+        }
+      }
+
+      if (hits.length < maxTotal) {
+        const likeLimit = maxTotal - hits.length;
+        const likeRows = this.sqlite
+          .prepare(
+            `SELECT m.id, m.thread_id, m.role, m.text, m.created_at,
+                    t.title AS thread_title, p.name AS project_name
+             FROM messages m
+             JOIN threads t ON t.id = m.thread_id
+             LEFT JOIN projects p ON p.id = t.project_id
+             WHERE m.text LIKE ? ESCAPE '\\'
+             ORDER BY m.created_at DESC
+             LIMIT ?`,
+          )
+          .all(escapedLike, likeLimit + seenMsgIds.size) as Array<{
+          id: string;
+          thread_id: string;
+          role: string;
+          text: string;
+          created_at: string;
+          thread_title: string;
+          project_name: string | null;
+        }>;
+        pushMsgRows(likeRows);
+      }
+    }
+
+    return { query, total: hits.length, hits };
   }
 }

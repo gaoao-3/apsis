@@ -509,3 +509,255 @@ export async function discardFileChanges(input: {
   fs.rmSync(realAbs, { recursive: false, force: true });
   return { ok: true, path: cleanRel, kind: "removed" };
 }
+
+// --- P3-4: Git Worktree Manager (list / merge / safe remove) ---
+
+export interface GitWorktreeEntry {
+  readonly path: string;
+  readonly head: string;
+  readonly branch: string | null;
+  readonly isMain: boolean;
+  readonly isBare: boolean;
+  readonly isDetached: boolean;
+  readonly isCurrent: boolean;
+  readonly dirtyCount: number;
+  readonly locked: boolean;
+  readonly prunable: boolean;
+}
+
+function safeRealpath(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+export async function listWorktrees(cwd: string): Promise<{
+  readonly isRepo: boolean;
+  readonly mainRoot: string | null;
+  readonly worktrees: readonly GitWorktreeEntry[];
+}> {
+  const topRes = await runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  if (!topRes.ok) {
+    return { isRepo: false, mainRoot: null, worktrees: [] };
+  }
+  const currentRoot = safeRealpath(topRes.stdout.trim());
+  const listRes = await runGit(cwd, ["worktree", "list", "--porcelain"]);
+  if (!listRes.ok) {
+    return { isRepo: true, mainRoot: currentRoot, worktrees: [] };
+  }
+
+  const rawBlocks = listRes.stdout
+    .split(/\r?\n\r?\n+/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  interface ParsedBlock {
+    worktreePath: string;
+    head: string;
+    branch: string | null;
+    isBare: boolean;
+    isDetached: boolean;
+    locked: boolean;
+    prunable: boolean;
+  }
+
+  const parsed: ParsedBlock[] = [];
+  for (const block of rawBlocks) {
+    let worktreePath = "";
+    let head = "";
+    let branch: string | null = null;
+    let isBare = false;
+    let isDetached = false;
+    let locked = false;
+    let prunable = false;
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("worktree ")) {
+        worktreePath = line.slice("worktree ".length).trim();
+      } else if (line.startsWith("HEAD ")) {
+        head = line.slice("HEAD ".length).trim().slice(0, 10);
+      } else if (line.startsWith("branch ")) {
+        const ref = line.slice("branch ".length).trim();
+        branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+      } else if (line === "bare") {
+        isBare = true;
+      } else if (line === "detached") {
+        isDetached = true;
+      } else if (line === "locked" || line.startsWith("locked ")) {
+        locked = true;
+      } else if (line === "prunable" || line.startsWith("prunable ")) {
+        prunable = true;
+      }
+    }
+    if (worktreePath) {
+      parsed.push({ worktreePath, head, branch, isBare, isDetached, locked, prunable });
+    }
+  }
+
+  const entries: GitWorktreeEntry[] = await Promise.all(
+    parsed.map(async (item, idx) => {
+      let dirtyCount = 0;
+      if (!item.isBare && !item.prunable && fs.existsSync(item.worktreePath)) {
+        const st = await runGit(item.worktreePath, ["status", "--porcelain=v1"]);
+        if (st.ok && st.stdout.trim()) {
+          dirtyCount = st.stdout.trim().split(/\r?\n/).filter(Boolean).length;
+        }
+      }
+      const realItem = safeRealpath(item.worktreePath);
+      return {
+        path: item.worktreePath,
+        head: item.head,
+        branch: item.branch,
+        isMain: idx === 0,
+        isBare: item.isBare,
+        isDetached: item.isDetached,
+        isCurrent: realItem === currentRoot,
+        dirtyCount,
+        locked: item.locked,
+        prunable: item.prunable,
+      };
+    }),
+  );
+
+  const mainRoot = entries.find((e) => e.isMain)?.path ?? currentRoot;
+  return { isRepo: true, mainRoot, worktrees: entries };
+}
+
+export async function mergeWorktreeBranch(input: {
+  readonly repoCwd: string;
+  readonly sourceBranch: string;
+  readonly targetBranch?: string;
+}): Promise<
+  | { readonly ok: true; readonly sourceBranch: string; readonly targetBranch: string; readonly output: string }
+  | { readonly ok: false; readonly error: string }
+> {
+  const source = input.sourceBranch.trim();
+  if (!isSafeGitRef(source)) {
+    return { ok: false, error: "待合并分支名无效" };
+  }
+  const targetReq = input.targetBranch?.trim();
+  if (targetReq && !isSafeGitRef(targetReq)) {
+    return { ok: false, error: "目标分支名无效" };
+  }
+
+  const info = await listWorktrees(input.repoCwd);
+  if (!info.isRepo || !info.mainRoot) {
+    return { ok: false, error: "当前目录不是 Git 仓库" };
+  }
+  const mainRoot = info.mainRoot;
+
+  // 主工作区需保持干净后再执行合并，避免误混入未提交代码
+  const mainStatus = await runGit(mainRoot, ["status", "--porcelain=v1"]);
+  if (mainStatus.ok && mainStatus.stdout.trim().length > 0) {
+    return { ok: false, error: "主工作区存在未提交改动，请先提交或 Stash 后再合并 Worktree" };
+  }
+
+  const curBranchRes = await runGit(mainRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const currentMainBranch = curBranchRes.ok ? curBranchRes.stdout.trim() : "";
+  const target = targetReq || currentMainBranch;
+  if (!target || target === "HEAD") {
+    return { ok: false, error: "主工作区处于游离 HEAD，请指定目标分支" };
+  }
+  if (target === source) {
+    return { ok: false, error: "源分支与目标分支相同，无需合并" };
+  }
+
+  if (target !== currentMainBranch) {
+    const coRes = await runGit(mainRoot, ["checkout", target]);
+    if (!coRes.ok) {
+      return { ok: false, error: coRes.stderr.trim() || `切换到目标分支 ${target} 失败` };
+    }
+  }
+
+  const mergeRes = await runGit(mainRoot, [
+    "merge",
+    "--no-ff",
+    "-m",
+    `merge: ${source} into ${target}`,
+    source,
+  ]);
+  if (!mergeRes.ok) {
+    // 冲突时自动回滚，防止主工作区停留在半合并状态
+    await runGit(mainRoot, ["merge", "--abort"]);
+    return {
+      ok: false,
+      error: (mergeRes.stderr || mergeRes.stdout).trim() || `合并 ${source} 到 ${target} 时发生冲突，已自动中止`,
+    };
+  }
+
+  return {
+    ok: true,
+    sourceBranch: source,
+    targetBranch: target,
+    output: (mergeRes.stdout || mergeRes.stderr).trim() || `已将 ${source} 合并到 ${target}`,
+  };
+}
+
+export async function removeWorktree(input: {
+  readonly repoCwd: string;
+  readonly worktreePath: string;
+  readonly worktreesBaseDir: string;
+  readonly force?: boolean;
+  readonly deleteBranch?: boolean;
+  readonly branchName?: string | null;
+}): Promise<
+  | { readonly ok: true; readonly removedPath: string; readonly mainRoot: string; readonly branchDeleted: boolean }
+  | { readonly ok: false; readonly error: string }
+> {
+  const rawTarget = input.worktreePath.trim();
+  if (!rawTarget) {
+    return { ok: false, error: "缺少 Worktree 路径" };
+  }
+
+  const info = await listWorktrees(input.repoCwd);
+  if (!info.isRepo || !info.mainRoot) {
+    return { ok: false, error: "当前目录不是 Git 仓库" };
+  }
+  const mainRoot = info.mainRoot;
+  const realMain = safeRealpath(mainRoot);
+  const realTarget = safeRealpath(rawTarget);
+  if (realTarget === realMain) {
+    return { ok: false, error: "不能移除主仓库工作区" };
+  }
+
+  const realBase = safeRealpath(input.worktreesBaseDir);
+  if (!realTarget.startsWith(realBase + path.sep)) {
+    return { ok: false, error: "拒绝移除非托管 Worktree 目录" };
+  }
+
+  const matched = info.worktrees.find((w) => safeRealpath(w.path) === realTarget);
+  if (!matched) {
+    return { ok: false, error: "未在当前仓库找到对应的 Worktree" };
+  }
+  if (matched.isMain) {
+    return { ok: false, error: "不能移除主仓库工作区" };
+  }
+
+  const args = input.force
+    ? ["worktree", "remove", "--force", "--", matched.path]
+    : ["worktree", "remove", "--", matched.path];
+  const res = await runGit(mainRoot, args);
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.stderr.trim() || "移除 Worktree 失败（若存在未提交改动可勾选强制清理）",
+    };
+  }
+  await runGit(mainRoot, ["worktree", "prune"]);
+
+  let branchDeleted = false;
+  const branchToDelete = (input.branchName ?? matched.branch ?? "").trim();
+  if (input.deleteBranch && branchToDelete && isSafeGitRef(branchToDelete)) {
+    const delFlag = input.force ? "-D" : "-d";
+    const brRes = await runGit(mainRoot, ["branch", delFlag, "--", branchToDelete]);
+    branchDeleted = brRes.ok;
+  }
+
+  return {
+    ok: true,
+    removedPath: matched.path,
+    mainRoot,
+    branchDeleted,
+  };
+}

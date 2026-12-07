@@ -1193,3 +1193,207 @@ data class GitDiscardResponse(
     val path: String = "",
     val kind: String = "restored",
 )
+
+// --- P3-1: GitHub PR & CI Loop ---
+
+@Immutable
+@Serializable
+data class GitHubPrChecksSummary(
+    val pass: Int = 0,
+    val fail: Int = 0,
+    val pending: Int = 0,
+    val state: String = "none",
+)
+
+@Immutable
+@Serializable
+data class GitHubPrItem(
+    val number: Int,
+    val title: String = "",
+    val state: String = "OPEN",
+    val isDraft: Boolean = false,
+    val headRefName: String = "",
+    val baseRefName: String = "",
+    val author: String = "",
+    val url: String = "",
+    val updatedAt: String = "",
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val changedFiles: Int = 0,
+    val reviewDecision: String? = null,
+    val checks: GitHubPrChecksSummary = GitHubPrChecksSummary(),
+)
+
+@Immutable
+@Serializable
+data class GitHubWorkflowRunItem(
+    val databaseId: Long,
+    val displayTitle: String = "",
+    val workflowName: String = "",
+    val headBranch: String = "",
+    val headSha: String = "",
+    val status: String = "",
+    val conclusion: String = "",
+    val event: String = "",
+    val createdAt: String = "",
+    val updatedAt: String = "",
+    val url: String = "",
+)
+
+@Immutable
+@Serializable
+data class GitHubRepoMeta(
+    val nameWithOwner: String = "",
+    val defaultBranch: String = "main",
+    val url: String = "",
+)
+
+@Serializable
+data class GitHubOverviewResponse(
+    val available: Boolean = false,
+    val reason: String? = null,
+    val repo: GitHubRepoMeta? = null,
+    val currentBranch: String? = null,
+    val currentBranchPr: GitHubPrItem? = null,
+    val prs: List<GitHubPrItem> = emptyList(),
+    val runs: List<GitHubWorkflowRunItem> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class GitHubRunJobSummary(
+    val name: String = "",
+    val status: String = "",
+    val conclusion: String = "",
+)
+
+@Serializable
+data class GitHubRunFailedLogResponse(
+    val runId: Long,
+    val displayTitle: String = "",
+    val workflowName: String = "",
+    val headBranch: String = "",
+    val headSha: String = "",
+    val conclusion: String = "",
+    val url: String = "",
+    val failedJobs: List<GitHubRunJobSummary> = emptyList(),
+    val logTail: String = "",
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class GitHubCreatePrResult(
+    val ok: Boolean = true,
+    val url: String = "",
+    val number: Int? = null,
+    val title: String = "",
+    val message: String = "",
+)
+
+@Serializable
+data class GitHubMergePrResult(
+    val ok: Boolean = true,
+    val number: Int = 0,
+    val method: String = "squash",
+    val message: String = "",
+)
+
+// --- P3-2: Global Activity Inbox & Local Offline Outbox ---
+
+@Immutable
+@Serializable
+data class ActivityItem(
+    val id: String,
+    val kind: String,
+    val severity: String = "info",
+    val title: String = "",
+    val subtitle: String = "",
+    val threadId: String? = null,
+    val projectName: String? = null,
+    val badge: String = "",
+    val timestamp: String = "",
+)
+
+@Serializable
+data class ActivityFeedResponse(
+    val attentionCount: Int = 0,
+    val runningCount: Int = 0,
+    val queuedCount: Int = 0,
+    val items: List<ActivityItem> = emptyList(),
+    val generatedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class OfflineOutboxItem(
+    val id: String,
+    val threadId: String,
+    val text: String,
+    val mode: String = "auto",
+    val createdAt: String = "",
+)
+
+// --- P3-4: Git Worktree Manager & Global Full-Text Search ---
+
+@Immutable
+@Serializable
+data class GitWorktreeItem(
+    val path: String,
+    val head: String = "",
+    val branch: String? = null,
+    val isMain: Boolean = false,
+    val isBare: Boolean = false,
+    val isDetached: Boolean = false,
+    val isCurrent: Boolean = false,
+    val dirtyCount: Int = 0,
+    val locked: Boolean = false,
+    val prunable: Boolean = false,
+    val threadId: String? = null,
+    val threadTitle: String? = null,
+)
+
+@Serializable
+data class GitWorktreesResponse(
+    val isRepo: Boolean = false,
+    val mainRoot: String? = null,
+    val worktrees: List<GitWorktreeItem> = emptyList(),
+)
+
+@Serializable
+data class GitWorktreeMergeResponse(
+    val ok: Boolean = true,
+    val sourceBranch: String = "",
+    val targetBranch: String = "",
+    val output: String = "",
+)
+
+@Serializable
+data class GitWorktreeRemoveResponse(
+    val ok: Boolean = true,
+    val removedPath: String = "",
+    val mainRoot: String = "",
+    val branchDeleted: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class GlobalSearchHit(
+    val kind: String, // "thread" | "message" | "artifact"
+    val id: String,
+    val threadId: String? = null,
+    val threadTitle: String = "",
+    val projectName: String? = null,
+    val role: String? = null,
+    val artifactId: String? = null,
+    val artifactKind: String? = null,
+    val snippet: String = "",
+    val timestamp: String = "",
+)
+
+@Serializable
+data class GlobalSearchResponse(
+    val query: String = "",
+    val total: Int = 0,
+    val hits: List<GlobalSearchHit> = emptyList(),
+)

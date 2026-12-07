@@ -1545,5 +1545,148 @@ class KeyCodeApi {
         )
     }
 
+    // --- P3-1: GitHub PR & CI Loop ---
+
+    suspend fun getGitHubOverview(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): GitHubOverviewResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/github/overview")
+
+    suspend fun getGitHubRunFailedLog(
+        creds: ConnectionCredentials,
+        threadId: String,
+        runId: Long,
+    ): GitHubRunFailedLogResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/github/runs/$runId/logs")
+
+    suspend fun createGitHubPr(
+        creds: ConnectionCredentials,
+        threadId: String,
+        title: String,
+        body: String,
+        base: String? = null,
+        draft: Boolean = false,
+    ): GitHubCreatePrResult {
+        val payload = buildJsonObject {
+            put("title", JsonPrimitive(title.trim()))
+            put("body", JsonPrimitive(body.trim()))
+            if (!base.isNullOrBlank()) put("base", JsonPrimitive(base.trim()))
+            put("draft", JsonPrimitive(draft))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/github/prs",
+            payload.toString(),
+        )
+    }
+
+    suspend fun mergeGitHubPr(
+        creds: ConnectionCredentials,
+        threadId: String,
+        prNumber: Int,
+        method: String = "squash",
+    ): GitHubMergePrResult {
+        val payload = buildJsonObject {
+            put("method", JsonPrimitive(method))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/github/prs/$prNumber/merge",
+            payload.toString(),
+        )
+    }
+
+    // --- P3-2: Global Activity Inbox ---
+
+    suspend fun getActivityFeed(creds: ConnectionCredentials): ActivityFeedResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/activity")
+
+    // --- P3-3: Attachment Binary Read (for Screenshot Markup) ---
+
+    suspend fun downloadAttachmentBytes(
+        creds: ConnectionCredentials,
+        attachmentId: String,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val url = "${creds.baseUrl.trimEnd('/')}/api/attachments/${enc(attachmentId)}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${creds.accessToken}")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("读取附件失败 (${resp.code})")
+            }
+            resp.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    // --- P3-4: Git Worktree Manager & Global Full-Text Search ---
+
+    suspend fun listGitWorktrees(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): GitWorktreesResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/git/worktrees")
+
+    suspend fun mergeGitWorktree(
+        creds: ConnectionCredentials,
+        threadId: String,
+        sourceBranch: String,
+        targetBranch: String? = null,
+    ): GitWorktreeMergeResponse {
+        val payload = buildJsonObject {
+            put("sourceBranch", JsonPrimitive(sourceBranch.trim()))
+            if (!targetBranch.isNullOrBlank()) put("targetBranch", JsonPrimitive(targetBranch.trim()))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/worktrees/merge",
+            payload.toString(),
+        )
+    }
+
+    suspend fun removeGitWorktree(
+        creds: ConnectionCredentials,
+        threadId: String,
+        worktreePath: String,
+        force: Boolean = false,
+        deleteBranch: Boolean = false,
+        branchName: String? = null,
+    ): GitWorktreeRemoveResponse {
+        val payload = buildJsonObject {
+            put("worktreePath", JsonPrimitive(worktreePath))
+            put("force", JsonPrimitive(force))
+            put("deleteBranch", JsonPrimitive(deleteBranch))
+            if (!branchName.isNullOrBlank()) put("branchName", JsonPrimitive(branchName))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/worktrees/remove",
+            payload.toString(),
+        )
+    }
+
+    suspend fun globalSearch(
+        creds: ConnectionCredentials,
+        query: String,
+        limit: Int = 30,
+    ): GlobalSearchResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/search?q=${enc(query.trim())}&limit=$limit",
+        )
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

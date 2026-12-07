@@ -12,7 +12,9 @@ import { AgySessionManager } from "./agy/AgySessionManager.ts";
 import { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
+import { ActivityService } from "./activity/ActivityService.ts";
 import { DoctorService } from "./doctor/DoctorService.ts";
+import { GitHubService } from "./github/GitHubService.ts";
 import { EngineRouter } from "./engines.ts";
 import { ExternalSessionService } from "./externalSessions/ExternalSessionService.ts";
 import { FcmPushService } from "./fcm.ts";
@@ -126,6 +128,8 @@ function main(): void {
     providers,
     fcm,
   });
+  const github = new GitHubService();
+  const activity = new ActivityService(db);
 
   const app = new Hono();
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
@@ -186,6 +190,8 @@ function main(): void {
       checkpoints,
       messageQueue,
       doctor,
+      github,
+      activity,
       environmentId,
       localArtifactToken,
     }),

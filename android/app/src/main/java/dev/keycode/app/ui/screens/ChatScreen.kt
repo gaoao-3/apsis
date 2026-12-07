@@ -167,10 +167,12 @@ import dev.keycode.app.ui.components.parseHostFileLink
 import dev.keycode.app.ui.components.ComposerFloatingCapsulesBar
 import dev.keycode.app.ui.components.ContextDetailsSheet
 import dev.keycode.app.ui.components.EngineSwitchSheet
+import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.QueuedMessageItem
 import dev.keycode.app.data.TurnCheckpointItem
 import dev.keycode.app.ui.components.CheckpointsSheet
 import dev.keycode.app.ui.components.ForkThreadDialog
+import dev.keycode.app.ui.components.OfflineOutboxStrip
 import dev.keycode.app.ui.components.QueuedMessagesStrip
 import dev.keycode.app.ui.components.PreviewBrowserDialog
 import dev.keycode.app.ui.components.PreviewBrowserDisplayMode
@@ -255,6 +257,8 @@ fun ChatScreen(
     // Never read through `value` during composition: keystrokes must stay inside the composer.
     val inputText = remember(threadId) { mutableStateOf("") }
     val pendingAttachments = remember { mutableStateListOf<AttachmentRef>() }
+    val stagedImageBytes = remember(threadId) { androidx.compose.runtime.mutableStateMapOf<String, ByteArray>() }
+    var annotatingAttachment by remember(threadId) { mutableStateOf<AttachmentRef?>(null) }
     var showContextSheet by remember { mutableStateOf(false) }
     var showEngineSheet by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
@@ -1809,6 +1813,17 @@ fun ChatScreen(
                             .onSuccess { daemonQueueItems = it }
                     }
 
+                    val threadOutboxItems = remember(state.offlineOutbox, threadId) {
+                        state.offlineOutbox.filter { it.threadId == threadId }
+                    }
+                    OfflineOutboxStrip(
+                        items = threadOutboxItems,
+                        isConnected = state.connectionState == ConnectionState.CONNECTED,
+                        onRetryAll = { store.drainOfflineOutbox() },
+                        onRemove = { store.removeOfflineOutboxItem(it) },
+                        onClear = { store.clearOfflineOutbox(threadId) },
+                    )
+
                     QueuedMessagesStrip(
                         items = daemonQueueItems,
                         onSendNow = { itemId ->
@@ -1919,10 +1934,21 @@ fun ChatScreen(
                     pendingAttachments = pendingAttachments.toList(),
                     onUploadAttachment = { name, mime, b64 ->
                         val creds = store.currentCreds() ?: return@ThreeTierComposer null
-                        runCatching { store.api.uploadAttachment(creds, name, mime, b64) }.getOrNull()
+                        runCatching { store.api.uploadAttachment(creds, name, mime, b64) }
+                            .onSuccess { uploaded ->
+                                if (mime.startsWith("image/", ignoreCase = true)) {
+                                    runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }
+                                        .onSuccess { stagedImageBytes[uploaded.id] = it }
+                                }
+                            }
+                            .getOrNull()
                     },
                     onAddAttachment = { pendingAttachments.add(it) },
-                    onRemoveAttachment = { id -> pendingAttachments.removeAll { it.id == id } },
+                    onRemoveAttachment = { id ->
+                        pendingAttachments.removeAll { it.id == id }
+                        stagedImageBytes.remove(id)
+                    },
+                    onAnnotateAttachment = { att -> annotatingAttachment = att },
                     onSelectModel = { m ->
                         scope.launch {
                             val creds = store.currentCreds() ?: return@launch
@@ -2484,6 +2510,37 @@ fun ChatScreen(
                 }
             },
             onDismiss = { forkTarget = null },
+        )
+    }
+
+    annotatingAttachment?.let { targetAtt ->
+        dev.keycode.app.ui.components.ImageMarkupDialog(
+            attachment = targetAtt,
+            initialBytes = stagedImageBytes[targetAtt.id],
+            loadAttachmentBytes = {
+                val creds = store.currentCreds() ?: return@ImageMarkupDialog null
+                runCatching { store.api.downloadAttachmentBytes(creds, targetAtt.id) }.getOrNull()
+            },
+            onDismiss = { annotatingAttachment = null },
+            onSaveAnnotated = { name, mime, base64, previewBytes ->
+                val creds = store.currentCreds() ?: return@ImageMarkupDialog
+                runCatching { store.api.uploadAttachment(creds, name, mime, base64) }
+                    .onSuccess { uploaded ->
+                        val idx = pendingAttachments.indexOfFirst { it.id == targetAtt.id }
+                        if (idx >= 0) {
+                            pendingAttachments[idx] = uploaded
+                        } else {
+                            pendingAttachments.add(uploaded)
+                        }
+                        stagedImageBytes.remove(targetAtt.id)
+                        stagedImageBytes[uploaded.id] = previewBytes
+                        annotatingAttachment = null
+                        Toast.makeText(context, "已完成截图圈注", Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { e ->
+                        Toast.makeText(context, e.message ?: "上传标注图失败", Toast.LENGTH_LONG).show()
+                    }
+            },
         )
     }
     }

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -198,6 +199,7 @@ class PreferencesStore(
         val VOICE_LANGUAGE = stringPreferencesKey("voice_language")
         val VOICE_CONTINUOUS = booleanPreferencesKey("voice_continuous")
         val VOICE_AUTO_SEND = booleanPreferencesKey("voice_auto_send")
+        val OFFLINE_OUTBOX_JSON = stringPreferencesKey("offline_outbox_json")
         val VOICE_WHISPER_ENDPOINT = stringPreferencesKey("voice_whisper_endpoint")
         val VOICE_WHISPER_API_KEY = stringPreferencesKey("voice_whisper_api_key")
         val VOICE_WHISPER_MODEL = stringPreferencesKey("voice_whisper_model")
@@ -627,5 +629,26 @@ class PreferencesStore(
 
     suspend fun setVoiceWhisperPrompt(prompt: String) {
         context.keyCodeDataStore.edit { it[Keys.VOICE_WHISPER_PROMPT] = prompt }
+    }
+
+    private val outboxJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    suspend fun loadOfflineOutbox(): List<OfflineOutboxItem> {
+        val raw = context.keyCodeDataStore.data.first()[Keys.OFFLINE_OUTBOX_JSON].orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            outboxJson.decodeFromString<List<OfflineOutboxItem>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveOfflineOutbox(items: List<OfflineOutboxItem>) {
+        val encoded = if (items.isEmpty()) {
+            ""
+        } else {
+            outboxJson.encodeToString(items.take(30))
+        }
+        context.keyCodeDataStore.edit {
+            if (encoded.isEmpty()) it.remove(Keys.OFFLINE_OUTBOX_JSON) else it[Keys.OFFLINE_OUTBOX_JSON] = encoded
+        }
     }
 }

@@ -173,6 +173,7 @@ fun ThreeTierComposer(
     onUploadAttachment: suspend (name: String, mime: String, base64: String) -> AttachmentRef?,
     onAddAttachment: (AttachmentRef) -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onAnnotateAttachment: ((AttachmentRef) -> Unit)? = null,
     onSelectModel: (ModelDescriptor) -> Unit,
     onSelectThinking: (String) -> Unit,
     onOpenContextSheet: () -> Unit,
@@ -460,10 +461,19 @@ fun ThreeTierComposer(
                             }
                         }
                         for (att in pendingAttachments) {
+                            val isImage = att.mimeType.startsWith("image/", ignoreCase = true)
+                            val canAnnotate = isImage && onAnnotateAttachment != null
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(palette.cardAlt.copy(alpha = 0.85f))
+                                    .then(
+                                        if (canAnnotate) {
+                                            Modifier.clickable { onAnnotateAttachment?.invoke(att) }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -480,6 +490,17 @@ fun ThreeTierComposer(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (canAnnotate) {
+                                    Text(
+                                        text = "圈注",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.accentSoft)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "移除附件",

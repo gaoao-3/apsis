@@ -64,6 +64,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import dev.keycode.app.ui.components.ActivityInboxSheet
+import dev.keycode.app.ui.components.ActivityInboxTopButton
 import dev.keycode.app.ui.components.ApsisModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -190,7 +192,31 @@ fun HomeScreen(
             !homeSkeletonPassed &&
             state.connectionState != ConnectionState.DISCONNECTED
     var showUsageSheet by remember { mutableStateOf(false) }
+    var showActivityInbox by remember { mutableStateOf(false) }
     var activeOnly by rememberSaveable { mutableStateOf(false) }
+    var globalSearchHits by remember { mutableStateOf<List<dev.keycode.app.data.GlobalSearchHit>>(emptyList()) }
+    var globalSearchLoading by remember { mutableStateOf(false) }
+    var previewArtifactId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            globalSearchHits = emptyList()
+            globalSearchLoading = false
+            return@LaunchedEffect
+        }
+        globalSearchLoading = true
+        kotlinx.coroutines.delay(260)
+        val creds = store.currentCreds()
+        if (creds == null) {
+            globalSearchHits = emptyList()
+            globalSearchLoading = false
+            return@LaunchedEffect
+        }
+        val res = runCatching { store.api.globalSearch(creds, q, 24) }.getOrNull()
+        globalSearchHits = res?.hits.orEmpty()
+        globalSearchLoading = false
+    }
 
     val sourceList = if (state.showArchived) state.archivedThreads else state.threads
     val filteredThreads = remember(sourceList, searchQuery) {
@@ -292,6 +318,13 @@ fun HomeScreen(
                 }
             },
             actions = {
+                ActivityInboxTopButton(
+                    attentionCount = state.activityFeed?.attentionCount ?: 0,
+                    runningCount = state.activityFeed?.runningCount ?: 0,
+                    offlineCount = state.offlineOutbox.size,
+                    onClick = { showActivityInbox = true },
+                )
+                Spacer(Modifier.width(6.dp))
                 Row(
                     modifier = Modifier
                         .springPress(targetScale = 0.94f)
@@ -461,7 +494,7 @@ fun HomeScreen(
                             KeyCodeSearchField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = "搜索会话、项目或分支…",
+                                placeholder = "搜索会话、历史消息或产物…",
                                 modifier = Modifier.weight(1f),
                             )
                             EditorialSegmentedControl(
@@ -469,6 +502,20 @@ fun HomeScreen(
                                 selectedIndex = if (state.showArchived) 1 else 0,
                                 onSelect = { idx -> store.setShowArchived(idx == 1) },
                                 modifier = Modifier.width(106.dp),
+                            )
+                        }
+                    }
+
+                    // P3-4: 全历史消息与产物检索结果（输入 >= 2 字符自动触发）
+                    if (searchQuery.trim().length >= 2) {
+                        item(key = "global-search-results") {
+                            dev.keycode.app.ui.components.GlobalSearchResultsCard(
+                                query = searchQuery.trim(),
+                                loading = globalSearchLoading,
+                                hits = globalSearchHits,
+                                onOpenThread = onOpenThread,
+                                onOpenArtifact = { artId, _ -> previewArtifactId = artId },
+                                modifier = Modifier.padding(bottom = 12.dp),
                             )
                         }
                     }
@@ -780,6 +827,40 @@ fun HomeScreen(
             },
         )
     }
+
+        if (showActivityInbox) {
+            ActivityInboxSheet(
+                feed = state.activityFeed,
+                loading = state.activityLoading,
+                offlineOutbox = state.offlineOutbox,
+                onRefresh = { store.refreshActivity() },
+                onOpenThread = { tid ->
+                    showActivityInbox = false
+                    onOpenThread(tid)
+                },
+                onRetryOutbox = { store.drainOfflineOutbox() },
+                onClearOutbox = { store.clearOfflineOutbox() },
+                onDismiss = { showActivityInbox = false },
+            )
+        }
+
+        previewArtifactId?.let { artId ->
+            dev.keycode.app.ui.components.ArtifactViewerDialog(
+                artifactId = artId,
+                fetchArtifact = { id, version ->
+                    val creds = store.currentCreds()
+                        ?: return@ArtifactViewerDialog Result.failure(IllegalStateException("未连接到宿主机"))
+                    runCatching { store.api.getArtifact(creds, id, version) }
+                },
+                onRestoreVersion = { id, version ->
+                    val creds = store.currentCreds()
+                        ?: return@ArtifactViewerDialog Result.failure(IllegalStateException("未连接到宿主机"))
+                    runCatching { store.api.restoreArtifactVersion(creds, id, version) }
+                },
+                onOpenArtifact = { nextId -> previewArtifactId = nextId },
+                onDismiss = { previewArtifactId = null },
+            )
+        }
 
         if (showUsageSheet) {
             UsageQuerySheet(

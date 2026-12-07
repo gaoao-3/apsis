@@ -1,0 +1,495 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export type ExecCommandFn = (
+  file: string,
+  args: readonly string[],
+  options: { cwd: string; timeout?: number; maxBuffer?: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
+const defaultExec: ExecCommandFn = async (file, args, options) => {
+  const { stdout, stderr } = await execFileAsync(file, [...args], {
+    cwd: options.cwd,
+    timeout: options.timeout ?? 20_000,
+    maxBuffer: options.maxBuffer ?? 2 * 1024 * 1024,
+    encoding: "utf8",
+  });
+  return { stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };
+};
+
+export interface GitHubPrChecksSummary {
+  readonly pass: number;
+  readonly fail: number;
+  readonly pending: number;
+  readonly state: "success" | "failure" | "pending" | "none";
+}
+
+export interface GitHubPrItem {
+  readonly number: number;
+  readonly title: string;
+  readonly state: string;
+  readonly isDraft: boolean;
+  readonly headRefName: string;
+  readonly baseRefName: string;
+  readonly author: string;
+  readonly url: string;
+  readonly updatedAt: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly changedFiles: number;
+  readonly reviewDecision: string | null;
+  readonly checks: GitHubPrChecksSummary;
+}
+
+export interface GitHubWorkflowRunItem {
+  readonly databaseId: number;
+  readonly displayTitle: string;
+  readonly workflowName: string;
+  readonly headBranch: string;
+  readonly headSha: string;
+  readonly status: string;
+  readonly conclusion: string;
+  readonly event: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly url: string;
+}
+
+export interface GitHubOverviewResponse {
+  readonly available: boolean;
+  readonly reason: string | null;
+  readonly repo: {
+    readonly nameWithOwner: string;
+    readonly defaultBranch: string;
+    readonly url: string;
+  } | null;
+  readonly currentBranch: string | null;
+  readonly currentBranchPr: GitHubPrItem | null;
+  readonly prs: readonly GitHubPrItem[];
+  readonly runs: readonly GitHubWorkflowRunItem[];
+  readonly fetchedAt: string;
+}
+
+export interface GitHubRunJobSummary {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string;
+}
+
+export interface GitHubRunFailedLogResponse {
+  readonly runId: number;
+  readonly displayTitle: string;
+  readonly workflowName: string;
+  readonly headBranch: string;
+  readonly headSha: string;
+  readonly conclusion: string;
+  readonly url: string;
+  readonly failedJobs: readonly GitHubRunJobSummary[];
+  readonly logTail: string;
+  readonly truncated: boolean;
+}
+
+export interface GitHubCreatePrResult {
+  readonly ok: boolean;
+  readonly url: string;
+  readonly number: number | null;
+  readonly title: string;
+  readonly message: string;
+}
+
+export interface GitHubMergePrResult {
+  readonly ok: boolean;
+  readonly number: number;
+  readonly method: "squash" | "merge" | "rebase";
+  readonly message: string;
+}
+
+// 剥离终端 ANSI 颜色/控制转义码，保证日志可读且不污染 Agent 上下文
+const ANSI_ESCAPE_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
+const SAFE_BRANCH_RE = /^[A-Za-z0-9._/@+-]{1,160}$/;
+
+function stripAnsi(raw: string): string {
+  return raw.replace(ANSI_ESCAPE_RE, "");
+}
+
+function summarizeChecks(rollup: unknown): GitHubPrChecksSummary {
+  if (!Array.isArray(rollup) || rollup.length === 0) {
+    return { pass: 0, fail: 0, pending: 0, state: "none" };
+  }
+  let pass = 0;
+  let fail = 0;
+  let pending = 0;
+  for (const item of rollup) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const conclusion = String(rec.conclusion ?? rec.state ?? "").toUpperCase();
+    const status = String(rec.status ?? "").toUpperCase();
+    if (
+      conclusion === "FAILURE" ||
+      conclusion === "TIMED_OUT" ||
+      conclusion === "CANCELLED" ||
+      conclusion === "ACTION_REQUIRED" ||
+      conclusion === "ERROR"
+    ) {
+      fail += 1;
+    } else if (
+      conclusion === "SUCCESS" ||
+      conclusion === "NEUTRAL" ||
+      conclusion === "SKIPPED"
+    ) {
+      pass += 1;
+    } else if (
+      status === "IN_PROGRESS" ||
+      status === "QUEUED" ||
+      status === "PENDING" ||
+      conclusion === "PENDING" ||
+      conclusion === ""
+    ) {
+      pending += 1;
+    } else {
+      pass += 1;
+    }
+  }
+  const state: GitHubPrChecksSummary["state"] =
+    fail > 0 ? "failure" : pending > 0 ? "pending" : pass > 0 ? "success" : "none";
+  return { pass, fail, pending, state };
+}
+
+function mapPrItem(raw: Record<string, unknown>): GitHubPrItem {
+  const authorObj = raw.author && typeof raw.author === "object" ? (raw.author as Record<string, unknown>) : null;
+  return {
+    number: Number(raw.number ?? 0),
+    title: String(raw.title ?? ""),
+    state: String(raw.state ?? "OPEN"),
+    isDraft: Boolean(raw.isDraft),
+    headRefName: String(raw.headRefName ?? ""),
+    baseRefName: String(raw.baseRefName ?? ""),
+    author: String(authorObj?.login ?? authorObj?.name ?? ""),
+    url: String(raw.url ?? ""),
+    updatedAt: String(raw.updatedAt ?? ""),
+    additions: Number(raw.additions ?? 0),
+    deletions: Number(raw.deletions ?? 0),
+    changedFiles: Number(raw.changedFiles ?? 0),
+    reviewDecision: raw.reviewDecision ? String(raw.reviewDecision) : null,
+    checks: summarizeChecks(raw.statusCheckRollup),
+  };
+}
+
+function mapRunItem(raw: Record<string, unknown>): GitHubWorkflowRunItem {
+  return {
+    databaseId: Number(raw.databaseId ?? 0),
+    displayTitle: String(raw.displayTitle ?? ""),
+    workflowName: String(raw.workflowName ?? ""),
+    headBranch: String(raw.headBranch ?? ""),
+    headSha: String(raw.headSha ?? "").slice(0, 12),
+    status: String(raw.status ?? ""),
+    conclusion: String(raw.conclusion ?? ""),
+    event: String(raw.event ?? ""),
+    createdAt: String(raw.createdAt ?? ""),
+    updatedAt: String(raw.updatedAt ?? ""),
+    url: String(raw.url ?? ""),
+  };
+}
+
+function friendlyGhError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const stderr =
+    err && typeof err === "object" && "stderr" in err ? String((err as { stderr?: unknown }).stderr ?? "") : "";
+  const combined = `${msg}\n${stderr}`.trim();
+  if (/ENOENT|not found/i.test(combined)) return "宿主机未安装 GitHub CLI (gh)";
+  if (/gh auth login|not logged into|authentication/i.test(combined)) return "宿主机 gh 尚未登录，请先运行 gh auth login";
+  if (/not a git repository|none of the git remotes/i.test(combined)) return "当前工作区未绑定 GitHub 远程仓库";
+  return (stderr || msg).trim().slice(0, 260) || "GitHub CLI 调用失败";
+}
+
+export class GitHubService {
+  private readonly exec: ExecCommandFn;
+
+  constructor(exec: ExecCommandFn = defaultExec) {
+    this.exec = exec;
+  }
+
+  async getOverview(cwd: string): Promise<GitHubOverviewResponse> {
+    const fetchedAt = new Date().toISOString();
+    let currentBranch: string | null = null;
+    try {
+      const br = await this.exec("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd, timeout: 6_000 });
+      const b = br.stdout.trim();
+      if (b && b !== "HEAD") currentBranch = b;
+    } catch {
+      currentBranch = null;
+    }
+
+    let repo: GitHubOverviewResponse["repo"] = null;
+    try {
+      const repoOut = await this.exec(
+        "gh",
+        ["repo", "view", "--json", "nameWithOwner,defaultBranchRef,url"],
+        { cwd, timeout: 15_000 },
+      );
+      const parsed = JSON.parse(repoOut.stdout) as {
+        nameWithOwner?: string;
+        defaultBranchRef?: { name?: string };
+        url?: string;
+      };
+      if (!parsed.nameWithOwner) {
+        return {
+          available: false,
+          reason: "无法识别当前仓库对应的 GitHub 远端",
+          repo: null,
+          currentBranch,
+          currentBranchPr: null,
+          prs: [],
+          runs: [],
+          fetchedAt,
+        };
+      }
+      repo = {
+        nameWithOwner: parsed.nameWithOwner,
+        defaultBranch: parsed.defaultBranchRef?.name || "main",
+        url: parsed.url || `https://github.com/${parsed.nameWithOwner}`,
+      };
+    } catch (err) {
+      return {
+        available: false,
+        reason: friendlyGhError(err),
+        repo: null,
+        currentBranch,
+        currentBranchPr: null,
+        prs: [],
+        runs: [],
+        fetchedAt,
+      };
+    }
+
+    const [prsRes, runsRes] = await Promise.allSettled([
+      this.exec(
+        "gh",
+        [
+          "pr",
+          "list",
+          "--limit",
+          "15",
+          "--json",
+          "number,title,state,isDraft,headRefName,baseRefName,author,url,updatedAt,additions,deletions,changedFiles,reviewDecision,statusCheckRollup",
+        ],
+        { cwd, timeout: 18_000 },
+      ),
+      this.exec(
+        "gh",
+        [
+          "run",
+          "list",
+          "--limit",
+          "10",
+          "--json",
+          "databaseId,displayTitle,workflowName,headBranch,headSha,status,conclusion,event,createdAt,updatedAt,url",
+        ],
+        { cwd, timeout: 18_000 },
+      ),
+    ]);
+
+    const prs: GitHubPrItem[] = [];
+    if (prsRes.status === "fulfilled") {
+      try {
+        const arr = JSON.parse(prsRes.value.stdout) as Record<string, unknown>[];
+        if (Array.isArray(arr)) {
+          for (const raw of arr) prs.push(mapPrItem(raw));
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+
+    const runs: GitHubWorkflowRunItem[] = [];
+    if (runsRes.status === "fulfilled") {
+      try {
+        const arr = JSON.parse(runsRes.value.stdout) as Record<string, unknown>[];
+        if (Array.isArray(arr)) {
+          for (const raw of arr) runs.push(mapRunItem(raw));
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+
+    const currentBranchPr = currentBranch
+      ? prs.find((p) => p.headRefName === currentBranch) ?? null
+      : null;
+
+    return {
+      available: true,
+      reason: null,
+      repo,
+      currentBranch,
+      currentBranchPr,
+      prs,
+      runs,
+      fetchedAt,
+    };
+  }
+
+  async getRunFailedLog(cwd: string, runId: number): Promise<GitHubRunFailedLogResponse> {
+    if (!Number.isInteger(runId) || runId <= 0) {
+      throw new Error("非法的 Workflow Run ID");
+    }
+
+    const [metaOut, logRes] = await Promise.all([
+      this.exec(
+        "gh",
+        [
+          "run",
+          "view",
+          String(runId),
+          "--json",
+          "databaseId,displayTitle,workflowName,headBranch,headSha,conclusion,url,jobs",
+        ],
+        { cwd, timeout: 18_000 },
+      ),
+      this.exec("gh", ["run", "view", String(runId), "--log-failed"], {
+        cwd,
+        timeout: 25_000,
+        maxBuffer: 4 * 1024 * 1024,
+      }).catch((err) => ({
+        stdout: "",
+        stderr: friendlyGhError(err),
+      })),
+    ]);
+
+    const meta = JSON.parse(metaOut.stdout) as {
+      displayTitle?: string;
+      workflowName?: string;
+      headBranch?: string;
+      headSha?: string;
+      conclusion?: string;
+      url?: string;
+      jobs?: Array<{ name?: string; status?: string; conclusion?: string }>;
+    };
+
+    const failedJobs: GitHubRunJobSummary[] = (meta.jobs ?? [])
+      .filter((j) => {
+        const c = String(j.conclusion ?? "").toLowerCase();
+        return c === "failure" || c === "timed_out" || c === "cancelled";
+      })
+      .map((j) => ({
+        name: String(j.name ?? "unnamed job"),
+        status: String(j.status ?? ""),
+        conclusion: String(j.conclusion ?? ""),
+      }));
+
+    const cleaned = stripAnsi(logRes.stdout || logRes.stderr || "").replace(/\r\n/g, "\n").trim();
+    const lines = cleaned ? cleaned.split("\n") : [];
+    const maxLines = 180;
+    const maxChars = 14_000;
+    let truncated = false;
+    let tailLines = lines;
+    if (tailLines.length > maxLines) {
+      tailLines = tailLines.slice(-maxLines);
+      truncated = true;
+    }
+    let logTail = tailLines.join("\n");
+    if (logTail.length > maxChars) {
+      logTail = logTail.slice(-maxChars);
+      truncated = true;
+    }
+
+    return {
+      runId,
+      displayTitle: String(meta.displayTitle ?? `Run #${runId}`),
+      workflowName: String(meta.workflowName ?? ""),
+      headBranch: String(meta.headBranch ?? ""),
+      headSha: String(meta.headSha ?? "").slice(0, 12),
+      conclusion: String(meta.conclusion ?? ""),
+      url: String(meta.url ?? ""),
+      failedJobs,
+      logTail: logTail || "暂无失败日志输出（任务可能仍在运行或无错误日志）",
+      truncated,
+    };
+  }
+
+  async createPr(
+    cwd: string,
+    input: {
+      readonly title?: string;
+      readonly body?: string;
+      readonly base?: string;
+      readonly draft?: boolean;
+    },
+  ): Promise<GitHubCreatePrResult> {
+    let title = (input.title ?? "").trim();
+    let body = (input.body ?? "").trim();
+    const base = (input.base ?? "").trim();
+
+    if (base) {
+      if (base.startsWith("-") || !SAFE_BRANCH_RE.test(base)) {
+        throw new Error("非法的目标分支名");
+      }
+    }
+
+    if (!title) {
+      try {
+        const logOut = await this.exec("git", ["log", "-1", "--format=%s"], { cwd, timeout: 6_000 });
+        title = logOut.stdout.trim();
+      } catch {
+        // fallback below
+      }
+    }
+    if (!title) {
+      throw new Error("请填写 PR 标题（或确保当前分支存在提交记录）");
+    }
+
+    if (!body) {
+      try {
+        const commitsOut = await this.exec("git", ["log", "--oneline", "-n", "8"], { cwd, timeout: 6_000 });
+        const commits = commitsOut.stdout.trim();
+        body = commits ? `## 最近提交\n\n\`\`\`\n${commits}\n\`\`\`` : "Created via Apsis Mobile";
+      } catch {
+        body = "Created via Apsis Mobile";
+      }
+    }
+
+    const args = ["pr", "create", "--title", title, "--body", body];
+    if (base) args.push("--base", base);
+    if (input.draft) args.push("--draft");
+
+    try {
+      const out = await this.exec("gh", args, { cwd, timeout: 25_000 });
+      const combined = `${out.stdout}\n${out.stderr}`.trim();
+      const urlMatch = /https:\/\/github\.com\/[^\s]+\/pull\/(\d+)/.exec(combined);
+      const url = urlMatch ? urlMatch[0] : out.stdout.trim();
+      const num = urlMatch ? Number(urlMatch[1]) : null;
+      return {
+        ok: true,
+        url,
+        number: Number.isFinite(num) ? num : null,
+        title,
+        message: num ? `PR #${num} 已创建` : "PR 已创建",
+      };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+
+  async mergePr(
+    cwd: string,
+    prNumber: number,
+    method: "squash" | "merge" | "rebase" = "squash",
+  ): Promise<GitHubMergePrResult> {
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      throw new Error("非法的 PR 编号");
+    }
+    const flag = method === "merge" ? "--merge" : method === "rebase" ? "--rebase" : "--squash";
+    try {
+      const out = await this.exec("gh", ["pr", "merge", String(prNumber), flag], {
+        cwd,
+        timeout: 25_000,
+      });
+      const msg = (out.stdout || out.stderr).trim() || `PR #${prNumber} 已按 ${method} 合并`;
+      return { ok: true, number: prNumber, method, message: msg };
+    } catch (err) {
+      throw new Error(friendlyGhError(err));
+    }
+  }
+}

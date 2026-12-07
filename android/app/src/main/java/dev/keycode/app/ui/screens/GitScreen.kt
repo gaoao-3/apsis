@@ -98,8 +98,10 @@ import dev.keycode.app.data.GitStashEntry
 import dev.keycode.app.data.GitStatusResponse
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.ui.components.GitBranchSheet
+import dev.keycode.app.ui.components.GitHubPrCiPanel
 import dev.keycode.app.ui.components.GitStashSheet
 import dev.keycode.app.ui.components.GitSyncActionStrip
+import dev.keycode.app.ui.components.apsisSheetCard
 import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.KeyCodeHeader
@@ -171,6 +173,7 @@ fun GitScreen(
     var discarding by remember { mutableStateOf(false) }
     var showSendReviewDialog by remember { mutableStateOf(false) }
     var filterMode by remember { mutableStateOf(DiffFilterMode.ALL) }
+    var activeGitTab by remember { mutableStateOf("changes") }
 
     // 审查批注列表、已审状态与展开状态（按会话隔离）
     val reviewComments = remember(threadId) { mutableStateListOf<DiffReviewComment>() }
@@ -311,7 +314,7 @@ fun GitScreen(
             )
         },
         bottomBar = {
-            if (status?.isRepo == true && (diffFiles.isNotEmpty() || reviewComments.isNotEmpty())) {
+            if (activeGitTab == "changes" && status?.isRepo == true && (diffFiles.isNotEmpty() || reviewComments.isNotEmpty())) {
                 Surface(
                     color = if (isRetro) retro.consoleShell else palette.card,
                     contentColor = palette.foreground,
@@ -493,6 +496,77 @@ fun GitScreen(
                 .then(if (isRetro) Modifier.retroGridCanvas(dark = dark) else Modifier)
                 .padding(padding),
         ) {
+            // P3-1 & P3-4 Top Tab Switch: 本地变更 / GitHub PR & CI / Worktrees
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .apsisSheetCard(glassCornerRadius = 12.dp)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(
+                    "changes" to "变更 (${diffFiles.size})",
+                    "github" to "PR & CI",
+                    "worktrees" to "Worktrees",
+                ).forEach { (tabKey, label) ->
+                    val selected = activeGitTab == tabKey
+                    val tabShape = RoundedCornerShape(if (isRetro) 4.dp else 9.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(tabShape)
+                            .background(if (selected) palette.accentSoft else Color.Transparent)
+                            .then(
+                                if (isRetro && selected) {
+                                    Modifier.border(1.dp, palette.accent.copy(alpha = 0.65f), tabShape)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeGitTab = tabKey
+                            }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (selected) palette.accent else palette.mutedText,
+                        )
+                    }
+                }
+            }
+
+            when (activeGitTab) {
+                "github" -> {
+                    GitHubPrCiPanel(
+                        threadId = threadId,
+                        store = store,
+                        onSendPromptToChat = { prompt ->
+                            store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
+                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                            }
+                            Toast.makeText(context, "已发送到当前会话", Toast.LENGTH_SHORT).show()
+                            onBack()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                "worktrees" -> {
+                    dev.keycode.app.ui.components.WorktreesManagerPanel(
+                        threadId = threadId,
+                        store = store,
+                        onCreateWorktree = { showWorktreeDialog = true },
+                        onMutated = { refresh() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                else -> {
             if (!loading && status?.isRepo == true) {
                 GitSyncActionStrip(
                     branch = status.branch,
@@ -854,6 +928,8 @@ fun GitScreen(
                 }
             }
         }
+            }
+            }
         }
     }
 

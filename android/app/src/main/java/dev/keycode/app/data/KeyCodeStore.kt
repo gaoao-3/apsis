@@ -90,6 +90,11 @@ data class KeyCodeUiState(
     val queuedMessagesByThread: Map<String, List<QueuedMessageItem>> = emptyMap(),
     /** 从用量页 / 主机页 / 通知深链跳转到主壳层会话的待消费线程 ID，消除双 ChatScreen 分裂。 */
     val pendingShellThreadId: String? = null,
+    /** P3-2 全局活动中心汇总（跨会话待审批、运行中、排队、巡检告警与刚完成回合）。 */
+    val activityFeed: ActivityFeedResponse? = null,
+    val activityLoading: Boolean = false,
+    /** P3-2 本地持久化离线待发箱（断网时自动暂存，重连后按 FIFO 自动补发）。 */
+    val offlineOutbox: List<OfflineOutboxItem> = emptyList(),
 )
 
 class KeyCodeStore(private val appContext: Context) {
@@ -158,6 +163,12 @@ class KeyCodeStore(private val appContext: Context) {
 
     init {
         startPingLoop()
+        scope.launch {
+            val savedOutbox = runCatching { prefs.loadOfflineOutbox() }.getOrDefault(emptyList())
+            if (savedOutbox.isNotEmpty()) {
+                _state.update { it.copy(offlineOutbox = savedOutbox) }
+            }
+        }
         scope.launch {
             TsnetTunnel.statusFlow.collect { tsStatus ->
                 _state.update { it.copy(tsnetStatus = tsStatus) }
@@ -659,10 +670,12 @@ class KeyCodeStore(private val appContext: Context) {
             }
             syncKeepAliveService()
             openWebSocket(creds)
+            drainOfflineOutbox()
             // 非关键状态数据放到后台异步拉取，不阻塞首屏和会话恢复。
             backgroundMetaJob?.cancel()
             backgroundMetaJob = scope.launch(Dispatchers.IO) {
                 val hostStatus = runCatching { api.getHostStatus(creds) }.getOrNull()
+                val activityFeed = runCatching { api.getActivityFeed(creds) }.getOrNull()
                 val currentScope = _state.value.usageScope
                 val currentDays = _state.value.usageDays
                 val home30d = runCatching { api.getUsage(creds, 30, currentScope) }.getOrNull()
@@ -671,12 +684,13 @@ class KeyCodeStore(private val appContext: Context) {
                 } else {
                     runCatching { api.getUsage(creds, currentDays, currentScope) }.getOrNull()
                 }
-                if (activeCredentials == creds && (hostStatus != null || home30d != null || activeUsage != null)) {
+                if (activeCredentials == creds && (hostStatus != null || activityFeed != null || home30d != null || activeUsage != null)) {
                     _state.update {
                         val scopeMatched = it.usageScope == currentScope
                         val daysMatched = it.usageDays == currentDays
                         it.copy(
                             hostStatus = hostStatus ?: it.hostStatus,
+                            activityFeed = activityFeed ?: it.activityFeed,
                             homeUsageStats30d = if (scopeMatched) (home30d ?: it.homeUsageStats30d) else it.homeUsageStats30d,
                             usageStats = if (scopeMatched && daysMatched) (activeUsage ?: it.usageStats) else it.usageStats,
                         )
@@ -1060,6 +1074,8 @@ class KeyCodeStore(private val appContext: Context) {
                         webSocket.send("""{"type":"subscribe","threadId":"$tid"}""")
                     }
                     scope.launch { catchUpMissedSettledAlerts(creds) }
+                    scope.launch { refreshActivity() }
+                    scope.launch { drainOfflineOutbox() }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -1701,6 +1717,11 @@ class KeyCodeStore(private val appContext: Context) {
         onFailure: (String) -> Unit,
     ) {
         val creds = activeCredentials ?: return
+        if (attachments.isEmpty() && _state.value.connectionState != ConnectionState.CONNECTED) {
+            enqueueOfflineOutbox(threadId, text, mode)
+            onFailure("当前离线，已暂存本地待发队列，重连后自动发送")
+            return
+        }
         val localId = "local-${java.util.UUID.randomUUID()}"
         localModes[localId] = mode
         val local = ThreadMessage(
@@ -1722,8 +1743,104 @@ class KeyCodeStore(private val appContext: Context) {
             runCatching {
                 api.sendMessage(creds, threadId, text, mode, attachments.map { it.id })
             }.onFailure { err ->
-                markLocalMessage(threadId, localId, "failed")
-                onFailure(err.message ?: "发送失败")
+                if (attachments.isEmpty() && err is java.io.IOException) {
+                    _state.update { st ->
+                        val cur = st.activeThreadDetail
+                        if (cur?.thread?.id == threadId) {
+                            st.copy(activeThreadDetail = cur.copy(messages = cur.messages.filterNot { it.id == localId }))
+                        } else st
+                    }
+                    enqueueOfflineOutbox(threadId, text, mode)
+                    onFailure("网络中断，已暂存离线待发箱，恢复后自动发送")
+                } else {
+                    markLocalMessage(threadId, localId, "failed")
+                    onFailure(err.message ?: "发送失败")
+                }
+            }
+        }
+    }
+
+    // --- P3-2: Global Activity Inbox & Offline Outbox ---
+
+    fun refreshActivity() {
+        val creds = activeCredentials ?: return
+        scope.launch {
+            _state.update { it.copy(activityLoading = true) }
+            runCatching { api.getActivityFeed(creds) }
+                .onSuccess { feed ->
+                    _state.update { it.copy(activityFeed = feed, activityLoading = false) }
+                }
+                .onFailure {
+                    _state.update { it.copy(activityLoading = false) }
+                }
+        }
+    }
+
+    fun enqueueOfflineOutbox(threadId: String, text: String, mode: String = "auto") {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val item = OfflineOutboxItem(
+            id = "outbox-${java.util.UUID.randomUUID().toString().take(10)}",
+            threadId = threadId,
+            text = trimmed,
+            mode = mode,
+            createdAt = java.time.Instant.now().toString(),
+        )
+        val updated = (_state.value.offlineOutbox + item).takeLast(30)
+        _state.update { it.copy(offlineOutbox = updated) }
+        scope.launch { runCatching { prefs.saveOfflineOutbox(updated) } }
+    }
+
+    fun removeOfflineOutboxItem(itemId: String) {
+        val updated = _state.value.offlineOutbox.filterNot { it.id == itemId }
+        _state.update { it.copy(offlineOutbox = updated) }
+        scope.launch { runCatching { prefs.saveOfflineOutbox(updated) } }
+    }
+
+    fun clearOfflineOutbox(threadId: String? = null) {
+        val updated = if (threadId == null) {
+            emptyList()
+        } else {
+            _state.value.offlineOutbox.filterNot { it.threadId == threadId }
+        }
+        _state.update { it.copy(offlineOutbox = updated) }
+        scope.launch { runCatching { prefs.saveOfflineOutbox(updated) } }
+    }
+
+    @Volatile private var drainingOutbox = false
+
+    fun drainOfflineOutbox() {
+        val creds = activeCredentials ?: return
+        if (drainingOutbox || _state.value.offlineOutbox.isEmpty()) return
+        drainingOutbox = true
+        scope.launch {
+            try {
+                val snapshot = _state.value.offlineOutbox.toList()
+                val remaining = snapshot.toMutableList()
+                val touchedThreads = mutableSetOf<String>()
+                for (item in snapshot) {
+                    val ok = runCatching {
+                        api.sendMessage(creds, item.threadId, item.text, item.mode, emptyList())
+                        true
+                    }.getOrDefault(false)
+                    if (ok) {
+                        remaining.removeAll { it.id == item.id }
+                        touchedThreads += item.threadId
+                    } else {
+                        break // 网络仍未稳定，保留剩余 FIFO 顺序下次重连继续
+                    }
+                }
+                _state.update { it.copy(offlineOutbox = remaining) }
+                runCatching { prefs.saveOfflineOutbox(remaining) }
+                val activeId = _state.value.activeThreadDetail?.thread?.id
+                if (activeId != null && activeId in touchedThreads) {
+                    openThread(activeId)
+                }
+                if (touchedThreads.isNotEmpty()) {
+                    refreshActivity()
+                }
+            } finally {
+                drainingOutbox = false
             }
         }
     }

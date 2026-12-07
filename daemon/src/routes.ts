@@ -28,8 +28,11 @@ import {
   getWorkingTreeDiff,
   listBranches,
   listStashes,
+  listWorktrees,
+  mergeWorktreeBranch,
   pullChanges,
   pushChanges,
+  removeWorktree,
   stashPop,
   stashPush,
 } from "./git/GitService.ts";
@@ -42,7 +45,9 @@ import { AgyAccountError } from "./agy/accounts.ts";
 import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
 import type { ExternalSessionService, ExternalSessionSource } from "./externalSessions/ExternalSessionService.ts";
+import type { ActivityService } from "./activity/ActivityService.ts";
 import type { DoctorService } from "./doctor/DoctorService.ts";
+import type { GitHubService } from "./github/GitHubService.ts";
 import type { FcmPushService } from "./fcm.ts";
 import { forkThread } from "./fork/forkThread.ts";
 import type { CheckpointService } from "./git/CheckpointService.ts";
@@ -86,6 +91,8 @@ export interface AppContext {
   readonly checkpoints?: CheckpointService;
   readonly messageQueue?: MessageQueueService;
   readonly doctor?: DoctorService;
+  readonly github?: GitHubService;
+  readonly activity?: ActivityService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
@@ -1872,6 +1879,97 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json(res);
   });
 
+  // --- P3-4: Git Worktree Manager ---
+
+  app.get("/api/threads/:id/git/worktrees", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const info = await listWorktrees(cwd);
+    const allThreads = ctx.db.listThreadSummaries(true);
+    const byPath = new Map<string, { id: string; title: string }>();
+    for (const t of allThreads) {
+      const target = t.worktreePath || t.cwd;
+      try {
+        const real = fs.realpathSync(target);
+        if (!byPath.has(real)) byPath.set(real, { id: t.id, title: t.title });
+      } catch {
+        const resolved = path.resolve(target);
+        if (!byPath.has(resolved)) byPath.set(resolved, { id: t.id, title: t.title });
+      }
+    }
+    const worktrees = info.worktrees.map((w) => {
+      let key = path.resolve(w.path);
+      try {
+        key = fs.realpathSync(w.path);
+      } catch {
+        // fallback to resolved
+      }
+      const linked = byPath.get(key);
+      return {
+        ...w,
+        threadId: linked?.id ?? null,
+        threadTitle: linked?.title ?? null,
+      };
+    });
+    return c.json({
+      isRepo: info.isRepo,
+      mainRoot: info.mainRoot,
+      worktrees,
+    });
+  });
+
+  app.post("/api/threads/:id/git/worktrees/merge", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      sourceBranch?: string;
+      targetBranch?: string;
+    };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await mergeWorktreeBranch({
+      repoCwd: cwd,
+      sourceBranch: body.sourceBranch ?? "",
+      targetBranch: body.targetBranch,
+    });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+    return c.json(res);
+  });
+
+  app.post("/api/threads/:id/git/worktrees/remove", async (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      worktreePath?: string;
+      force?: boolean;
+      deleteBranch?: boolean;
+      branchName?: string | null;
+    };
+    const cwd = thread.worktreePath || thread.cwd;
+    const res = await removeWorktree({
+      repoCwd: cwd,
+      worktreePath: body.worktreePath ?? "",
+      worktreesBaseDir: ctx.config.worktreesDir,
+      force: body.force === true,
+      deleteBranch: body.deleteBranch === true,
+      branchName: body.branchName ?? null,
+    });
+    if (!res.ok) return c.json({ error: res.error }, 400);
+
+    // 若有会话仍绑定到被移除的 Worktree，自动安全回退到主工作区
+    const removedNorm = path.resolve(res.removedPath);
+    for (const t of ctx.db.listThreadSummaries(true)) {
+      if (t.worktreePath && path.resolve(t.worktreePath) === removedNorm) {
+        ctx.engines.disposeSession(t.id);
+        ctx.db.updateThread(t.id, {
+          cwd: res.mainRoot,
+          worktreePath: null,
+        });
+      }
+    }
+    return c.json(res);
+  });
+
   // --- Workspace Files & Attachments ---
 
   app.get("/api/threads/:id/files/tree", (c) => {
@@ -1941,6 +2039,31 @@ export function createApiRouter(ctx: AppContext): Hono {
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "附件上传失败" }, 413);
     }
+  });
+
+  app.get("/api/attachments/:id", (c) => {
+    const att = ctx.db.getAttachment(c.req.param("id"));
+    if (!att || !fs.existsSync(att.path)) {
+      return c.json({ error: "附件不存在" }, 404);
+    }
+    const uploadsBase = path.resolve(ctx.config.uploadsDir);
+    let realPath: string;
+    try {
+      realPath = fs.realpathSync(att.path);
+    } catch {
+      return c.json({ error: "附件不可读" }, 404);
+    }
+    if (!realPath.startsWith(uploadsBase + path.sep)) {
+      return c.json({ error: "拒绝访问越界附件路径" }, 403);
+    }
+    const bytes = fs.readFileSync(realPath);
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": att.mimeType || "application/octet-stream",
+        "Cache-Control": "private, max-age=3600",
+      },
+    });
   });
 
   // --- Page Artifacts (Kettu-style versioned interactive pages) ---
@@ -2306,6 +2429,102 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!ctx.doctor) return c.json({ error: "体检模块未启用" }, 503);
     const report = await ctx.doctor.runReport();
     return c.json(report);
+  });
+
+  // --- P3-1: GitHub PR & CI Loop (reusing host gh CLI) ---
+
+  app.get("/api/threads/:id/github/overview", async (c) => {
+    if (!ctx.github) return c.json({ error: "GitHub 集成模块未启用" }, 503);
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const cwd = thread.worktreePath || thread.cwd;
+    const overview = await ctx.github.getOverview(cwd);
+    return c.json(overview);
+  });
+
+  app.get("/api/threads/:id/github/runs/:runId/logs", async (c) => {
+    if (!ctx.github) return c.json({ error: "GitHub 集成模块未启用" }, 503);
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const runId = Number(c.req.param("runId"));
+    if (!Number.isInteger(runId) || runId <= 0) {
+      return c.json({ error: "非法的 Workflow Run ID" }, 400);
+    }
+    const cwd = thread.worktreePath || thread.cwd;
+    try {
+      const detail = await ctx.github.getRunFailedLog(cwd, runId);
+      return c.json(detail);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取 CI 日志失败" }, 400);
+    }
+  });
+
+  app.post("/api/threads/:id/github/prs", async (c) => {
+    if (!ctx.github) return c.json({ error: "GitHub 集成模块未启用" }, 503);
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      title?: string;
+      body?: string;
+      base?: string;
+      draft?: boolean;
+    };
+    const cwd = thread.worktreePath || thread.cwd;
+    try {
+      const res = await ctx.github.createPr(cwd, {
+        title: body.title,
+        body: body.body,
+        base: body.base,
+        draft: body.draft === true,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "创建 PR 失败" }, 400);
+    }
+  });
+
+  app.post("/api/threads/:id/github/prs/:number/merge", async (c) => {
+    if (!ctx.github) return c.json({ error: "GitHub 集成模块未启用" }, 503);
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const prNumber = Number(c.req.param("number"));
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return c.json({ error: "非法的 PR 编号" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      method?: "squash" | "merge" | "rebase";
+    };
+    const method = body.method === "merge" || body.method === "rebase" ? body.method : "squash";
+    const cwd = thread.worktreePath || thread.cwd;
+    try {
+      const res = await ctx.github.mergePr(cwd, prNumber, method);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "合并 PR 失败" }, 400);
+    }
+  });
+
+  // --- P3-2: Global Activity Inbox ---
+
+  app.get("/api/activity", (c) => {
+    if (!ctx.activity) {
+      return c.json({
+        attentionCount: 0,
+        runningCount: 0,
+        queuedCount: 0,
+        items: [],
+        generatedAt: new Date().toISOString(),
+      });
+    }
+    return c.json(ctx.activity.getFeed());
+  });
+
+  // --- P3-4: Global Full-Text Search (Threads / Messages FTS5 + CJK / Artifacts) ---
+
+  app.get("/api/search", (c) => {
+    const q = c.req.query("q") ?? "";
+    const limit = Number(c.req.query("limit") ?? "30");
+    return c.json(ctx.db.searchGlobalHistory(q, Number.isFinite(limit) ? limit : 30));
   });
 
   // --- System Self-Update (GitHub Releases + git ff-only + systemd restart) ---

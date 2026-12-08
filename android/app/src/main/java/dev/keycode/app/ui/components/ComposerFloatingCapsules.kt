@@ -87,6 +87,8 @@ data class SubagentCapsuleEntry(
     val childId: String,
     val label: String,
     val status: String, // "running" | "completed" | "error"
+    val depth: Int = 1,
+    val hasTranscript: Boolean = true,
 ) {
     val isRunning: Boolean get() = status == "running"
     val isError: Boolean get() = status == "error"
@@ -129,6 +131,51 @@ internal fun extractSubagentEntries(
     return byId.values.sortedWith(
         compareByDescending<SubagentCapsuleEntry> { it.isRunning }
             .thenByDescending { it.isError },
+    )
+}
+
+/**
+ * 将工具调用提取的子代理条目与 Daemon `/api/threads/:id/subagents` 的实时 DB 状态合并：
+ * - 修复 `invoke_subagent` 异步立即返回后工具调用变 completed、但子代理仍在后台运行的失真问题；
+ * - 自动纳入 `swarm` / `run_workflow` / 嵌套子孙代理，并保留 `invoke_subagent` 里的角色名与层级深度。
+ */
+internal fun mergeSubagentEntries(
+    toolEntries: List<SubagentCapsuleEntry>,
+    liveSubagents: List<dev.keycode.app.data.AgySubagentSummary>,
+): List<SubagentCapsuleEntry> {
+    if (liveSubagents.isEmpty()) return toolEntries
+    val merged = LinkedHashMap<String, SubagentCapsuleEntry>()
+    toolEntries.forEach { entry ->
+        merged[entry.childId.lowercase()] = entry
+    }
+    liveSubagents.forEach { live ->
+        val id = live.childId.trim().lowercase()
+        if (id.isEmpty()) return@forEach
+        val existing = merged[id]
+        val resolvedStatus = when (live.status) {
+            "running" -> "running"
+            "failed" -> "error"
+            "completed" -> "completed"
+            else -> existing?.status ?: "completed"
+        }
+        val bestLabel = existing?.label?.takeIf {
+            it.isNotBlank() && !it.startsWith("联系子代理") && !it.startsWith("管理子代理")
+        }
+            ?: live.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: existing?.label?.takeIf { it.isNotBlank() }
+            ?: "子代理 ${id.take(6)}"
+        merged[id] = SubagentCapsuleEntry(
+            childId = live.childId.trim(),
+            label = bestLabel,
+            status = resolvedStatus,
+            depth = live.depth.coerceAtLeast(1),
+            hasTranscript = live.hasTranscript,
+        )
+    }
+    return merged.values.sortedWith(
+        compareByDescending<SubagentCapsuleEntry> { it.isRunning }
+            .thenByDescending { it.isError }
+            .thenBy { it.depth },
     )
 }
 
@@ -339,7 +386,8 @@ fun ComposerFloatingCapsulesRow(
             val runningCount = subagents.count { it.isRunning }
             val label =
                 when {
-                    runningCount > 0 -> "子代理 $runningCount 运行中"
+                    runningCount > 0 && subagents.size == 1 -> "子代理运行中 · ${subagents.first().label}"
+                    runningCount > 0 -> "子代理 ${runningCount}/${subagents.size} 运行中"
                     subagents.size == 1 -> "子代理 · ${subagents.first().label}"
                     else -> "子代理 (${subagents.size})"
                 }
@@ -558,6 +606,17 @@ private fun SubagentCapsuleDrawer(
                         modifier = Modifier.size(16.dp),
                     )
                 }
+                if (entry.depth > 1) {
+                    Text(
+                        text = "L${entry.depth}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.accentSoft)
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
                 Text(
                     text = entry.label,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
@@ -570,6 +629,7 @@ private fun SubagentCapsuleDrawer(
                     text = when {
                         entry.isRunning -> "运行中"
                         entry.isError -> "出错"
+                        !entry.hasTranscript -> "初始化"
                         else -> "查看记录"
                     },
                     style = MaterialTheme.typography.labelSmall,

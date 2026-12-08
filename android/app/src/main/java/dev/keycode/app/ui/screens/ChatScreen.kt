@@ -417,15 +417,16 @@ fun ChatScreen(
     var agySandboxAvailable by remember(threadId) { mutableStateOf(true) }
     // 子代理完整对话：点开任务项时按需拉取，只读不改会话状态。
     var openSubagent by remember(threadId) { mutableStateOf<Pair<String, String?>?>(null) }
-    // 任务项里只带固定 ID，点开时再从工具记录里取一次标题用于弹层标题。
+    var liveSubagents by remember(threadId) { mutableStateOf<List<dev.keycode.app.data.AgySubagentSummary>>(emptyList()) }
+    // 任务项里只带固定 ID，点开时依次从实时子代理列表、实时流与历史消息里提取最佳标题。
     val openSubagentSheet: (String) -> Unit = { childId ->
-        val label =
-            detail?.messages.orEmpty()
-                .asSequence()
-                .flatMap { it.toolCalls.asSequence() }
-                .firstOrNull { it.taskId == childId }
+        val fromTools =
+            (liveStream?.toolCalls.orEmpty().asSequence() +
+                detail?.messages.orEmpty().asSequence().flatMap { it.toolCalls.asSequence() })
+                .firstOrNull { it.taskId.equals(childId, ignoreCase = true) }
                 ?.taskLabel
-        openSubagent = childId to label
+        val fromDb = liveSubagents.firstOrNull { it.childId.equals(childId, ignoreCase = true) }?.title
+        openSubagent = childId to (fromTools ?: fromDb)
     }
     LaunchedEffect(threadId, currentDriver, thread?.agySessionId) {
         if (!supportsHarnessModes) {
@@ -1682,15 +1683,46 @@ fun ChatScreen(
                 }
             }
 
-            val subagentEntries = remember(messages, liveStream?.toolCalls) {
+            val toolSubagentEntries = remember(messages, liveStream?.toolCalls, isAgyThread) {
                 if (isAgyThread) {
                     extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty())
                 } else {
                     emptyList()
                 }
             }
+            val subagentEntries = remember(toolSubagentEntries, liveSubagents, isAgyThread) {
+                if (isAgyThread) {
+                    dev.keycode.app.ui.components.mergeSubagentEntries(toolSubagentEntries, liveSubagents)
+                } else {
+                    emptyList()
+                }
+            }
             val queuedForThread = state.queuedMessagesByThread[threadId].orEmpty()
             val isThreadBusy = thread?.status == "running" || thread?.status == "waiting"
+
+            // agy 实时子代理列表轮询：同步真实后台 running/completed 状态，并自动发现 swarm / workflow / 嵌套子代理
+            LaunchedEffect(threadId, isAgyThread, isThreadBusy, toolSubagentEntries.size) {
+                if (!isAgyThread) {
+                    liveSubagents = emptyList()
+                    return@LaunchedEffect
+                }
+                while (true) {
+                    val creds = store.currentCreds() ?: break
+                    val fetched = runCatching { store.api.fetchAgySubagents(creds, threadId) }.getOrNull()
+                    if (fetched != null) {
+                        liveSubagents = fetched.subagents
+                    } else {
+                        // 旧版 Daemon 尚无 /subagents 接口时静默降级为工具调用提取，不重试刷日志
+                        break
+                    }
+                    val anySubagentRunning = fetched.subagents.any { it.status == "running" }
+                    if (isThreadBusy || anySubagentRunning) {
+                        kotlinx.coroutines.delay(3_000L)
+                    } else {
+                        break
+                    }
+                }
+            }
 
             if (expandedCapsuleDrawer != ExpandedCapsuleDrawer.NONE) {
                 Box(
@@ -2173,11 +2205,23 @@ fun ChatScreen(
     }
 
     openSubagent?.let { (childId, label) ->
+        val mergedForSheet = remember(messages, liveStream?.toolCalls, liveSubagents, isAgyThread) {
+            if (isAgyThread) {
+                dev.keycode.app.ui.components.mergeSubagentEntries(
+                    extractSubagentEntries(messages, liveStream?.toolCalls.orEmpty()),
+                    liveSubagents,
+                )
+            } else {
+                emptyList()
+            }
+        }
         SubagentTranscriptSheet(
             store = store,
             threadId = threadId,
             childId = childId,
             title = label,
+            allSubagents = mergedForSheet,
+            onSwitchSubagent = { nextId, nextTitle -> openSubagent = nextId to nextTitle },
             onDismiss = { openSubagent = null },
         )
     }

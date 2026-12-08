@@ -453,6 +453,16 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AgyModesResponse.serializer(), raw)
     }
 
+    /** 列出当前 agy 会话下全部子代理（含嵌套子孙、swarm/workflow 与实时运行态）。 */
+    suspend fun fetchAgySubagents(
+        creds: ConnectionCredentials,
+        threadId: String,
+    ): AgySubagentListResponse {
+        val path = "/api/threads/${URLEncoder.encode(threadId, "UTF-8")}/subagents"
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path)
+        return KeyCodeJson.instance.decodeFromString(AgySubagentListResponse.serializer(), raw)
+    }
+
     /** 读取子代理的完整原生对话；404 表示 agy 还没写出记录。 */
     suspend fun fetchAgySubagentTranscript(
         creds: ConnectionCredentials,

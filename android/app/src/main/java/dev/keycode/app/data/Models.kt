@@ -384,7 +384,29 @@ data class AgySubagentStep(
     val kind: String,
     val text: String,
     val toolName: String? = null,
+    val toolArgs: String? = null,
     val status: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AgySubagentSummary(
+    val childId: String = "",
+    val parentId: String = "",
+    val directParentId: String = "",
+    val depth: Int = 1,
+    val status: String = "unknown",
+    val title: String? = null,
+    val updatedAt: String? = null,
+    val hasTranscript: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class AgySubagentListResponse(
+    val threadId: String = "",
+    val parentId: String? = null,
+    val subagents: List<AgySubagentSummary> = emptyList(),
 )
 
 @Immutable
@@ -392,6 +414,10 @@ data class AgySubagentStep(
 data class AgySubagentTranscript(
     val childId: String = "",
     val parentId: String = "",
+    val directParentId: String? = null,
+    val depth: Int = 1,
+    val title: String? = null,
+    val updatedAt: String? = null,
     val status: String = "unknown",
     val steps: List<AgySubagentStep> = emptyList(),
 )

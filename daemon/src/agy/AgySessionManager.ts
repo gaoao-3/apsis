@@ -35,8 +35,10 @@ import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./qu
 import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
 import {
   AgySubagentError,
+  type AgySubagentSummary,
   type AgySubagentTranscript,
   findNativeSubagentId,
+  listAgySubagents,
   readAgySubagentTranscript,
 } from "./subagentTranscript.ts";
 import {
@@ -1161,6 +1163,27 @@ export class AgySessionManager {
     return getFallbackAgyModes(sandboxNow);
   }
 
+
+  /** 列出当前会话下全部 agy 子代理（含嵌套子孙与 swarm/workflow worker 的实时运行态）。 */
+  listSubagents(threadId: string): {
+    readonly threadId: string;
+    readonly parentId: string | null;
+    readonly subagents: readonly AgySubagentSummary[];
+  } {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new AgySubagentError("NOT_FOUND", `会话不存在: ${threadId}`);
+    const session = this.sessions.get(threadId);
+    const parentId = session?.sessionId ?? summary.agySessionId ?? null;
+    if (!parentId) return { threadId, parentId: null, subagents: [] };
+    const accountId = session?.accountId ?? summary.agyAccount ?? null;
+    const account = accountId ? findAgyAccount(this.config.agyAccountsDir, accountId) : null;
+    const homePath = account?.homePath ?? os.homedir();
+    return {
+      threadId,
+      parentId,
+      subagents: listAgySubagents({ homePath, parentId }),
+    };
+  }
 
   /** 读取子代理的完整原生对话；纯只读，找不到记录属于正常状态。 */
   readSubagentTranscript(threadId: string, childId: string): AgySubagentTranscript {
@@ -2803,15 +2826,80 @@ export function extractAgyTaskMetadata(call: AcpToolCall): AgyTaskMetadata | nul
     (call.toolCallId?.match(/^(?:task|agent)-/) ? call.toolCallId : null);
 
   if (name === "invoke_subagent") {
+    const role = firstString(input, ["Role", "role"]);
+    const typeName = firstString(input, ["TypeName", "AgentName", "Name"]);
+    const workspace = firstString(input, ["Workspace", "workspace"]);
+    const model = firstString(input, ["Model", "model"]);
+    const baseLabel =
+      role && typeName && role.toLowerCase() !== typeName.toLowerCase()
+        ? `${role} · ${typeName}`
+        : role ??
+          typeName ??
+          firstString(input, ["Prompt", "Task", "Description"])?.slice(0, 100) ??
+          "子代理";
+    const qualifiers: string[] = [];
+    if (workspace && workspace !== "inherit") qualifiers.push(workspace);
+    if (model && model !== "inherit") qualifiers.push(model);
+    const taskLabel = qualifiers.length > 0 ? `${baseLabel} [${qualifiers.join("/")}]` : baseLabel;
     return {
       taskKind: "subagent",
-      // 子代理的原生会话 ID 藏在工具输出里（subagent_id 等），拿到后才能读它的完整对话。
+      // 新版 agy 在工具输出里返回 conversationId，老版本返回 subagent_id/agent_id。
       taskId: findNativeSubagentId(call.rawOutput) ?? explicitTaskId,
       taskAction: "invoke",
-      taskLabel:
-        firstString(input, ["TypeName", "AgentName", "Name"]) ??
-        firstString(input, ["Prompt", "Task", "Description"])?.slice(0, 100) ??
-        "子代理",
+      taskLabel,
+    };
+  }
+
+  if (name === "define_subagent") {
+    const defName = firstString(input, ["Name", "name"]);
+    return {
+      taskKind: "subagent",
+      taskId: null,
+      taskAction: "define",
+      taskLabel: defName ? `定义角色 · ${defName}` : "定义子代理角色",
+    };
+  }
+
+  if (name === "manage_subagents") {
+    const action = firstString(input, ["Action", "action"]) ?? "list";
+    const targetId = findNativeSubagentId(input?.ConversationIds) ?? findNativeSubagentId(call.rawOutput);
+    return {
+      taskKind: "subagent",
+      taskId: targetId,
+      taskAction: action,
+      taskLabel: `管理子代理 · ${action}`,
+    };
+  }
+
+  if (name === "send_message") {
+    const recipient = firstString(input, ["Recipient", "recipient"]);
+    const targetId = findNativeSubagentId(recipient) ?? findNativeSubagentId(call.rawOutput);
+    return {
+      taskKind: "subagent",
+      taskId: targetId,
+      taskAction: "message",
+      taskLabel: targetId ? `联系子代理 · ${targetId.slice(0, 8)}` : recipient ? `联系代理 · ${recipient.slice(0, 24)}` : "联系子代理",
+    };
+  }
+
+  if (name === "swarm") {
+    const action = firstString(input, ["action", "Action"]) ?? "status";
+    const workerName = firstString(input, ["name", "title"]);
+    return {
+      taskKind: "subagent",
+      taskId: findNativeSubagentId(call.rawOutput),
+      taskAction: action,
+      taskLabel: workerName ? `多代理群组 · ${action} ${workerName}` : `多代理群组 · ${action}`,
+    };
+  }
+
+  if (name === "run_workflow") {
+    const desc = firstString(input, ["Description", "description"])?.slice(0, 72);
+    return {
+      taskKind: "subagent",
+      taskId: findNativeSubagentId(call.rawOutput) ?? explicitTaskId,
+      taskAction: "workflow",
+      taskLabel: desc ? `编排工作流 · ${desc}` : "多代理编排工作流",
     };
   }
 

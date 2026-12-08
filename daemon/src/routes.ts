@@ -1398,6 +1398,21 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
+  // 列出当前会话下全部 agy 子代理（含实时运行态、标题、层级深度，覆盖 invoke_subagent / swarm / run_workflow）。
+  app.get("/api/threads/:id/subagents", (c) => {
+    const threadId = c.req.param("id");
+    try {
+      const list = ctx.engines.listAgySubagents(threadId);
+      return c.json(list);
+    } catch (err) {
+      if (err instanceof AgySubagentError) {
+        const status = err.code === "NOT_FOUND" ? 404 : err.code === "FORBIDDEN" ? 403 : 400;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "读取子代理列表失败" }, 500);
+    }
+  });
+
   // 子代理的完整原生对话（只读）。agy 把子代理单独记在 brain/<id>/ 下，
   // 手机端点开任务项时按需拉取，不塞进父会话上下文。
   app.get("/api/threads/:id/subagent/:childId", (c) => {

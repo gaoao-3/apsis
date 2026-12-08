@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 /**
- * 读取 agy 子代理的原生对话记录。
+ * 读取 agy 子代理（含 invoke_subagent、swarm worker、run_workflow 及嵌套子孙代理）的列表与原生对话记录。
  *
  * agy 把每个会话（含子代理）的步骤写在影子 HOME 下
  * `.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/transcript.jsonl`，
@@ -20,12 +20,29 @@ export interface AgySubagentStep {
   readonly text: string;
   /** 仅 kind=tool 时出现。 */
   readonly toolName?: string;
+  /** 工具关键参数摘要（如文件路径 / 命令 / 目标角色）。 */
+  readonly toolArgs?: string;
   readonly status?: "completed" | "error";
+}
+
+export interface AgySubagentSummary {
+  readonly childId: string;
+  readonly parentId: string;
+  readonly directParentId: string;
+  readonly depth: number;
+  readonly status: AgySubagentStatus;
+  readonly title: string | null;
+  readonly updatedAt: string | null;
+  readonly hasTranscript: boolean;
 }
 
 export interface AgySubagentTranscript {
   readonly childId: string;
   readonly parentId: string;
+  readonly directParentId?: string;
+  readonly depth?: number;
+  readonly title?: string | null;
+  readonly updatedAt?: string | null;
   readonly status: AgySubagentStatus;
   readonly steps: readonly AgySubagentStep[];
 }
@@ -45,13 +62,34 @@ const UUID_PATTERN =
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 const DEFAULT_STEP_LIMIT = 400;
 const DEFAULT_STEP_TEXT_LIMIT = 8_000;
+const MAX_ANCESTOR_DEPTH = 8;
 
-/** 从工具输出里定位子代理的原生会话 ID（invoke_subagent 的 subagent_id 等字段）。 */
+const PRIORITY_ID_KEYS = [
+  "conversationId",
+  "conversation_id",
+  "subagent_id",
+  "subagentId",
+  "agent_id",
+  "agentId",
+  "session_id",
+  "cascade_id",
+  "recipient",
+  "Recipient",
+] as const;
+
+/** 从工具输入/输出里定位子代理的原生会话 ID（优先识别新版 agy 的 conversationId）。 */
 export function findNativeSubagentId(value: unknown): string | null {
   if (typeof value === "string") return UUID_PATTERN.exec(value)?.[0]?.toLowerCase() ?? null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const id = findNativeSubagentId(item);
+      if (id) return id;
+    }
+    return null;
+  }
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
-  for (const key of ["subagent_id", "subagentId", "agent_id", "agentId", "session_id", "cascade_id"]) {
+  for (const key of PRIORITY_ID_KEYS) {
     const hit = record[key];
     if (typeof hit === "string") {
       const id = UUID_PATTERN.exec(hit)?.[0];
@@ -69,37 +107,195 @@ function brainRoot(homePath: string): string {
   return path.join(homePath, ".gemini", "antigravity-cli", "brain");
 }
 
+function summaryDbPath(homePath: string): string {
+  return path.join(homePath, ".gemini", "antigravity-cli", "conversation_summaries.db");
+}
+
+interface SummaryRow {
+  readonly conversation_id: string;
+  readonly status?: string | null;
+  readonly parent_conversation_id?: string | null;
+  readonly title?: string | null;
+  readonly updated_at?: string | null;
+}
+
 interface NativeSubagentState {
   readonly ownership: "matched" | "foreign" | "unavailable";
   readonly status: AgySubagentStatus;
+  readonly depth: number;
+  readonly directParentId: string | null;
+  readonly title: string | null;
+  readonly updatedAt: string | null;
 }
 
-/** 归属校验：只有 parent_conversation_id 对得上的子会话才允许读取。 */
+function readTableColumns(db: DatabaseSync): Set<string> {
+  try {
+    const cols = db.prepare("PRAGMA table_info(conversation_summaries)").all() as { name?: string }[];
+    return new Set(cols.map((c) => (typeof c.name === "string" ? c.name.toLowerCase() : "")));
+  } catch {
+    return new Set();
+  }
+}
+
+function buildSummarySelectColumns(cols: ReadonlySet<string>): string {
+  const fields = ["conversation_id", "status", "parent_conversation_id"];
+  if (cols.has("title")) {
+    fields.push("title");
+  }
+  if (cols.has("updated_at")) {
+    fields.push("updated_at");
+  } else if (cols.has("last_modified_time")) {
+    fields.push("last_modified_time AS updated_at");
+  }
+  return fields.join(", ");
+}
+
+function normalizeOptionalText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * 归属校验（支持沿 parent_conversation_id 向上回溯多层祖先链）：
+ * 只要 childId 是 parentId 的直接子代理或嵌套子孙代理（如 run_workflow / swarm worker 帮手），即允许读取。
+ */
 function readNativeState(homePath: string, parentId: string, childId: string): NativeSubagentState {
-  const dbPath = path.join(homePath, ".gemini", "antigravity-cli", "conversation_summaries.db");
-  if (!fs.existsSync(dbPath)) return { ownership: "unavailable", status: "unknown" };
+  const dbPath = summaryDbPath(homePath);
+  if (!fs.existsSync(dbPath)) {
+    return { ownership: "unavailable", status: "unknown", depth: 1, directParentId: null, title: null, updatedAt: null };
+  }
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
-    const row = db
-      .prepare("SELECT status, parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?")
-      .get(childId) as { status?: string; parent_conversation_id?: string } | undefined;
-    if (!row) return { ownership: "unavailable", status: "unknown" };
-    // 必须严格等于父会话：顶层会话的 parent 是空串，不能当成子代理读。
-    if (row.parent_conversation_id !== parentId) {
-      return { ownership: "foreign", status: "unknown" };
+    const cols = readTableColumns(db);
+    if (!cols.has("conversation_id") || !cols.has("parent_conversation_id")) {
+      return { ownership: "unavailable", status: "unknown", depth: 1, directParentId: null, title: null, updatedAt: null };
     }
-    return { ownership: "matched", status: mapStatus(row.status) };
+    const selectCols = buildSummarySelectColumns(cols);
+    const stmt = db.prepare(`SELECT ${selectCols} FROM conversation_summaries WHERE conversation_id = ?`);
+
+    const childRow = stmt.get(childId) as SummaryRow | undefined;
+    if (!childRow) {
+      return { ownership: "unavailable", status: "unknown", depth: 1, directParentId: null, title: null, updatedAt: null };
+    }
+
+    const directParent = normalizeOptionalText(childRow.parent_conversation_id);
+    if (!directParent) {
+      // 顶层会话没有 parent_conversation_id，绝不允许当子代理跨会话读取。
+      return { ownership: "foreign", status: "unknown", depth: 0, directParentId: null, title: null, updatedAt: null };
+    }
+
+    let cursor: string | null = directParent;
+    let depth = 1;
+    const visited = new Set<string>([childId]);
+    while (cursor && depth <= MAX_ANCESTOR_DEPTH) {
+      if (cursor === parentId) {
+        return {
+          ownership: "matched",
+          status: mapStatus(childRow.status ?? undefined),
+          depth,
+          directParentId: directParent,
+          title: normalizeOptionalText(childRow.title),
+          updatedAt: normalizeOptionalText(childRow.updated_at),
+        };
+      }
+      if (visited.has(cursor)) break;
+      visited.add(cursor);
+      const ancestor = stmt.get(cursor) as SummaryRow | undefined;
+      cursor = normalizeOptionalText(ancestor?.parent_conversation_id);
+      depth += 1;
+    }
+
+    return { ownership: "foreign", status: "unknown", depth: 0, directParentId: directParent, title: null, updatedAt: null };
   } catch {
-    return { ownership: "unavailable", status: "unknown" };
+    return { ownership: "unavailable", status: "unknown", depth: 1, directParentId: null, title: null, updatedAt: null };
+  } finally {
+    db?.close();
+  }
+}
+
+export interface ListSubagentsInput {
+  readonly homePath: string;
+  readonly parentId: string;
+}
+
+/** 递归列出某父会话在 agy 本地数据库中的全部子孙代理（含实时运行态与层级深度）。 */
+export function listAgySubagents(input: ListSubagentsInput): AgySubagentSummary[] {
+  const parentId = input.parentId.trim().toLowerCase();
+  if (!parentId) return [];
+  const dbPath = summaryDbPath(input.homePath);
+  if (!fs.existsSync(dbPath)) return [];
+
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const cols = readTableColumns(db);
+    if (!cols.has("conversation_id") || !cols.has("parent_conversation_id")) return [];
+    const selectCols = buildSummarySelectColumns(cols);
+    const rows = db
+      .prepare(`SELECT ${selectCols} FROM conversation_summaries WHERE parent_conversation_id IS NOT NULL AND parent_conversation_id != ''`)
+      .all() as unknown as SummaryRow[];
+
+    const byParent = new Map<string, SummaryRow[]>();
+    for (const row of rows) {
+      const p = normalizeOptionalText(row.parent_conversation_id)?.toLowerCase();
+      if (!p) continue;
+      const list = byParent.get(p);
+      if (list) list.push(row);
+      else byParent.set(p, [row]);
+    }
+
+    const root = brainRoot(input.homePath);
+    const results: AgySubagentSummary[] = [];
+    const visited = new Set<string>([parentId]);
+    const queue: { id: string; depth: number }[] = [{ id: parentId, depth: 0 }];
+
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (current.depth >= MAX_ANCESTOR_DEPTH) continue;
+      const children = byParent.get(current.id) ?? [];
+      for (const child of children) {
+        const cid = normalizeOptionalText(child.conversation_id)?.toLowerCase();
+        if (!cid || visited.has(cid)) continue;
+        visited.add(cid);
+        const nextDepth = current.depth + 1;
+        const transcriptPath = path.join(root, cid, ".system_generated", "logs", "transcript.jsonl");
+        results.push({
+          childId: cid,
+          parentId,
+          directParentId: current.id,
+          depth: nextDepth,
+          status: mapStatus(child.status ?? undefined),
+          title: normalizeOptionalText(child.title),
+          updatedAt: normalizeOptionalText(child.updated_at),
+          hasTranscript: fs.existsSync(transcriptPath),
+        });
+        queue.push({ id: cid, depth: nextDepth });
+      }
+    }
+
+    // 排序：运行中优先，其次按深度升序、最后按更新时间倒序
+    results.sort((a, b) => {
+      const aRun = a.status === "running" ? 1 : 0;
+      const bRun = b.status === "running" ? 1 : 0;
+      if (aRun !== bRun) return bRun - aRun;
+      if (a.depth !== b.depth) return a.depth - b.depth;
+      return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+    });
+    return results;
+  } catch {
+    return [];
   } finally {
     db?.close();
   }
 }
 
 function mapStatus(raw: string | undefined): AgySubagentStatus {
-  if (raw === "CASCADE_RUN_STATUS_RUNNING") return "running";
-  if (raw === "CASCADE_RUN_STATUS_IDLE") return "completed";
+  if (!raw) return "unknown";
+  if (raw === "CASCADE_RUN_STATUS_RUNNING" || raw.includes("RUNNING")) return "running";
+  if (raw === "CASCADE_RUN_STATUS_IDLE" || raw.includes("IDLE") || raw.includes("COMPLETED")) return "completed";
+  if (raw.includes("ERROR") || raw.includes("FAILED")) return "failed";
   return "unknown";
 }
 
@@ -116,13 +312,40 @@ function textOf(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function toolNameOf(calls: readonly unknown[]): string {
-  const first = calls[0];
-  if (first && typeof first === "object") {
-    const name = (first as { name?: unknown }).name;
-    if (typeof name === "string" && name.trim()) return name.trim();
+function extractToolCallInfo(call: unknown): { readonly name: string; readonly argsSummary?: string } {
+  if (!call || typeof call !== "object") return { name: "tool" };
+  const rec = call as { name?: unknown; args?: unknown; arguments?: unknown };
+  const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "tool";
+  const argsObj =
+    rec.args && typeof rec.args === "object"
+      ? (rec.args as Record<string, unknown>)
+      : rec.arguments && typeof rec.arguments === "object"
+        ? (rec.arguments as Record<string, unknown>)
+        : null;
+  if (!argsObj) return { name };
+  for (const key of [
+    "Path",
+    "path",
+    "CommandLine",
+    "command",
+    "toolSummary",
+    "Role",
+    "TypeName",
+    "query",
+    "Query",
+    "Pattern",
+    "Recipient",
+    "name",
+    "action",
+    "Description",
+  ]) {
+    const val = argsObj[key];
+    if (typeof val === "string" && val.trim()) {
+      const compact = val.trim().replace(/\s+/g, " ");
+      return { name, argsSummary: compact.length > 96 ? `${compact.slice(0, 96)}…` : compact };
+    }
   }
-  return "tool";
+  return { name };
 }
 
 function bound(text: string, limit: number): string {
@@ -167,16 +390,18 @@ export function parseSubagentTranscript(
     const thinking = textOf(raw.thinking).trim();
     if (thinking) steps.push({ kind: "thinking", text: bound(thinking, textLimit) });
     if (type === "PLANNER_RESPONSE") {
-      // 工具名记在这一步的 tool_calls 上，真正输出落在随后的 GENERIC 步，先排队再配对。
+      // 工具名与参数记在这一步的 tool_calls 上，真正输出落在随后的 GENERIC 步，先排队再配对。
       if (Array.isArray(raw.tool_calls)) pendingCalls.push(...raw.tool_calls);
       if (content.trim()) steps.push({ kind: "agent", text: bound(content.trim(), textLimit) });
       continue;
     }
     const pendingCall = pendingCalls.shift();
     if (raw.source !== "MODEL" || !content.trim()) continue;
+    const callInfo = extractToolCallInfo(pendingCall);
     steps.push({
       kind: "tool",
-      toolName: toolNameOf(pendingCall ? [pendingCall] : []),
+      toolName: callInfo.name,
+      ...(callInfo.argsSummary ? { toolArgs: callInfo.argsSummary } : {}),
       text: bound(content.trim(), textLimit),
       status: raw.status === "ERROR" ? "error" : "completed",
     });
@@ -208,7 +433,7 @@ export function readAgySubagentTranscript(input: ReadSubagentTranscriptInput): A
     throw new AgySubagentError("INVALID_ID", `非法的子代理 ID: ${input.childId}`);
   }
 
-  const state = readNativeState(input.homePath, input.parentId, childId);
+  const state = readNativeState(input.homePath, input.parentId.trim().toLowerCase(), childId);
   if (state.ownership === "foreign") {
     throw new AgySubagentError("FORBIDDEN", "该子代理不属于当前会话");
   }
@@ -235,6 +460,10 @@ export function readAgySubagentTranscript(input: ReadSubagentTranscriptInput): A
   return {
     childId,
     parentId: input.parentId,
+    directParentId: state.directParentId ?? input.parentId,
+    depth: state.depth,
+    title: state.title,
+    updatedAt: state.updatedAt,
     status: state.status,
     steps: parseSubagentTranscript(text, state.status, {
       stepLimit: input.stepLimit,

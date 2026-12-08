@@ -727,6 +727,101 @@ test("提取子代理与后台任务元数据，普通 run_command 不误判为�
   );
 });
 
+test("提取新版 agy 多代理工具族元数据（Role/Workspace/conversationId/swarm/run_workflow）", () => {
+  const cid = "9f149c1f-89e1-4d2d-bc97-689af66d6555";
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "sub-new",
+      name: "invoke_subagent",
+      rawInput: { TypeName: "research", Role: "Codebase Researcher", Workspace: "branch", Model: "flash" },
+      rawOutput: { conversationId: cid },
+      status: "completed",
+    }),
+    {
+      taskKind: "subagent",
+      taskId: cid,
+      taskAction: "invoke",
+      taskLabel: "Codebase Researcher · research [branch/flash]",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "def-1",
+      name: "define_subagent",
+      rawInput: { Name: "security-auditor" },
+      status: "completed",
+    }),
+    {
+      taskKind: "subagent",
+      taskId: null,
+      taskAction: "define",
+      taskLabel: "定义角色 · security-auditor",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "msg-1",
+      name: "send_message",
+      rawInput: { Recipient: cid, Message: "继续查下一模块" },
+      status: "completed",
+    }),
+    {
+      taskKind: "subagent",
+      taskId: cid,
+      taskAction: "message",
+      taskLabel: `联系子代理 · ${cid.slice(0, 8)}`,
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "mng-1",
+      name: "manage_subagents",
+      rawInput: { Action: "kill", ConversationIds: [cid] },
+      status: "completed",
+    }),
+    {
+      taskKind: "subagent",
+      taskId: cid,
+      taskAction: "kill",
+      taskLabel: "管理子代理 · kill",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "swm-1",
+      name: "swarm",
+      rawInput: { action: "add", name: "worker-ui" },
+      rawOutput: { conversationId: cid },
+      status: "completed",
+    }),
+    {
+      taskKind: "subagent",
+      taskId: cid,
+      taskAction: "add",
+      taskLabel: "多代理群组 · add worker-ui",
+    },
+  );
+
+  assert.deepEqual(
+    extractAgyTaskMetadata({
+      toolCallId: "wf-1",
+      name: "run_workflow",
+      rawInput: { Description: "并行审计 6 个模块" },
+      status: "running",
+    }),
+    {
+      taskKind: "subagent",
+      taskId: null,
+      taskAction: "workflow",
+      taskLabel: "编排工作流 · 并行审计 6 个模块",
+    },
+  );
+});
+
 test("shouldAutoApproveAgyPermission 在原生 auto 模式下尊重 agy 升级的权限询问", () => {
   // 原生 auto 模式下 permission=follow 时，即便全局开启 agyAutoApprove 也不绕过 agy 主动升级的询问
   assert.equal(

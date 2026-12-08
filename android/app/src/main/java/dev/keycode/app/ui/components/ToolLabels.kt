@@ -52,7 +52,12 @@ private val TOOL_DISPLAY_NAMES: Map<String, String> =
         "write_todo" to "更新待办",
         "ask_question" to "向你提问",
         "ask_user_question" to "向你提问",
+        "define_subagent" to "定义子代理",
         "invoke_subagent" to "调用子代理",
+        "manage_subagents" to "管理子代理",
+        "send_message" to "联系子代理",
+        "swarm" to "多代理群组",
+        "run_workflow" to "编排工作流",
         "manage_task" to "管理后台任务",
         // 其它
         "screenshot" to "截图",

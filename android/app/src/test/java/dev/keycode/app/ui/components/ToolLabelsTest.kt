@@ -15,6 +15,11 @@ class ToolLabelsTest {
         assertEquals("抓取网页", toolDisplayName("read_url"))
         assertEquals("网页搜索", toolDisplayName("search_web"))
         assertEquals("调用子代理", toolDisplayName("invoke_subagent"))
+        assertEquals("定义子代理", toolDisplayName("define_subagent"))
+        assertEquals("管理子代理", toolDisplayName("manage_subagents"))
+        assertEquals("联系子代理", toolDisplayName("send_message"))
+        assertEquals("多代理群组", toolDisplayName("swarm"))
+        assertEquals("编排工作流", toolDisplayName("run_workflow"))
         assertEquals("管理后台任务", toolDisplayName("manage_task"))
     }
 

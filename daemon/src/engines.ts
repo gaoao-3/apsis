@@ -384,6 +384,11 @@ export class EngineRouter {
     return this.agy.getModes(threadId);
   }
 
+  /** 列出 agy 会话下全部子代理的实时状态（含嵌套与 swarm/workflow）。 */
+  listAgySubagents(threadId: string) {
+    return this.agy.listSubagents(threadId);
+  }
+
   /** 读取 agy 子代理的原生完整对话（纯只读）。 */
   readAgySubagentTranscript(threadId: string, childId: string) {
     return this.agy.readSubagentTranscript(threadId, childId);

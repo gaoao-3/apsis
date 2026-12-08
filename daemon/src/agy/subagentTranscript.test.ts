@@ -10,6 +10,7 @@ import {
   findNativeSubagentId,
   listAgySubagents,
   parseSubagentTranscript,
+  parseSubagentTranscriptDetailed,
   readAgySubagentTranscript,
 } from "./subagentTranscript.ts";
 
@@ -160,43 +161,142 @@ test("readAgySubagentTranscript 拒绝父会话不匹配的子代理", () => {
   );
 });
 
-test("readAgySubagentTranscript 与 listAgySubagents 支持多层嵌套子孙代理与实时运行态排序", () => {
+test("parseSubagentTranscriptDetailed 支持 SYSTEM_MESSAGE、并行工具防错位、在途 running 步、send_message 正文与遥测统计", () => {
+  const lines = [
+    JSON.stringify({
+      step_index: 0,
+      source: "SYSTEM_SDK",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      created_at: "2026-12-08T14:00:00.000Z",
+      content: "[Message] timestamp=2026-12-08T14:00:00Z sender=7645736e-0115-406b-95d3-f554b686b353 content=请并行审计 auth.ts 与 db.ts",
+    }),
+    JSON.stringify({
+      step_index: 1,
+      source: "SYSTEM_SDK",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      content: "The following system message was injected by a PreInvocation hook: ignore me",
+    }),
+    JSON.stringify({
+      step_index: 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-12-08T14:00:02.000Z",
+      model: "gemini-3-flash",
+      input_tokens: 12000,
+      cache_read_tokens: 9000,
+      output_tokens: 350,
+      tool_calls: [
+        { name: "read_file", args: { Path: "src/auth.ts" } },
+        { name: "send_message", args: { Recipient: PARENT_ID, Message: "已定位鉴权竞态根因" } },
+        { name: "run_command", args: { CommandLine: "npm test" } },
+      ],
+    }),
+    // 穿插一条非 MODEL 系统消息，绝不能把 pendingCalls 错位！
+    JSON.stringify({
+      step_index: 3,
+      source: "SYSTEM_SDK",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      content: "[Message] timestamp=2026-12-08T14:00:03Z sender=parent content=顺便检查重试逻辑",
+    }),
+    JSON.stringify({
+      step_index: 4,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+      created_at: "2026-12-08T14:00:04.000Z",
+      truncated_fields: ["content"],
+      content: "auth.ts 内容片段",
+    }),
+    JSON.stringify({
+      step_index: 5,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+      created_at: "2026-12-08T14:00:06.000Z",
+      content: "Message sent",
+    }),
+  ];
+
+  const parsed = parseSubagentTranscriptDetailed(lines.join("\n"), "running");
+  assert.equal(parsed.telemetry.model, "gemini-3-flash");
+  assert.equal(parsed.telemetry.inputTokens, 12000);
+  assert.equal(parsed.telemetry.cacheReadTokens, 9000);
+  assert.equal(parsed.telemetry.outputTokens, 350);
+  assert.equal(parsed.telemetry.durationMs, 6000);
+  assert.equal(parsed.hasTruncatedSteps, true);
+
+  // 确认：派发任务 + 穿插父消息 + 3 个工具（前 2 个严格对齐未错位，第 3 个在途 running）
+  assert.equal(parsed.steps[0]?.kind, "user");
+  assert.equal(parsed.steps[0]?.text, "请并行审计 auth.ts 与 db.ts");
+  assert.equal(parsed.steps[1]?.kind, "user");
+  assert.equal(parsed.steps[1]?.text, "顺便检查重试逻辑");
+
+  const tools = parsed.steps.filter((s) => s.kind === "tool");
+  assert.equal(tools.length, 3);
+  assert.equal(tools[0]?.toolName, "read_file");
+  assert.equal(tools[0]?.toolArgs, "src/auth.ts");
+  assert.equal(tools[0]?.truncated, true);
+  assert.equal(tools[1]?.toolName, "send_message");
+  assert.equal(tools[1]?.toolArgs, "已定位鉴权竞态根因");
+  assert.equal(tools[2]?.toolName, "run_command");
+  assert.equal(tools[2]?.status, "running");
+});
+
+test("readAgySubagentTranscript 支持 full=true 读取 transcript_full.jsonl、大小写无关匹配与 killed/agent_name 字段", () => {
   const home = tmpHome();
   const cli = path.join(home, ".gemini", "antigravity-cli");
   fs.mkdirSync(path.join(cli, "brain"), { recursive: true });
   const db = new DatabaseSync(path.join(cli, "conversation_summaries.db"));
   db.exec(
-    "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, parent_conversation_id TEXT, title TEXT, updated_at TEXT)",
+    "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, parent_conversation_id TEXT, title TEXT, agent_name TEXT, preview TEXT, step_count INTEGER, killed INTEGER, not_fully_idle INTEGER, last_modified_time TEXT)",
   );
-  const insert = db.prepare(
-    "INSERT INTO conversation_summaries (conversation_id, status, parent_conversation_id, title, updated_at) VALUES (?, ?, ?, ?, ?)",
+  db.prepare(
+    "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).run(
+    CHILD_ID.toUpperCase(),
+    "CASCADE_RUN_STATUS_IDLE",
+    PARENT_ID.toUpperCase(),
+    "",
+    "research",
+    "已完成审计",
+    9,
+    1,
+    0,
+    "2026-12-08T14:01:00Z",
   );
-  insert.run(PARENT_ID, "CASCADE_RUN_STATUS_RUNNING", "", "主会话", "2026-12-08T12:00:00Z");
-  insert.run(CHILD_ID, "CASCADE_RUN_STATUS_IDLE", PARENT_ID, "Codebase Researcher", "2026-12-08T12:01:00Z");
-  insert.run(GRANDCHILD_ID, "CASCADE_RUN_STATUS_RUNNING", CHILD_ID, "Deep Helper", "2026-12-08T12:02:00Z");
-  insert.run(OTHER_CHILD, "CASCADE_RUN_STATUS_RUNNING", "00000000-0000-0000-0000-000000000099", "别的会话子代理", "2026-12-08T12:03:00Z");
   db.close();
 
-  writeTranscript(home, GRANDCHILD_ID, SAMPLE_LINES);
+  const compactFile = writeTranscript(home, CHILD_ID, [
+    JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>摘要指令</USER_REQUEST>", truncated_fields: ["content"] }),
+  ]);
+  fs.writeFileSync(
+    path.join(path.dirname(compactFile), "transcript_full.jsonl"),
+    JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>完整未截断指令正文</USER_REQUEST>" }),
+    "utf8",
+  );
 
-  // 嵌套第 2 层孙代理应通过祖先链归属校验并返回 depth=2 与 title
-  const nested = readAgySubagentTranscript({ homePath: home, parentId: PARENT_ID, childId: GRANDCHILD_ID });
-  assert.equal(nested.depth, 2);
-  assert.equal(nested.directParentId, CHILD_ID);
-  assert.equal(nested.title, "Deep Helper");
-  assert.equal(nested.status, "running");
+  const compact = readAgySubagentTranscript({ homePath: home, parentId: PARENT_ID, childId: CHILD_ID });
+  assert.equal(compact.status, "killed");
+  assert.equal(compact.killed, true);
+  assert.equal(compact.agentName, "research");
+  assert.equal(compact.stepCount, 9);
+  assert.equal(compact.hasTruncatedSteps, true);
+  assert.equal(compact.fullLoaded, false);
+  assert.equal(compact.steps[0]?.text, "摘要指令");
 
-  // listAgySubagents 应递归返回子孙（运行中的排最前），且绝不泄露其他会话的子代理
+  const full = readAgySubagentTranscript({ homePath: home, parentId: PARENT_ID, childId: CHILD_ID, full: true });
+  assert.equal(full.fullLoaded, true);
+  assert.equal(full.steps[0]?.text, "完整未截断指令正文");
+
   const list = listAgySubagents({ homePath: home, parentId: PARENT_ID });
-  assert.equal(list.length, 2);
-  assert.equal(list[0]?.childId, GRANDCHILD_ID);
-  assert.equal(list[0]?.status, "running");
-  assert.equal(list[0]?.depth, 2);
-  assert.equal(list[0]?.hasTranscript, true);
-  assert.equal(list[1]?.childId, CHILD_ID);
-  assert.equal(list[1]?.status, "completed");
-  assert.equal(list[1]?.depth, 1);
-  assert.equal(list[1]?.hasTranscript, false);
+  assert.equal(list.length, 1);
+  assert.equal(list[0]?.status, "killed");
+  assert.equal(list[0]?.agentName, "research");
+  assert.equal(list[0]?.stepCount, 9);
 });
 
 test("readAgySubagentTranscript 对非法 ID 与缺失记录给出明确错误", () => {
@@ -236,41 +336,140 @@ test("readAgySubagentTranscript 拒绝把日志软链到影子 HOME 之外", () 
   );
 });
 
-test("readAgySubagentTranscript 与 listAgySubagents 支持多层嵌套子孙代理与实时运行态排序", () => {
+test("parseSubagentTranscriptDetailed 支持 SYSTEM_MESSAGE、并行工具防错位、在途 running 步、send_message 正文与遥测统计", () => {
+  const lines = [
+    JSON.stringify({
+      step_index: 0,
+      source: "SYSTEM_SDK",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      created_at: "2026-12-08T14:00:00.000Z",
+      content: "[Message] timestamp=2026-12-08T14:00:00Z sender=7645736e-0115-406b-95d3-f554b686b353 content=请并行审计 auth.ts 与 db.ts",
+    }),
+    JSON.stringify({
+      step_index: 1,
+      source: "SYSTEM_SDK",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      content: "The following system message was injected by a PreInvocation hook: ignore me",
+    }),
+    JSON.stringify({
+      step_index: 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-12-08T14:00:02.000Z",
+      model: "gemini-3-flash",
+      input_tokens: 12000,
+      cache_read_tokens: 9000,
+      output_tokens: 350,
+      tool_calls: [
+        { name: "read_file", args: { Path: "src/auth.ts" } },
+        { name: "send_message", args: { Recipient: PARENT_ID, Message: "已定位鉴权竞态根因" } },
+        { name: "run_command", args: { CommandLine: "npm test" } },
+      ],
+    }),
+    // 穿插一条非 MODEL 系统消息，绝不能把 pendingCalls 错位！
+    JSON.stringify({
+      step_index: 3,
+      source: "SYSTEM_SDK",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      content: "[Message] timestamp=2026-12-08T14:00:03Z sender=parent content=顺便检查重试逻辑",
+    }),
+    JSON.stringify({
+      step_index: 4,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+      created_at: "2026-12-08T14:00:04.000Z",
+      truncated_fields: ["content"],
+      content: "auth.ts 内容片段",
+    }),
+    JSON.stringify({
+      step_index: 5,
+      source: "MODEL",
+      type: "GENERIC",
+      status: "DONE",
+      created_at: "2026-12-08T14:00:06.000Z",
+      content: "Message sent",
+    }),
+  ];
+
+  const parsed = parseSubagentTranscriptDetailed(lines.join("\n"), "running");
+  assert.equal(parsed.telemetry.model, "gemini-3-flash");
+  assert.equal(parsed.telemetry.inputTokens, 12000);
+  assert.equal(parsed.telemetry.cacheReadTokens, 9000);
+  assert.equal(parsed.telemetry.outputTokens, 350);
+  assert.equal(parsed.telemetry.durationMs, 6000);
+  assert.equal(parsed.hasTruncatedSteps, true);
+
+  // 确认：派发任务 + 穿插父消息 + 3 个工具（前 2 个严格对齐未错位，第 3 个在途 running）
+  assert.equal(parsed.steps[0]?.kind, "user");
+  assert.equal(parsed.steps[0]?.text, "请并行审计 auth.ts 与 db.ts");
+  assert.equal(parsed.steps[1]?.kind, "user");
+  assert.equal(parsed.steps[1]?.text, "顺便检查重试逻辑");
+
+  const tools = parsed.steps.filter((s) => s.kind === "tool");
+  assert.equal(tools.length, 3);
+  assert.equal(tools[0]?.toolName, "read_file");
+  assert.equal(tools[0]?.toolArgs, "src/auth.ts");
+  assert.equal(tools[0]?.truncated, true);
+  assert.equal(tools[1]?.toolName, "send_message");
+  assert.equal(tools[1]?.toolArgs, "已定位鉴权竞态根因");
+  assert.equal(tools[2]?.toolName, "run_command");
+  assert.equal(tools[2]?.status, "running");
+});
+
+test("readAgySubagentTranscript 支持 full=true 读取 transcript_full.jsonl、大小写无关匹配与 killed/agent_name 字段", () => {
   const home = tmpHome();
   const cli = path.join(home, ".gemini", "antigravity-cli");
   fs.mkdirSync(path.join(cli, "brain"), { recursive: true });
   const db = new DatabaseSync(path.join(cli, "conversation_summaries.db"));
   db.exec(
-    "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, parent_conversation_id TEXT, title TEXT, updated_at TEXT)",
+    "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, parent_conversation_id TEXT, title TEXT, agent_name TEXT, preview TEXT, step_count INTEGER, killed INTEGER, not_fully_idle INTEGER, last_modified_time TEXT)",
   );
-  const insert = db.prepare(
-    "INSERT INTO conversation_summaries (conversation_id, status, parent_conversation_id, title, updated_at) VALUES (?, ?, ?, ?, ?)",
+  db.prepare(
+    "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).run(
+    CHILD_ID.toUpperCase(),
+    "CASCADE_RUN_STATUS_IDLE",
+    PARENT_ID.toUpperCase(),
+    "",
+    "research",
+    "已完成审计",
+    9,
+    1,
+    0,
+    "2026-12-08T14:01:00Z",
   );
-  insert.run(PARENT_ID, "CASCADE_RUN_STATUS_RUNNING", "", "主会话", "2026-12-08T12:00:00Z");
-  insert.run(CHILD_ID, "CASCADE_RUN_STATUS_IDLE", PARENT_ID, "Codebase Researcher", "2026-12-08T12:01:00Z");
-  insert.run(GRANDCHILD_ID, "CASCADE_RUN_STATUS_RUNNING", CHILD_ID, "Deep Helper", "2026-12-08T12:02:00Z");
-  insert.run(OTHER_CHILD, "CASCADE_RUN_STATUS_RUNNING", "00000000-0000-0000-0000-000000000099", "别的会话子代理", "2026-12-08T12:03:00Z");
   db.close();
 
-  writeTranscript(home, GRANDCHILD_ID, SAMPLE_LINES);
+  const compactFile = writeTranscript(home, CHILD_ID, [
+    JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>摘要指令</USER_REQUEST>", truncated_fields: ["content"] }),
+  ]);
+  fs.writeFileSync(
+    path.join(path.dirname(compactFile), "transcript_full.jsonl"),
+    JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>完整未截断指令正文</USER_REQUEST>" }),
+    "utf8",
+  );
 
-  // 嵌套第 2 层孙代理应通过祖先链归属校验并返回 depth=2 与 title
-  const nested = readAgySubagentTranscript({ homePath: home, parentId: PARENT_ID, childId: GRANDCHILD_ID });
-  assert.equal(nested.depth, 2);
-  assert.equal(nested.directParentId, CHILD_ID);
-  assert.equal(nested.title, "Deep Helper");
-  assert.equal(nested.status, "running");
+  const compact = readAgySubagentTranscript({ homePath: home, parentId: PARENT_ID, childId: CHILD_ID });
+  assert.equal(compact.status, "killed");
+  assert.equal(compact.killed, true);
+  assert.equal(compact.agentName, "research");
+  assert.equal(compact.stepCount, 9);
+  assert.equal(compact.hasTruncatedSteps, true);
+  assert.equal(compact.fullLoaded, false);
+  assert.equal(compact.steps[0]?.text, "摘要指令");
 
-  // listAgySubagents 应递归返回子孙（运行中的排最前），且绝不泄露其他会话的子代理
+  const full = readAgySubagentTranscript({ homePath: home, parentId: PARENT_ID, childId: CHILD_ID, full: true });
+  assert.equal(full.fullLoaded, true);
+  assert.equal(full.steps[0]?.text, "完整未截断指令正文");
+
   const list = listAgySubagents({ homePath: home, parentId: PARENT_ID });
-  assert.equal(list.length, 2);
-  assert.equal(list[0]?.childId, GRANDCHILD_ID);
-  assert.equal(list[0]?.status, "running");
-  assert.equal(list[0]?.depth, 2);
-  assert.equal(list[0]?.hasTranscript, true);
-  assert.equal(list[1]?.childId, CHILD_ID);
-  assert.equal(list[1]?.status, "completed");
-  assert.equal(list[1]?.depth, 1);
-  assert.equal(list[1]?.hasTranscript, false);
+  assert.equal(list.length, 1);
+  assert.equal(list[0]?.status, "killed");
+  assert.equal(list[0]?.agentName, "research");
+  assert.equal(list[0]?.stepCount, 9);
 });

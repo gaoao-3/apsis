@@ -12,6 +12,7 @@ import type {
   PendingUiFormField,
   PendingUiFormOption,
   PendingUiRequest,
+  SlashCommandDescriptor,
   ThreadMessage,
   ThinkingLevel,
   TodoItem,
@@ -550,6 +551,36 @@ export function classifyAgyPermissionRisk(toolCall?: AcpToolCall): AgyPermission
   return { riskLevel, bypassedSandbox, summary };
 }
 
+export const DEFAULT_AGY_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
+  { name: "plan", description: "先做逐步规划，确认方案后再执行", source: "agy" },
+  { name: "grill-me", description: "通过交互式访谈敲定关键设计决策", source: "agy" },
+  { name: "goal", description: "长程深度执行模式，持续推进直到目标彻底达成", source: "agy" },
+  { name: "compact", description: "压缩上下文释放窗口容量", source: "agy" },
+  { name: "schedule", description: "设置一次性定时提醒或周期性巡检任务", source: "agy" },
+  { name: "swarm", description: "拉起多代理协同群组并行分工", source: "agy" },
+  { name: "teamwork", description: "多代理自主协作推进大型项目", source: "agy" },
+  { name: "boost", description: "深度思考与多视角严格校验模式", source: "agy" },
+  { name: "learn", description: "把本次经验或修正沉淀为长期规则", source: "agy" },
+  { name: "browser", description: "调用浏览器检索网页或交互验证", source: "agy" },
+];
+
+export function normalizeAgyAvailableCommands(
+  entries: readonly { name?: unknown; description?: unknown }[],
+): SlashCommandDescriptor[] {
+  const seen = new Set<string>();
+  const out: SlashCommandDescriptor[] = [];
+  for (const item of entries) {
+    const rawName = typeof item?.name === "string" ? item.name.trim().replace(/^\/+/, "") : "";
+    if (!rawName) continue;
+    const key = rawName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const desc = typeof item?.description === "string" ? item.description.trim() : "";
+    out.push({ name: rawName, description: desc || "Antigravity 命令", source: "agy" });
+  }
+  return out;
+}
+
 export function getFallbackAgyModes(
   sandboxAvailable = isAgySandboxAvailable(),
 ): readonly AcpMode[] {
@@ -715,6 +746,7 @@ export class AgySessionManager {
   private quotaAutoRefreshRunning = false;
   private modelCache: { at: number; models: readonly AgyModel[] } | null = null;
   private readonly modelThinkingCache = new Map<string, readonly ThinkingLevel[]>();
+  private cachedCommands: readonly SlashCommandDescriptor[] = DEFAULT_AGY_SLASH_COMMANDS;
   private readonly config: DaemonConfig;
   private readonly db: KeyCodeDatabase;
   private readonly bus: DaemonEventBus;
@@ -1164,6 +1196,26 @@ export class AgySessionManager {
   }
 
 
+  /** 获取 agy 原生斜杠命令与 Skill 目录（ACP available_commands_update 实时更新，未推送前用内置默认表）。 */
+  getCachedCommands(): readonly SlashCommandDescriptor[] {
+    return this.cachedCommands;
+  }
+
+  /** 解析子代理所属影子 HOME（兼容停用账号目录与默认账号回退）。 */
+  private resolveSubagentHomePath(accountId: string | null): string {
+    if (accountId) {
+      const active = findAgyAccount(this.config.agyAccountsDir, accountId);
+      if (active) return active.homePath;
+      const disabled = findAgyAccount(this.config.agyDisabledAccountsDir, accountId);
+      if (disabled) return disabled.homePath;
+    }
+    const inventory = this.listAccountInventory();
+    const fallback =
+      inventory.enabled.find((item) => item.id === inventory.defaultAccountId) ??
+      inventory.enabled[0];
+    return fallback?.homePath ?? os.homedir();
+  }
+
   /** 列出当前会话下全部 agy 子代理（含嵌套子孙与 swarm/workflow worker 的实时运行态）。 */
   listSubagents(threadId: string): {
     readonly threadId: string;
@@ -1176,8 +1228,7 @@ export class AgySessionManager {
     const parentId = session?.sessionId ?? summary.agySessionId ?? null;
     if (!parentId) return { threadId, parentId: null, subagents: [] };
     const accountId = session?.accountId ?? summary.agyAccount ?? null;
-    const account = accountId ? findAgyAccount(this.config.agyAccountsDir, accountId) : null;
-    const homePath = account?.homePath ?? os.homedir();
+    const homePath = this.resolveSubagentHomePath(accountId);
     return {
       threadId,
       parentId,
@@ -1186,16 +1237,15 @@ export class AgySessionManager {
   }
 
   /** 读取子代理的完整原生对话；纯只读，找不到记录属于正常状态。 */
-  readSubagentTranscript(threadId: string, childId: string): AgySubagentTranscript {
+  readSubagentTranscript(threadId: string, childId: string, full = false): AgySubagentTranscript {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new AgySubagentError("NOT_FOUND", `会话不存在: ${threadId}`);
     const session = this.sessions.get(threadId);
     const parentId = session?.sessionId ?? summary.agySessionId ?? null;
     if (!parentId) throw new AgySubagentError("NOT_FOUND", "当前会话还没有 Antigravity 会话 ID");
     const accountId = session?.accountId ?? summary.agyAccount ?? null;
-    const account = accountId ? findAgyAccount(this.config.agyAccountsDir, accountId) : null;
-    const homePath = account?.homePath ?? os.homedir();
-    return readAgySubagentTranscript({ homePath, parentId, childId });
+    const homePath = this.resolveSubagentHomePath(accountId);
+    return readAgySubagentTranscript({ homePath, parentId, childId, full });
   }
   /** 模型目录：优先用会话里 ACP 返回的，其次问一次 `agy models`（10 分钟缓存）。 */
   async listModels(force = false): Promise<readonly AgyModel[]> {
@@ -2122,6 +2172,15 @@ export class AgySessionManager {
       const thought = options.find((option) => option.category === "thought_level")?.currentValue;
       if (thought) {
         this.db.updateThread(managed.threadId, { thinkingLevel: thought as ThinkingLevel });
+      }
+      return;
+    }
+
+    if (kind === "available_commands_update") {
+      const rawList = (update.availableCommands as readonly { name?: unknown; description?: unknown }[] | undefined) ?? [];
+      const parsed = normalizeAgyAvailableCommands(rawList);
+      if (parsed.length > 0) {
+        this.cachedCommands = parsed;
       }
       return;
     }

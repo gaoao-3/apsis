@@ -463,15 +463,17 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AgySubagentListResponse.serializer(), raw)
     }
 
-    /** 读取子代理的完整原生对话；404 表示 agy 还没写出记录。 */
+    /** 读取子代理的完整原生对话；404 表示 agy 还没写出记录，full=true 时优先读 transcript_full.jsonl。 */
     suspend fun fetchAgySubagentTranscript(
         creds: ConnectionCredentials,
         threadId: String,
         childId: String,
+        full: Boolean = false,
     ): AgySubagentTranscript {
-        val path =
+        val basePath =
             "/api/threads/${URLEncoder.encode(threadId, "UTF-8")}" +
                 "/subagent/${URLEncoder.encode(childId, "UTF-8")}"
+        val path = if (full) "$basePath?full=1" else basePath
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", path)
         return KeyCodeJson.instance.decodeFromString(AgySubagentTranscript.serializer(), raw)
     }

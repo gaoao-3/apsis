@@ -268,6 +268,7 @@ data class BootstrapResponse(
     val threads: List<ThreadSummary> = emptyList(),
     val models: List<ModelDescriptor> = emptyList(),
     val commands: List<SlashCommandDescriptor> = emptyList(),
+    val agyCommands: List<SlashCommandDescriptor> = emptyList(),
     val agyAccounts: List<AgyAccountInfo> = emptyList(),
     val disabledAgyAccounts: List<AgyAccountInfo> = emptyList(),
     val defaultAgyAccountId: String? = null,
@@ -383,9 +384,21 @@ data class AgyModesResponse(
 data class AgySubagentStep(
     val kind: String,
     val text: String,
+    val sender: String? = null,
     val toolName: String? = null,
     val toolArgs: String? = null,
     val status: String? = null,
+    val truncated: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class AgySubagentTelemetry(
+    val model: String? = null,
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cacheReadTokens: Long = 0L,
+    val durationMs: Long? = null,
 )
 
 @Immutable
@@ -397,6 +410,10 @@ data class AgySubagentSummary(
     val depth: Int = 1,
     val status: String = "unknown",
     val title: String? = null,
+    val agentName: String? = null,
+    val preview: String? = null,
+    val stepCount: Int = 0,
+    val killed: Boolean = false,
     val updatedAt: String? = null,
     val hasTranscript: Boolean = false,
 )
@@ -417,8 +434,14 @@ data class AgySubagentTranscript(
     val directParentId: String? = null,
     val depth: Int = 1,
     val title: String? = null,
+    val agentName: String? = null,
+    val stepCount: Int = 0,
+    val killed: Boolean = false,
     val updatedAt: String? = null,
     val status: String = "unknown",
+    val telemetry: AgySubagentTelemetry? = null,
+    val hasTruncatedSteps: Boolean = false,
+    val fullLoaded: Boolean = false,
     val steps: List<AgySubagentStep> = emptyList(),
 )
 
@@ -562,6 +585,7 @@ data class PiModelProviderTestResult(
 data class CatalogResponse(
     val models: List<ModelDescriptor> = emptyList(),
     val commands: List<SlashCommandDescriptor> = emptyList(),
+    val agyCommands: List<SlashCommandDescriptor> = emptyList(),
 )
 
 @Immutable

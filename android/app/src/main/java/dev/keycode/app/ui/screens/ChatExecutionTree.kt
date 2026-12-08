@@ -207,13 +207,20 @@ internal fun resolveToolTitle(tc: ToolCallRecord): String =
     }
 
 internal fun resolveTaskActionLabel(action: String?): String? =
-    when (action) {
+    when (action?.trim()?.lowercase()) {
         "invoke" -> "调用"
+        "define" -> "定义角色"
+        "message" -> "发消息"
+        "workflow" -> "编排工作流"
+        "add" -> "新增节点"
         "run" -> "运行"
         "status" -> "查询状态"
         "kill" -> "停止"
+        "kill_all" -> "全部停止"
         "send_input" -> "发送输入"
         "list" -> "列出任务"
+        "model" -> "切模型"
+        "title" -> "命名群组"
         else -> action
     }
 
@@ -1639,7 +1646,21 @@ internal fun TreeToolCallNode(
     tc: ToolCallRecord,
     onOpenSubagent: ((String) -> Unit)? = null,
 ) {
-    var expanded by rememberSaveable("tool:${tc.toolCallId}") { mutableStateOf(tc.status == "error") }
+    val liveSubagent =
+        if (tc.taskKind == "subagent" && !tc.taskId.isNullOrBlank()) {
+            dev.keycode.app.ui.components.LocalLiveSubagentsById.current[tc.taskId.trim().lowercase()]
+        } else {
+            null
+        }
+    val effectiveStatus = when {
+        liveSubagent == null -> tc.status
+        liveSubagent.killed || liveSubagent.status == "killed" -> "killed"
+        liveSubagent.status == "running" -> "running"
+        liveSubagent.status == "failed" -> "error"
+        liveSubagent.status == "completed" -> "completed"
+        else -> tc.status
+    }
+    var expanded by rememberSaveable("tool:${tc.toolCallId}") { mutableStateOf(effectiveStatus == "error") }
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
@@ -1660,7 +1681,7 @@ internal fun TreeToolCallNode(
     val rowHighlightBgState = animateColorAsState(
         targetValue =
             when {
-                tc.status == "error" -> palette.danger.copy(alpha = 0.08f)
+                effectiveStatus == "error" -> palette.danger.copy(alpha = 0.08f)
                 expanded -> palette.cardAlt.copy(alpha = 0.42f)
                 else -> Color.Transparent
             },
@@ -1695,14 +1716,14 @@ internal fun TreeToolCallNode(
         ) {
             TreeSemanticIconBadge(
                 spec = iconSpec,
-                isError = tc.status == "error",
-                isRunning = tc.status == "running",
+                isError = effectiveStatus == "error",
+                isRunning = effectiveStatus == "running",
             )
 
             Text(
                 text = toolTitle,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (tc.status == "error") palette.danger else palette.foreground.copy(alpha = 0.90f),
+                color = if (effectiveStatus == "error") palette.danger else palette.foreground.copy(alpha = 0.90f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1724,16 +1745,28 @@ internal fun TreeToolCallNode(
                 Spacer(Modifier.weight(1f))
             }
 
-            if (tc.status == "error") {
+            if (effectiveStatus == "error" || effectiveStatus == "killed") {
+                val isKilled = effectiveStatus == "killed"
                 Text(
-                    text = "失败",
+                    text = if (isKilled) "已终止" else "失败",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = palette.danger,
+                    color = if (isKilled) palette.warning else palette.danger,
                     modifier =
                         Modifier
                             .clip(RoundedCornerShape(5.dp))
-                            .background(palette.danger.copy(alpha = 0.14f))
+                            .background((if (isKilled) palette.warning else palette.danger).copy(alpha = 0.14f))
                             .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                )
+            }
+
+            if (liveSubagent != null && liveSubagent.stepCount > 0) {
+                Text(
+                    text = "${liveSubagent.stepCount}步",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                    ),
+                    color = palette.mutedText,
                 )
             }
 
@@ -1750,7 +1783,7 @@ internal fun TreeToolCallNode(
                 )
             }
 
-            if (tc.status == "running") {
+            if (effectiveStatus == "running") {
                 val isRetroLeaf = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
                 ToolActivityEqualizer(
                     color = iconSpec.resolveTint(palette.canvas.luminance() < 0.5f),

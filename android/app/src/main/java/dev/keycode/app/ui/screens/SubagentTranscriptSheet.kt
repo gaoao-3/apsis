@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.AgySubagentStep
+import dev.keycode.app.data.AgySubagentTelemetry
 import dev.keycode.app.data.AgySubagentTranscript
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.ui.components.ApsisModalBottomSheet
@@ -60,12 +62,36 @@ import dev.keycode.app.ui.components.toolDisplayName
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.delay
+import java.util.Locale
+
+internal fun formatSubagentTelemetryLine(telemetry: AgySubagentTelemetry?): String? {
+    if (telemetry == null) return null
+    val parts = mutableListOf<String>()
+    telemetry.model?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+    val totalTokens = telemetry.inputTokens + telemetry.outputTokens
+    if (totalTokens > 0L) {
+        val formatted = when {
+            totalTokens >= 1_000_000L -> String.format(Locale.US, "%.2fM tok", totalTokens / 1_000_000.0)
+            totalTokens >= 1_000L -> String.format(Locale.US, "%.1fK tok", totalTokens / 1_000.0)
+            else -> "$totalTokens tok"
+        }
+        parts += formatted
+    }
+    if (telemetry.inputTokens > 0L && telemetry.cacheReadTokens > 0L) {
+        val hitPct = ((telemetry.cacheReadTokens * 100.0) / telemetry.inputTokens).toInt().coerceIn(0, 100)
+        parts += "缓存 $hitPct%"
+    }
+    telemetry.durationMs?.takeIf { it > 0L }?.let { ms ->
+        parts += formatTreeDuration(ms)
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
 
 /**
  * 子代理的完整对话（只读，适配 Retro LCD / Liquid Glass 双材质）：
  * - 刚 spawn 尚未生成 transcript.jsonl（404）时自动短间隔重试，不再误判永久失败；
- * - 运行中每 2 秒增量拉取并支持自动滚底与手动刷新；
- * - 支持多子代理 / 嵌套子孙代理快速切换、思考过程折叠、工具参数摘要与 Markdown 渲染。
+ * - 运行中每 2 秒增量拉取并支持自动滚底、手动刷新与按需展开完整日志（transcript_full.jsonl）；
+ * - 展示单子代理模型/Token/缓存命中率/耗时遥测、多子代理切换条、折叠思考、工具参数摘要与 Markdown 渲染。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,10 +110,11 @@ internal fun SubagentTranscriptSheet(
     var error by remember(childId) { mutableStateOf<String?>(null) }
     var waitingForInit by remember(childId) { mutableStateOf(false) }
     var loading by remember(childId) { mutableStateOf(true) }
+    var loadFull by remember(childId) { mutableStateOf(false) }
     var refreshNonce by remember(childId) { mutableIntStateOf(0) }
     var autoFollow by remember(childId) { mutableStateOf(true) }
 
-    LaunchedEffect(threadId, childId, refreshNonce) {
+    LaunchedEffect(threadId, childId, refreshNonce, loadFull) {
         var initRetries = 0
         while (true) {
             val creds = store.currentCreds()
@@ -98,7 +125,7 @@ internal fun SubagentTranscriptSheet(
                 break
             }
             var shouldRetryNotFound = false
-            runCatching { store.api.fetchAgySubagentTranscript(creds, threadId, childId) }
+            runCatching { store.api.fetchAgySubagentTranscript(creds, threadId, childId, full = loadFull) }
                 .onSuccess {
                     transcript = it
                     error = null
@@ -141,8 +168,10 @@ internal fun SubagentTranscriptSheet(
 
     val displayTitle = title?.takeIf { it.isNotBlank() }
         ?: transcript?.title?.takeIf { it.isNotBlank() }
+        ?: transcript?.agentName?.takeIf { it.isNotBlank() }
         ?: "子代理"
     val depth = transcript?.depth ?: allSubagents.firstOrNull { it.childId.equals(childId, ignoreCase = true) }?.depth ?: 1
+    val telemetryLine = remember(transcript?.telemetry) { formatSubagentTelemetryLine(transcript?.telemetry) }
 
     ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -192,16 +221,18 @@ internal fun SubagentTranscriptSheet(
                         val statusColor = when (effectiveStatus) {
                             "running", "initializing" -> palette.accent
                             "completed" -> palette.success
+                            "killed" -> palette.warning
                             "failed" -> palette.danger
                             else -> palette.mutedText
                         }
+                        val stepCount = transcript?.stepCount?.takeIf { it > 0 } ?: steps.size
                         Text(
                             text = statusLabel(effectiveStatus),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = statusColor,
                         )
                         Text(
-                            text = "· ${childId.take(8)}" + if (steps.isNotEmpty()) " · ${steps.size} 步" else "",
+                            text = "· ${childId.take(8)}" + if (stepCount > 0) " · $stepCount 步" else "",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
                             color = palette.mutedText,
                         )
@@ -252,6 +283,59 @@ internal fun SubagentTranscriptSheet(
                 }
             }
 
+            // 单子代理遥测条（模型 / Token / 缓存命中率 / 耗时）+ 截断全文展开按钮
+            if (telemetryLine != null || transcript?.hasTruncatedSteps == true) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .apsisSheetCard(glassCornerRadius = 10.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = telemetryLine ?: "部分工具输出已截断",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (transcript?.hasTruncatedSteps == true && transcript?.fullLoaded != true) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.accentSoft)
+                                .clickable {
+                                    loadFull = true
+                                    loading = true
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.UnfoldMore,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "完整日志",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = palette.accent,
+                            )
+                        }
+                    } else if (transcript?.fullLoaded == true) {
+                        Text(
+                            text = "已载入完整版",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.success,
+                        )
+                    }
+                }
+            }
+
             // 多子代理快速切换条
             if (allSubagents.size > 1 && onSwitchSubagent != null) {
                 Row(
@@ -264,6 +348,7 @@ internal fun SubagentTranscriptSheet(
                         val selected = entry.childId.equals(childId, ignoreCase = true)
                         val prefix = when {
                             entry.isRunning -> "● "
+                            entry.isKilled -> "■ "
                             entry.isError -> "✕ "
                             else -> ""
                         }
@@ -383,14 +468,19 @@ private fun SubagentStepRow(step: AgySubagentStep) {
 
     if (step.kind == "tool") {
         val isError = step.status == "error"
-        val isLongOutput = step.text.length > 360 || step.text.count { it == '\n' } > 6
+        val isRunning = step.status == "running"
+        val isLongOutput = !isRunning && (step.text.length > 360 || step.text.count { it == '\n' } > 6)
         var expanded by remember(step.text) { mutableStateOf(!isLongOutput) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .apsisSheetCard(
                     glassCornerRadius = 10.dp,
-                    accentBorder = if (isError) palette.danger else null,
+                    accentBorder = when {
+                        isError -> palette.danger
+                        isRunning -> palette.accent
+                        else -> null
+                    },
                 )
                 .clickable(enabled = isLongOutput) { expanded = !expanded }
                 .padding(10.dp),
@@ -401,10 +491,21 @@ private fun SubagentStepRow(step: AgySubagentStep) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (isRunning) {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.8.dp,
+                        color = palette.accent,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
                 Text(
                     text = toolDisplayName(step.toolName),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (isError) palette.danger else palette.foreground,
+                    color = when {
+                        isError -> palette.danger
+                        isRunning -> palette.accent
+                        else -> palette.foreground
+                    },
                 )
                 step.toolArgs?.takeIf { it.isNotBlank() }?.let { args ->
                     Text(
@@ -416,10 +517,25 @@ private fun SubagentStepRow(step: AgySubagentStep) {
                         modifier = Modifier.weight(1f),
                     )
                 } ?: Spacer(Modifier.weight(1f))
+                if (step.truncated) {
+                    Text(
+                        text = "已截断",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.warning,
+                    )
+                }
                 Text(
-                    text = if (isError) "失败" else "完成",
+                    text = when {
+                        isRunning -> "执行中"
+                        isError -> "失败"
+                        else -> "完成"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (isError) palette.danger else palette.success,
+                    color = when {
+                        isRunning -> palette.accent
+                        isError -> palette.danger
+                        else -> palette.success
+                    },
                 )
                 if (isLongOutput) {
                     Icon(
@@ -437,13 +553,22 @@ private fun SubagentStepRow(step: AgySubagentStep) {
                     fontFamily = codeFont,
                     lineHeight = 17.sp,
                 ),
-                color = if (isError) palette.danger else palette.codeText,
+                color = when {
+                    isError -> palette.danger
+                    isRunning -> palette.mutedText
+                    else -> palette.codeText
+                },
             )
         }
         return
     }
 
     val isUser = step.kind == "user"
+    val headerLabel = when {
+        isUser && !step.sender.isNullOrBlank() -> "派发 / 协同消息 · ${step.sender}"
+        isUser -> "派发指令"
+        else -> "子代理回复"
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -455,7 +580,7 @@ private fun SubagentStepRow(step: AgySubagentStep) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = if (isUser) "派发指令" else "子代理回复",
+            text = headerLabel,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = if (isUser) palette.accent else palette.secondaryText,
         )
@@ -483,6 +608,7 @@ private fun statusLabel(status: String?): String =
         "initializing" -> "启动中"
         "running" -> "运行中"
         "completed" -> "已完成"
+        "killed" -> "已终止"
         "failed" -> "失败"
         else -> "状态未知"
     }

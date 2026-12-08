@@ -561,6 +561,8 @@ function withReadOnlySqlite<T>(file: string, fn: (db: DatabaseSync) => T): T | n
 interface ConversationSummaryInfo {
   readonly title: string | null;
   readonly workspaceName: string | null;
+  /** 若该会话是子代理，则指向其顶层根会话 ID，使子代理 Token 自动归集到父会话用量中。 */
+  readonly rootConversationId: string | null;
 }
 
 function parseWorkspaceBasename(raw: unknown): string | null {
@@ -602,19 +604,54 @@ function readConversationSummaries(rootDir: string): Map<string, ConversationSum
   const summaryDb = path.join(rootDir, "conversation_summaries.db");
   if (!isSqliteReadyForRead(summaryDb)) return map;
   withReadOnlySqlite(summaryDb, (db) => {
-    const rows = db
-      .prepare("SELECT conversation_id, title, workspace_uris FROM conversation_summaries")
-      .all() as Array<{
+    const tableCols = new Set(
+      (db.prepare("PRAGMA table_info(conversation_summaries)").all() as Array<{ name?: string }>).map((c) =>
+        typeof c.name === "string" ? c.name.toLowerCase() : "",
+      ),
+    );
+    const hasParent = tableCols.has("parent_conversation_id");
+    const selectSql = hasParent
+      ? "SELECT conversation_id, title, workspace_uris, parent_conversation_id FROM conversation_summaries"
+      : "SELECT conversation_id, title, workspace_uris FROM conversation_summaries";
+    const rows = db.prepare(selectSql).all() as Array<{
       conversation_id?: string;
       title?: string;
       workspace_uris?: string;
+      parent_conversation_id?: string;
     }>;
+    const rawById = new Map<
+      string,
+      { title: string | null; workspaceName: string | null; parentId: string | null }
+    >();
     for (const r of rows) {
       const id = typeof r.conversation_id === "string" ? r.conversation_id.trim().toLowerCase() : "";
       if (!id) continue;
       const title = typeof r.title === "string" && r.title.trim() ? r.title.trim() : null;
       const workspaceName = parseWorkspaceBasename(r.workspace_uris);
-      map.set(id, { title, workspaceName });
+      const parentId =
+        typeof r.parent_conversation_id === "string" && r.parent_conversation_id.trim()
+          ? r.parent_conversation_id.trim().toLowerCase()
+          : null;
+      rawById.set(id, { title, workspaceName, parentId });
+    }
+    for (const [id, entry] of rawById) {
+      let rootId: string | null = null;
+      if (entry.parentId) {
+        let cursor: string | null = entry.parentId;
+        const visited = new Set<string>([id]);
+        for (let depth = 0; depth < 8 && cursor; depth++) {
+          if (visited.has(cursor)) break;
+          visited.add(cursor);
+          rootId = cursor;
+          cursor = rawById.get(cursor)?.parentId ?? null;
+        }
+      }
+      const rootInfo = rootId ? rawById.get(rootId) : null;
+      map.set(id, {
+        title: rootInfo?.title ?? entry.title,
+        workspaceName: rootInfo?.workspaceName ?? entry.workspaceName,
+        rootConversationId: rootId,
+      });
     }
   });
   return map;
@@ -665,14 +702,15 @@ function toLedgerRows(
   summary: ConversationSummaryInfo | undefined,
 ): AgyLogLedgerRowInput[] {
   const normCid = sessionId.toLowerCase();
+  const effectiveSessionId = summary?.rootConversationId ?? normCid;
   const models = inferStepModels(steps);
   const displayTitle =
     summary?.title ||
-    (summary?.workspaceName ? `${summary.workspaceName} · Antigravity` : `Antigravity ${normCid.slice(0, 8)}`);
+    (summary?.workspaceName ? `${summary.workspaceName} · Antigravity` : `Antigravity ${effectiveSessionId.slice(0, 8)}`);
 
   return steps.map((s, i) => ({
     messageId: `agylog:${normCid}:${s.stepIndex}`,
-    agySessionId: normCid,
+    agySessionId: effectiveSessionId,
     threadTitle: displayTitle,
     agyAccount: agyAccountId,
     modelId: models[i] ?? null,

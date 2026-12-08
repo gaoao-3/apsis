@@ -384,14 +384,19 @@ export class EngineRouter {
     return this.agy.getModes(threadId);
   }
 
+  /** 获取 agy 原生斜杠命令与 Skill 目录。 */
+  getAgyCommands() {
+    return this.agy.getCachedCommands();
+  }
+
   /** 列出 agy 会话下全部子代理的实时状态（含嵌套与 swarm/workflow）。 */
   listAgySubagents(threadId: string) {
     return this.agy.listSubagents(threadId);
   }
 
-  /** 读取 agy 子代理的原生完整对话（纯只读）。 */
-  readAgySubagentTranscript(threadId: string, childId: string) {
-    return this.agy.readSubagentTranscript(threadId, childId);
+  /** 读取 agy 子代理的原生完整对话（纯只读；full=true 时优先读 transcript_full.jsonl）。 */
+  readAgySubagentTranscript(threadId: string, childId: string, full = false) {
+    return this.agy.readSubagentTranscript(threadId, childId, full);
   }
 
   async respondUiRequest(input: {

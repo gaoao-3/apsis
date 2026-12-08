@@ -82,16 +82,22 @@ import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 
+val LocalLiveSubagentsById = androidx.compose.runtime.compositionLocalOf<Map<String, dev.keycode.app.data.AgySubagentSummary>> {
+    emptyMap()
+}
+
 @Immutable
 data class SubagentCapsuleEntry(
     val childId: String,
     val label: String,
-    val status: String, // "running" | "completed" | "error"
+    val status: String, // "running" | "completed" | "error" | "killed"
     val depth: Int = 1,
+    val stepCount: Int = 0,
     val hasTranscript: Boolean = true,
 ) {
     val isRunning: Boolean get() = status == "running"
     val isError: Boolean get() = status == "error"
+    val isKilled: Boolean get() = status == "killed"
 }
 
 @Immutable
@@ -152,16 +158,18 @@ internal fun mergeSubagentEntries(
         val id = live.childId.trim().lowercase()
         if (id.isEmpty()) return@forEach
         val existing = merged[id]
-        val resolvedStatus = when (live.status) {
-            "running" -> "running"
-            "failed" -> "error"
-            "completed" -> "completed"
+        val resolvedStatus = when {
+            live.killed || live.status == "killed" -> "killed"
+            live.status == "running" -> "running"
+            live.status == "failed" -> "error"
+            live.status == "completed" -> "completed"
             else -> existing?.status ?: "completed"
         }
         val bestLabel = existing?.label?.takeIf {
             it.isNotBlank() && !it.startsWith("联系子代理") && !it.startsWith("管理子代理")
         }
             ?: live.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: live.agentName?.trim()?.takeIf { it.isNotEmpty() }
             ?: existing?.label?.takeIf { it.isNotBlank() }
             ?: "子代理 ${id.take(6)}"
         merged[id] = SubagentCapsuleEntry(
@@ -169,6 +177,7 @@ internal fun mergeSubagentEntries(
             label = bestLabel,
             status = resolvedStatus,
             depth = live.depth.coerceAtLeast(1),
+            stepCount = live.stepCount,
             hasTranscript = live.hasTranscript,
         )
     }
@@ -627,13 +636,20 @@ private fun SubagentCapsuleDrawer(
                 )
                 Text(
                     text = when {
-                        entry.isRunning -> "运行中"
+                        entry.isRunning -> if (entry.stepCount > 0) "运行中 · ${entry.stepCount}步" else "运行中"
+                        entry.isKilled -> "已终止"
                         entry.isError -> "出错"
                         !entry.hasTranscript -> "初始化"
+                        entry.stepCount > 0 -> "${entry.stepCount}步 · 查看"
                         else -> "查看记录"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (entry.isRunning) palette.accent else palette.mutedText,
+                    color = when {
+                        entry.isRunning -> palette.accent
+                        entry.isKilled -> palette.warning
+                        entry.isError -> palette.danger
+                        else -> palette.mutedText
+                    },
                 )
             }
         }

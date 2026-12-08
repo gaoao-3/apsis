@@ -114,4 +114,41 @@ class ComposerCapsulesTest {
         assertEquals("child-2", merged[2].childId)
         assertEquals("Database Debugger", merged[2].label)
     }
+
+    @Test
+    fun `mergeSubagentEntries preserves killed status, agentName fallback, stepCount and telemetry formatting`() {
+        val liveFromDb = listOf(
+            dev.keycode.app.data.AgySubagentSummary(
+                childId = "child-killed",
+                parentId = "parent-1",
+                directParentId = "parent-1",
+                depth = 1,
+                status = "killed",
+                title = null,
+                agentName = "research",
+                stepCount = 7,
+                killed = true,
+                hasTranscript = true,
+            ),
+        )
+        val merged = mergeSubagentEntries(emptyList(), liveFromDb)
+        assertEquals(1, merged.size)
+        assertEquals("research", merged[0].label)
+        assertTrue(merged[0].isKilled)
+        assertEquals(7, merged[0].stepCount)
+
+        val line = dev.keycode.app.ui.screens.formatSubagentTelemetryLine(
+            dev.keycode.app.data.AgySubagentTelemetry(
+                model = "gemini-3-flash",
+                inputTokens = 12_000L,
+                outputTokens = 500L,
+                cacheReadTokens = 9_000L,
+                durationMs = 6_400L,
+            ),
+        )
+        assertEquals("gemini-3-flash · 12.5K tok · 缓存 75% · 6.4s", line)
+        assertEquals("定义角色", dev.keycode.app.ui.screens.resolveTaskActionLabel("define"))
+        assertEquals("发消息", dev.keycode.app.ui.screens.resolveTaskActionLabel("message"))
+        assertEquals("编排工作流", dev.keycode.app.ui.screens.resolveTaskActionLabel("workflow"))
+    }
 }

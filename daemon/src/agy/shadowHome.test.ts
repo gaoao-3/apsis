@@ -407,3 +407,22 @@ test("prepareShadowHome 写入 keyring 跳过时间戳以避免影子 HOME 5s �
     cleanup();
   }
 });
+
+test("prepareShadowHome 同步宿主 plugins、commands、GEMINI.md 与 rules 软链", () => {
+  const { hostHome, shadowHome, cleanup } = makeTempPair();
+  try {
+    fs.mkdirSync(path.join(hostHome, ".gemini", "config", "plugins", "magic-context"), { recursive: true });
+    fs.mkdirSync(path.join(hostHome, ".gemini", "antigravity-cli", "commands"), { recursive: true });
+    fs.mkdirSync(path.join(hostHome, ".gemini", "rules"), { recursive: true });
+    fs.writeFileSync(path.join(hostHome, ".gemini", "GEMINI.md"), "# Global Rules\n", "utf8");
+
+    prepareShadowHome(shadowHome, { hostHome, seedSettings: false, sandboxPermissions: false });
+
+    assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "config", "plugins")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "antigravity-cli", "commands")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "rules")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "GEMINI.md")).isSymbolicLink(), true);
+  } finally {
+    cleanup();
+  }
+});

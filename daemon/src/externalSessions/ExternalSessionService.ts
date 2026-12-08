@@ -3,6 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { ExternalUsageLedgerRowInput, KeyCodeDatabase } from "../db.ts";
 import type { ThreadSummary } from "../types.ts";
@@ -21,6 +22,7 @@ export interface ExternalSessionSummary {
   readonly updatedAt: string;
   readonly filePath: string;
   readonly importedThreadId: string | null;
+  readonly agyAccount?: string | null;
 }
 
 export interface ParsedExternalMessage {
@@ -401,6 +403,48 @@ async function collectFilesRecursive(dir: string, suffix: string, maxDepth: numb
   return results;
 }
 
+function inferAgyAccountFromBrainDir(brainDir: string): string | null {
+  const normalized = path.resolve(brainDir);
+  const match = /(?:^|[/\\])(?:agy-accounts|accounts)[/\\]([^/\\]+)[/\\]\.gemini[/\\]antigravity-cli[/\\]brain$/i.exec(
+    normalized,
+  );
+  return match?.[1]?.trim() || null;
+}
+
+function readSubagentConversationIds(brainDir: string): Set<string> {
+  const ids = new Set<string>();
+  const summaryDb = path.join(path.dirname(brainDir), "conversation_summaries.db");
+  if (!fs.existsSync(summaryDb)) return ids;
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(summaryDb, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout = 3000;");
+    } catch {
+      // ignore
+    }
+    const cols = new Set(
+      (db.prepare("PRAGMA table_info(conversation_summaries)").all() as Array<{ name?: string }>).map((c) =>
+        typeof c.name === "string" ? c.name.toLowerCase() : "",
+      ),
+    );
+    if (!cols.has("conversation_id") || !cols.has("parent_conversation_id")) return ids;
+    const rows = db
+      .prepare("SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id IS NOT NULL AND parent_conversation_id != ''")
+      .all() as Array<{ conversation_id?: string }>;
+    for (const row of rows) {
+      if (typeof row.conversation_id === "string" && row.conversation_id.trim()) {
+        ids.add(row.conversation_id.trim().toLowerCase());
+      }
+    }
+  } catch {
+    // ignore read failures
+  } finally {
+    db?.close();
+  }
+  return ids;
+}
+
 function defaultAgyBrainDirs(): string[] {
   const home = os.homedir();
   const dirs: string[] = [
@@ -473,12 +517,15 @@ export class ExternalSessionService {
         } catch {
           continue;
         }
+        const subagentIds = readSubagentConversationIds(brainDir);
+        const agyAccount = inferAgyAccountFromBrainDir(brainDir);
         for (const entry of entries) {
-          if (!entry.isDirectory() || seenAgy.has(entry.name.toLowerCase())) continue;
+          const lowerId = entry.name.toLowerCase();
+          if (!entry.isDirectory() || seenAgy.has(lowerId) || subagentIds.has(lowerId)) continue;
           const transcriptPath = path.join(brainDir, entry.name, ".system_generated", "logs", "transcript.jsonl");
           if (!fs.existsSync(transcriptPath)) continue;
-          seenAgy.add(entry.name.toLowerCase());
-          const s = await this.inspectAgyTranscript(transcriptPath, entry.name);
+          seenAgy.add(lowerId);
+          const s = await this.inspectAgyTranscript(transcriptPath, entry.name, agyAccount);
           if (s) summaries.push(s);
         }
       }
@@ -526,7 +573,10 @@ export class ExternalSessionService {
     });
 
     if (source === "agy") {
-      this.db.updateThread(thread.id, { agySessionId: target.externalId });
+      this.db.updateThread(thread.id, {
+        agySessionId: target.externalId,
+        ...(target.agyAccount ? { agyAccount: target.agyAccount } : {}),
+      });
     } else {
       this.db.updateThread(thread.id, { harnessSessionId: target.externalId });
     }
@@ -683,7 +733,11 @@ export class ExternalSessionService {
     };
   }
 
-  private async inspectAgyTranscript(filePath: string, externalId: string): Promise<ExternalSessionSummary | null> {
+  private async inspectAgyTranscript(
+    filePath: string,
+    externalId: string,
+    agyAccount: string | null = null,
+  ): Promise<ExternalSessionSummary | null> {
     let st: fs.Stats;
     try {
       st = await fsp.stat(filePath);
@@ -710,6 +764,7 @@ export class ExternalSessionService {
       updatedAt: parsed.updatedAt,
       filePath,
       importedThreadId: imported?.id ?? null,
+      agyAccount,
     };
   }
 }

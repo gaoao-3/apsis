@@ -60,6 +60,7 @@ data class KeyCodeUiState(
     val archivedThreads: List<ThreadSummary> = emptyList(),
     val models: List<ModelDescriptor> = emptyList(),
     val commands: List<SlashCommandDescriptor> = emptyList(),
+    val agyCommands: List<SlashCommandDescriptor> = emptyList(),
     /** Antigravity ACP 引擎可用的账号（每个影子 HOME 一个）。 */
     val agyAccounts: List<AgyAccountInfo> = emptyList(),
     val disabledAgyAccounts: List<AgyAccountInfo> = emptyList(),
@@ -721,6 +722,7 @@ class KeyCodeStore(private val appContext: Context) {
                     archivedThreads = archived,
                     models = data.models,
                     commands = data.commands,
+                    agyCommands = data.agyCommands,
                     agyAccounts = data.agyAccounts,
                     disabledAgyAccounts = data.disabledAgyAccounts,
                     defaultAgyAccountId = data.defaultAgyAccountId,

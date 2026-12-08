@@ -381,6 +381,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       threads: ctx.db.listThreadSummaries(includeArchived),
       models: catalog.models,
       commands: catalog.commands,
+      agyCommands: ctx.engines.getAgyCommands(),
       // Antigravity ACP 引擎：每个影子 HOME 一个账号，新建会话时可选。
       agyAccounts: agyInventory.accounts,
       disabledAgyAccounts: agyInventory.disabledAccounts,
@@ -1414,12 +1415,13 @@ export function createApiRouter(ctx: AppContext): Hono {
   });
 
   // 子代理的完整原生对话（只读）。agy 把子代理单独记在 brain/<id>/ 下，
-  // 手机端点开任务项时按需拉取，不塞进父会话上下文。
+  // 手机端点开任务项时按需拉取，不塞进父会话上下文；?full=1 时优先读 transcript_full.jsonl。
   app.get("/api/threads/:id/subagent/:childId", (c) => {
     const threadId = c.req.param("id");
     const childId = c.req.param("childId");
+    const full = c.req.query("full") === "1" || c.req.query("full") === "true";
     try {
-      const transcript = ctx.engines.readAgySubagentTranscript(threadId, childId);
+      const transcript = ctx.engines.readAgySubagentTranscript(threadId, childId, full);
       return c.json(transcript);
     } catch (err) {
       if (err instanceof AgySubagentError) {

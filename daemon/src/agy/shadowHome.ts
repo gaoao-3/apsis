@@ -242,11 +242,16 @@ const BASE_CANDIDATE_LINKS: readonly LinkEntry[] = [
     isDir: false,
     requireNonEmpty: true,
   },
-  // 共享全局 skills 与自定义 agent 配置，避免切换账号后能力缺失
+  // 共享全局 skills、plugins、commands、rules 与自定义 agent 配置，避免切换账号后能力缺失
+  { relPath: path.join(".gemini", "GEMINI.md"), isDir: false, requireNonEmpty: true },
+  { relPath: path.join(".gemini", "rules"), isDir: true },
   { relPath: path.join(".gemini", "skills"), isDir: true },
   { relPath: path.join(".gemini", "config", "skills"), isDir: true },
+  { relPath: path.join(".gemini", "config", "plugins"), isDir: true },
   { relPath: path.join(".gemini", "antigravity-cli", "skills"), isDir: true },
   { relPath: path.join(".gemini", "antigravity-cli", "agents"), isDir: true },
+  { relPath: path.join(".gemini", "antigravity-cli", "commands"), isDir: true },
+  { relPath: path.join(".gemini", "antigravity-cli", "rules"), isDir: true },
 ];
 
 const GIT_AUTH_LINKS: readonly LinkEntry[] = [

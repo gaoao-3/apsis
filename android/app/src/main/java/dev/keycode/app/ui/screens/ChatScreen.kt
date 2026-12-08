@@ -418,6 +418,9 @@ fun ChatScreen(
     // 子代理完整对话：点开任务项时按需拉取，只读不改会话状态。
     var openSubagent by remember(threadId) { mutableStateOf<Pair<String, String?>?>(null) }
     var liveSubagents by remember(threadId) { mutableStateOf<List<dev.keycode.app.data.AgySubagentSummary>>(emptyList()) }
+    val liveSubagentsById = remember(liveSubagents) {
+        liveSubagents.associateBy { it.childId.trim().lowercase() }
+    }
     // 任务项里只带固定 ID，点开时依次从实时子代理列表、实时流与历史消息里提取最佳标题。
     val openSubagentSheet: (String) -> Unit = { childId ->
         val fromTools =
@@ -973,6 +976,9 @@ fun ChatScreen(
                             }
                         },
                     ) { item ->
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            dev.keycode.app.ui.components.LocalLiveSubagentsById provides liveSubagentsById,
+                        ) {
                         when (item) {
                             is ChatTimelineItem.UserMessage -> {
                                 MessageItem(
@@ -1026,6 +1032,7 @@ fun ChatScreen(
                                     onForkFromMessage = { msgId, preview -> forkTarget = msgId to preview },
                                 )
                             }
+                        }
                         }
                     }
 
@@ -1900,7 +1907,7 @@ fun ChatScreen(
                         isCliHarnessThread -> state.harnessModels[currentDriver].orEmpty()
                         else -> state.models
                     },
-                    commands = state.commands,
+                    commands = if (isAgyThread && state.agyCommands.isNotEmpty()) state.agyCommands else state.commands,
                     agyModes = if (supportsHarnessModes) agyModes else emptyList(),
                     agySandboxAvailable = agySandboxAvailable,
                     agyMode = thread?.agyMode,
@@ -2035,6 +2042,16 @@ fun ChatScreen(
                                 runCatching { store.api.compactThread(creds, threadId) }
                                     .onFailure { Toast.makeText(context, it.message ?: "压缩失败", Toast.LENGTH_SHORT).show() }
                             }
+                            return@ThreeTierComposer
+                        }
+                        if (outgoing == "/git") {
+                            inputText.value = ""
+                            onOpenGit(threadId)
+                            return@ThreeTierComposer
+                        }
+                        if (outgoing == "/search") {
+                            inputText.value = ""
+                            onOpenFiles(threadId)
                             return@ThreeTierComposer
                         }
                         if (outgoing == "/clear") {

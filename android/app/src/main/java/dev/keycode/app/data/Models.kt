@@ -1464,3 +1464,95 @@ data class GlobalSearchResponse(
     val total: Int = 0,
     val hits: List<GlobalSearchHit> = emptyList(),
 )
+
+// --- Antigravity 能力中心 (MCP / Plugins / Rules & Skills / Storage & CLI) ---
+
+@Immutable
+@Serializable
+data class AgyMcpServerInfo(
+    val name: String,
+    val transport: String = "stdio", // "stdio" | "http" | "sse" | "plugin"
+    val commandOrUrl: String = "",
+    val args: List<String> = emptyList(),
+    val enabled: Boolean = true,
+    val envKeys: List<String> = emptyList(),
+    val source: String = "global",
+    val readOnly: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class AgyPluginInfo(
+    val name: String,
+    val enabled: Boolean = true,
+    val version: String = "",
+    val source: String = "",
+    val path: String = "",
+    val skills: List<String> = emptyList(),
+    val rules: List<String> = emptyList(),
+    val mcpServers: List<String> = emptyList(),
+    val hooks: List<String> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class AgyCustomizationItem(
+    val kind: String = "rule", // "rule" | "skill" | "hook" | "agent" | "command"
+    val name: String = "",
+    val description: String = "",
+    val scope: String = "global", // "workspace" | "global"
+    val path: String = "",
+    val sizeBytes: Long = 0L,
+)
+
+@Immutable
+@Serializable
+data class AgyStoredConversationInfo(
+    val id: String = "",
+    val title: String = "",
+    val sizeBytes: Long = 0L,
+    val updatedAt: String? = null,
+    val isSubagent: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class AgyStorageSummary(
+    val totalBytes: Long = 0L,
+    val conversationCount: Int = 0,
+    val subagentCount: Int = 0,
+    val topConversations: List<AgyStoredConversationInfo> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class AgyCapabilitiesOverview(
+    val cliVersion: String? = null,
+    val homePath: String = "",
+    val workspacePath: String? = null,
+    val mcpServers: List<AgyMcpServerInfo> = emptyList(),
+    val plugins: List<AgyPluginInfo> = emptyList(),
+    val customizations: List<AgyCustomizationItem> = emptyList(),
+    val storage: AgyStorageSummary = AgyStorageSummary(),
+)
+
+@Serializable
+data class CompactAgyConversationsResult(
+    val ok: Boolean = true,
+    val dryRun: Boolean = false,
+    val undo: Boolean = false,
+    val output: String = "",
+)
+
+@Serializable
+data class AgyChangelogResponse(
+    val ok: Boolean = true,
+    val changelog: String = "",
+)
+
+@Serializable
+data class AgyActionOkResponse(
+    val ok: Boolean = true,
+    val name: String? = null,
+    val enabled: Boolean? = null,
+)

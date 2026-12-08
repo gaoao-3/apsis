@@ -55,6 +55,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -198,6 +199,7 @@ fun MainShellScreen(
     var showAddProjectSheet by remember { mutableStateOf(false) }
     var showExternalSessionsSheet by remember { mutableStateOf(false) }
     var showScheduledTasksSheet by remember { mutableStateOf(false) }
+    var showAgyCapabilitiesSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
 
     // 统一单壳层会话跳转：承接来自用量页 / 主机页 / 通知深链的会话打开请求
@@ -360,6 +362,10 @@ fun MainShellScreen(
                     scope.launch { drawerState.close() }
                     showScheduledTasksSheet = true
                 },
+                onOpenAgyCapabilities = {
+                    scope.launch { drawerState.close() }
+                    showAgyCapabilitiesSheet = true
+                },
                 onOpenSettings = {
                     scope.launch { drawerState.close() }
                     onOpenSettings()
@@ -517,6 +523,14 @@ fun MainShellScreen(
         )
     }
 
+    if (showAgyCapabilitiesSheet) {
+        dev.keycode.app.ui.components.AntigravityCapabilitiesSheet(
+            store = store,
+            threadId = activeThreadId,
+            onDismiss = { showAgyCapabilitiesSheet = false },
+        )
+    }
+
     renamingThread?.let { target ->
         var nextTitle by remember(target.id) { mutableStateOf(target.title) }
         AlertDialog(
@@ -597,6 +611,7 @@ private fun GeminiFloatingDrawerContent(
     onOpenBrowser: () -> Unit,
     onOpenExternalSessions: () -> Unit,
     onOpenScheduledTasks: () -> Unit,
+    onOpenAgyCapabilities: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1519,6 +1534,28 @@ private fun GeminiFloatingDrawerContent(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onOpenScheduledTasks()
+                            },
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(if (isRetro) 1.5.dp else 0.5.dp)
+                                .height(18.dp)
+                                .background(if (isRetro) retro.border else palette.border),
+                        )
+                        DrawerDockActionTile(
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "能力中心",
+                                    tint = palette.secondaryText,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                            label = "能力中心",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenAgyCapabilities()
                             },
                         )
                     }

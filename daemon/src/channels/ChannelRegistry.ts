@@ -17,7 +17,7 @@ export function getDriverCapabilities(driver: ChannelDriverId): ChannelCapabilit
     return {
       streaming: true,
       steering: false,
-      compact: false,
+      compact: true,
       multiAccount: true,
       apiProviders: false,
       modes: true,

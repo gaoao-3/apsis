@@ -1,6 +1,7 @@
 import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase } from "./db.ts";
+import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import type { AgySessionManager } from "./agy/AgySessionManager.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
 import {
@@ -313,7 +314,22 @@ export class EngineRouter {
 
   async compactThread(threadId: string): Promise<void> {
     const engine = this.engineFor(threadId);
-    if (engine === "agy" || isCliHarness(engine)) {
+    if (engine === "agy") {
+      const summary = this.db.getThreadSummary(threadId);
+      if (!summary) throw new Error("会话不存在");
+      if (summary.status === "running") {
+        throw new Error("当前会话正在运行中，请等待本轮结束后再执行原生压缩");
+      }
+      const agySid = summary.agySessionId?.trim();
+      if (!agySid) {
+        throw new Error("当前会话尚未生成 Antigravity 会话 ID，暂无可压缩历史");
+      }
+      const homePath = this.agy.resolveHomePathForAccount(summary.agyAccount ?? null);
+      const caps = new AgyCapabilitiesService({ hostHome: homePath });
+      await caps.compactConversations({ homePath, sessionIds: [agySid] });
+      return;
+    }
+    if (isCliHarness(engine)) {
       throw new Error("当前引擎不支持手动压缩上下文，可用「清空上下文」重开会话");
     }
     await this.pi.compactThread(threadId);
@@ -382,6 +398,11 @@ export class EngineRouter {
       }
     }
     return this.agy.getModes(threadId);
+  }
+
+  /** 解析 agy 账号或默认账号对应的影子 HOME（供能力中心使用）。 */
+  resolveAgyHomePath(accountId: string | null): string {
+    return this.agy.resolveHomePathForAccount(accountId);
   }
 
   /** 获取 agy 原生斜杠命令与 Skill 目录。 */

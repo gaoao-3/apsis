@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+
+import {
+  AgyCapabilitiesService,
+  parseMcpConfigFile,
+  parsePluginListJson,
+  scanAgyCustomizations,
+  scanAgyStorageSummary,
+  validateSafeAgyIdentifier,
+} from "./AgyCapabilitiesService.ts";
+
+function tmpDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test("parseMcpConfigFile 解析 stdio/http 配置并脱敏环境变量值", () => {
+  const dir = tmpDir("kc-mcp-");
+  try {
+    const file = path.join(dir, "mcp_config.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        mcpServers: {
+          filesystem: {
+            command: "npx",
+            args: ["-y", "@modelcontextprotocol/server-filesystem", "/work"],
+            env: { SECRET_TOKEN: "top-secret-value", NODE_ENV: "production" },
+          },
+          remoteApi: {
+            url: "https://example.com/mcp",
+            disabled: true,
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const parsed = parseMcpConfigFile(file);
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0]?.name, "filesystem");
+    assert.equal(parsed[0]?.transport, "stdio");
+    assert.equal(parsed[0]?.enabled, true);
+    assert.deepEqual(parsed[0]?.envKeys, ["NODE_ENV", "SECRET_TOKEN"]);
+    assert.equal(JSON.stringify(parsed).includes("top-secret-value"), false);
+
+    assert.equal(parsed[1]?.name, "remoteApi");
+    assert.equal(parsed[1]?.transport, "http");
+    assert.equal(parsed[1]?.enabled, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parsePluginListJson 解析插件清单并过滤非 JSON 前缀", () => {
+  const raw = `I1208 log line\n[{"name":"magic-context","enabled":true,"version":"0.1.0","source":"antigravity","path":"/p","skills":["magic-context"],"rules":["magic-context.md"],"mcpServers":["magic-context"],"hooks":["archive"]}]`;
+  const list = parsePluginListJson(raw);
+  assert.equal(list.length, 1);
+  assert.equal(list[0]?.name, "magic-context");
+  assert.equal(list[0]?.enabled, true);
+  assert.deepEqual(list[0]?.mcpServers, ["magic-context"]);
+  assert.deepEqual(list[0]?.hooks, ["archive"]);
+});
+
+test("scanAgyCustomizations 扫描工作区与全局 Rules/Skills/Hooks 并提取 frontmatter", () => {
+  const home = tmpDir("kc-caps-home-");
+  const repo = tmpDir("kc-caps-repo-");
+  try {
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "GEMINI.md"), "# Repo Guidelines\nAlways test.\n", "utf8");
+    fs.mkdirSync(path.join(repo, ".agents", "skills", "deploy-check"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, ".agents", "skills", "deploy-check", "SKILL.md"),
+      "---\nname: deploy-check\ndescription: Verify release checklist before deploy\n---\n# Body\n",
+      "utf8",
+    );
+    fs.writeFileSync(path.join(repo, ".agents", "hooks.json"), '{"preToolUse":[]}', "utf8");
+
+    fs.mkdirSync(path.join(home, ".gemini", "rules"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".gemini", "rules", "style.md"), "# Global Style\n", "utf8");
+
+    const items = scanAgyCustomizations(home, repo);
+    assert.ok(items.some((i) => i.scope === "workspace" && i.kind === "rule" && i.name === "GEMINI.md"));
+    assert.ok(
+      items.some(
+        (i) =>
+          i.scope === "workspace" &&
+          i.kind === "skill" &&
+          i.name === "deploy-check" &&
+          i.description.includes("release checklist"),
+      ),
+    );
+    assert.ok(items.some((i) => i.scope === "workspace" && i.kind === "hook" && i.name === "hooks.json"));
+    assert.ok(items.some((i) => i.scope === "global" && i.kind === "rule" && i.name === "style"));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("scanAgyStorageSummary 统计磁盘占用与主/子会话数，AgyCapabilitiesService 安全校验参数并委托 CLI", async () => {
+  const home = tmpDir("kc-storage-home-");
+  try {
+    const cli = path.join(home, ".gemini", "antigravity-cli");
+    const parentId = "11111111-2222-3333-4444-555555555555";
+    const childId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    fs.mkdirSync(path.join(cli, "brain", parentId), { recursive: true });
+    fs.mkdirSync(path.join(cli, "brain", childId), { recursive: true });
+    fs.writeFileSync(path.join(cli, "brain", parentId, "data.bin"), "x".repeat(4096));
+    fs.writeFileSync(path.join(cli, "brain", childId, "data.bin"), "y".repeat(1024));
+
+    const db = new DatabaseSync(path.join(cli, "conversation_summaries.db"));
+    db.exec(
+      "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT, last_modified_time TEXT)",
+    );
+    db.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)").run(parentId, "主重构会话", "", "2026-12-08T12:00:00Z");
+    db.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)").run(childId, "", parentId, "2026-12-08T12:01:00Z");
+    db.close();
+
+    const storage = scanAgyStorageSummary(home);
+    assert.equal(storage.conversationCount, 2);
+    assert.equal(storage.subagentCount, 1);
+    assert.equal(storage.totalBytes, 5120);
+    assert.equal(storage.topConversations[0]?.id, parentId);
+    assert.equal(storage.topConversations[0]?.title, "主重构会话");
+
+    // 校验非法标识符拦截
+    assert.throws(() => validateSafeAgyIdentifier("../bad;rm -rf /"));
+
+    const calls: string[][] = [];
+    const svc = new AgyCapabilitiesService({
+      hostHome: home,
+      cliRunner: async (args) => {
+        calls.push([...args]);
+        if (args[0] === "--version") return { stdout: "1.5.23\n", stderr: "" };
+        if (args[0] === "plugin" && args[1] === "list") {
+          return {
+            stdout: JSON.stringify([
+              { name: "magic-context", enabled: true, version: "0.1.0", source: "antigravity", mcpServers: ["magic-context"] },
+            ]),
+            stderr: "",
+          };
+        }
+        return { stdout: "Compacted 1 conversation", stderr: "" };
+      },
+    });
+
+    const overview = await svc.getOverview({ homePath: home });
+    assert.equal(overview.cliVersion, "1.5.23");
+    assert.equal(overview.plugins.length, 1);
+    assert.equal(overview.mcpServers.length, 1);
+    assert.equal(overview.mcpServers[0]?.readOnly, true);
+
+    await svc.togglePlugin("magic-context", false);
+    await svc.addMcpServer({ name: "gh", commandOrUrl: "npx", args: ["-y", "@mcp/gh"] });
+    const compact = await svc.compactConversations({ homePath: home, sessionIds: [parentId], dryRun: true });
+    assert.equal(compact.ok, true);
+    assert.equal(compact.dryRun, true);
+    assert.ok(calls.some((c) => c.join(" ") === "plugin disable magic-context"));
+    assert.ok(calls.some((c) => c[0] === "mcp" && c[1] === "add" && c.includes("gh")));
+    assert.ok(calls.some((c) => c.join(" ") === `conversations compact --yes --dry-run ${parentId}`));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

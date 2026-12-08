@@ -154,6 +154,7 @@ import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.voice.toVoiceConfig
 import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.AgyQuotaSheet
+import dev.keycode.app.ui.components.AntigravityCapabilitiesSheet
 import dev.keycode.app.ui.components.ArtifactHostCallbacks
 import dev.keycode.app.ui.components.ArtifactLibrarySheet
 import dev.keycode.app.ui.components.ArtifactViewerDialog
@@ -263,6 +264,7 @@ fun ChatScreen(
     var showEngineSheet by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showAgyQuotaSheet by remember { mutableStateOf(false) }
+    var showAgyCapabilitiesSheet by remember { mutableStateOf(false) }
     var showBashSheet by remember { mutableStateOf(false) }
     var showCheckpointsSheet by remember { mutableStateOf(false) }
     var checkpoints by remember(threadId) { mutableStateOf<List<TurnCheckpointItem>>(emptyList()) }
@@ -404,7 +406,7 @@ fun ChatScreen(
     val isAgyThread = currentDriver == "agy"
     val isCliHarnessThread = currentDriver == "claude" || currentDriver == "codex"
     val supportsHarnessModes = isAgyThread || isCliHarnessThread
-    val canCompact = currentChannel?.capabilities?.compact ?: (currentDriver == "pi")
+    val canCompact = isAgyThread || (currentChannel?.capabilities?.compact ?: (currentDriver == "pi"))
     val agyAccountInfo =
         if (isAgyThread && !thread?.agyAccount.isNullOrBlank()) {
             state.agyAccounts.find { it.id == thread?.agyAccount }
@@ -1685,6 +1687,37 @@ fun ChatScreen(
                                     maxLines = 1,
                                 )
                             }
+
+                            if (isAgyThread) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
+                                        .height(14.dp)
+                                        .background(if (isRetroIsland) retroIsland.border else palette.border),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .springPress(0.94f)
+                                        .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showAgyCapabilitiesSheet = true
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "能力",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
+                                            fontSize = 11.5.sp,
+                                        ),
+                                        color = palette.accent,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2266,6 +2299,14 @@ fun ChatScreen(
                     runCatching { store.api.clearThreadContext(creds, threadId) }
                 }
             },
+        )
+    }
+
+    if (showAgyCapabilitiesSheet) {
+        AntigravityCapabilitiesSheet(
+            store = store,
+            threadId = threadId,
+            onDismiss = { showAgyCapabilitiesSheet = false },
         )
     }
 

@@ -1745,5 +1745,129 @@ class KeyCodeApi {
             "/api/search?q=${enc(query.trim())}&limit=$limit",
         )
 
+    // --- Antigravity 能力中心 ---
+
+    suspend fun fetchAgyCapabilities(
+        creds: ConnectionCredentials,
+        threadId: String? = null,
+        cwd: String? = null,
+        accountId: String? = null,
+    ): AgyCapabilitiesOverview {
+        val params = buildList {
+            if (!threadId.isNullOrBlank()) add("threadId=${enc(threadId)}")
+            if (!cwd.isNullOrBlank()) add("cwd=${enc(cwd)}")
+            if (!accountId.isNullOrBlank()) add("accountId=${enc(accountId)}")
+        }
+        val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
+        return request(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/capabilities$qs")
+    }
+
+    suspend fun addAgyMcpServer(
+        creds: ConnectionCredentials,
+        name: String,
+        transport: String = "stdio",
+        commandOrUrl: String,
+        args: List<String> = emptyList(),
+        env: Map<String, String> = emptyMap(),
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            put("name", JsonPrimitive(name.trim()))
+            put("transport", JsonPrimitive(transport))
+            put("commandOrUrl", JsonPrimitive(commandOrUrl.trim()))
+            if (args.isNotEmpty()) {
+                put("args", JsonArray(args.map { JsonPrimitive(it) }))
+            }
+            if (env.isNotEmpty()) {
+                put(
+                    "env",
+                    buildJsonObject {
+                        env.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+                    },
+                )
+            }
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/mcp",
+            payload.toString(),
+        )
+    }
+
+    suspend fun toggleAgyMcpServer(
+        creds: ConnectionCredentials,
+        name: String,
+        enabled: Boolean,
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            put("enabled", JsonPrimitive(enabled))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/mcp/${enc(name)}/toggle",
+            payload.toString(),
+        )
+    }
+
+    suspend fun removeAgyMcpServer(
+        creds: ConnectionCredentials,
+        name: String,
+    ): AgyActionOkResponse =
+        request(
+            creds.baseUrl,
+            creds.accessToken,
+            "DELETE",
+            "/api/antigravity/mcp/${enc(name)}",
+        )
+
+    suspend fun toggleAgyPlugin(
+        creds: ConnectionCredentials,
+        name: String,
+        enabled: Boolean,
+    ): AgyActionOkResponse {
+        val payload = buildJsonObject {
+            put("enabled", JsonPrimitive(enabled))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/plugins/${enc(name)}/toggle",
+            payload.toString(),
+        )
+    }
+
+    suspend fun compactAgyConversations(
+        creds: ConnectionCredentials,
+        threadId: String? = null,
+        sessionIds: List<String> = emptyList(),
+        dryRun: Boolean = false,
+        undo: Boolean = false,
+    ): CompactAgyConversationsResult {
+        val payload = buildJsonObject {
+            if (!threadId.isNullOrBlank()) put("threadId", JsonPrimitive(threadId))
+            if (sessionIds.isNotEmpty()) {
+                put("sessionIds", JsonArray(sessionIds.map { JsonPrimitive(it) }))
+            }
+            put("dryRun", JsonPrimitive(dryRun))
+            put("undo", JsonPrimitive(undo))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/antigravity/conversations/compact",
+            payload.toString(),
+        )
+    }
+
+    suspend fun fetchAgyChangelog(
+        creds: ConnectionCredentials,
+    ): AgyChangelogResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/changelog")
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

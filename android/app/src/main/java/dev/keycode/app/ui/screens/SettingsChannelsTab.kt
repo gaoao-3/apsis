@@ -50,6 +50,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import dev.keycode.app.ui.components.AntigravityCapabilitiesSheet
 import dev.keycode.app.ui.components.ApsisModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -123,6 +124,7 @@ internal fun ChannelsTab(
 
     var refreshingAgyAccounts by remember { mutableStateOf(false) }
     var showDisabledAgyAccounts by remember { mutableStateOf(false) }
+    var showAgyCapabilitiesSheet by remember { mutableStateOf(false) }
     var editingAgyAccount by remember { mutableStateOf<AgyAccountInfo?>(null) }
     var deletingAgyAccount by remember { mutableStateOf<AgyAccountInfo?>(null) }
 
@@ -379,6 +381,18 @@ internal fun ChannelsTab(
                             Spacer(Modifier.width(6.dp))
                             Text("刷新额度", maxLines = 1)
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showAgyCapabilitiesSheet = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Antigravity 能力中心（MCP / 插件 / 规则 / 存储）", maxLines = 1)
                     }
 
                     if (orderedAccounts.isEmpty()) {
@@ -854,6 +868,13 @@ internal fun ChannelsTab(
                     Text("取消")
                 }
             },
+        )
+    }
+
+    if (showAgyCapabilitiesSheet) {
+        AntigravityCapabilitiesSheet(
+            store = store,
+            onDismiss = { showAgyCapabilitiesSheet = false },
         )
     }
 }

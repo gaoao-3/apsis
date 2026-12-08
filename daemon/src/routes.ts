@@ -45,6 +45,7 @@ import type { EngineRouter } from "./engines.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
 import type { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
+import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
 import type { ExternalSessionService, ExternalSessionSource } from "./externalSessions/ExternalSessionService.ts";
@@ -96,6 +97,7 @@ export interface AppContext {
   readonly doctor?: DoctorService;
   readonly github?: GitHubService;
   readonly activity?: ActivityService;
+  readonly agyCapabilities?: AgyCapabilitiesService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
@@ -401,6 +403,120 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.get("/api/antigravity/accounts", (c) => {
     return c.json(buildAgyAccountsPayload(ctx));
+  });
+
+  const agyCapabilities = ctx.agyCapabilities ?? new AgyCapabilitiesService();
+
+  // Antigravity 能力中心：聚合 MCP、插件、工作区/全局 Rules & Skills & Hooks、存储占用与 CLI 版本。
+  app.get("/api/antigravity/capabilities", async (c) => {
+    const threadId = c.req.query("threadId")?.trim() || null;
+    const rawCwd = c.req.query("cwd")?.trim() || null;
+    const accountIdParam = c.req.query("accountId")?.trim() || null;
+    const thread = threadId ? ctx.db.getThreadSummary(threadId) : null;
+    const workspacePath = rawCwd ?? thread?.cwd ?? null;
+    const accountId = accountIdParam ?? thread?.agyAccount ?? null;
+    const homePath = ctx.engines.resolveAgyHomePath(accountId);
+    try {
+      const overview = await agyCapabilities.getOverview({ homePath, workspacePath });
+      return c.json(overview);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取 Antigravity 能力中心失败" },
+        500,
+      );
+    }
+  });
+
+  app.post("/api/antigravity/mcp", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      transport?: "stdio" | "http";
+      commandOrUrl?: string;
+      args?: string[];
+      env?: Record<string, string>;
+    };
+    try {
+      await agyCapabilities.addMcpServer({
+        name: body.name ?? "",
+        transport: body.transport,
+        commandOrUrl: body.commandOrUrl ?? "",
+        args: body.args,
+        env: body.env,
+      });
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "新增 MCP 服务失败" }, 400);
+    }
+  });
+
+  app.post("/api/antigravity/mcp/:name/toggle", async (c) => {
+    const name = c.req.param("name");
+    const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
+    try {
+      await agyCapabilities.toggleMcpServer(name, body.enabled !== false);
+      return c.json({ ok: true, name, enabled: body.enabled !== false });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "切换 MCP 状态失败" }, 400);
+    }
+  });
+
+  app.delete("/api/antigravity/mcp/:name", async (c) => {
+    const name = c.req.param("name");
+    try {
+      await agyCapabilities.removeMcpServer(name);
+      return c.json({ ok: true, name });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "移除 MCP 服务失败" }, 400);
+    }
+  });
+
+  app.post("/api/antigravity/plugins/:name/toggle", async (c) => {
+    const name = c.req.param("name");
+    const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
+    try {
+      await agyCapabilities.togglePlugin(name, body.enabled !== false);
+      return c.json({ ok: true, name, enabled: body.enabled !== false });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "切换插件状态失败" }, 400);
+    }
+  });
+
+  app.post("/api/antigravity/conversations/compact", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      accountId?: string;
+      threadId?: string;
+      sessionIds?: string[];
+      dryRun?: boolean;
+      undo?: boolean;
+    };
+    try {
+      const thread = body.threadId ? ctx.db.getThreadSummary(body.threadId) : null;
+      const homePath = ctx.engines.resolveAgyHomePath(body.accountId ?? thread?.agyAccount ?? null);
+      const ids =
+        body.sessionIds && body.sessionIds.length > 0
+          ? body.sessionIds
+          : thread?.agySessionId
+            ? [thread.agySessionId]
+            : [];
+      const result = await agyCapabilities.compactConversations({
+        homePath,
+        sessionIds: ids,
+        dryRun: body.dryRun === true,
+        undo: body.undo === true,
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "压缩会话失败" }, 400);
+    }
+  });
+
+  app.get("/api/antigravity/changelog", async (c) => {
+    try {
+      const changelog = await agyCapabilities.getChangelog();
+      return c.json({ changelog });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "读取更新日志失败" }, 500);
+    }
   });
 
   app.post("/api/antigravity/accounts/:id/enable", (c) => {

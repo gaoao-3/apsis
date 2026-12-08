@@ -1201,6 +1201,11 @@ export class AgySessionManager {
     return this.cachedCommands;
   }
 
+  /** 对外暴露：按账号 ID 或会话解析对应的影子 HOME 路径（用于能力中心存储统计与原生 compact）。 */
+  resolveHomePathForAccount(accountId: string | null): string {
+    return this.resolveSubagentHomePath(accountId);
+  }
+
   /** 解析子代理所属影子 HOME（兼容停用账号目录与默认账号回退）。 */
   private resolveSubagentHomePath(accountId: string | null): string {
     if (accountId) {

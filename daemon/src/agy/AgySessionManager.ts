@@ -2091,6 +2091,23 @@ export class AgySessionManager {
     return true;
   }
 
+  /** 回收当前处于空闲态的常驻 ACP 子进程（例如 agy CLI 升级后，让后续会话自动拉起新版二进制）。 */
+  recycleIdleSessions(): number {
+    let recycled = 0;
+    for (const [threadId, managed] of [...this.sessions.entries()]) {
+      if (
+        managed.activeTurn ||
+        managed.pendingPermissions.size > 0 ||
+        managed.pendingElicitations.size > 0
+      ) {
+        continue;
+      }
+      this.disposeSession(threadId);
+      recycled += 1;
+    }
+    return recycled;
+  }
+
   shutdown(): void {
     clearInterval(this.reaper);
     this.stopQuotaAutoRefresh();

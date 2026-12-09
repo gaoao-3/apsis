@@ -490,6 +490,25 @@ export class EngineRouter {
     this.db.setTodos(threadId, todos);
   }
 
+  /** 统计某个 Agent 引擎当前正在运行（或等待交互）的活跃会话数。 */
+  countRunningThreadsByEngine(engine: ThreadEngine): number {
+    const threads = this.db.listThreadSummaries(false);
+    let count = 0;
+    for (const t of threads) {
+      if (t.engine === engine && (t.status === "running" || t.status === "waiting")) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /** Agent CLI 更新后回收该引擎的空闲常驻子进程，不影响正在运行的会话。 */
+  recycleIdleSessions(engine: ThreadEngine): number {
+    if (engine === "agy") return this.agy.recycleIdleSessions();
+    if (engine === "pi") return this.pi.recycleIdleSessions();
+    return 0;
+  }
+
   shutdown(): void {
     this.harness.shutdown();
     this.agy.shutdown();

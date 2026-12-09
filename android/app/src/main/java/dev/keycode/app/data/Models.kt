@@ -1577,3 +1577,71 @@ data class AgyActionOkResponse(
     val name: String? = null,
     val enabled: Boolean? = null,
 )
+
+// --- Agent CLI Updates Management (agy / pi / claude / codex) ---
+
+@Immutable
+@Serializable
+data class AgentUpdateActionResult(
+    val driver: String,
+    val ok: Boolean,
+    val action: String = "update",
+    val updated: Boolean = false,
+    val previousVersion: String? = null,
+    val currentVersion: String? = null,
+    val command: String = "",
+    val durationMs: Long = 0L,
+    val recycledIdleSessions: Int = 0,
+    val message: String = "",
+    val output: String = "",
+    val executedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class AgentUpdateInfo(
+    val driver: String,
+    val name: String,
+    val description: String = "",
+    val installed: Boolean = false,
+    val binPath: String? = null,
+    val installSource: String = "missing",
+    val packageName: String? = null,
+    val currentVersion: String? = null,
+    val rawVersion: String? = null,
+    val latestVersion: String? = null,
+    val latestPublishedAt: String? = null,
+    val updateCheckMode: String = "npm_registry",
+    val updateAvailable: Boolean = false,
+    val canUpdate: Boolean = false,
+    val canInstall: Boolean = false,
+    val updateCommand: String = "",
+    val activeRunningThreads: Int = 0,
+    val updating: Boolean = false,
+    val changelogPreview: String? = null,
+    val releaseUrl: String? = null,
+    val checkError: String? = null,
+    val lastResult: AgentUpdateActionResult? = null,
+)
+
+@Immutable
+@Serializable
+data class AgentUpdatesOverview(
+    val checkedAt: String = "",
+    val updatingDrivers: List<String> = emptyList(),
+    val installedCount: Int = 0,
+    val updatableCount: Int = 0,
+    val agents: List<AgentUpdateInfo> = emptyList(),
+)
+
+@Serializable
+data class AgentUpdateApplyResponse(
+    val result: AgentUpdateActionResult,
+    val agent: AgentUpdateInfo,
+)
+
+@Serializable
+data class AgentUpdateAllResponse(
+    val results: List<AgentUpdateActionResult> = emptyList(),
+    val overview: AgentUpdatesOverview = AgentUpdatesOverview(),
+)

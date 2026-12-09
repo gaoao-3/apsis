@@ -176,6 +176,13 @@ internal fun ChannelsTab(
             },
         )
 
+        // Agent CLI 更新管理（agy / pi / claude / codex）
+        dev.keycode.app.ui.components.AgentUpdateManagerCard(
+            store = store,
+            isConnected = state.connectionState == dev.keycode.app.data.ConnectionState.CONNECTED,
+            autoLoad = true,
+        )
+
         // Section 1: Agent 渠道列表
         SectionCard("Agent 渠道 (${state.channels.size})") {
             Column(

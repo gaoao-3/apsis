@@ -223,6 +223,7 @@ internal fun HostTab(
     }
 
     var showAddHostDialog by remember { mutableStateOf(false) }
+    var showAgentUpdateSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -553,6 +554,32 @@ internal fun HostTab(
                     }
                 },
             )
+
+            EditorialHairline(startIndent = 16.dp)
+
+            ListItem(
+                colors = listItemColors,
+                headlineContent = { Text("宿主机 Agent 引擎") },
+                supportingContent = {
+                    Text(
+                        text = "检查并一键升级或安装 agy / pi / claude / codex CLI",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                },
+                trailingContent = {
+                    Button(
+                        enabled = isConnected,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showAgentUpdateSheet = true
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.cardAlt),
+                    ) {
+                        Text("管理更新", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                    }
+                },
+            )
         }
 
         SectionCard("关于 Apsis") {
@@ -580,6 +607,14 @@ internal fun HostTab(
         AddHostDialog(
             store = store,
             onDismiss = { showAddHostDialog = false },
+        )
+    }
+
+    if (showAgentUpdateSheet) {
+        dev.keycode.app.ui.components.AgentUpdateManagerSheet(
+            store = store,
+            isConnected = isConnected,
+            onDismiss = { showAgentUpdateSheet = false },
         )
     }
     }

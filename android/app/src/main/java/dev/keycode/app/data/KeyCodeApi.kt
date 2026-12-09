@@ -112,6 +112,17 @@ class KeyCodeApi {
             .build()
     }
 
+    /** 用于宿主机 Agent CLI 升级/安装等可能耗时 1~3 分钟的长操作。 */
+    private val longOperationClient: OkHttpClient by lazy {
+        httpClient
+            .newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(240, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(260, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     suspend fun probeHealth(baseUrl: String): HealthResponse =
@@ -811,8 +822,9 @@ class KeyCodeApi {
         path: String,
         jsonBody: String? = null,
         fastRead: Boolean = false,
+        longOp: Boolean = false,
     ): T {
-        val raw = requestRaw(baseUrl, token, method, path, jsonBody, fastRead = fastRead)
+        val raw = requestRaw(baseUrl, token, method, path, jsonBody, fastRead = fastRead, longOp = longOp)
         return KeyCodeJson.instance.decodeFromString(raw)
     }
 
@@ -862,6 +874,7 @@ class KeyCodeApi {
         path: String,
         jsonBody: String? = null,
         fastRead: Boolean = false,
+        longOp: Boolean = false,
     ): String {
         val cleanBase = baseUrl.trimEnd('/')
         val builder = Request.Builder().url("$cleanBase$path")
@@ -876,7 +889,11 @@ class KeyCodeApi {
             else -> builder.method(method, jsonBody?.toRequestBody(jsonMedia))
         }
         val req = builder.build()
-        val client = if (fastRead) fastReadClient else httpClient
+        val client = when {
+            longOp -> longOperationClient
+            fastRead -> fastReadClient
+            else -> httpClient
+        }
         return try {
             executeCancellable(client, req)
         } catch (io: IOException) {
@@ -1074,7 +1091,56 @@ class KeyCodeApi {
         request(creds.baseUrl, creds.accessToken, "GET", "/api/system/update/check")
 
     suspend fun applyDaemonUpdate(creds: ConnectionCredentials): DaemonUpdateApplyResponse =
-        request(creds.baseUrl, creds.accessToken, "POST", "/api/system/update/apply", "{}")
+        request(creds.baseUrl, creds.accessToken, "POST", "/api/system/update/apply", "{}", longOp = true)
+
+    // --- Agent CLI Updates Management (agy / pi / claude / codex) ---
+
+    suspend fun fetchAgentUpdates(
+        creds: ConnectionCredentials,
+        refresh: Boolean = false,
+    ): AgentUpdatesOverview {
+        val qs = if (refresh) "?refresh=1" else ""
+        return request(creds.baseUrl, creds.accessToken, "GET", "/api/agents/updates$qs")
+    }
+
+    suspend fun applyAgentUpdate(
+        creds: ConnectionCredentials,
+        driver: String,
+        force: Boolean = false,
+    ): AgentUpdateApplyResponse {
+        val payload = buildJsonObject {
+            put("force", JsonPrimitive(force))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/agents/updates/${enc(driver)}/apply",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun applyAllAgentUpdates(
+        creds: ConnectionCredentials,
+        drivers: List<String> = emptyList(),
+        force: Boolean = false,
+    ): AgentUpdateAllResponse {
+        val payload = buildJsonObject {
+            if (drivers.isNotEmpty()) {
+                put("drivers", JsonArray(drivers.map { JsonPrimitive(it) }))
+            }
+            put("force", JsonPrimitive(force))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/agents/updates/apply-all",
+            payload.toString(),
+            longOp = true,
+        )
+    }
 
     suspend fun listArtifacts(
         creds: ConnectionCredentials,

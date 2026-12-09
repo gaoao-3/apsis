@@ -50,6 +50,11 @@ import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
 import type { ExternalSessionService, ExternalSessionSource } from "./externalSessions/ExternalSessionService.ts";
 import type { ActivityService } from "./activity/ActivityService.ts";
+import {
+  AgentUpdateError,
+  AgentUpdateService,
+  isSupportedAgentDriver,
+} from "./agents/AgentUpdateService.ts";
 import type { DoctorService } from "./doctor/DoctorService.ts";
 import type { GitHubService } from "./github/GitHubService.ts";
 import type { FcmPushService } from "./fcm.ts";
@@ -98,6 +103,7 @@ export interface AppContext {
   readonly github?: GitHubService;
   readonly activity?: ActivityService;
   readonly agyCapabilities?: AgyCapabilitiesService;
+  readonly agentUpdater?: AgentUpdateService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
@@ -2797,6 +2803,84 @@ export function createApiRouter(ctx: AppContext): Hono {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return c.json({ ok: false, updated: false, restarting: false, message }, 500);
+    }
+  });
+
+  // --- Agent CLI Updates (agy / pi / claude / codex) ---
+
+  const agentUpdater =
+    ctx.agentUpdater ??
+    new AgentUpdateService({
+      config: ctx.config,
+      channels: ctx.channels,
+      engines: ctx.engines,
+      runtime: {
+        onAfterUpdate: async (driver) => {
+          const matching = ctx.channels.listChannels().filter((ch) => ch.driver === driver);
+          await Promise.all(matching.map((ch) => ctx.channels.probeChannel(ch.id).catch(() => null)));
+          ctx.wsHub.broadcastAll({
+            type: "channels.updated",
+            payload: { channels: ctx.channels.listChannels() },
+          });
+        },
+      },
+    });
+
+  app.get("/api/agents/updates", async (c) => {
+    const refresh = c.req.query("refresh") === "1" || c.req.query("refresh") === "true";
+    try {
+      const overview = await agentUpdater.checkAll({ refresh });
+      return c.json(overview);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "检查 Agent 更新状态失败";
+      return c.json({ error: message }, 500);
+    }
+  });
+
+  app.post("/api/agents/updates/apply-all", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      drivers?: unknown;
+      force?: unknown;
+    };
+    const drivers = Array.isArray(body.drivers)
+      ? body.drivers.filter((d): d is ChannelDriverId => typeof d === "string" && isSupportedAgentDriver(d))
+      : undefined;
+    const force = body.force === true;
+    try {
+      const applied = await agentUpdater.applyAll({ drivers, force });
+      return c.json(applied);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "批量更新 Agent 失败";
+      return c.json({ error: message }, 500);
+    }
+  });
+
+  app.post("/api/agents/updates/:driver/apply", async (c) => {
+    const rawDriver = c.req.param("driver").trim().toLowerCase();
+    if (!isSupportedAgentDriver(rawDriver)) {
+      return c.json({ error: `不支持的 Agent 引擎: ${rawDriver}`, code: "INVALID_DRIVER" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { force?: unknown };
+    const force = body.force === true;
+    try {
+      const applied = await agentUpdater.applyUpdate(rawDriver, { force });
+      return c.json(applied, applied.result.ok ? 200 : 500);
+    } catch (err) {
+      if (err instanceof AgentUpdateError) {
+        const status = err.code === "BUSY" || err.code === "RUNNING_THREADS" ? 409 : 400;
+        return c.json(
+          {
+            error: err.message,
+            code: err.code,
+            ...(typeof err.activeRunningThreads === "number"
+              ? { activeRunningThreads: err.activeRunningThreads }
+              : {}),
+          },
+          status,
+        );
+      }
+      const message = err instanceof Error ? err.message : "执行 Agent 更新失败";
+      return c.json({ error: message }, 500);
     }
   });
 

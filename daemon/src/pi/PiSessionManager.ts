@@ -180,6 +180,20 @@ export class PiSessionManager {
     this.emitSnapshotAndSettled(threadId, "failed", message);
   }
 
+  /** 回收当前处于空闲态的常驻 pi RPC 子进程（例如 pi CLI 升级后，让后续会话自动拉起新版二进制）。 */
+  recycleIdleSessions(): number {
+    let recycled = 0;
+    for (const [threadId, managed] of [...this.sessions.entries()]) {
+      const summary = this.db.getThreadSummary(threadId);
+      if (managed.activeTurn || summary?.status === "running" || summary?.status === "waiting") {
+        continue;
+      }
+      this.disposeSession(threadId);
+      recycled += 1;
+    }
+    return recycled;
+  }
+
   shutdown(): void {
     clearInterval(this.reaperTimer);
     clearInterval(this.stallTimer);

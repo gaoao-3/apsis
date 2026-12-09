@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "../config.ts";
@@ -9,6 +11,7 @@ import type { DaemonEventBus } from "../pi/runtime.ts";
 import type {
   AttachmentRef,
   LiveStreamState,
+  PendingUiAutoReview,
   PendingUiFormField,
   PendingUiFormOption,
   PendingUiRequest,
@@ -109,6 +112,7 @@ interface AcpToolCall {
   readonly rawInput?: unknown;
   readonly rawOutput?: { readonly output?: string } | unknown;
   readonly content?: readonly AcpToolContent[];
+  readonly _meta?: Readonly<Record<string, unknown>>;
 }
 
 interface ActiveTurn {
@@ -479,25 +483,87 @@ export function localizeAgyModes(modes: readonly AcpMode[]): AcpMode[] {
   return modes.map(localizeAgyMode);
 }
 
+const AGY_AUTO_REVIEW_TRIGGER_LABELS: Readonly<Record<string, string>> = {
+  effective_grant: "命中用户 Ask 规则或显式权限策略",
+  default_grant: "命中内置安全保护（敏感路径或高影响操作）",
+  cross_project_isolation: "跨项目隔离拦截（访问当前工作区外路径）",
+  secure_mode: "安全模式限制，需要人工复核",
+  default_fallback: "未命中自动放行条件，自动升级人工确认",
+  force_ask_hook: "PreToolUse 钩子强制要求人工确认",
+};
+
+/** 将 agy 1.5.25+ `autoReview.trigger` 枚举转为简洁中文说明。 */
+export function localizeAgyAutoReviewTrigger(trigger: string | null | undefined): string | null {
+  const key = trigger?.trim().toLowerCase() ?? "";
+  if (!key) return null;
+  return AGY_AUTO_REVIEW_TRIGGER_LABELS[key] ?? `自动审查触发：${trigger!.trim()}`;
+}
+
+/**
+ * 解析 agy 1.5.25+ 附加在 `session/request_permission` 或 `tool_call` 中的 `_meta.antigravity.autoReview`。
+ * 兼容顶层 `params._meta` 与 `params.toolCall._meta` 两种挂载位置及驼峰/蛇形命名。
+ */
+export function parseAcpAutoReview(
+  params?: Readonly<Record<string, unknown>> | null,
+  toolCall?: AcpToolCall | null,
+): PendingUiAutoReview | null {
+  const candidates: Array<unknown> = [params?._meta, toolCall?._meta];
+  for (const meta of candidates) {
+    if (!meta || typeof meta !== "object") continue;
+    const metaObj = meta as Record<string, unknown>;
+    const agyMeta =
+      metaObj.antigravity && typeof metaObj.antigravity === "object"
+        ? (metaObj.antigravity as Record<string, unknown>)
+        : null;
+    if (!agyMeta) continue;
+    const rawReview =
+      agyMeta.autoReview && typeof agyMeta.autoReview === "object"
+        ? (agyMeta.autoReview as Record<string, unknown>)
+        : agyMeta.auto_review && typeof agyMeta.auto_review === "object"
+          ? (agyMeta.auto_review as Record<string, unknown>)
+          : null;
+    if (!rawReview) continue;
+
+    const decision = typeof rawReview.decision === "string" ? rawReview.decision.trim().toLowerCase() : "";
+    const mode = typeof rawReview.mode === "string" ? rawReview.mode.trim() : "";
+    const trigger = typeof rawReview.trigger === "string" && rawReview.trigger.trim() ? rawReview.trigger.trim() : null;
+    if (!decision && !trigger) continue;
+
+    const reason =
+      localizeAgyAutoReviewTrigger(trigger) ??
+      (decision === "escalated" ? "自动审查判定需人工确认" : null);
+    return {
+      decision: decision || "escalated",
+      mode,
+      trigger,
+      reason,
+    };
+  }
+  return null;
+}
+
 export interface AgyPermissionDecisionInput {
   readonly permission: "follow" | "auto" | "ask";
   readonly globalAutoApprove: boolean;
   readonly currentModeId: string | null;
   readonly isQuestion: boolean;
   readonly toolKind: string | null | undefined;
+  readonly autoReview?: PendingUiAutoReview | null;
 }
 
 /**
  * 判断 agy 发起的 `session/request_permission` 是否应由 daemon 自动批准（参考 Kettu 原生 auto 策略）：
  * - 原生提问（`interaction_*`）绝不自动批准；
  * - 显式 `permission="auto"`（全放行）自动批准；`permission="ask"` 一律交由用户确认；
- * - 当会话处于原生 `mode="auto"` 且 `permission="follow"` 时，说明 agy 自身的自动审批引擎已判定
- *   此次调用存在风险并主动升级，此时不再由 `globalAutoApprove` 绕过，交由手机端风险卡片确认。
+ * - 当 `permission="follow"` 且 `autoReview.decision="escalated"`（agy 1.5.25+ 在 `auto` / `accept-edits`
+ *   模式下主动升级）或会话处于原生 `mode="auto"` 时，不再由 `globalAutoApprove` 或 `accept-edits` 绕过，
+ *   统一交由手机端风险卡片确认并展示升级原因。
  */
 export function shouldAutoApproveAgyPermission(input: AgyPermissionDecisionInput): boolean {
   if (input.isQuestion) return false;
   if (input.permission === "auto") return true;
   if (input.permission === "ask") return false;
+  if (input.autoReview?.decision === "escalated") return false;
   if (input.currentModeId === "plan") return true;
   if (input.currentModeId === "auto") return false;
   const editsOnly = (input.toolKind ?? "").toLowerCase().includes("edit");
@@ -514,7 +580,10 @@ export interface AgyPermissionRiskMeta {
 const DANGER_COMMAND_RE =
   /\b(rm\s+-[^\n]*r[^\n]*f|rm\s+-rf|git\s+push\s+[^\n]*--force|git\s+reset\s+--hard|sudo\b|mkfs\b|dd\s+if=|chmod\s+777|shutdown\b|reboot\b)/i;
 
-export function classifyAgyPermissionRisk(toolCall?: AcpToolCall): AgyPermissionRiskMeta {
+export function classifyAgyPermissionRisk(
+  toolCall?: AcpToolCall,
+  autoReview?: PendingUiAutoReview | null,
+): AgyPermissionRiskMeta {
   const raw = toolCall?.rawInput;
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
   const bypassedSandbox = obj?.BypassSandbox === true || obj?.bypassSandbox === true;
@@ -539,6 +608,11 @@ export function classifyAgyPermissionRisk(toolCall?: AcpToolCall): AgyPermission
     riskLevel = "danger";
   } else if (/read|list|search|grep|find|view/i.test(titleAndKind) && !command) {
     riskLevel = "safe";
+  }
+
+  // agy 自动审查主动升级时，不应把已被安全策略/钩子拦截的调用降标为「安全」。
+  if (riskLevel === "safe" && autoReview?.decision === "escalated") {
+    riskLevel = "caution";
   }
 
   const summary = command
@@ -673,6 +747,205 @@ export function normalizeAgyCliModels(entries: readonly AgyModel[]): {
   return { models, thinkingLevelsByModel };
 }
 
+/** `initialize` 返回的对端多模态 prompt 能力（agy 1.5.27 声明 image/audio/embeddedContext）。 */
+export interface AcpPromptCapabilities {
+  readonly image: boolean;
+  readonly audio: boolean;
+  readonly embeddedContext: boolean;
+}
+
+export const DEFAULT_ACP_PROMPT_CAPABILITIES: AcpPromptCapabilities = {
+  image: true,
+  audio: false,
+  embeddedContext: false,
+};
+
+/** 单文件内联媒体原始字节上限（15 MB，留足 Base64 膨胀余量，避免触发 agy -32602）。 */
+export const MAX_AGY_INLINE_MEDIA_ITEM_BYTES = 15 * 1024 * 1024;
+/** 单轮 prompt 所有内联媒体原始字节总上限（18 MB，防止多附件叠加触发 agy total inline media limit）。 */
+export const MAX_AGY_INLINE_MEDIA_TOTAL_BYTES = 18 * 1024 * 1024;
+
+export type AcpPromptMediaBlock =
+  | { readonly type: "image"; readonly data: string; readonly mimeType: string }
+  | { readonly type: "audio"; readonly data: string; readonly mimeType: string }
+  | {
+      readonly type: "resource";
+      readonly resource: {
+        readonly uri: string;
+        readonly mimeType: string;
+        readonly blob: string;
+      };
+    };
+
+const MIME_ALIAS_MAP: Readonly<Record<string, string>> = {
+  "image/jpg": "image/jpeg",
+  "audio/mp3": "audio/mpeg",
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/m4a": "audio/mp4",
+  "audio/x-m4a": "audio/mp4",
+  "audio/x-flac": "audio/flac",
+  "audio/x-aac": "audio/aac",
+  "video/x-m4v": "video/mp4",
+};
+
+const EXT_TO_MEDIA_MIME: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".ogg": "audio/ogg",
+  ".oga": "audio/ogg",
+  ".opus": "audio/opus",
+  ".flac": "audio/flac",
+  ".amr": "audio/amr",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".mpeg": "video/mpeg",
+  ".mpg": "video/mpeg",
+  ".ogv": "video/ogg",
+  ".3gp": "video/3gpp",
+  ".pdf": "application/pdf",
+};
+
+/** 从 `initialize` 响应解析 `agentCapabilities.promptCapabilities`（兼容驼峰与蛇形键）。 */
+export function parseAcpPromptCapabilities(initResult: unknown): AcpPromptCapabilities {
+  if (!initResult || typeof initResult !== "object") {
+    return DEFAULT_ACP_PROMPT_CAPABILITIES;
+  }
+  const root = initResult as Record<string, unknown>;
+  const agentCaps =
+    (root.agentCapabilities && typeof root.agentCapabilities === "object"
+      ? (root.agentCapabilities as Record<string, unknown>)
+      : null) ??
+    (root.agent_capabilities && typeof root.agent_capabilities === "object"
+      ? (root.agent_capabilities as Record<string, unknown>)
+      : null);
+  if (!agentCaps) return DEFAULT_ACP_PROMPT_CAPABILITIES;
+
+  const promptCaps =
+    (agentCaps.promptCapabilities && typeof agentCaps.promptCapabilities === "object"
+      ? (agentCaps.promptCapabilities as Record<string, unknown>)
+      : null) ??
+    (agentCaps.prompt_capabilities && typeof agentCaps.prompt_capabilities === "object"
+      ? (agentCaps.prompt_capabilities as Record<string, unknown>)
+      : null);
+  if (!promptCaps) return DEFAULT_ACP_PROMPT_CAPABILITIES;
+
+  return {
+    // 旧版 agy 默认支持图片，仅在服务端明确返回 false 时禁用。
+    image: promptCaps.image !== false,
+    audio: promptCaps.audio === true,
+    embeddedContext: promptCaps.embeddedContext === true || promptCaps.embedded_context === true,
+  };
+}
+
+/** 归一化附件 MIME（去参数、修正非标准别名，octet-stream 时按扩展名兜底）。 */
+export function resolveAgyAttachmentMimeType(att: Pick<AttachmentRef, "name" | "path" | "mimeType">): string {
+  const base = (att.mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (base && base !== "application/octet-stream" && base !== "binary/octet-stream") {
+    return MIME_ALIAS_MAP[base] ?? base;
+  }
+  const extFromName = path.extname(att.name || "").toLowerCase();
+  const extFromPath = path.extname(att.path || "").toLowerCase();
+  const inferred = EXT_TO_MEDIA_MIME[extFromName] ?? EXT_TO_MEDIA_MIME[extFromPath];
+  return inferred ?? (base || "application/octet-stream");
+}
+
+function classifyInlineMediaKind(
+  mimeType: string,
+  capabilities: AcpPromptCapabilities,
+): "image" | "audio" | "resource" | null {
+  // SVG 为矢量 XML 文本，不应按光栅图片内联发送，交由路径回退让模型直接读取源码。
+  if (mimeType.startsWith("image/") && mimeType !== "image/svg+xml" && capabilities.image) return "image";
+  if (mimeType.startsWith("audio/") && capabilities.audio) return "audio";
+  if ((mimeType === "application/pdf" || mimeType.startsWith("video/")) && capabilities.embeddedContext) {
+    return "resource";
+  }
+  return null;
+}
+
+/**
+ * 将文本与附件列表构造成 `session/prompt` 所需的文本与多模态内容块。
+ *
+ * - 图片：`image/*` -> `{ type: "image", data, mimeType }`
+ * - 音频：`audio/*`（需 `promptCapabilities.audio`）-> `{ type: "audio", data, mimeType }`
+ * - PDF / 视频：`application/pdf` / `video/*`（需 `promptCapabilities.embeddedContext`）
+ *   -> `{ type: "resource", resource: { uri, mimeType, blob } }`
+ * - 其余类型、空文件、超出单文件或总内联体积上限、或对端未声明能力时，自动回退为文件路径文本提示。
+ */
+export function buildAgyPromptPayload(input: {
+  readonly text: string;
+  readonly attachments: readonly AttachmentRef[];
+  readonly capabilities: AcpPromptCapabilities;
+  readonly maxItemBytes?: number;
+  readonly maxTotalBytes?: number;
+}): { readonly text: string; readonly media: readonly AcpPromptMediaBlock[] } {
+  const maxItemBytes = input.maxItemBytes ?? MAX_AGY_INLINE_MEDIA_ITEM_BYTES;
+  const maxTotalBytes = input.maxTotalBytes ?? MAX_AGY_INLINE_MEDIA_TOTAL_BYTES;
+  const media: AcpPromptMediaBlock[] = [];
+  const notes: string[] = [];
+  let totalInlineBytes = 0;
+
+  for (const att of input.attachments) {
+    const fallbackNote = `[用户上传文件: ${att.name} | 路径: ${att.path}]`;
+    const mimeType = resolveAgyAttachmentMimeType(att);
+    const kind = classifyInlineMediaKind(mimeType, input.capabilities);
+    if (!kind) {
+      notes.push(fallbackNote);
+      continue;
+    }
+
+    let bytes: Buffer;
+    try {
+      bytes = fs.readFileSync(att.path);
+    } catch {
+      notes.push(fallbackNote);
+      continue;
+    }
+
+    if (
+      bytes.length === 0 ||
+      bytes.length > maxItemBytes ||
+      totalInlineBytes + bytes.length > maxTotalBytes
+    ) {
+      notes.push(fallbackNote);
+      continue;
+    }
+
+    totalInlineBytes += bytes.length;
+    const base64 = bytes.toString("base64");
+    if (kind === "image") {
+      media.push({ type: "image", data: base64, mimeType });
+    } else if (kind === "audio") {
+      media.push({ type: "audio", data: base64, mimeType });
+    } else {
+      media.push({
+        type: "resource",
+        resource: {
+          uri: pathToFileURL(path.resolve(att.path)).href,
+          mimeType,
+          blob: base64,
+        },
+      });
+    }
+  }
+
+  const combinedText = [input.text.trim(), ...notes].filter(Boolean).join("\n\n");
+  return { text: combinedText, media };
+}
+
 /** `session/new` / `session/resume` / `session/load` 的返回结构（agy 1.5.x）。 */
 interface SessionSetupResult {
   readonly sessionId?: string;
@@ -695,7 +968,9 @@ interface SessionSetupResult {
 /** ACP 不支持 steering，跑着时的消息先排队，当前回合完成后自动按序发出。 */
 interface QueuedPrompt {
   readonly text: string;
-  readonly images: readonly { type: "image"; data: string; mimeType: string }[];
+  readonly media?: readonly AcpPromptMediaBlock[];
+  /** 兼容旧内部调用：等价并入 media。 */
+  readonly images?: readonly { type: "image"; data: string; mimeType: string }[];
 }
 
 interface ManagedAgySession {
@@ -709,6 +984,8 @@ interface ManagedAgySession {
   lastActivityAt: number;
   activeTurn: ActiveTurn | null;
   models: readonly AgyModel[];
+  /** `initialize` 协商得到的对端多模态 prompt 能力。 */
+  promptCapabilities: AcpPromptCapabilities;
   /** agy 的 `session/new` / `resume` / `set_config_option` 返回的配置项。 */
   configOptions: readonly AcpConfigOption[];
   availableModes: readonly AcpMode[];
@@ -1492,6 +1769,7 @@ export class AgySessionManager {
       lastActivityAt: Date.now(),
       activeTurn: null,
       models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
       configOptions: [],
       availableModes: [],
       currentModeId: null,
@@ -1506,7 +1784,7 @@ export class AgySessionManager {
     this.sessions.set(threadId, managed);
 
     try {
-      await proc.request(
+      const initResult = await proc.request(
         "initialize",
         {
           protocolVersion: 1,
@@ -1520,6 +1798,7 @@ export class AgySessionManager {
         60_000,
       );
       assertCurrentEpoch();
+      managed.promptCapabilities = parseAcpPromptCapabilities(initResult);
 
       const resumeId = summary.agySessionId;
       if (resumeId) {
@@ -1766,32 +2045,21 @@ export class AgySessionManager {
   }): Promise<{ readonly disposition: string; readonly message: ThreadMessage }> {
     const threadId = input.threadId;
     const attachments: AttachmentRef[] = [];
-    const images: { type: "image"; data: string; mimeType: string }[] = [];
-    const notes: string[] = [];
 
     for (const attId of input.attachmentIds ?? []) {
       const att = this.db.getAttachment(attId);
       if (!att || !fs.existsSync(att.path)) continue;
       attachments.push(att);
-      if (att.mimeType.startsWith("image/")) {
-        images.push({
-          type: "image",
-          data: fs.readFileSync(att.path).toString("base64"),
-          mimeType: att.mimeType,
-        });
-      } else {
-        notes.push(`[用户上传文件: ${att.name} | 路径: ${att.path}]`);
-      }
     }
 
-    const combinedText = [input.text.trim(), ...notes].filter(Boolean).join("\n\n");
-    if (!combinedText && images.length === 0) throw new Error("消息内容不能为空");
+    const trimmedText = input.text.trim();
+    if (!trimmedText && attachments.length === 0) throw new Error("消息内容不能为空");
 
     const userMsg: ThreadMessage = {
       id: crypto.randomUUID(),
       threadId,
       role: "user",
-      text: input.text.trim() || (attachments.length > 0 ? "[附件]" : ""),
+      text: trimmedText || (attachments.length > 0 ? "[附件]" : ""),
       thinking: null,
       toolCalls: [],
       attachments,
@@ -1805,24 +2073,30 @@ export class AgySessionManager {
     });
 
     const summary = this.db.getThreadSummary(threadId);
-    if (summary && (summary.title === "新会话" || summary.title === "未命名会话") && input.text.trim()) {
+    if (summary && (summary.title === "新会话" || summary.title === "未命名会话") && trimmedText) {
       this.db.updateThread(threadId, {
-        title: input.text.trim().replace(/\s+/g, " ").slice(0, 32),
+        title: trimmedText.replace(/\s+/g, " ").slice(0, 32),
       });
     }
 
     const managed = await this.ensureSession(threadId);
     managed.lastActivityAt = Date.now();
 
+    const payload = buildAgyPromptPayload({
+      text: input.text,
+      attachments,
+      capabilities: managed.promptCapabilities,
+    });
+
     if (managed.activeTurn) {
       // ACP 没有 steering：跑着的时候先排队，当前回合结束后由 drainQueue 发出。
-      managed.queue.push({ text: combinedText, images });
+      managed.queue.push(payload);
       this.db.updateThread(threadId, { status: "running", lastError: null });
       this.broadcastShellSnapshot();
       return { disposition: "queued", message: userMsg };
     }
 
-    this.startTurn(managed, { text: combinedText, images });
+    this.startTurn(managed, payload);
     return { disposition: "started", message: userMsg };
   }
 
@@ -1856,7 +2130,8 @@ export class AgySessionManager {
 
     const prompt: Array<Record<string, unknown>> = [];
     if (input.text) prompt.push({ type: "text", text: input.text });
-    for (const image of input.images) prompt.push(image);
+    for (const block of input.media ?? []) prompt.push(block);
+    for (const image of input.images ?? []) prompt.push(image);
 
     void managed.proc
       .request<{ stopReason?: string; usage?: Record<string, number> }>(
@@ -2295,6 +2570,7 @@ export class AgySessionManager {
     const payload = params as {
       toolCall?: AcpToolCall;
       options?: readonly { optionId?: string; name?: string; kind?: string }[];
+      _meta?: Readonly<Record<string, unknown>>;
     };
     const options = (payload.options ?? [])
       .map((option) => ({
@@ -2322,6 +2598,8 @@ export class AgySessionManager {
       (payload.toolCall?.name ?? "").toLowerCase() === "ask_question" ||
       (options.length > 0 && !allowOption && !hasRejectKind);
 
+    const autoReview = isQuestion ? null : parseAcpAutoReview(payload, payload.toolCall);
+
     if (
       shouldAutoApproveAgyPermission({
         permission: managed.permission,
@@ -2329,6 +2607,7 @@ export class AgySessionManager {
         currentModeId: managed.currentModeId,
         isQuestion,
         toolKind: payload.toolCall?.kind,
+        autoReview,
       })
     ) {
       if (!allowOption) {
@@ -2337,7 +2616,7 @@ export class AgySessionManager {
       return { outcome: { outcome: "selected", optionId: allowOption.optionId } };
     }
 
-    const risk = classifyAgyPermissionRisk(payload.toolCall);
+    const risk = classifyAgyPermissionRisk(payload.toolCall, autoReview);
     const riskPrefix = isQuestion
       ? ""
       : risk.bypassedSandbox
@@ -2364,6 +2643,7 @@ export class AgySessionManager {
       title: requestTitle,
       message: requestMessage,
       options: options.map((option) => option.name),
+      ...(autoReview ? { autoReview } : {}),
       placeholder: null,
       prefill: null,
       createdAt: new Date().toISOString(),
@@ -2377,13 +2657,18 @@ export class AgySessionManager {
     this.broadcastShellSnapshot();
     const waitSummary = this.db.getThreadSummary(managed.threadId);
     if (waitSummary) {
+      const notifyParts = [
+        requestTitle,
+        autoReview?.reason ? `（${autoReview.reason}）` : "",
+        requestMessage ? `：${requestMessage}` : "",
+      ].filter(Boolean);
       this.bus.broadcastAll({
         type: "thread.settled",
         payload: {
           threadId: managed.threadId,
           kind: "needs-input",
           title: waitSummary.title,
-          body: requestMessage ? `${requestTitle}：${requestMessage}`.slice(0, 200) : requestTitle,
+          body: notifyParts.join("").slice(0, 200),
           requestId,
           requestMethod,
         },

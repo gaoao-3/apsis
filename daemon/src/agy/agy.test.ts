@@ -8,9 +8,11 @@ import { AgyAcpProcess } from "./AgyAcpProcess.ts";
 import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.ts";
 import { findAgyAccount, listAgyAccounts } from "./accounts.ts";
 import {
+  buildAgyPromptPayload,
   buildAgySystemPromptAppend,
   buildElicitationAcceptContent,
   classifyAgyPermissionRisk,
+  DEFAULT_ACP_PROMPT_CAPABILITIES,
   AgySessionManager,
   describeToolContent,
   extractAgyStepsTodos,
@@ -18,10 +20,14 @@ import {
   extractBypassSandbox,
   getFallbackAgyModes,
   isAgySandboxAvailable,
+  localizeAgyAutoReviewTrigger,
   localizeAgyMode,
   localizeAgyModes,
   normalizeAgyCliModels,
+  parseAcpAutoReview,
+  parseAcpPromptCapabilities,
   parseElicitationRequest,
+  resolveAgyAttachmentMimeType,
   shouldAutoApproveAgyPermission,
 } from "./AgySessionManager.ts";
 import type { DaemonConfig } from "../config.ts";
@@ -151,9 +157,10 @@ test("buildContextSeed 压缩历史并保留尾部", () => {
   assert.equal(buildContextSeed([{ role: "user", text: "   " }] as never[]), null);
 });
 
-function makeTestManager(): {
+function makeTestManager(overrides?: { readonly agyBin?: string }): {
   manager: AgySessionManager;
   db: KeyCodeDatabase;
+  dir: string;
   events: Array<{ scope: "all" | "thread"; threadId?: string; event: { type: string; payload: unknown } }>;
   cleanup: () => void;
 } {
@@ -167,7 +174,7 @@ function makeTestManager(): {
     host: "127.0.0.1",
     port: 3888,
     piBin: process.execPath,
-    agyBin: "/nonexistent/agy-bin-for-test",
+    agyBin: overrides?.agyBin ?? "/nonexistent/agy-bin-for-test",
     agyAccountsDir: path.join(dir, "accounts"),
     agyDisabledAccountsDir: path.join(dir, "accounts-disabled"),
     agyDefaultAccount: "",
@@ -188,6 +195,7 @@ function makeTestManager(): {
   return {
     manager,
     db,
+    dir,
     events,
     cleanup: () => {
       manager.shutdown();
@@ -1187,6 +1195,436 @@ test("agy session/request_permission 遇到 ask_question 即使全放行模式�
     manager.respondUiRequest(thread.id, saved.id, { value: "工作区" });
     const acpRes = await reqPromise;
     assert.deepEqual(acpRes, { outcome: { outcome: "selected", optionId: "opt_2" } });
+  } finally {
+    cleanup();
+  }
+});
+
+test("parseAcpPromptCapabilities 兼容 1.5.27 驼峰/蛇形与旧版本默认回退", () => {
+  assert.deepEqual(
+    parseAcpPromptCapabilities({
+      agentCapabilities: {
+        promptCapabilities: { image: true, audio: true, embeddedContext: true },
+      },
+    }),
+    { image: true, audio: true, embeddedContext: true },
+  );
+
+  assert.deepEqual(
+    parseAcpPromptCapabilities({
+      agent_capabilities: {
+        prompt_capabilities: { image: false, audio: true, embedded_context: true },
+      },
+    }),
+    { image: false, audio: true, embeddedContext: true },
+  );
+
+  assert.deepEqual(parseAcpPromptCapabilities({ agentCapabilities: {} }), DEFAULT_ACP_PROMPT_CAPABILITIES);
+  assert.deepEqual(parseAcpPromptCapabilities(null), { image: true, audio: false, embeddedContext: false });
+});
+
+test("resolveAgyAttachmentMimeType 归一化参数/别名并按扩展名兜底 octet-stream", () => {
+  assert.equal(
+    resolveAgyAttachmentMimeType({ name: "clip.webm", path: "/tmp/clip.webm", mimeType: "audio/webm; codecs=opus" }),
+    "audio/webm",
+  );
+  assert.equal(
+    resolveAgyAttachmentMimeType({ name: "voice.m4a", path: "/tmp/voice.m4a", mimeType: "audio/x-m4a" }),
+    "audio/mp4",
+  );
+  assert.equal(
+    resolveAgyAttachmentMimeType({ name: "song.mp3", path: "/tmp/song.mp3", mimeType: "audio/mp3" }),
+    "audio/mpeg",
+  );
+  assert.equal(
+    resolveAgyAttachmentMimeType({ name: "spec.pdf", path: "/tmp/spec.pdf", mimeType: "application/octet-stream" }),
+    "application/pdf",
+  );
+  assert.equal(
+    resolveAgyAttachmentMimeType({ name: "demo.mov", path: "/tmp/demo.mov", mimeType: "application/octet-stream" }),
+    "video/quicktime",
+  );
+  assert.equal(
+    resolveAgyAttachmentMimeType({ name: "notes.txt", path: "/tmp/notes.txt", mimeType: "text/plain" }),
+    "text/plain",
+  );
+});
+
+test("buildAgyPromptPayload 按协商能力封装 image/audio/pdf/video 并在超限或旧版时安全回退路径", () => {
+  const { dir, cleanup } = makeAccountsDir();
+  try {
+    const imgPath = path.join(dir, "pic.png");
+    const audioPath = path.join(dir, "voice.wav");
+    const pdfPath = path.join(dir, "report.pdf");
+    const videoPath = path.join(dir, "demo.mp4");
+    const txtPath = path.join(dir, "readme.txt");
+    const svgPath = path.join(dir, "icon.svg");
+    const emptyAudioPath = path.join(dir, "empty.mp3");
+
+    fs.writeFileSync(imgPath, Buffer.from("PNGDATA"));
+    fs.writeFileSync(audioPath, Buffer.from("RIFFWAVE"));
+    fs.writeFileSync(pdfPath, Buffer.from("%PDF-1.7"));
+    fs.writeFileSync(videoPath, Buffer.from("FTYPMP42"));
+    fs.writeFileSync(txtPath, Buffer.from("plain text"));
+    fs.writeFileSync(svgPath, Buffer.from("<svg/>"));
+    fs.writeFileSync(emptyAudioPath, Buffer.alloc(0));
+
+    const attachments = [
+      { id: "a1", name: "pic.png", mimeType: "image/png", sizeBytes: 7, path: imgPath },
+      { id: "a2", name: "voice.wav", mimeType: "audio/x-wav", sizeBytes: 8, path: audioPath },
+      { id: "a3", name: "report.pdf", mimeType: "application/octet-stream", sizeBytes: 8, path: pdfPath },
+      { id: "a4", name: "demo.mp4", mimeType: "video/mp4", sizeBytes: 8, path: videoPath },
+      { id: "a5", name: "readme.txt", mimeType: "text/plain", sizeBytes: 10, path: txtPath },
+      { id: "a5b", name: "icon.svg", mimeType: "image/svg+xml", sizeBytes: 6, path: svgPath },
+      { id: "a6", name: "empty.mp3", mimeType: "audio/mpeg", sizeBytes: 0, path: emptyAudioPath },
+    ];
+
+    // 1.5.27 全能力模式
+    const full = buildAgyPromptPayload({
+      text: "帮我看下这些附件",
+      attachments,
+      capabilities: { image: true, audio: true, embeddedContext: true },
+    });
+    assert.equal(full.media.length, 4);
+    assert.deepEqual(full.media[0], {
+      type: "image",
+      data: Buffer.from("PNGDATA").toString("base64"),
+      mimeType: "image/png",
+    });
+    assert.deepEqual(full.media[1], {
+      type: "audio",
+      data: Buffer.from("RIFFWAVE").toString("base64"),
+      mimeType: "audio/wav",
+    });
+    assert.deepEqual(full.media[2], {
+      type: "resource",
+      resource: {
+        uri: `file://${path.resolve(pdfPath)}`,
+        mimeType: "application/pdf",
+        blob: Buffer.from("%PDF-1.7").toString("base64"),
+      },
+    });
+    assert.deepEqual(full.media[3], {
+      type: "resource",
+      resource: {
+        uri: `file://${path.resolve(videoPath)}`,
+        mimeType: "video/mp4",
+        blob: Buffer.from("FTYPMP42").toString("base64"),
+      },
+    });
+    assert.match(full.text, /帮我看下这些附件/);
+    assert.match(full.text, /readme\.txt/);
+    assert.match(full.text, /icon\.svg/);
+    assert.match(full.text, /empty\.mp3/);
+    assert.doesNotMatch(full.text, /voice\.wav/);
+    assert.doesNotMatch(full.text, /report\.pdf/);
+
+    // 旧版 agy（仅支持 image）
+    const legacy = buildAgyPromptPayload({
+      text: "旧版测试",
+      attachments: attachments.slice(0, 4),
+      capabilities: { image: true, audio: false, embeddedContext: false },
+    });
+    assert.equal(legacy.media.length, 1);
+    assert.equal(legacy.media[0]?.type, "image");
+    assert.match(legacy.text, /voice\.wav/);
+    assert.match(legacy.text, /report\.pdf/);
+    assert.match(legacy.text, /demo\.mp4/);
+
+    // 单文件 / 总内联体积超限时优雅回退为路径提示
+    const bounded = buildAgyPromptPayload({
+      text: "",
+      attachments: [
+        { id: "b1", name: "voice.wav", mimeType: "audio/wav", sizeBytes: 8, path: audioPath },
+        { id: "b2", name: "report.pdf", mimeType: "application/pdf", sizeBytes: 8, path: pdfPath },
+        { id: "b3", name: "demo.mp4", mimeType: "video/mp4", sizeBytes: 8, path: videoPath },
+      ],
+      capabilities: { image: true, audio: true, embeddedContext: true },
+      maxItemBytes: 10,
+      maxTotalBytes: 16,
+    });
+    assert.equal(bounded.media.length, 2);
+    assert.equal(bounded.media[0]?.type, "audio");
+    assert.equal(bounded.media[1]?.type, "resource");
+    assert.match(bounded.text, /demo\.mp4/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("AgySessionManager.sendMessage 协商 initialize 能力后发送 audio/pdf/video 多模态 prompt", async () => {
+  const { dir, cleanup } = makeAccountsDir();
+  const capturedPath = path.join(dir, "captured-prompt.json");
+  const fakeAgyScript = path.join(dir, "fake-agy.mjs");
+  fs.writeFileSync(
+    fakeAgyScript,
+    `#!/usr/bin/env node
+import fs from "node:fs";
+import readline from "node:readline";
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          promptCapabilities: { image: true, audio: true, embeddedContext: true },
+        },
+        agentInfo: { name: "Fake Agy", version: "1.5.27" },
+      },
+    }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { sessionId: "sess-multimodal-1" },
+    }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    fs.writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify(msg.params));
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { stopReason: "end_turn" },
+    }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  const testCtx = makeTestManager({ agyBin: fakeAgyScript });
+  try {
+    const cwd = path.join(testCtx.dir, "ws");
+    fs.mkdirSync(cwd, { recursive: true });
+    const thread = testCtx.db.createThread({
+      projectId: null,
+      title: "multimodal e2e",
+      cwd,
+      engine: "agy",
+    });
+
+    const audioFile = path.join(testCtx.dir, "note.ogg");
+    const pdfFile = path.join(testCtx.dir, "doc.pdf");
+    const videoFile = path.join(testCtx.dir, "clip.mp4");
+    fs.writeFileSync(audioFile, Buffer.from("OggS-audio"));
+    fs.writeFileSync(pdfFile, Buffer.from("%PDF-1.4"));
+    fs.writeFileSync(videoFile, Buffer.from("MP4-video"));
+
+    testCtx.db.saveAttachment({ id: "att-audio", name: "note.ogg", mimeType: "audio/ogg", sizeBytes: 10, path: audioFile });
+    testCtx.db.saveAttachment({ id: "att-pdf", name: "doc.pdf", mimeType: "application/pdf", sizeBytes: 8, path: pdfFile });
+    testCtx.db.saveAttachment({ id: "att-video", name: "clip.mp4", mimeType: "video/mp4", sizeBytes: 9, path: videoFile });
+
+    const res = await testCtx.manager.sendMessage({
+      threadId: thread.id,
+      text: "请总结音频、PDF 和视频内容",
+      mode: "auto",
+      attachmentIds: ["att-audio", "att-pdf", "att-video"],
+    });
+    assert.equal(res.disposition, "started");
+
+    // 等待 fake agy 处理完 session/prompt 并写出捕获文件
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(capturedPath) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(fs.existsSync(capturedPath), "应收到 session/prompt 请求");
+
+    const captured = JSON.parse(fs.readFileSync(capturedPath, "utf8")) as {
+      sessionId: string;
+      prompt: Array<Record<string, unknown>>;
+    };
+    assert.equal(captured.sessionId, "sess-multimodal-1");
+    assert.equal(captured.prompt.length, 4);
+    assert.deepEqual(captured.prompt[0], { type: "text", text: "请总结音频、PDF 和视频内容" });
+    assert.deepEqual(captured.prompt[1], {
+      type: "audio",
+      data: Buffer.from("OggS-audio").toString("base64"),
+      mimeType: "audio/ogg",
+    });
+    assert.deepEqual(captured.prompt[2], {
+      type: "resource",
+      resource: {
+        uri: `file://${path.resolve(pdfFile)}`,
+        mimeType: "application/pdf",
+        blob: Buffer.from("%PDF-1.4").toString("base64"),
+      },
+    });
+    assert.deepEqual(captured.prompt[3], {
+      type: "resource",
+      resource: {
+        uri: `file://${path.resolve(videoFile)}`,
+        mimeType: "video/mp4",
+        blob: Buffer.from("MP4-video").toString("base64"),
+      },
+    });
+  } finally {
+    testCtx.cleanup();
+    cleanup();
+  }
+});
+
+test("parseAcpAutoReview 与 localizeAgyAutoReviewTrigger 解析官方 6 种升级触发枚举并兼容双位置", () => {
+  const fromParams = parseAcpAutoReview({
+    _meta: {
+      antigravity: {
+        autoReview: {
+          decision: "escalated",
+          mode: "auto",
+          trigger: "force_ask_hook",
+        },
+      },
+    },
+  });
+  assert.deepEqual(fromParams, {
+    decision: "escalated",
+    mode: "auto",
+    trigger: "force_ask_hook",
+    reason: "PreToolUse 钩子强制要求人工确认",
+  });
+
+  const fromToolCall = parseAcpAutoReview(
+    {},
+    {
+      _meta: {
+        antigravity: {
+          auto_review: {
+            decision: "escalated",
+            mode: "accept-edits",
+            trigger: "cross_project_isolation",
+          },
+        },
+      },
+    },
+  );
+  assert.deepEqual(fromToolCall, {
+    decision: "escalated",
+    mode: "accept-edits",
+    trigger: "cross_project_isolation",
+    reason: "跨项目隔离拦截（访问当前工作区外路径）",
+  });
+
+  assert.equal(localizeAgyAutoReviewTrigger("effective_grant"), "命中用户 Ask 规则或显式权限策略");
+  assert.equal(localizeAgyAutoReviewTrigger("default_grant"), "命中内置安全保护（敏感路径或高影响操作）");
+  assert.equal(localizeAgyAutoReviewTrigger("secure_mode"), "安全模式限制，需要人工复核");
+  assert.equal(localizeAgyAutoReviewTrigger("default_fallback"), "未命中自动放行条件，自动升级人工确认");
+  assert.equal(localizeAgyAutoReviewTrigger("custom_policy"), "自动审查触发：custom_policy");
+  assert.equal(parseAcpAutoReview({}), null);
+});
+
+test("autoReview 升级会阻止 accept-edits 自动放行，并持久化与广播升级触发原因", async () => {
+  // accept-edits 模式下被 force_ask_hook 升级时，follow 策略不得自动放行
+  const escalatedReview = {
+    decision: "escalated",
+    mode: "accept-edits",
+    trigger: "force_ask_hook",
+    reason: "PreToolUse 钩子强制要求人工确认",
+  };
+  assert.equal(
+    shouldAutoApproveAgyPermission({
+      permission: "follow",
+      globalAutoApprove: true,
+      currentModeId: "accept-edits",
+      isQuestion: false,
+      toolKind: "edit",
+      autoReview: escalatedReview,
+    }),
+    false,
+  );
+  // 只读工具若被 autoReview 升级，风险等级至少提升为 caution
+  const readRisk = classifyAgyPermissionRisk(
+    { name: "read_file", title: "read_file", rawInput: { Path: "/etc/hosts" } },
+    escalatedReview,
+  );
+  assert.equal(readRisk.riskLevel, "caution");
+
+  // 端到端 onAgentRequest -> SQLite 持久化 + ui.request / thread.settled 广播
+  const { manager, db, events, cleanup } = makeTestManager();
+  try {
+    const thread = db.createThread({
+      projectId: null,
+      title: "autoReview escalation test",
+      cwd: "/tmp/keycode",
+      engine: "agy",
+    });
+    const fakeManaged = {
+      threadId: thread.id,
+      channelId: "agy",
+      cwd: "/tmp/keycode",
+      accountId: "acc1",
+      proc: { isClosed: false },
+      sessionId: "sess-autoreview-1",
+      modelId: "gemini-4-neon",
+      currentModeId: "accept-edits",
+      permission: "follow",
+      configOptions: [],
+      availableModes: [],
+      sandboxAvailableAtStart: true,
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+      activeTurn: null,
+      queue: [],
+      streamFlushTimer: null,
+      lastActivityAt: Date.now(),
+      settledExternally: false,
+    };
+    (manager as unknown as { sessions: Map<string, unknown> }).sessions.set(thread.id, fakeManaged);
+
+    const onAgentRequest = (
+      manager as unknown as {
+        onAgentRequest: (m: unknown, method: string, params: unknown) => Promise<unknown>;
+      }
+    ).onAgentRequest.bind(manager);
+
+    const reqPromise = onAgentRequest(fakeManaged, "session/request_permission", {
+      toolCall: {
+        toolCallId: "call_ar_1",
+        name: "edit_file",
+        title: "edit_file",
+        kind: "edit",
+        rawInput: { Path: "/other-project/config.ts" },
+      },
+      options: [
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+      ],
+      _meta: {
+        antigravity: {
+          autoReview: {
+            decision: "escalated",
+            mode: "accept-edits",
+            trigger: "cross_project_isolation",
+          },
+        },
+      },
+    });
+
+    const saved = db.getLatestPendingRequest(thread.id);
+    assert.ok(saved, "应落库待审批请求");
+    assert.deepEqual(saved.autoReview, {
+      decision: "escalated",
+      mode: "accept-edits",
+      trigger: "cross_project_isolation",
+      reason: "跨项目隔离拦截（访问当前工作区外路径）",
+    });
+
+    const settledEvent = events.find((e) => e.event.type === "thread.settled");
+    assert.match(
+      String((settledEvent?.event.payload as { body?: string })?.body ?? ""),
+      /跨项目隔离拦截/,
+    );
+
+    manager.respondUiRequest(thread.id, saved.id, { confirmed: true });
+    const acpRes = await reqPromise;
+    assert.deepEqual(acpRes, { outcome: { outcome: "selected", optionId: "allow_once" } });
   } finally {
     cleanup();
   }

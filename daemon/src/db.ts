@@ -12,6 +12,7 @@ import type {
   ChannelRecord,
   ChannelProbeResult,
   ContextStats,
+  PendingUiAutoReview,
   PendingUiFormField,
   PendingUiRequest,
   ProjectRecord,
@@ -557,6 +558,9 @@ export class KeyCodeDatabase {
     );
     if (!pendingColumns.has("fields_json")) {
       this.sqlite.exec("ALTER TABLE pending_requests ADD COLUMN fields_json TEXT");
+    }
+    if (!pendingColumns.has("auto_review_json")) {
+      this.sqlite.exec("ALTER TABLE pending_requests ADD COLUMN auto_review_json TEXT");
     }
 
     const deviceColumns = new Set(
@@ -2058,8 +2062,8 @@ export class KeyCodeDatabase {
     this.sqlite
       .prepare(
         `INSERT OR REPLACE INTO pending_requests (
-          id, thread_id, method, title, message, options_json, fields_json, placeholder, prefill, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, thread_id, method, title, message, options_json, fields_json, auto_review_json, placeholder, prefill, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         req.id,
@@ -2069,6 +2073,7 @@ export class KeyCodeDatabase {
         req.message,
         JSON.stringify(req.options),
         req.fields && req.fields.length > 0 ? JSON.stringify(req.fields) : null,
+        req.autoReview ? JSON.stringify(req.autoReview) : null,
         req.placeholder,
         req.prefill,
         req.createdAt,
@@ -2078,7 +2083,7 @@ export class KeyCodeDatabase {
   getLatestPendingRequest(threadId: string): PendingUiRequest | null {
     const row = this.sqlite
       .prepare(
-        "SELECT id, thread_id, method, title, message, options_json, fields_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
+        "SELECT id, thread_id, method, title, message, options_json, fields_json, auto_review_json, placeholder, prefill, created_at FROM pending_requests WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1",
       )
       .get(threadId) as
       | {
@@ -2089,6 +2094,7 @@ export class KeyCodeDatabase {
           message: string | null;
           options_json: string;
           fields_json: string | null;
+          auto_review_json: string | null;
           placeholder: string | null;
           prefill: string | null;
           created_at: string;
@@ -2096,6 +2102,7 @@ export class KeyCodeDatabase {
       | undefined;
     if (!row) return null;
     const fields = parseJsonSafe<PendingUiFormField[] | undefined>(row.fields_json, undefined);
+    const autoReview = parseJsonSafe<PendingUiAutoReview | null>(row.auto_review_json, null);
     return {
       id: row.id,
       threadId: row.thread_id,
@@ -2104,6 +2111,7 @@ export class KeyCodeDatabase {
       message: row.message,
       options: JSON.parse(row.options_json) as string[],
       ...(fields && fields.length > 0 ? { fields } : {}),
+      ...(autoReview ? { autoReview } : {}),
       placeholder: row.placeholder,
       prefill: row.prefill,
       createdAt: row.created_at,

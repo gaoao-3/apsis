@@ -4,6 +4,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import dev.keycode.app.voice.VoiceConfig
 import dev.keycode.app.voice.VoicePhase
 import dev.keycode.app.voice.VoiceTextMerger
@@ -153,6 +156,13 @@ private val THINKING_LABELS = mapOf(
     "max" to "最大",
 )
 
+private sealed interface PickedAttachmentReadResult {
+    data object TooLarge : PickedAttachmentReadResult
+    data object Empty : PickedAttachmentReadResult
+    data object ReadFailed : PickedAttachmentReadResult
+    data class Ready(val name: String, val mime: String, val base64: String) : PickedAttachmentReadResult
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
@@ -174,6 +184,7 @@ fun ThreeTierComposer(
     onAddAttachment: (AttachmentRef) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onAnnotateAttachment: ((AttachmentRef) -> Unit)? = null,
+    onPreviewAttachment: ((AttachmentRef) -> Unit)? = null,
     onSelectModel: (ModelDescriptor) -> Unit,
     onSelectThinking: (String) -> Unit,
     onOpenContextSheet: () -> Unit,
@@ -223,19 +234,71 @@ fun ThreeTierComposer(
             scope.launch {
                 uploading = true
                 runCatching {
-                    val cr = context.contentResolver
-                    val mime = cr.getType(uri) ?: "application/octet-stream"
-                    var name = "attachment"
-                    cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) name = c.getString(0) ?: name
-                    }
-                    val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                    if (bytes.size > 12 * 1024 * 1024) {
-                        Toast.makeText(context, "单个附件不能超过 12MB", Toast.LENGTH_SHORT).show()
-                    } else if (bytes.isNotEmpty()) {
+                    val prepared = withContext(Dispatchers.IO) {
+                        val cr = context.contentResolver
+                        var name = "attachment"
+                        var reportedSize = -1L
+                        cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (nameIdx >= 0) name = c.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: name
+                                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                                if (sizeIdx >= 0 && !c.isNull(sizeIdx)) reportedSize = c.getLong(sizeIdx)
+                            }
+                        }
+                        if (reportedSize > MAX_CLIENT_ATTACHMENT_BYTES) {
+                            return@withContext PickedAttachmentReadResult.TooLarge
+                        }
+                        val stream = cr.openInputStream(uri)
+                            ?: return@withContext PickedAttachmentReadResult.ReadFailed
+                        var exceeded = false
+                        val bytes = stream.use { input ->
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                total += n
+                                if (total > MAX_CLIENT_ATTACHMENT_BYTES) {
+                                    exceeded = true
+                                    return@use null
+                                }
+                                out.write(buf, 0, n)
+                            }
+                            out.toByteArray()
+                        }
+                        if (exceeded) return@withContext PickedAttachmentReadResult.TooLarge
+                        if (bytes == null) return@withContext PickedAttachmentReadResult.ReadFailed
+                        if (bytes.isEmpty()) return@withContext PickedAttachmentReadResult.Empty
+                        val mime = resolveAttachmentMimeType(name, cr.getType(uri))
                         val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                        val ref = onUploadAttachment(name, mime, b64)
-                        if (ref != null) onAddAttachment(ref)
+                        PickedAttachmentReadResult.Ready(name = name, mime = mime, base64 = b64)
+                    }
+                    when (prepared) {
+                        PickedAttachmentReadResult.TooLarge -> Toast.makeText(
+                            context,
+                            "单个附件不能超过 ${MAX_CLIENT_ATTACHMENT_BYTES / (1024 * 1024)}MB",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        PickedAttachmentReadResult.Empty -> Toast.makeText(
+                            context,
+                            "附件内容为空，无法上传",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        PickedAttachmentReadResult.ReadFailed -> Toast.makeText(
+                            context,
+                            "读取附件失败",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        is PickedAttachmentReadResult.Ready -> {
+                            val ref = onUploadAttachment(prepared.name, prepared.mime, prepared.base64)
+                            if (ref != null) {
+                                onAddAttachment(ref)
+                            } else {
+                                Toast.makeText(context, "上传附件失败，请检查连接后重试", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                 }.onFailure {
                     Toast.makeText(context, "读取附件失败", Toast.LENGTH_SHORT).show()
@@ -246,6 +309,9 @@ fun ThreeTierComposer(
     }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent(), handleUriPicked)
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent(), handleUriPicked)
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent(), handleUriPicked)
+    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
     val voiceHandle = rememberVoiceInputHandle(
         config = voiceConfig,
@@ -490,27 +556,30 @@ fun ThreeTierComposer(
                             }
                         }
                         for (att in pendingAttachments) {
-                            val isImage = att.mimeType.startsWith("image/", ignoreCase = true)
+                            val kind = classifyAttachmentMedia(att)
+                            val isImage = kind == AttachmentMediaKind.IMAGE
                             val canAnnotate = isImage && onAnnotateAttachment != null
+                            val canPreview = onPreviewAttachment != null
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(palette.cardAlt.copy(alpha = 0.85f))
                                     .then(
-                                        if (canAnnotate) {
-                                            Modifier.clickable { onAnnotateAttachment?.invoke(att) }
-                                        } else {
-                                            Modifier
+                                        when {
+                                            canAnnotate -> Modifier.clickable { onAnnotateAttachment?.invoke(att) }
+                                            canPreview -> Modifier.clickable { onPreviewAttachment?.invoke(att) }
+                                            else -> Modifier
                                         },
                                     )
                                     .padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                KcIcon(
-                                    resId = R.drawable.ic_kc_file_code,
-                                    size = 13.dp,
+                                Icon(
+                                    imageVector = attachmentMediaIcon(kind),
+                                    contentDescription = attachmentMediaBadgeLabel(kind),
                                     tint = palette.accent,
+                                    modifier = Modifier.size(14.dp),
                                 )
                                 Text(
                                     text = att.name,
@@ -519,10 +588,27 @@ fun ThreeTierComposer(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (att.sizeBytes > 0) {
+                                    Text(
+                                        text = formatBytes(att.sizeBytes),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedText,
+                                    )
+                                }
                                 if (canAnnotate) {
                                     Text(
                                         text = "圈注",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.accentSoft)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                } else if (canPreview && kind != AttachmentMediaKind.OTHER) {
+                                    Text(
+                                        text = attachmentMediaBadgeLabel(kind),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = palette.accent,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
@@ -710,6 +796,27 @@ fun ThreeTierComposer(
                                 onClick = {
                                     showAttachMenu = false
                                     imagePicker.launch("image/*")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("选择音频") },
+                                onClick = {
+                                    showAttachMenu = false
+                                    audioPicker.launch("audio/*")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("选择视频") },
+                                onClick = {
+                                    showAttachMenu = false
+                                    videoPicker.launch("video/*")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("选择 PDF 文档") },
+                                onClick = {
+                                    showAttachMenu = false
+                                    pdfPicker.launch(arrayOf("application/pdf"))
                                 },
                             )
                             DropdownMenuItem(

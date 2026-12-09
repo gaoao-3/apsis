@@ -80,6 +80,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -178,23 +179,63 @@ internal data class ApprovalCardPresentation(
     val isSandboxBypass: Boolean,
     val cleanTitle: String,
     val detailPreview: String?,
+    val escalationModeLabel: String? = null,
+    val escalationReason: String? = null,
+    val escalationTriggerCode: String? = null,
 )
+
+internal fun localizeAutoReviewTrigger(trigger: String?): String? {
+    val raw = trigger?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    return when (raw.lowercase(Locale.ROOT)) {
+        "effective_grant" -> "命中用户 Ask 规则或显式权限策略"
+        "default_grant" -> "命中内置安全保护（敏感路径或高影响操作）"
+        "cross_project_isolation" -> "跨项目隔离拦截（访问当前工作区外路径）"
+        "secure_mode" -> "安全模式限制，需要人工复核"
+        "default_fallback" -> "未命中自动放行条件，自动升级人工确认"
+        "force_ask_hook" -> "PreToolUse 钩子强制要求人工确认"
+        else -> "自动审查触发：$raw"
+    }
+}
+
+internal fun localizeAutoReviewModeLabel(mode: String?): String {
+    return when (mode?.trim()?.lowercase(Locale.ROOT)) {
+        "auto" -> "自动模式升级"
+        "accept-edits" -> "自动编辑升级"
+        else -> "自动审查升级"
+    }
+}
 
 internal fun analyzePendingRequest(request: PendingUiRequest): ApprovalCardPresentation {
     val rawTitle = request.title.trim()
     val rawMsg = request.message?.trim().orEmpty()
     val combined = "$rawTitle $rawMsg"
+    val autoReview = request.autoReview
+    val isEscalated = autoReview?.decision?.equals("escalated", ignoreCase = true) == true
+    val escalationReason = autoReview?.reason?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localizeAutoReviewTrigger(autoReview?.trigger)
+        ?: if (isEscalated) "自动审查判定需人工确认" else null
+    val escalationModeLabel = if (escalationReason != null) {
+        localizeAutoReviewModeLabel(autoReview?.mode)
+    } else {
+        null
+    }
+    val escalationTriggerCode = autoReview?.trigger?.trim()?.takeIf { it.isNotEmpty() }
+
     val isSandboxBypass =
         rawTitle.contains("突破沙箱") ||
             combined.contains("BypassSandbox", ignoreCase = true) ||
             combined.contains("bypassSandbox", ignoreCase = true)
-    val risk = when {
+    var risk = when {
         isSandboxBypass ||
             rawTitle.startsWith("[高危") ||
             Regex("\\b(rm\\s+-rf|git\\s+push\\s+.*--force|git\\s+reset\\s+--hard|sudo\\b|mkfs\\b|chmod\\s+777)\\b", RegexOption.IGNORE_CASE)
                 .containsMatchIn(combined) -> ApprovalRiskLevel.DANGER
         rawTitle.startsWith("[安全]") -> ApprovalRiskLevel.SAFE
         else -> ApprovalRiskLevel.CAUTION
+    }
+    if (risk == ApprovalRiskLevel.SAFE && isEscalated) {
+        risk = ApprovalRiskLevel.CAUTION
     }
     val cleanTitle = rawTitle
         .removePrefix("[高危·突破沙箱]")
@@ -209,6 +250,9 @@ internal fun analyzePendingRequest(request: PendingUiRequest): ApprovalCardPrese
         isSandboxBypass = isSandboxBypass,
         cleanTitle = cleanTitle,
         detailPreview = prettyDetail,
+        escalationModeLabel = escalationModeLabel,
+        escalationReason = escalationReason,
+        escalationTriggerCode = escalationTriggerCode,
     )
 }
 
@@ -245,7 +289,7 @@ internal fun PendingRequestBanner(
     val retro = retroLcdTokens(dark)
     val hakimi = hakimiTokens(dark)
     val codeFont = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
-    val presentation = remember(request.id, request.title, request.message) { analyzePendingRequest(request) }
+    val presentation = remember(request.id, request.title, request.message, request.autoReview) { analyzePendingRequest(request) }
     var inputVal by remember(request.id) { mutableStateOf(request.prefill.orEmpty()) }
     val isQuestionForm = request.method == "form" && request.fields.isNotEmpty()
     val isQuestionSelect = request.method == "select"
@@ -409,6 +453,84 @@ internal fun PendingRequestBanner(
                         maxLines = 1,
                         softWrap = false,
                     )
+                }
+            }
+
+            if (!presentation.escalationReason.isNullOrBlank() && !isQuestion) {
+                val reasonCorner = when {
+                    isRetro -> 5.dp
+                    isHakimi -> 12.dp
+                    else -> 10.dp
+                }
+                val reasonBg = when {
+                    isRetro -> accentColor.copy(alpha = 0.12f)
+                    isHakimi -> accentColor.copy(alpha = if (dark) 0.16f else 0.10f)
+                    else -> accentColor.copy(alpha = if (dark) 0.14f else 0.09f)
+                }
+                val reasonBorder = when {
+                    isRetro -> retro.border
+                    else -> accentColor.copy(alpha = if (dark) 0.42f else 0.30f)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(reasonCorner))
+                        .background(reasonBg)
+                        .border(if (isRetro) 1.25.dp else 1.dp, reasonBorder, RoundedCornerShape(reasonCorner))
+                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(15.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = presentation.escalationModeLabel ?: "自动审查升级",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                ),
+                                color = accentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!presentation.escalationTriggerCode.isNullOrBlank()) {
+                                Text(
+                                    text = presentation.escalationTriggerCode,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = codeFont,
+                                        fontSize = 10.sp,
+                                    ),
+                                    color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                        }
+                        Text(
+                            text = presentation.escalationReason,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            ),
+                            color = palette.foreground,
+                        )
+                    }
                 }
             }
 

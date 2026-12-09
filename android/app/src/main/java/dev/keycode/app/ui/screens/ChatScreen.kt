@@ -262,6 +262,7 @@ fun ChatScreen(
     val pendingAttachments = remember { mutableStateListOf<AttachmentRef>() }
     val stagedImageBytes = remember(threadId) { androidx.compose.runtime.mutableStateMapOf<String, ByteArray>() }
     var annotatingAttachment by remember(threadId) { mutableStateOf<AttachmentRef?>(null) }
+    var previewingAttachment by remember(threadId) { mutableStateOf<AttachmentRef?>(null) }
     var showContextSheet by remember { mutableStateOf(false) }
     var showEngineSheet by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
@@ -1032,6 +1033,7 @@ fun ChatScreen(
                                         }
                                     },
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                                    onPreviewAttachment = { att -> previewingAttachment = att },
                                 )
                             }
 
@@ -1046,6 +1048,7 @@ fun ChatScreen(
                                     driver = currentDriver,
                                     onRunCode = runCodeOnHost,
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                                    onPreviewAttachment = { att -> previewingAttachment = att },
                                 )
                             }
 
@@ -2089,9 +2092,11 @@ fun ChatScreen(
                         val creds = store.currentCreds() ?: return@ThreeTierComposer null
                         runCatching { store.api.uploadAttachment(creds, name, mime, b64) }
                             .onSuccess { uploaded ->
-                                if (mime.startsWith("image/", ignoreCase = true)) {
-                                    runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }
-                                        .onSuccess { stagedImageBytes[uploaded.id] = it }
+                                if (mime.startsWith("image/", ignoreCase = true) && !mime.equals("image/svg+xml", ignoreCase = true)) {
+                                    val decoded = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }.getOrNull()
+                                    }
+                                    if (decoded != null) stagedImageBytes[uploaded.id] = decoded
                                 }
                             }
                             .getOrNull()
@@ -2102,6 +2107,7 @@ fun ChatScreen(
                         stagedImageBytes.remove(id)
                     },
                     onAnnotateAttachment = { att -> annotatingAttachment = att },
+                    onPreviewAttachment = { att -> previewingAttachment = att },
                     onSelectModel = { m ->
                         scope.launch {
                             val creds = store.currentCreds() ?: return@launch
@@ -2693,6 +2699,21 @@ fun ChatScreen(
                 }
             },
             onDismiss = { forkTarget = null },
+        )
+    }
+
+    previewingAttachment?.let { targetAtt ->
+        dev.keycode.app.ui.components.AttachmentPreviewSheet(
+            attachment = targetAtt,
+            initialBytes = stagedImageBytes[targetAtt.id],
+            onLoadBytes = { att ->
+                val creds = store.currentCreds() ?: return@AttachmentPreviewSheet null
+                runCatching { store.api.downloadAttachmentBytes(creds, att.id) }.getOrNull()
+            },
+            onCopyPath = {
+                Toast.makeText(context, "已复制路径", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { previewingAttachment = null },
         )
     }
 

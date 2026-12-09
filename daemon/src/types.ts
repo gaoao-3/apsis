@@ -155,6 +155,15 @@ export interface PendingUiFormField {
   readonly defaultValue?: string | readonly string[] | boolean | null;
 }
 
+/** agy 1.5.25+ `session/request_permission` 附带的自动审查升级元数据。 */
+export interface PendingUiAutoReview {
+  readonly decision: "approved" | "escalated" | string;
+  readonly mode: string;
+  readonly trigger?: string | null;
+  /** 服务端本地化的中文升级触发原因，方便端上审批卡片与通知直接展示。 */
+  readonly reason?: string | null;
+}
+
 export interface PendingUiRequest {
   readonly id: string;
   readonly threadId: string;
@@ -163,6 +172,7 @@ export interface PendingUiRequest {
   readonly message: string | null;
   readonly options: readonly string[];
   readonly fields?: readonly PendingUiFormField[];
+  readonly autoReview?: PendingUiAutoReview | null;
   readonly placeholder: string | null;
   readonly prefill: string | null;
   readonly createdAt: string;

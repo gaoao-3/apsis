@@ -70,7 +70,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import dev.keycode.app.ui.components.AttachmentMediaKind
 import dev.keycode.app.ui.components.AttachmentPreviewSheet
+import dev.keycode.app.ui.components.attachmentMediaBadgeLabel
+import dev.keycode.app.ui.components.attachmentMediaIcon
+import dev.keycode.app.ui.components.classifyAttachmentMedia
 import dev.keycode.app.ui.components.MessageActionSheet
 import dev.keycode.app.ui.components.formatBytes
 import dev.keycode.app.ui.components.hakimiAnimeCard
@@ -255,6 +259,8 @@ internal fun MessageItem(
     onRetryMessage: ((String) -> Unit)? = null,
     /** 子代理任务项的「完整对话」入口。 */
     onOpenSubagent: ((String) -> Unit)? = null,
+    /** 点击用户消息附件时的统一预览回调（由 ChatScreen 承载下载与缓存）。 */
+    onPreviewAttachment: ((AttachmentRef) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -329,24 +335,45 @@ internal fun MessageItem(
                         if (message.attachments.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 for (attachment in message.attachments) {
+                                    val kind = classifyAttachmentMedia(attachment)
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
-                                            .clickable { previewAttachment = attachment }
+                                            .clickable {
+                                                if (onPreviewAttachment != null) {
+                                                    onPreviewAttachment(attachment)
+                                                } else {
+                                                    previewAttachment = attachment
+                                                }
+                                            }
                                             .padding(horizontal = 4.dp, vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(
-                                            Icons.Rounded.AttachFile,
-                                            contentDescription = null,
+                                            imageVector = attachmentMediaIcon(kind),
+                                            contentDescription = attachmentMediaBadgeLabel(kind),
                                             tint = palette.accent,
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(15.dp),
                                         )
+                                        if (kind != AttachmentMediaKind.OTHER) {
+                                            Text(
+                                                text = attachmentMediaBadgeLabel(kind),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = palette.accent,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(palette.accentSoft.copy(alpha = 0.7f))
+                                                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                                            )
+                                        }
                                         Text(
                                             text = attachment.name,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = palette.accent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (attachment.sizeBytes > 0) {
                                             Text(

@@ -188,6 +188,14 @@ data class PendingUiFormField(
 )
 
 @Serializable
+data class PendingUiAutoReview(
+    val decision: String = "",
+    val mode: String = "",
+    val trigger: String? = null,
+    val reason: String? = null,
+)
+
+@Serializable
 data class PendingUiRequest(
     val id: String,
     val threadId: String,
@@ -196,6 +204,7 @@ data class PendingUiRequest(
     val message: String? = null,
     val options: List<String> = emptyList(),
     val fields: List<PendingUiFormField> = emptyList(),
+    val autoReview: PendingUiAutoReview? = null,
     val placeholder: String? = null,
     val prefill: String? = null,
     val createdAt: String = "",

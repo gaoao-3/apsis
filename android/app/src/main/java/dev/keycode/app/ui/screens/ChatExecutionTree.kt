@@ -93,6 +93,8 @@ import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.components.LocalUiMaterialStyle
 import dev.keycode.app.ui.components.retroHardBox
 import dev.keycode.app.ui.components.retroLcdTokens
+import dev.keycode.app.ui.components.hakimiAnimeCard
+import dev.keycode.app.ui.components.hakimiTokens
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.toolDisplayName
 import dev.keycode.app.ui.theme.KeyCodePalette
@@ -765,8 +767,11 @@ internal fun AssistantExecutionTree(
         // 精密遥测根节点摘要行：运行期语义色底轨光束 / LCD 分段追光 + 完成瞬间翡翠确认扫光 + 出错微颤
         val activeSemanticColor = activeTool?.let { resolveToolIconSpec(it).resolveTint(isDark) } ?: palette.accent
         val clearSweepColor = palette.success
-        val isRetroTree = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+        val treeStyle = LocalUiMaterialStyle.current
+        val isRetroTree = treeStyle == UiMaterialStyle.RETRO_LCD
+        val isHakimiTree = treeStyle == UiMaterialStyle.ANIME_HAKIMI
         val retroTree = retroLcdTokens(isDark)
+        val hakimiTree = hakimiTokens(isDark)
         Row(
             modifier =
                 Modifier
@@ -787,8 +792,8 @@ internal fun AssistantExecutionTree(
                     }
                     .springPress(0.985f)
                     .then(
-                        if (isRetroTree) {
-                            Modifier.retroHardBox(
+                        when {
+                            isRetroTree -> Modifier.retroHardBox(
                                 cornerRadius = 6.dp,
                                 backgroundColor = if (isActive) retroTree.lcdBg else retroTree.card,
                                 borderColor = if (failedCount > 0) retroTree.stopRed else retroTree.border,
@@ -798,8 +803,19 @@ internal fun AssistantExecutionTree(
                                 shadowOffsetY = 2.dp,
                                 topBevelColor = retroTree.topBevel,
                             )
-                        } else {
-                            Modifier
+                            isHakimiTree -> Modifier.hakimiAnimeCard(
+                                cornerRadius = 14.dp,
+                                dark = isDark,
+                                backgroundColor = if (isActive) palette.card else hakimiTree.cardBg,
+                                accentBorder = when {
+                                    failedCount > 0 -> hakimiTree.eyeLeftRuby
+                                    isActive -> hakimiTree.goldTrim
+                                    else -> hakimiTree.inkOutline
+                                },
+                                shadowOffsetY = 2.dp,
+                                showSparkle = isActive,
+                            )
+                            else -> Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .drawBehind { drawRect(rootBgState.value) }
                         },
@@ -808,7 +824,7 @@ internal fun AssistantExecutionTree(
                         val sheenAlpha = if (isDark) 0.11f else 0.08f
                         onDrawWithContent {
                             drawContent()
-                            // 运行态精密遥测底轨（掌机模式=10格分段LCD追光；现代模式=语义色流光束+轻质扫光）
+                            // 运行态精密遥测底轨（掌机=10格LCD追光；哈基米=星穹极光彗星流光；现代=语义色流光）
                             val flow = activeFlowState?.value
                             if (flow != null) {
                                 if (isRetroTree) {
@@ -832,6 +848,37 @@ internal fun AssistantExecutionTree(
                                             color = retroTree.lcdInk.copy(alpha = a),
                                             topLeft = Offset(padX + i * (segW + gap), railY),
                                             size = Size(segW, railH),
+                                        )
+                                    }
+                                } else if (isHakimiTree) {
+                                    val railInset = 12.dp.toPx()
+                                    val railY = size.height - 3.dp.toPx()
+                                    val usableW = (size.width - railInset * 2f).coerceAtLeast(12f)
+                                    val cometW = usableW * 0.32f
+                                    val cometX = railInset - cometW + flow * (usableW + cometW)
+                                    val clampedStart = cometX.coerceIn(railInset, railInset + usableW)
+                                    val clampedEnd = (cometX + cometW).coerceIn(railInset, railInset + usableW)
+                                    if (clampedEnd > clampedStart) {
+                                        drawLine(
+                                            brush = Brush.horizontalGradient(
+                                                colors = listOf(
+                                                    Color.Transparent,
+                                                    hakimiTree.auroraStart.copy(alpha = 0.72f),
+                                                    hakimiTree.eyeLeftRuby.copy(alpha = 0.66f),
+                                                    hakimiTree.eyeRightGold.copy(alpha = 0.72f),
+                                                ),
+                                                startX = cometX,
+                                                endX = cometX + cometW,
+                                            ),
+                                            start = Offset(clampedStart, railY),
+                                            end = Offset(clampedEnd, railY),
+                                            strokeWidth = 1.9.dp.toPx(),
+                                            cap = StrokeCap.Round,
+                                        )
+                                        drawCircle(
+                                            color = Color.White.copy(alpha = 0.78f),
+                                            radius = 1.6.dp.toPx(),
+                                            center = Offset(clampedEnd, railY),
                                         )
                                     }
                                 } else {

@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.components
 
 import dev.keycode.app.data.AgyCapabilitiesOverview
+import dev.keycode.app.data.AgyCustomizationContentResponse
 import dev.keycode.app.data.AgyCustomizationItem
 import dev.keycode.app.data.KeyCodeJson
 import org.junit.Assert.assertEquals
@@ -25,15 +26,32 @@ class AntigravityCapabilitiesTest {
         assertEquals("Hook", customizationKindLabel("hook"))
         assertEquals("代理", customizationKindLabel("agent"))
         assertEquals("命令", customizationKindLabel("command"))
+        assertEquals("项目", customizationScopeLabel("workspace"))
+        assertEquals("插件", customizationScopeLabel("plugin"))
+        assertEquals("内置", customizationScopeLabel("builtin"))
 
         val items = listOf(
-            AgyCustomizationItem(kind = "rule", name = "GEMINI.md", scope = "workspace"),
-            AgyCustomizationItem(kind = "skill", name = "deploy", scope = "global"),
-            AgyCustomizationItem(kind = "hook", name = "pre-commit", scope = "workspace"),
+            AgyCustomizationItem(kind = "rule", name = "GEMINI.md", description = "Project rules", scope = "workspace", path = "/repo/GEMINI.md", editable = true),
+            AgyCustomizationItem(kind = "skill", name = "deploy", description = "Ship builds", scope = "global", path = "/home/.gemini/skills/deploy/SKILL.md", editable = true),
+            AgyCustomizationItem(kind = "hook", name = "pre-commit", description = "Lint check", scope = "plugin", path = "/home/.gemini/plugins/p/hooks.json", editable = false),
         )
         assertEquals(3, filterAgyCustomizations(items, null).size)
         assertEquals(1, filterAgyCustomizations(items, "skill").size)
         assertEquals("deploy", filterAgyCustomizations(items, "skill").first().name)
+        assertEquals(1, filterAgyCustomizations(items, null, query = "lint").size)
+        assertEquals(1, filterAgyCustomizations(items, null, query = "GEMINI.md").size)
+        assertEquals(3, filterAgyCustomizations(items, null, query = "gemini").size)
+    }
+
+    @Test
+    fun trimChangelogAtLineBoundaryRespectsNewlines() {
+        val shortText = "v1.5.23\n- Fix A\n- Fix B"
+        assertEquals(shortText, trimChangelogAtLineBoundary(shortText, maxChars = 100))
+
+        val longText = "line1\nline2\nline3\nline4\nline5"
+        val trimmed = trimChangelogAtLineBoundary(longText, maxChars = 16)
+        assertTrue(trimmed.startsWith("line1\nline2\n"))
+        assertTrue(trimmed.contains("已截断"))
     }
 
     @Test
@@ -120,5 +138,12 @@ class AntigravityCapabilitiesTest {
         assertEquals("magic-context", parsed.plugins.first().name)
         assertEquals(12, parsed.storage.conversationCount)
         assertEquals(4, parsed.storage.subagentCount)
+
+        val contentJson = """
+            {"path":"/repo/GEMINI.md","name":"GEMINI.md","kind":"rule","scope":"workspace","editable":true,"content":"# Rules","sizeBytes":7,"truncated":false}
+        """.trimIndent()
+        val content = KeyCodeJson.instance.decodeFromString(AgyCustomizationContentResponse.serializer(), contentJson)
+        assertTrue(content.editable)
+        assertEquals("# Rules", content.content)
     }
 }

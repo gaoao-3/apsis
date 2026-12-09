@@ -478,6 +478,29 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AgySubagentTranscript.serializer(), raw)
     }
 
+    /** 读取子代理在父/子 brain 目录内生成的图片字节（用于内嵌缩略图与点击放大预览）。 */
+    suspend fun downloadAgySubagentAssetBytes(
+        creds: ConnectionCredentials,
+        threadId: String,
+        childId: String,
+        assetPath: String,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val url =
+            "${creds.baseUrl.trimEnd('/')}/api/threads/${enc(threadId)}" +
+                "/subagent/${enc(childId)}/asset?path=${enc(assetPath)}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${creds.accessToken}")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("读取子代理图片失败 (${resp.code})")
+            }
+            resp.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
     suspend fun updateAgyMode(
         creds: ConnectionCredentials,
         threadId: String,
@@ -1752,14 +1775,57 @@ class KeyCodeApi {
         threadId: String? = null,
         cwd: String? = null,
         accountId: String? = null,
+        force: Boolean = false,
     ): AgyCapabilitiesOverview {
         val params = buildList {
             if (!threadId.isNullOrBlank()) add("threadId=${enc(threadId)}")
             if (!cwd.isNullOrBlank()) add("cwd=${enc(cwd)}")
             if (!accountId.isNullOrBlank()) add("accountId=${enc(accountId)}")
+            if (force) add("force=1")
         }
         val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
         return request(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/capabilities$qs")
+    }
+
+    suspend fun readAgyCustomization(
+        creds: ConnectionCredentials,
+        filePath: String,
+        threadId: String? = null,
+        cwd: String? = null,
+    ): AgyCustomizationContentResponse {
+        val params = buildList {
+            add("path=${enc(filePath)}")
+            if (!threadId.isNullOrBlank()) add("threadId=${enc(threadId)}")
+            if (!cwd.isNullOrBlank()) add("cwd=${enc(cwd)}")
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            "/api/antigravity/customization?${params.joinToString("&")}",
+        )
+    }
+
+    suspend fun writeAgyCustomization(
+        creds: ConnectionCredentials,
+        filePath: String,
+        content: String,
+        threadId: String? = null,
+        cwd: String? = null,
+    ): AgyCustomizationWriteResponse {
+        val payload = buildJsonObject {
+            put("path", JsonPrimitive(filePath))
+            put("content", JsonPrimitive(content))
+            if (!threadId.isNullOrBlank()) put("threadId", JsonPrimitive(threadId))
+            if (!cwd.isNullOrBlank()) put("cwd", JsonPrimitive(cwd))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PUT",
+            "/api/antigravity/customization",
+            payload.toString(),
+        )
     }
 
     suspend fun addAgyMcpServer(
@@ -1843,12 +1909,16 @@ class KeyCodeApi {
     suspend fun compactAgyConversations(
         creds: ConnectionCredentials,
         threadId: String? = null,
+        accountId: String? = null,
+        scope: String? = null,
         sessionIds: List<String> = emptyList(),
         dryRun: Boolean = false,
         undo: Boolean = false,
     ): CompactAgyConversationsResult {
         val payload = buildJsonObject {
             if (!threadId.isNullOrBlank()) put("threadId", JsonPrimitive(threadId))
+            if (!accountId.isNullOrBlank()) put("accountId", JsonPrimitive(accountId))
+            if (!scope.isNullOrBlank()) put("scope", JsonPrimitive(scope))
             if (sessionIds.isNotEmpty()) {
                 put("sessionIds", JsonArray(sessionIds.map { JsonPrimitive(it) }))
             }

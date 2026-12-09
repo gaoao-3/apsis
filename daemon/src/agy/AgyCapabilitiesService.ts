@@ -35,14 +35,27 @@ export interface AgyPluginInfo {
 }
 
 export type AgyCustomizationKind = "rule" | "skill" | "hook" | "agent" | "command";
+export type AgyCustomizationScope = "workspace" | "global" | "plugin" | "builtin";
 
 export interface AgyCustomizationItem {
   readonly kind: AgyCustomizationKind;
   readonly name: string;
   readonly description: string;
-  readonly scope: "workspace" | "global";
+  readonly scope: AgyCustomizationScope;
   readonly path: string;
   readonly sizeBytes: number;
+  readonly editable: boolean;
+}
+
+export interface AgyCustomizationContent {
+  readonly path: string;
+  readonly name: string;
+  readonly kind: AgyCustomizationKind;
+  readonly scope: AgyCustomizationScope;
+  readonly editable: boolean;
+  readonly content: string;
+  readonly sizeBytes: number;
+  readonly truncated: boolean;
 }
 
 export interface AgyStoredConversationInfo {
@@ -297,7 +310,7 @@ export function scanAgyCustomizations(homePath: string, workspacePath?: string |
 
   const pushFile = (
     kind: AgyCustomizationKind,
-    scope: "workspace" | "global",
+    scope: AgyCustomizationScope,
     filePath: string,
     fallbackName: string,
     fallbackDesc: string,
@@ -320,10 +333,11 @@ export function scanAgyCustomizations(homePath: string, workspacePath?: string |
       scope,
       path: filePath,
       sizeBytes: st.size,
+      editable: scope === "workspace" || scope === "global",
     });
   };
 
-  const scanSkillDir = (dirPath: string, scope: "workspace" | "global") => {
+  const scanSkillDir = (dirPath: string, scope: AgyCustomizationScope) => {
     for (const entry of safeReadDir(dirPath)) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const skillFile = path.join(dirPath, entry.name, "SKILL.md");
@@ -334,7 +348,7 @@ export function scanAgyCustomizations(homePath: string, workspacePath?: string |
   const scanMarkdownDir = (
     dirPath: string,
     kind: AgyCustomizationKind,
-    scope: "workspace" | "global",
+    scope: AgyCustomizationScope,
     fallbackDesc: string,
   ) => {
     for (const entry of safeReadDir(dirPath)) {
@@ -386,13 +400,13 @@ export function scanAgyCustomizations(homePath: string, workspacePath?: string |
   for (const entry of safeReadDir(pluginsRoot)) {
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
     const pDir = path.join(pluginsRoot, entry.name);
-    scanMarkdownDir(path.join(pDir, "rules"), "rule", "global", `插件 ${entry.name} 规则`);
-    scanSkillDir(path.join(pDir, "skills"), "global");
-    scanMarkdownDir(path.join(pDir, "agents"), "agent", "global", `插件 ${entry.name} 代理`);
-    scanMarkdownDir(path.join(pDir, "commands"), "command", "global", `插件 ${entry.name} 命令`);
-    pushFile("hook", "global", path.join(pDir, "hooks.json"), `${entry.name}/hooks.json`, `插件 ${entry.name} Hook`);
+    scanMarkdownDir(path.join(pDir, "rules"), "rule", "plugin", `插件 ${entry.name} 规则`);
+    scanSkillDir(path.join(pDir, "skills"), "plugin");
+    scanMarkdownDir(path.join(pDir, "agents"), "agent", "plugin", `插件 ${entry.name} 代理`);
+    scanMarkdownDir(path.join(pDir, "commands"), "command", "plugin", `插件 ${entry.name} 命令`);
+    pushFile("hook", "plugin", path.join(pDir, "hooks.json"), `${entry.name}/hooks.json`, `插件 ${entry.name} Hook`);
   }
-  scanSkillDir(path.join(gemini, "antigravity-cli", "builtin", "skills"), "global");
+  scanSkillDir(path.join(gemini, "antigravity-cli", "builtin", "skills"), "builtin");
 
   return items;
 }
@@ -520,18 +534,31 @@ export function scanAgyStorageSummary(homePath: string, topLimit = 12): AgyStora
   };
 }
 
+const MAX_CUSTOMIZATION_BYTES = 256 * 1024;
+const PLUGINS_CACHE_TTL_MS = 30_000;
+
+function canonicalPath(filePath: string): string {
+  const abs = path.resolve(filePath);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
 export class AgyCapabilitiesService {
   private readonly hostHome: string;
   private readonly runCli: CliRunner;
   private versionCache: { readonly value: string | null; readonly at: number } | null = null;
+  private pluginsCache: { readonly value: AgyPluginInfo[]; readonly at: number } | null = null;
 
   constructor(opts?: { readonly hostHome?: string; readonly agyBin?: string; readonly cliRunner?: CliRunner }) {
     this.hostHome = opts?.hostHome ?? os.homedir();
     this.runCli = opts?.cliRunner ?? defaultCliRunner(opts?.agyBin ?? "agy");
   }
 
-  async getCliVersion(): Promise<string | null> {
-    if (this.versionCache && Date.now() - this.versionCache.at < 10 * 60_000) {
+  async getCliVersion(force = false): Promise<string | null> {
+    if (!force && this.versionCache && Date.now() - this.versionCache.at < 10 * 60_000) {
       return this.versionCache.value;
     }
     try {
@@ -544,24 +571,33 @@ export class AgyCapabilitiesService {
     }
   }
 
-  async listPlugins(): Promise<AgyPluginInfo[]> {
+  async listPlugins(force = false): Promise<AgyPluginInfo[]> {
+    if (!force && this.pluginsCache && Date.now() - this.pluginsCache.at < PLUGINS_CACHE_TTL_MS) {
+      return this.pluginsCache.value;
+    }
     try {
       const { stdout } = await this.runCli(["plugin", "list", "--json"], {
         homePath: this.hostHome,
         timeoutMs: 6_000,
       });
-      return parsePluginListJson(stdout);
+      const parsed = parsePluginListJson(stdout);
+      this.pluginsCache = { value: parsed, at: Date.now() };
+      return parsed;
     } catch {
-      return scanFallbackPlugins(this.hostHome);
+      const fallback = scanFallbackPlugins(this.hostHome);
+      this.pluginsCache = { value: fallback, at: Date.now() };
+      return fallback;
     }
   }
 
   async getOverview(opts?: {
     readonly homePath?: string;
     readonly workspacePath?: string | null;
+    readonly force?: boolean;
   }): Promise<AgyCapabilitiesOverview> {
     const activeHome = opts?.homePath ?? this.hostHome;
-    const [cliVersion, plugins] = await Promise.all([this.getCliVersion(), this.listPlugins()]);
+    const force = opts?.force === true;
+    const [cliVersion, plugins] = await Promise.all([this.getCliVersion(force), this.listPlugins(force)]);
 
     const mcpByName = new Map<string, AgyMcpServerInfo>();
     const hostMcp = parseMcpConfigFile(path.join(this.hostHome, ".gemini", "config", "mcp_config.json"), "global");
@@ -577,7 +613,7 @@ export class AgyCapabilitiesService {
         mcpByName.set(mcpName, {
           name: mcpName,
           transport: "plugin",
-          commandOrUrl: `由插件 ${plugin.name} 提供`,
+          commandOrUrl: "",
           args: [],
           enabled: plugin.enabled,
           envKeys: [],
@@ -601,6 +637,88 @@ export class AgyCapabilitiesService {
     };
   }
 
+  readCustomizationFile(opts: {
+    readonly filePath: string;
+    readonly workspacePath?: string | null;
+  }): AgyCustomizationContent {
+    const rawPath = opts.filePath.trim();
+    if (!rawPath) throw new Error("缺少文件路径");
+    const targetKey = canonicalPath(rawPath);
+    const items = scanAgyCustomizations(this.hostHome, opts.workspacePath);
+    const matched = items.find((item) => canonicalPath(item.path) === targetKey);
+    if (!matched) {
+      throw new Error("仅允许查看已发现的 Antigravity 规则、技能或配置文件");
+    }
+    const buf = fs.readFileSync(matched.path);
+    const truncated = buf.byteLength > MAX_CUSTOMIZATION_BYTES;
+    const content = (truncated ? buf.subarray(0, MAX_CUSTOMIZATION_BYTES) : buf).toString("utf8");
+    return {
+      path: matched.path,
+      name: matched.name,
+      kind: matched.kind,
+      scope: matched.scope,
+      editable: matched.editable,
+      content,
+      sizeBytes: buf.byteLength,
+      truncated,
+    };
+  }
+
+  writeCustomizationFile(opts: {
+    readonly filePath: string;
+    readonly content: string;
+    readonly workspacePath?: string | null;
+  }): { readonly ok: true; readonly path: string; readonly sizeBytes: number } {
+    const rawPath = opts.filePath.trim();
+    if (!rawPath) throw new Error("缺少文件路径");
+    const contentBuf = Buffer.from(opts.content, "utf8");
+    if (contentBuf.byteLength > MAX_CUSTOMIZATION_BYTES) {
+      throw new Error("文件内容超过 256 KB 上限");
+    }
+    const items = scanAgyCustomizations(this.hostHome, opts.workspacePath);
+    const targetKey = canonicalPath(rawPath);
+    const matched = items.find((item) => canonicalPath(item.path) === targetKey);
+    if (matched) {
+      if (!matched.editable) {
+        throw new Error("插件托管或 CLI 内置文件为只读，无法直接编辑");
+      }
+      fs.writeFileSync(matched.path, contentBuf);
+      return { ok: true, path: matched.path, sizeBytes: contentBuf.byteLength };
+    }
+
+    // 允许新建项目级 GEMINI.md / AGENTS.md / .agents/rules/<name>.md 或全局 ~/.gemini/GEMINI.md / rules/<name>.md
+    const absTarget = path.resolve(rawPath);
+    const baseName = path.basename(absTarget);
+    const parentDir = path.dirname(absTarget);
+    const allowedParents: Array<{ readonly dir: string; readonly allowAnyMd: boolean }> = [
+      { dir: path.resolve(this.hostHome, ".gemini"), allowAnyMd: false },
+      { dir: path.resolve(this.hostHome, ".gemini", "rules"), allowAnyMd: true },
+    ];
+    if (opts.workspacePath && fs.existsSync(opts.workspacePath)) {
+      const wsRoot = path.resolve(opts.workspacePath);
+      allowedParents.push(
+        { dir: wsRoot, allowAnyMd: false },
+        { dir: path.join(wsRoot, ".agents", "rules"), allowAnyMd: true },
+      );
+    }
+    const matchedParent = allowedParents.find((entry) => path.resolve(entry.dir) === path.resolve(parentDir));
+    const isAllowedFileName =
+      matchedParent != null &&
+      (baseName === "GEMINI.md" ||
+        baseName === "AGENTS.md" ||
+        (matchedParent.allowAnyMd && /^[a-zA-Z0-9._-]{1,64}\.md$/.test(baseName)));
+    if (!isAllowedFileName) {
+      throw new Error("仅允许编辑已有用户规则，或在项目/全局目录新建 GEMINI.md / rules/*.md");
+    }
+    fs.mkdirSync(parentDir, { recursive: true });
+    // 防止目标文件本身是指向外部的符号链接
+    if (fs.existsSync(absTarget) && fs.lstatSync(absTarget).isSymbolicLink()) {
+      throw new Error("禁止覆盖符号链接目标");
+    }
+    fs.writeFileSync(absTarget, contentBuf);
+    return { ok: true, path: absTarget, sizeBytes: contentBuf.byteLength };
+  }
+
   async addMcpServer(input: AddAgyMcpServerInput): Promise<void> {
     const name = validateSafeAgyIdentifier(input.name, "MCP 名称");
     const cmdOrUrl = input.commandOrUrl.trim();
@@ -622,21 +740,25 @@ export class AgyCapabilitiesService {
       }
     }
     await this.runCli(cliArgs, { homePath: this.hostHome });
+    this.pluginsCache = null;
   }
 
   async toggleMcpServer(name: string, enabled: boolean): Promise<void> {
     const safe = validateSafeAgyIdentifier(name, "MCP 名称");
     await this.runCli(["mcp", enabled ? "enable" : "disable", safe], { homePath: this.hostHome });
+    this.pluginsCache = null;
   }
 
   async removeMcpServer(name: string): Promise<void> {
     const safe = validateSafeAgyIdentifier(name, "MCP 名称");
     await this.runCli(["mcp", "remove", safe], { homePath: this.hostHome });
+    this.pluginsCache = null;
   }
 
   async togglePlugin(name: string, enabled: boolean): Promise<void> {
     const safe = validateSafeAgyIdentifier(name, "插件名称");
     await this.runCli(["plugin", enabled ? "enable" : "disable", safe], { homePath: this.hostHome });
+    this.pluginsCache = null;
   }
 
   async compactConversations(opts?: {

@@ -29,10 +29,16 @@ import androidx.core.view.WindowCompat
 import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.data.ThemePreset
 import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.LocalHakimiTokens
 import dev.keycode.app.ui.components.LocalRetroLcdTokens
+import dev.keycode.app.ui.components.LocalSkeuoTokens
 import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.applyHakimiPalette
 import dev.keycode.app.ui.components.applyRetroLcdPalette
+import dev.keycode.app.ui.components.applySkeuoPalette
+import dev.keycode.app.ui.components.deriveHakimiTokens
 import dev.keycode.app.ui.components.deriveRetroLcdTokens
+import dev.keycode.app.ui.components.deriveSkeuoTokens
 
 private fun buildKeyCodeTypography(fontFamily: FontFamily, weightOffset: Int = 0) = Typography(
     titleLarge = TextStyle(fontFamily = fontFamily, fontSize = 20.sp, lineHeight = 27.sp, fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset)),
@@ -88,18 +94,37 @@ fun KeyCodeTheme(
     val useClassicRetro = uiMaterialStyle == UiMaterialStyle.RETRO_LCD &&
         themePreset == ThemePreset.T3_CODE &&
         !themeOptions.hasAdvancedOverrides
-    val palette =
-        if (uiMaterialStyle == UiMaterialStyle.RETRO_LCD) {
+    val useClassicBraun = uiMaterialStyle == UiMaterialStyle.SKEUOMORPHIC &&
+        (themePreset == ThemePreset.BRAUN_STUDIO || themePreset == ThemePreset.T3_CODE) &&
+        !themeOptions.hasAdvancedOverrides
+    val useClassicHakimi = uiMaterialStyle == UiMaterialStyle.ANIME_HAKIMI &&
+        (themePreset == ThemePreset.HAKIMI_GEMINI || themePreset == ThemePreset.T3_CODE) &&
+        !themeOptions.hasAdvancedOverrides
+    val palette = when (uiMaterialStyle) {
+        UiMaterialStyle.RETRO_LCD ->
             applyRetroLcdPalette(customizedPalette, isDark, useClassicRetroPalette = useClassicRetro)
-        } else {
-            customizedPalette
-        }
+        UiMaterialStyle.SKEUOMORPHIC ->
+            applySkeuoPalette(customizedPalette, isDark, useClassicBraun = useClassicBraun)
+        UiMaterialStyle.ANIME_HAKIMI ->
+            applyHakimiPalette(customizedPalette, isDark, useClassicHakimi = useClassicHakimi)
+        UiMaterialStyle.LIQUID_GLASS -> customizedPalette
+    }
     val retroTokens = deriveRetroLcdTokens(
         palette = palette,
         dark = isDark,
         useClassicRetroPalette = useClassicRetro,
     )
-    val scheme = if (dynamicScheme != null && !themeOptions.hasAdvancedOverrides && !useClassicRetro) {
+    val skeuoTokens = deriveSkeuoTokens(
+        palette = palette,
+        dark = isDark,
+        useClassicBraun = useClassicBraun,
+    )
+    val hakimiTokens = deriveHakimiTokens(
+        palette = palette,
+        dark = isDark,
+        useClassicHakimi = useClassicHakimi,
+    )
+    val scheme = if (dynamicScheme != null && !themeOptions.hasAdvancedOverrides && !useClassicRetro && !useClassicBraun && !useClassicHakimi) {
         dynamicScheme
     } else if (isDark) {
         darkColorScheme(
@@ -194,6 +219,8 @@ fun KeyCodeTheme(
         LocalDensity provides scaledDensity,
         LocalKeyCodePalette provides palette,
         LocalRetroLcdTokens provides retroTokens,
+        LocalSkeuoTokens provides skeuoTokens,
+        LocalHakimiTokens provides hakimiTokens,
         LocalCodeFontFamily provides codeFontFamily,
         LocalFontWeightOffset provides fontConfig.fontWeightOffset,
         LocalUiMaterialStyle provides uiMaterialStyle,

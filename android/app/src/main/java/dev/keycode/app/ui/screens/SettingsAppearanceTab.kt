@@ -78,18 +78,39 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.BuildConfig
+import dev.keycode.app.data.BUILT_IN_THEME_BUNDLES
 import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.ThemeBundle
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.service.DisplayFrameRateController
 import dev.keycode.app.service.FrameRateMode
 import dev.keycode.app.service.NotificationHelper
+import dev.keycode.app.ui.components.HakimiGeminiAvatar
 import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.SkeuoIndicatorLed
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.UsageQuerySheet
+import dev.keycode.app.ui.components.ambientCanvas
+import dev.keycode.app.ui.components.hakimiAnimeCard
+import dev.keycode.app.ui.components.hakimiCatEarComposer
+import dev.keycode.app.ui.components.hakimiInputWell
+import dev.keycode.app.ui.components.hakimiPawButton
+import dev.keycode.app.ui.components.hakimiTokens
+import dev.keycode.app.ui.components.retroHardBox
+import dev.keycode.app.ui.components.retroInputWell
+import dev.keycode.app.ui.components.retroLcdTokens
+import dev.keycode.app.ui.components.skeuoRaisedPlate
+import dev.keycode.app.ui.components.skeuoRecessedWell
+import dev.keycode.app.ui.components.skeuoTactileButton
+import dev.keycode.app.ui.components.skeuoTokens
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.staticPalette
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -108,36 +129,94 @@ internal fun AppearanceTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Section 0: 界面材质（掌机像素 LCD / 液态玻璃自由切换）
+        // Section 0: 实时主题预览舞台
+        SectionCard("实时主题预览") {
+            ThemeLivePreviewStage(
+                materialStyle = prefs.uiMaterialStyle,
+                palette = palette,
+            )
+        }
+
+        // Section 0.5: 精选主题套装（一键切换「材质 + 色板」）
+        SectionCard("主题系统 · 精选套装") {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "一键应用成套「界面材质 + 配色方案」，应用后仍可在下方自由混搭材质与调色盘。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+                val dark = palette.canvas.luminance() < 0.18f
+                BUILT_IN_THEME_BUNDLES.chunked(2).forEach { rowBundles ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowBundles.forEach { bundle ->
+                            val isActive = prefs.uiMaterialStyle == bundle.materialStyle &&
+                                prefs.themePreset == bundle.themePreset &&
+                                prefs.accentOverrideArgb == null &&
+                                prefs.surfaceTintArgb == null
+                            ThemeBundleCard(
+                                bundle = bundle,
+                                dark = dark,
+                                selected = isActive,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch { store.prefs.applyThemeBundle(bundle) }
+                                },
+                            )
+                        }
+                        if (rowBundles.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 0.8: 界面材质（哈基米二次元 / 精工拟物 / 掌机像素 LCD / 液态玻璃自由切换）
         SectionCard("界面材质") {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(
-                        UiMaterialStyle.RETRO_LCD to "掌机像素 LCD",
-                        UiMaterialStyle.LIQUID_GLASS to "液态玻璃",
-                    ).forEach { (style, label) ->
-                        FilterChip(
-                            selected = prefs.uiMaterialStyle == style,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch { store.prefs.setUiMaterialStyle(style) }
-                            },
-                            label = { Text(label) },
-                            modifier = Modifier.weight(1f),
-                        )
+                listOf(
+                    UiMaterialStyle.ANIME_HAKIMI to "哈基米二次元",
+                    UiMaterialStyle.SKEUOMORPHIC to "精工拟物",
+                    UiMaterialStyle.RETRO_LCD to "像素 LCD",
+                    UiMaterialStyle.LIQUID_GLASS to "液态玻璃",
+                ).chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        pair.forEach { (style, label) ->
+                            FilterChip(
+                                selected = prefs.uiMaterialStyle == style,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch { store.prefs.setUiMaterialStyle(style) }
+                                },
+                                label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
                 Text(
-                    text = if (prefs.uiMaterialStyle == UiMaterialStyle.RETRO_LCD) {
-                        "Playdate × Casio 复古掌机质感：反射式点阵 LCD 屏、2dp 硬像素描边与硬投影、明黄实体发送键（零实时模糊，120Hz 满帧）。"
-                    } else {
-                        "实时折射液态玻璃材质，悬浮胶囊与通透羽化边界。"
+                    text = when (prefs.uiMaterialStyle) {
+                        UiMaterialStyle.ANIME_HAKIMI ->
+                            "哈基米 Gemini（ZipZipPipe 风格）：长春花蓝紫渐变猫耳、左玫红右琥珀金异色瞳点缀、深星夜靛蓝礼服香槟金镶边与全息棱镜四芒星（零实时模糊，120Hz 满帧）。"
+                        UiMaterialStyle.SKEUOMORPHIC ->
+                            "Braun × Teenage Engineering 精工硬件拟物：阳极氧化喷砂机身、倒角金属镜面高光、物理内凹输入槽与机械键帽发送键（零实时模糊，120Hz 满帧）。"
+                        UiMaterialStyle.RETRO_LCD ->
+                            "Playdate × Casio 复古掌机质感：反射式点阵 LCD 屏、2dp 硬像素描边与硬投影、明黄实体发送键（零实时模糊，120Hz 满帧）。"
+                        UiMaterialStyle.LIQUID_GLASS ->
+                            "实时折射液态玻璃材质，悬浮胶囊与通透羽化边界。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.mutedText,
@@ -387,6 +466,317 @@ internal fun AppearanceTab(
             style = MaterialTheme.typography.labelSmall,
             color = palette.mutedText,
             modifier = Modifier.padding(horizontal = 16.dp),
+        )
+    }
+}
+
+/**
+ * 外观页顶部实时主题预览舞台：
+ * 即时呈现当前「材质引擎 + 深浅模式 + 配色方案」在真实聊天界面中的画布纹理、对话气泡、内凹输入井与实体发送键。
+ */
+@Composable
+private fun ThemeLivePreviewStage(
+    materialStyle: UiMaterialStyle,
+    palette: KeyCodePalette,
+) {
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = materialStyle == UiMaterialStyle.RETRO_LCD
+    val isSkeuo = materialStyle == UiMaterialStyle.SKEUOMORPHIC
+    val isHakimi = materialStyle == UiMaterialStyle.ANIME_HAKIMI
+    val retro = retroLcdTokens(dark)
+    val skeuo = skeuoTokens(dark)
+    val hakimi = hakimiTokens(dark)
+    val stageShape = RoundedCornerShape(if (isRetro) 6.dp else 14.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.dp)
+            .clip(stageShape)
+            .ambientCanvas(palette)
+            .border(
+                width = if (isRetro || isHakimi) 1.5.dp else 0.8.dp,
+                color = if (isRetro) retro.border else if (isHakimi) hakimi.border else palette.border,
+                shape = stageShape,
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // 顶部迷你状态条（哈基米二次元下展示矢量猫耳星芒吉祥物）
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                when {
+                    isHakimi -> HakimiGeminiAvatar(size = 24.dp, dark = dark)
+                    isSkeuo -> SkeuoIndicatorLed(color = palette.success, size = 8.dp)
+                    else -> StatusDot(palette.success)
+                }
+                Text(
+                    text = if (isHakimi) "哈基米 Gemini ✦ 二次元" else "Apsis · ${materialStyle.label}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = if (isRetro) FontFamily.Monospace else FontFamily.Default,
+                    ),
+                    color = palette.foreground,
+                )
+            }
+            Text(
+                text = if (dark) "DARK · 120Hz" else "LIGHT · 120Hz",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                ),
+                color = palette.mutedText,
+            )
+        }
+
+        // 迷你用户气泡
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Box(
+                modifier = Modifier
+                    .then(
+                        when {
+                            isRetro -> Modifier.retroHardBox(
+                                cornerRadius = 5.dp,
+                                backgroundColor = palette.userBubble,
+                                borderColor = retro.border,
+                                shadowColor = retro.hardShadow,
+                                borderWidth = 1.5.dp,
+                                shadowOffsetX = 2.dp,
+                                shadowOffsetY = 2.dp,
+                                topBevelColor = retro.topBevel,
+                            )
+                            isSkeuo -> Modifier.skeuoRaisedPlate(
+                                cornerRadius = 12.dp,
+                                dark = dark,
+                                surfaceTop = androidx.compose.ui.graphics.lerp(
+                                    palette.userBubble,
+                                    Color.White,
+                                    if (dark) 0.06f else 0.42f,
+                                ),
+                                surfaceBottom = palette.userBubble,
+                                shadowDepth = 2.dp,
+                            )
+                            isHakimi -> Modifier.hakimiAnimeCard(
+                                cornerRadius = 14.dp,
+                                dark = dark,
+                                backgroundColor = hakimi.bubbleStart,
+                                accentBorder = hakimi.border,
+                                shadowOffsetY = 2.dp,
+                            )
+                            else -> Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.userBubble)
+                        },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = if (isHakimi) "哈基米帮我看看今天的代码构建喵～" else "帮我检查构建状态并运行单测",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.userBubbleText,
+                )
+            }
+        }
+
+        // 迷你助手回复行
+        Text(
+            text = if (isHakimi) "✦ 喵呜～147 项单测全部绿灯通过，星芒构建已就绪！" else "✓ 已完成检查：147 / 147 项测试通过，无编译警告。",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.secondaryText,
+        )
+
+        if (isHakimi) {
+            Spacer(Modifier.height(4.dp))
+        }
+
+        // 迷你输入控制台（内凹输入井 + 实体发送键帽 / 猫耳控制台）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    when {
+                        isRetro -> Modifier.retroHardBox(
+                            cornerRadius = 6.dp,
+                            backgroundColor = retro.consoleShell,
+                            borderColor = retro.border,
+                            shadowColor = retro.hardShadow,
+                            borderWidth = 1.5.dp,
+                            shadowOffsetX = 0.dp,
+                            shadowOffsetY = 2.5.dp,
+                            topBevelColor = retro.topBevel,
+                        )
+                        isSkeuo -> Modifier.skeuoRaisedPlate(
+                            cornerRadius = 14.dp,
+                            dark = dark,
+                            surfaceTop = skeuo.consoleTop,
+                            surfaceBottom = skeuo.consoleBottom,
+                            shadowDepth = 2.5.dp,
+                        )
+                        isHakimi -> Modifier.hakimiCatEarComposer(
+                            cornerRadius = 16.dp,
+                            dark = dark,
+                            focused = true,
+                        )
+                        else -> Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(palette.composer)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
+                    },
+                )
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        when {
+                            isRetro -> Modifier.retroInputWell(dark = dark, cornerRadius = 4.dp)
+                            isSkeuo -> Modifier.skeuoRecessedWell(cornerRadius = 8.dp, dark = dark)
+                            isHakimi -> Modifier.hakimiInputWell(cornerRadius = 11.dp, dark = dark)
+                            else -> Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.canvas.copy(alpha = 0.65f))
+                        },
+                    )
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = if (isHakimi) "输入咒语或 / 召唤技能喵…" else "输入指令或 / 调起技能…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(width = 34.dp, height = 28.dp)
+                    .then(
+                        when {
+                            isRetro -> Modifier.retroHardBox(
+                                cornerRadius = 4.dp,
+                                backgroundColor = retro.sendYellow,
+                                borderColor = retro.border,
+                                shadowColor = retro.hardShadow,
+                                borderWidth = 1.5.dp,
+                                shadowOffsetX = 1.5.dp,
+                                shadowOffsetY = 1.5.dp,
+                                topBevelColor = retro.sendYellowHighlight,
+                            )
+                            isSkeuo -> Modifier.skeuoTactileButton(
+                                cornerRadius = 8.dp,
+                                topColor = skeuo.keyCapTop,
+                                bottomColor = skeuo.keyCapBottom,
+                                bevelColor = skeuo.keyCapBevel,
+                                shadowColor = skeuo.contactShadow,
+                                borderColor = skeuo.border,
+                            )
+                            isHakimi -> Modifier.hakimiPawButton(
+                                cornerRadius = 11.dp,
+                                startColor = hakimi.pawBtnStart,
+                                endColor = hakimi.pawBtnEnd,
+                                shadowColor = hakimi.popShadow,
+                                glossColor = hakimi.glossHighlight,
+                            )
+                            else -> Modifier
+                                .clip(CircleShape)
+                                .background(palette.accent)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (isHakimi) "✦" else "↑",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = when {
+                        isRetro -> retro.sendYellowInk
+                        isSkeuo -> skeuo.keyCapInk
+                        isHakimi -> hakimi.pawBtnInk
+                        else -> palette.onAccent
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeBundleCard(
+    bundle: ThemeBundle,
+    dark: Boolean,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val preview = remember(bundle.themePreset, dark) {
+        staticPalette(bundle.themePreset, dark)
+    }
+    val shape = RoundedCornerShape(14.dp)
+    val borderColor = if (selected) palette.accent else palette.border.copy(alpha = 0.65f)
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) palette.accentSoft.copy(alpha = 0.72f) else palette.groupedCard)
+            .border(if (selected) 2.dp else 1.dp, borderColor, shape)
+            .clickable(onClick = onClick)
+            .padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf(preview.canvas, preview.card, preview.accent).forEach { swatch ->
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(swatch)
+                            .border(0.75.dp, palette.foreground.copy(alpha = 0.18f), CircleShape),
+                    )
+                }
+            }
+            Text(
+                text = bundle.badge,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.5.sp,
+                ),
+                color = if (selected) palette.accent else palette.mutedText,
+                maxLines = 1,
+            )
+        }
+
+        Text(
+            text = bundle.title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+            color = if (selected) palette.accent else palette.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        Text(
+            text = bundle.subtitle,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+            color = palette.secondaryText,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

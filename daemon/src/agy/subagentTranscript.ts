@@ -429,27 +429,31 @@ function extractToolCallInfo(call: unknown): { readonly name: string; readonly a
         : null;
   if (!argsObj) return { name };
 
-  // send_message 优先展示消息正文而非冷冰冰的目标 UUID
+  // send_message 优先展示消息正文；generate_image 优先展示图片名或绘制提示词
   const preferredKeys =
     name === "send_message"
       ? ["Message", "message", "Recipient", "recipient"]
-      : [
-          "Path",
-          "path",
-          "CommandLine",
-          "command",
-          "toolSummary",
-          "Role",
-          "TypeName",
-          "query",
-          "Query",
-          "Pattern",
-          "Description",
-          "Message",
-          "name",
-          "action",
-          "Recipient",
-        ];
+      : name === "generate_image" || name === "edit_image"
+        ? ["ImageName", "imageName", "Prompt", "prompt", "Description"]
+        : [
+            "Path",
+            "path",
+            "CommandLine",
+            "command",
+            "toolSummary",
+            "ImageName",
+            "Prompt",
+            "Role",
+            "TypeName",
+            "query",
+            "Query",
+            "Pattern",
+            "Description",
+            "Message",
+            "name",
+            "action",
+            "Recipient",
+          ];
 
   for (const key of preferredKeys) {
     const val = argsObj[key];
@@ -728,4 +732,118 @@ export function readAgySubagentTranscript(input: ReadSubagentTranscriptInput): A
     fullLoaded: useFullFile,
     steps: parsed.steps,
   };
+}
+
+const MAX_SUBAGENT_ASSET_BYTES = 15 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+
+export interface ReadSubagentAssetInput {
+  readonly homePath: string;
+  readonly parentId: string;
+  readonly childId: string;
+  readonly assetPath: string;
+}
+
+export interface AgySubagentAsset {
+  readonly fileName: string;
+  readonly mimeType: string;
+  readonly buffer: Buffer;
+}
+
+/**
+ * 安全读取子代理在父/子 brain 目录内生成的图片文件（供手机端内嵌缩略图与放大预览）：
+ * - 校验子代理归属关系（防跨会话越权）；
+ * - 仅允许常见图片扩展名（png/jpg/jpeg/webp/gif），单文件上限 15MB；
+ * - 严防 `..` 路径穿越与软链逃逸到父/子 brain 目录之外。
+ */
+export function readAgySubagentAsset(input: ReadSubagentAssetInput): AgySubagentAsset {
+  const childId = input.childId.trim().toLowerCase();
+  const parentId = input.parentId.trim().toLowerCase();
+  if (!UUID_PATTERN.test(childId) || UUID_PATTERN.exec(childId)?.[0] !== childId) {
+    throw new AgySubagentError("INVALID_ID", `非法的子代理 ID: ${input.childId}`);
+  }
+  if (!UUID_PATTERN.test(parentId) || UUID_PATTERN.exec(parentId)?.[0] !== parentId) {
+    throw new AgySubagentError("INVALID_ID", `非法的父会话 ID: ${input.parentId}`);
+  }
+
+  const rawAsset = input.assetPath.trim();
+  if (!rawAsset || rawAsset.includes("\0") || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(rawAsset)) {
+    throw new AgySubagentError("FORBIDDEN", "非法的资源路径");
+  }
+
+  const state = readNativeState(input.homePath, parentId, childId);
+  if (state.ownership === "foreign") {
+    throw new AgySubagentError("FORBIDDEN", "该子代理不属于当前会话");
+  }
+
+  const fileName = path.basename(rawAsset);
+  const ext = path.extname(fileName).toLowerCase();
+  const mimeType = ALLOWED_IMAGE_MIME_BY_EXT[ext];
+  if (!mimeType || !fileName || fileName === "." || fileName === "..") {
+    throw new AgySubagentError("FORBIDDEN", "仅支持预览图片资源文件");
+  }
+
+  const root = brainRoot(input.homePath);
+  const allowedDirs = [
+    path.join(root, childId),
+    path.join(root, parentId),
+    path.join(root, childId, ".user_uploaded"),
+    path.join(root, parentId, ".user_uploaded"),
+  ];
+  const resolvedAllowedRoots: string[] = [];
+  for (const dir of allowedDirs) {
+    try {
+      resolvedAllowedRoots.push(fs.realpathSync(dir));
+    } catch {
+      // 目录不存在时跳过
+    }
+  }
+
+  // 优先尝试原始绝对路径（须落在合法目录内），否则在子/父 brain 目录按文件名查找
+  const candidates: string[] = [];
+  if (path.isAbsolute(rawAsset)) {
+    candidates.push(rawAsset);
+  }
+  for (const dir of allowedDirs) {
+    candidates.push(path.join(dir, fileName));
+  }
+
+  let sawEscape = false;
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate)) continue;
+    let resolved: string;
+    try {
+      resolved = fs.realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    const insideAllowed = resolvedAllowedRoots.some(
+      (allowedRoot) => resolved.startsWith(allowedRoot + path.sep),
+    );
+    if (!insideAllowed) {
+      sawEscape = true;
+      continue;
+    }
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) continue;
+    if (stat.size > MAX_SUBAGENT_ASSET_BYTES) {
+      throw new AgySubagentError("TOO_LARGE", "图片文件过大，无法预览");
+    }
+    return {
+      fileName,
+      mimeType,
+      buffer: fs.readFileSync(resolved),
+    };
+  }
+
+  if (sawEscape) {
+    throw new AgySubagentError("FORBIDDEN", "图片资源指向非法位置");
+  }
+  throw new AgySubagentError("NOT_FOUND", `找不到图片资源: ${fileName}`);
 }

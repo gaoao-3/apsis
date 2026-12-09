@@ -50,6 +50,9 @@ private data class ThemeCardMeta(
 )
 
 private val THEME_CARDS = listOf(
+    ThemeCardMeta(ThemePreset.HAKIMI_GEMINI, "哈基米 Gemini", Color(0xFF5D6DF5), Color(0xFF1C1D3B)),
+    ThemeCardMeta(ThemePreset.BRAUN_STUDIO, "博朗工坊", Color(0xFFE6E3DC), Color(0xFFE5530A)),
+    ThemeCardMeta(ThemePreset.GRAPHITE_PRO, "钛灰精工", Color(0xFFE3E7EC), Color(0xFF1D5FD6)),
     ThemeCardMeta(ThemePreset.T3_CODE, "Apsis", Color(0xFFF8FAFF), Color(0xFF131314)),
     ThemeCardMeta(ThemePreset.MATERIAL_YOU, "Material You", Color(0xFFE5B59D), Color(0xFF6B422B)),
     ThemeCardMeta(ThemePreset.T3_CHAT, "Sakura 樱粉", Color(0xFFFF7DA7), Color(0xFF64103B)),

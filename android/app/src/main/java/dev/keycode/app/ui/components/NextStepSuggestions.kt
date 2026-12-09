@@ -271,8 +271,11 @@ fun NextStepSuggestionStrip(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val style = LocalUiMaterialStyle.current
+    val isRetro = style == UiMaterialStyle.RETRO_LCD
+    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
     val retro = retroLcdTokens(dark)
+    val hakimi = hakimiTokens(dark)
 
     AnimatedVisibility(
         visible = visible && suggestions.isNotEmpty(),
@@ -290,12 +293,21 @@ fun NextStepSuggestionStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = palette.accent.copy(alpha = 0.85f),
-                    modifier = Modifier.size(12.dp),
-                )
+                if (isHakimi) {
+                    KcIcon(
+                        resId = R.drawable.ic_hk_spark,
+                        contentDescription = null,
+                        tint = hakimi.goldTrim,
+                        size = 13.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = palette.accent.copy(alpha = 0.85f),
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
                 Text(
                     text = "下一步建议 · 点击直发 · 长按填入",
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -310,7 +322,7 @@ fun NextStepSuggestionStrip(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(bottom = if (isRetro) 3.dp else 0.dp),
+                    .padding(bottom = if (isRetro || isHakimi) 3.dp else 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -327,8 +339,8 @@ fun NextStepSuggestionStrip(
                         modifier = Modifier
                             .springPress(0.95f)
                             .then(
-                                if (isRetro) {
-                                    Modifier.retroHardBox(
+                                when {
+                                    isRetro -> Modifier.retroHardBox(
                                         cornerRadius = 6.dp,
                                         backgroundColor = if (chip.isFromModel) retro.lcdBg else retro.card,
                                         borderColor = retro.border,
@@ -338,8 +350,13 @@ fun NextStepSuggestionStrip(
                                         shadowOffsetY = 2.dp,
                                         topBevelColor = retro.topBevel,
                                     )
-                                } else {
-                                    Modifier
+                                    isHakimi -> Modifier.hakimiCelPill(
+                                        cornerRadius = 18.dp,
+                                        dark = dark,
+                                        backgroundColor = if (chip.isFromModel) palette.accentSoft else hakimi.cardBg,
+                                        highlightGold = chip.isFromModel,
+                                    )
+                                    else -> Modifier
                                         .clip(shape)
                                         .background(
                                             if (chip.isFromModel) {

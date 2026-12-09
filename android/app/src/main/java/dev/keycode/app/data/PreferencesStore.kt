@@ -45,6 +45,8 @@ enum class KeepAliveMode { SMART, ALWAYS, FCM_ONLY }
 
 enum class UiMaterialStyle(val key: String, val label: String) {
     RETRO_LCD("retro_lcd", "掌机像素 LCD"),
+    SKEUOMORPHIC("skeuomorphic", "精工拟物"),
+    ANIME_HAKIMI("anime_hakimi", "哈基米二次元"),
     LIQUID_GLASS("liquid_glass", "液态玻璃"),
     ;
 
@@ -53,6 +55,86 @@ enum class UiMaterialStyle(val key: String, val label: String) {
             entries.firstOrNull { it.key == raw } ?: RETRO_LCD
     }
 }
+
+/**
+ * 主题系统一键套装：将「材质引擎 + 配色色板 + 可选深浅倾向」打包为即选即用的完整视觉方案。
+ */
+data class ThemeBundle(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val badge: String,
+    val materialStyle: UiMaterialStyle,
+    val themePreset: ThemePreset,
+    val suggestedMode: ThemeMode? = null,
+)
+
+val BUILT_IN_THEME_BUNDLES: List<ThemeBundle> = listOf(
+    ThemeBundle(
+        id = "hakimi_gemini",
+        title = "哈基米 Gemini",
+        subtitle = "紫蓝猫耳 · 左红右金异色瞳 · 金边棱镜星芒",
+        badge = "二次元",
+        materialStyle = UiMaterialStyle.ANIME_HAKIMI,
+        themePreset = ThemePreset.HAKIMI_GEMINI,
+    ),
+    ThemeBundle(
+        id = "braun_hardware",
+        title = "博朗精工拟物",
+        subtitle = "阳极氧化金属 · 倒角高光 · 国际橙机械键",
+        badge = "拟物旗舰",
+        materialStyle = UiMaterialStyle.SKEUOMORPHIC,
+        themePreset = ThemePreset.BRAUN_STUDIO,
+    ),
+    ThemeBundle(
+        id = "sakura_hakimi",
+        title = "樱糖哈基米",
+        subtitle = "甜粉猫耳边 · 星光气泡 · 轻盈二游卡片",
+        badge = "甜粉二次元",
+        materialStyle = UiMaterialStyle.ANIME_HAKIMI,
+        themePreset = ThemePreset.T3_CHAT,
+    ),
+    ThemeBundle(
+        id = "graphite_console",
+        title = "钛灰仪器台",
+        subtitle = "冷钛拉丝 · 精密凹槽 · 仪表钴蓝",
+        badge = "拟物深工",
+        materialStyle = UiMaterialStyle.SKEUOMORPHIC,
+        themePreset = ThemePreset.GRAPHITE_PRO,
+    ),
+    ThemeBundle(
+        id = "retro_handheld",
+        title = "复古掌机 LCD",
+        subtitle = "反射式点阵屏 · 硬像素投影 · 明黄实体键",
+        badge = "经典掌机",
+        materialStyle = UiMaterialStyle.RETRO_LCD,
+        themePreset = ThemePreset.T3_CODE,
+    ),
+    ThemeBundle(
+        id = "liquid_aurora",
+        title = "极光液态玻璃",
+        subtitle = "实时光学折射 · 悬浮药丸 · 羽化光带",
+        badge = "通透玻璃",
+        materialStyle = UiMaterialStyle.LIQUID_GLASS,
+        themePreset = ThemePreset.OCEAN,
+    ),
+    ThemeBundle(
+        id = "ember_atelier",
+        title = "赤铜工坊拟物",
+        subtitle = "暖陶金属壳 · 琥珀高光 · 柔和机械触感",
+        badge = "暖调拟物",
+        materialStyle = UiMaterialStyle.SKEUOMORPHIC,
+        themePreset = ThemePreset.EMBER,
+    ),
+    ThemeBundle(
+        id = "grove_studio",
+        title = "松林胶片拟物",
+        subtitle = "墨绿阳极铝 · 柔和实体层叠 · 护眼阅读",
+        badge = "森系拟物",
+        materialStyle = UiMaterialStyle.SKEUOMORPHIC,
+        themePreset = ThemePreset.GROVE,
+    ),
+)
 
 data class AppPreferences(
     val credentials: ConnectionCredentials? = null,
@@ -592,6 +674,18 @@ class PreferencesStore(
 
     suspend fun setUiMaterialStyle(style: UiMaterialStyle) {
         context.keyCodeDataStore.edit { it[Keys.UI_MATERIAL_STYLE] = style.key }
+    }
+
+    suspend fun applyThemeBundle(bundle: ThemeBundle) {
+        context.keyCodeDataStore.edit {
+            it[Keys.UI_MATERIAL_STYLE] = bundle.materialStyle.key
+            it[Keys.THEME_PRESET] = bundle.themePreset.name
+            bundle.suggestedMode?.let { m -> it[Keys.THEME_MODE] = m.name }
+            it.remove(Keys.ACCENT_OVERRIDE_ARGB)
+            it.remove(Keys.SURFACE_TINT_ARGB)
+            it[Keys.CONTRAST_BOOST] = 0f
+            it[Keys.OLED_PURE_BLACK] = false
+        }
     }
 
     suspend fun setCustomAccentArgb(argb: Long) {

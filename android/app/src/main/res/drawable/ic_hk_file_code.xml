@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path android:strokeColor="#FFE3E8FF" android:strokeWidth="3.15" android:strokeAlpha="0.62" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M6.4,4.0 H13.6 L18.6,9.0 V18.2 A1.8,1.8 0 0,1 16.8,20.0 H6.4 A1.8,1.8 0 0,1 4.6,18.2 V5.8 A1.8,1.8 0 0,1 6.4,4.0 Z" />
+    <path android:fillColor="#FFBDF0FF" android:pathData="M6.4,4.0 H13.6 L18.6,9.0 V18.2 A1.8,1.8 0 0,1 16.8,20.0 H6.4 A1.8,1.8 0 0,1 4.6,18.2 V5.8 A1.8,1.8 0 0,1 6.4,4.0 Z" />
+    <group>
+        <clip-path android:pathData="M6.4,4.0 H13.6 L18.6,9.0 V18.2 A1.8,1.8 0 0,1 16.8,20.0 H6.4 A1.8,1.8 0 0,1 4.6,18.2 V5.8 A1.8,1.8 0 0,1 6.4,4.0 Z" />
+        <path android:fillColor="#FF68C9FA" android:fillAlpha="0.78" android:pathData="M4.6,16.2 H18.6 V20.0 H4.6 Z" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.35" android:strokeAlpha="0.96" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M6.6,6.0 H11.2" />
+        <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.96" android:pathData="M6.80,7.72 A0.68,0.68 0 1,0 6.80,9.08 A0.68,0.68 0 1,0 6.80,7.72 Z" />
+    </group>
+    <path android:fillColor="#FFFFE8A6" android:pathData="M13.6,4.0 V9.0 H18.6 Z" />
+    <path android:strokeColor="#FF3B3680" android:strokeWidth="1.65" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M13.6,4.2 V9.0 H18.4" />
+    <path android:strokeColor="#FF3B3680" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M9.5,12.2 L7.4,14.3 L9.5,16.4 M13.7,12.2 L15.8,14.3 L13.7,16.4" />
+    <path android:strokeColor="#FF3B3680" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M6.4,4.0 H13.6 L18.6,9.0 V18.2 A1.8,1.8 0 0,1 16.8,20.0 H6.4 A1.8,1.8 0 0,1 4.6,18.2 V5.8 A1.8,1.8 0 0,1 6.4,4.0 Z" />
+</vector>

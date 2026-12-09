@@ -89,8 +89,10 @@ import dev.keycode.app.ui.theme.KeyCodePalette
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.hakimiAnimeCard
 import dev.keycode.app.ui.components.retroHardBox
 import dev.keycode.app.ui.components.retroLcdTokens
+import dev.keycode.app.ui.components.skeuoRaisedPlate
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -115,7 +117,10 @@ internal fun editorialListItemColors(): ListItemColors {
 internal fun SectionCard(title: String, content: @Composable () -> Unit) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val style = LocalUiMaterialStyle.current
+    val isRetro = style == UiMaterialStyle.RETRO_LCD
+    val isSkeuo = style == UiMaterialStyle.SKEUOMORPHIC
+    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
     val retro = retroLcdTokens(dark)
     val shape = RoundedCornerShape(18.dp)
     Column(
@@ -126,7 +131,7 @@ internal fun SectionCard(title: String, content: @Composable () -> Unit) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
+                    fontWeight = if (isRetro || isSkeuo || isHakimi) FontWeight.Bold else FontWeight.SemiBold,
                     fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                 ),
                 color = palette.mutedText,
@@ -137,8 +142,8 @@ internal fun SectionCard(title: String, content: @Composable () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (isRetro) {
-                        Modifier.retroHardBox(
+                    when {
+                        isRetro -> Modifier.retroHardBox(
                             cornerRadius = 7.dp,
                             backgroundColor = retro.card,
                             borderColor = retro.border,
@@ -148,8 +153,18 @@ internal fun SectionCard(title: String, content: @Composable () -> Unit) {
                             shadowOffsetY = 2.5.dp,
                             topBevelColor = retro.topBevel,
                         )
-                    } else {
-                        Modifier
+                        isSkeuo -> Modifier.skeuoRaisedPlate(
+                            cornerRadius = 16.dp,
+                            dark = dark,
+                            shadowDepth = 2.5.dp,
+                        )
+                        isHakimi -> Modifier.hakimiAnimeCard(
+                            cornerRadius = 18.dp,
+                            dark = dark,
+                            shadowOffsetY = 2.5.dp,
+                            showSparkle = true,
+                        )
+                        else -> Modifier
                             .clip(shape)
                             .background(palette.card)
                     },

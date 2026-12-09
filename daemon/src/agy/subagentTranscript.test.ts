@@ -11,6 +11,7 @@ import {
   listAgySubagents,
   parseSubagentTranscript,
   parseSubagentTranscriptDetailed,
+  readAgySubagentAsset,
   readAgySubagentTranscript,
 } from "./subagentTranscript.ts";
 
@@ -472,4 +473,120 @@ test("readAgySubagentTranscript 支持 full=true 读取 transcript_full.jsonl、
   assert.equal(list[0]?.status, "killed");
   assert.equal(list[0]?.agentName, "research");
   assert.equal(list[0]?.stepCount, 9);
+});
+
+test("readAgySubagentAsset 支持按文件名和绝对路径读取父/子 brain 目录内图片", () => {
+  const home = tmpHome();
+  seedShadowHome(home, [
+    { id: PARENT_ID, parent: "", status: "CASCADE_RUN_STATUS_IDLE" },
+    { id: CHILD_ID, parent: PARENT_ID, status: "CASCADE_RUN_STATUS_IDLE" },
+  ]);
+  const parentBrain = path.join(home, ".gemini", "antigravity-cli", "brain", PARENT_ID);
+  const childBrain = path.join(home, ".gemini", "antigravity-cli", "brain", CHILD_ID);
+  fs.mkdirSync(parentBrain, { recursive: true });
+  fs.mkdirSync(childBrain, { recursive: true });
+
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const parentImg = path.join(parentBrain, "hakimi_avatar.jpg");
+  const childImg = path.join(childBrain, "preview.png");
+  fs.writeFileSync(parentImg, jpgBytes);
+  fs.writeFileSync(childImg, pngBytes);
+
+  const byName = readAgySubagentAsset({
+    homePath: home,
+    parentId: PARENT_ID,
+    childId: CHILD_ID,
+    assetPath: "hakimi_avatar.jpg",
+  });
+  assert.equal(byName.mimeType, "image/jpeg");
+  assert.equal(byName.fileName, "hakimi_avatar.jpg");
+  assert.deepEqual(byName.buffer, jpgBytes);
+
+  const byAbs = readAgySubagentAsset({
+    homePath: home,
+    parentId: PARENT_ID,
+    childId: CHILD_ID,
+    assetPath: childImg,
+  });
+  assert.equal(byAbs.mimeType, "image/png");
+  assert.equal(byAbs.fileName, "preview.png");
+  assert.deepEqual(byAbs.buffer, pngBytes);
+});
+
+test("readAgySubagentAsset 拒绝路径穿越、非图片扩展名、软链逃逸与跨会话越权", () => {
+  const home = tmpHome();
+  seedShadowHome(home, [
+    { id: PARENT_ID, parent: "", status: "CASCADE_RUN_STATUS_IDLE" },
+    { id: CHILD_ID, parent: PARENT_ID, status: "CASCADE_RUN_STATUS_IDLE" },
+    { id: OTHER_CHILD, parent: GRANDCHILD_ID, status: "CASCADE_RUN_STATUS_IDLE" },
+  ]);
+  const childBrain = path.join(home, ".gemini", "antigravity-cli", "brain", CHILD_ID);
+  fs.mkdirSync(childBrain, { recursive: true });
+  fs.writeFileSync(path.join(childBrain, "transcript.jsonl"), "secret", "utf8");
+
+  const outsideDir = tmpHome();
+  const outsideImg = path.join(outsideDir, "escape.png");
+  fs.writeFileSync(outsideImg, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.symlinkSync(outsideImg, path.join(childBrain, "escape_link.png"));
+
+  // 1) 路径穿越
+  assert.throws(
+    () =>
+      readAgySubagentAsset({
+        homePath: home,
+        parentId: PARENT_ID,
+        childId: CHILD_ID,
+        assetPath: "../../etc/passwd.png",
+      }),
+    (err: unknown) => err instanceof AgySubagentError && err.code === "FORBIDDEN",
+  );
+
+  // 2) 非图片扩展名
+  assert.throws(
+    () =>
+      readAgySubagentAsset({
+        homePath: home,
+        parentId: PARENT_ID,
+        childId: CHILD_ID,
+        assetPath: "transcript.jsonl",
+      }),
+    (err: unknown) => err instanceof AgySubagentError && err.code === "FORBIDDEN",
+  );
+
+  // 3) 软链逃逸到 brain 之外
+  assert.throws(
+    () =>
+      readAgySubagentAsset({
+        homePath: home,
+        parentId: PARENT_ID,
+        childId: CHILD_ID,
+        assetPath: "escape_link.png",
+      }),
+    (err: unknown) => err instanceof AgySubagentError && err.code === "FORBIDDEN",
+  );
+
+  // 4) 跨会话越权
+  assert.throws(
+    () =>
+      readAgySubagentAsset({
+        homePath: home,
+        parentId: PARENT_ID,
+        childId: OTHER_CHILD,
+        assetPath: "escape_link.png",
+      }),
+    (err: unknown) => err instanceof AgySubagentError && err.code === "FORBIDDEN",
+  );
+
+  // 5) 不存在的文件返回 NOT_FOUND
+  assert.throws(
+    () =>
+      readAgySubagentAsset({
+        homePath: home,
+        parentId: PARENT_ID,
+        childId: CHILD_ID,
+        assetPath: "missing.jpg",
+      }),
+    (err: unknown) => err instanceof AgySubagentError && err.code === "NOT_FOUND",
+  );
 });

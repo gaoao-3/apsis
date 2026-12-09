@@ -420,6 +420,11 @@ export class EngineRouter {
     return this.agy.readSubagentTranscript(threadId, childId, full);
   }
 
+  /** 安全读取 agy 子代理在 brain 目录内生成的图片资源。 */
+  readAgySubagentAsset(threadId: string, childId: string, assetPath: string) {
+    return this.agy.readSubagentAsset(threadId, childId, assetPath);
+  }
+
   async respondUiRequest(input: {
     readonly threadId: string;
     readonly requestId: string;

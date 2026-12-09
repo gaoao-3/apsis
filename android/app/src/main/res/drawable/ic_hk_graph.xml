@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path android:strokeColor="#FFE3E8FF" android:strokeWidth="3.2" android:strokeAlpha="0.62" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M4.4,5.2 V18.8 H19.6" />
+    <path android:strokeColor="#FFE3E8FF" android:strokeWidth="3.0" android:strokeAlpha="0.62" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M4.8,18.8 L8.8,13.0 L13.4,15.0 L18.6,8.0 V18.8 Z" />
+    <path android:fillColor="#FFBDF0FF" android:pathData="M4.8,18.8 L8.8,13.0 L13.4,15.0 L18.6,8.0 V18.8 Z" />
+    <group>
+        <clip-path android:pathData="M4.8,18.8 L8.8,13.0 L13.4,15.0 L18.6,8.0 V18.8 Z" />
+        <path android:fillColor="#FF68C9FA" android:fillAlpha="0.78" android:pathData="M4.8,16.2 H18.8 V18.8 H4.8 Z" />
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.25" android:strokeAlpha="0.96" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M6.8,16.8 L9.0,14.2" />
+    </group>
+    <path android:strokeColor="#FF3B3680" android:strokeWidth="1.6" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M4.8,18.8 L8.8,13.0 L13.4,15.0 L18.6,8.0 V18.8 Z" />
+    <path android:strokeColor="#FF3B3680" android:strokeWidth="1.85" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M4.4,5.2 V18.8 H19.6" />
+    <path android:strokeColor="#FF3B3680" android:strokeWidth="1.85" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M5.4,16.8 L9.0,12.6 L13.4,14.6 L18.4,8.0" />
+    <path android:strokeColor="#FF3B3680" android:strokeWidth="1.35" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M18.40,4.90 Q18.70,7.30 21.10,7.60 Q18.70,7.90 18.40,10.30 Q18.10,7.90 15.70,7.60 Q18.10,7.30 18.40,4.90 Z" />
+    <path android:fillColor="#FFF5A623" android:pathData="M18.40,4.90 Q18.70,7.30 21.10,7.60 Q18.70,7.90 18.40,10.30 Q18.10,7.90 15.70,7.60 Q18.10,7.30 18.40,4.90 Z" />
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.92" android:pathData="M18.08,6.73 A0.55,0.55 0 1,0 18.08,7.83 A0.55,0.55 0 1,0 18.08,6.73 Z" />
+</vector>

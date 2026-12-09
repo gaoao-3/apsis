@@ -500,27 +500,44 @@ fun ApsisModalBottomSheet(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val style = LocalUiMaterialStyle.current
+    val isRetro = style == UiMaterialStyle.RETRO_LCD
+    val isSkeuo = style == UiMaterialStyle.SKEUOMORPHIC
+    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
     val retro = retroLcdTokens(dark)
+    val skeuo = skeuoTokens(dark)
+    val hakimi = hakimiTokens(dark)
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
         modifier = modifier,
-        containerColor = if (isRetro) (retroContainerColor ?: retro.consoleShell) else (glassContainerColor ?: palette.canvas),
+        containerColor = when {
+            isRetro -> retroContainerColor ?: retro.consoleShell
+            isSkeuo -> skeuo.consoleTop
+            isHakimi -> hakimi.canvas
+            else -> glassContainerColor ?: palette.canvas
+        },
         contentColor = palette.foreground,
         shape = RoundedCornerShape(
-            topStart = if (isRetro) 12.dp else 24.dp,
-            topEnd = if (isRetro) 12.dp else 24.dp,
+            topStart = if (isRetro) 12.dp else if (isSkeuo) 20.dp else 24.dp,
+            topEnd = if (isRetro) 12.dp else if (isSkeuo) 20.dp else 24.dp,
         ),
         dragHandle = if (showDragHandle) {
             {
                 Box(
                     modifier = Modifier
                         .padding(top = 10.dp, bottom = 6.dp)
-                        .width(if (isRetro) 40.dp else 36.dp)
+                        .width(if (isRetro) 40.dp else if (isSkeuo) 44.dp else 36.dp)
                         .height(4.dp)
                         .clip(RoundedCornerShape(if (isRetro) 1.dp else 2.dp))
-                        .background(if (isRetro) retro.border else palette.separator),
+                        .background(
+                            when {
+                                isRetro -> retro.border
+                                isSkeuo -> skeuo.grooveLine
+                                isHakimi -> hakimi.auroraEnd.copy(alpha = 0.65f)
+                                else -> palette.separator
+                            },
+                        ),
                 )
             }
         } else {
@@ -531,7 +548,11 @@ fun ApsisModalBottomSheet(
 }
 
 /**
- * 底部抽屉内部统一双材质卡片：RETRO_LCD 下为硬描边硬阴影像素盒，GLASS 下为柔和圆角边框卡。
+ * 底部抽屉内部统一四材质卡片：
+ * - RETRO_LCD：硬描边硬阴影像素盒
+ * - SKEUOMORPHIC：精工拟物金属凸起面板（顶部镜面高光 + 双层物理落影）
+ * - ANIME_HAKIMI：哈基米二次元星芒赛璐璐卡片
+ * - LIQUID_GLASS：柔和圆角边框卡
  */
 @Composable
 fun Modifier.apsisSheetCard(
@@ -540,24 +561,42 @@ fun Modifier.apsisSheetCard(
 ): Modifier {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    return if (isRetro) {
-        val retro = retroLcdTokens(dark)
-        this.retroHardBox(
-            cornerRadius = 6.dp,
-            backgroundColor = retro.card,
-            borderColor = accentBorder ?: retro.border,
-            shadowColor = retro.hardShadow,
-            borderWidth = 1.5.dp,
-            shadowOffsetX = 1.5.dp,
-            shadowOffsetY = 2.dp,
-            topBevelColor = retro.topBevel,
-        )
-    } else {
-        val shape = RoundedCornerShape(glassCornerRadius)
-        this
-            .clip(shape)
-            .background(palette.card)
-            .border(0.75.dp, accentBorder ?: palette.border, shape)
+    return when (LocalUiMaterialStyle.current) {
+        UiMaterialStyle.RETRO_LCD -> {
+            val retro = retroLcdTokens(dark)
+            this.retroHardBox(
+                cornerRadius = 6.dp,
+                backgroundColor = retro.card,
+                borderColor = accentBorder ?: retro.border,
+                shadowColor = retro.hardShadow,
+                borderWidth = 1.5.dp,
+                shadowOffsetX = 1.5.dp,
+                shadowOffsetY = 2.dp,
+                topBevelColor = retro.topBevel,
+            )
+        }
+        UiMaterialStyle.SKEUOMORPHIC -> {
+            this.skeuoRaisedPlate(
+                cornerRadius = 14.dp,
+                dark = dark,
+                accentBorder = accentBorder,
+                shadowDepth = 2.5.dp,
+            )
+        }
+        UiMaterialStyle.ANIME_HAKIMI -> {
+            this.hakimiAnimeCard(
+                cornerRadius = 16.dp,
+                dark = dark,
+                accentBorder = accentBorder,
+                shadowOffsetY = 2.5.dp,
+            )
+        }
+        UiMaterialStyle.LIQUID_GLASS -> {
+            val shape = RoundedCornerShape(glassCornerRadius)
+            this
+                .clip(shape)
+                .background(palette.card)
+                .border(0.75.dp, accentBorder ?: palette.border, shape)
+        }
     }
 }

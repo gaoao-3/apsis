@@ -198,10 +198,12 @@ fun Modifier.liquidGlass(
 @Composable
 fun Modifier.ambientCanvas(palette: KeyCodePalette): Modifier {
     val style = LocalUiMaterialStyle.current
-    return if (style == UiMaterialStyle.RETRO_LCD) {
-        this.retroGridCanvas(dark = palette.canvas.luminance() < 0.18f)
-    } else {
-        this.background(palette.canvas)
+    val dark = palette.canvas.luminance() < 0.18f
+    return when (style) {
+        UiMaterialStyle.RETRO_LCD -> this.retroGridCanvas(dark = dark)
+        UiMaterialStyle.SKEUOMORPHIC -> this.skeuoChassisCanvas(dark = dark)
+        UiMaterialStyle.ANIME_HAKIMI -> this.hakimiStarfieldCanvas(dark = dark)
+        UiMaterialStyle.LIQUID_GLASS -> this.background(palette.canvas)
     }
 }
 
@@ -235,18 +237,35 @@ fun Modifier.liquidGlassPill(
     baseColor: Color = LocalKeyCodePalette.current.card,
     enableLens: Boolean = true,
 ): Modifier {
-    if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
-        val t = retroLcdTokens(dark)
-        return this.retroHardBox(
-            cornerRadius = 6.dp,
-            backgroundColor = t.card,
-            borderColor = t.border,
-            shadowColor = t.hardShadow,
-            borderWidth = 1.75.dp,
-            shadowOffsetX = 2.dp,
-            shadowOffsetY = 2.dp,
-            topBevelColor = t.topBevel,
-        )
+    when (LocalUiMaterialStyle.current) {
+        UiMaterialStyle.RETRO_LCD -> {
+            val t = retroLcdTokens(dark)
+            return this.retroHardBox(
+                cornerRadius = 6.dp,
+                backgroundColor = t.card,
+                borderColor = t.border,
+                shadowColor = t.hardShadow,
+                borderWidth = 1.75.dp,
+                shadowOffsetX = 2.dp,
+                shadowOffsetY = 2.dp,
+                topBevelColor = t.topBevel,
+            )
+        }
+        UiMaterialStyle.SKEUOMORPHIC -> {
+            return this.skeuoRaisedPlate(
+                cornerRadius = 18.dp,
+                dark = dark,
+                shadowDepth = 2.dp,
+            )
+        }
+        UiMaterialStyle.ANIME_HAKIMI -> {
+            return this.hakimiCelPill(
+                cornerRadius = 22.dp,
+                dark = dark,
+                backgroundColor = baseColor,
+            )
+        }
+        UiMaterialStyle.LIQUID_GLASS -> Unit
     }
     return this.liquidGlass(
         shape = shape,
@@ -270,18 +289,40 @@ fun Modifier.liquidGlassComposer(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.composer,
 ): Modifier {
-    if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
-        val t = retroLcdTokens(dark)
-        return this.retroHardBox(
-            cornerRadius = 8.dp,
-            backgroundColor = t.consoleShell,
-            borderColor = if (focused) t.sendYellow else t.border,
-            shadowColor = t.hardShadow,
-            borderWidth = 2.dp,
-            shadowOffsetX = 0.dp,
-            shadowOffsetY = 4.dp,
-            topBevelColor = t.topBevel,
-        )
+    when (LocalUiMaterialStyle.current) {
+        UiMaterialStyle.RETRO_LCD -> {
+            val t = retroLcdTokens(dark)
+            return this.retroHardBox(
+                cornerRadius = 8.dp,
+                backgroundColor = t.consoleShell,
+                borderColor = if (focused) t.sendYellow else t.border,
+                shadowColor = t.hardShadow,
+                borderWidth = 2.dp,
+                shadowOffsetX = 0.dp,
+                shadowOffsetY = 4.dp,
+                topBevelColor = t.topBevel,
+            )
+        }
+        UiMaterialStyle.SKEUOMORPHIC -> {
+            val s = skeuoTokens(dark)
+            val accent = LocalKeyCodePalette.current.accent
+            return this.skeuoRaisedPlate(
+                cornerRadius = 18.dp,
+                dark = dark,
+                surfaceTop = s.consoleTop,
+                surfaceBottom = s.consoleBottom,
+                accentBorder = if (focused) accent.copy(alpha = 0.72f) else null,
+                shadowDepth = 3.5.dp,
+            )
+        }
+        UiMaterialStyle.ANIME_HAKIMI -> {
+            return this.hakimiCatEarComposer(
+                cornerRadius = 20.dp,
+                dark = dark,
+                focused = focused,
+            )
+        }
+        UiMaterialStyle.LIQUID_GLASS -> Unit
     }
     val haloAlphaState = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
@@ -333,18 +374,36 @@ fun Modifier.liquidGlassPopover(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.card,
 ): Modifier {
-    if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
-        val t = retroLcdTokens(dark)
-        return this.retroHardBox(
-            cornerRadius = 7.dp,
-            backgroundColor = t.card,
-            borderColor = t.border,
-            shadowColor = t.hardShadow,
-            borderWidth = 2.dp,
-            shadowOffsetX = 3.dp,
-            shadowOffsetY = 3.dp,
-            topBevelColor = t.topBevel,
-        )
+    when (LocalUiMaterialStyle.current) {
+        UiMaterialStyle.RETRO_LCD -> {
+            val t = retroLcdTokens(dark)
+            return this.retroHardBox(
+                cornerRadius = 7.dp,
+                backgroundColor = t.card,
+                borderColor = t.border,
+                shadowColor = t.hardShadow,
+                borderWidth = 2.dp,
+                shadowOffsetX = 3.dp,
+                shadowOffsetY = 3.dp,
+                topBevelColor = t.topBevel,
+            )
+        }
+        UiMaterialStyle.SKEUOMORPHIC -> {
+            return this.skeuoRaisedPlate(
+                cornerRadius = 16.dp,
+                dark = dark,
+                shadowDepth = 3.5.dp,
+            )
+        }
+        UiMaterialStyle.ANIME_HAKIMI -> {
+            return this.hakimiAnimeCard(
+                cornerRadius = 18.dp,
+                dark = dark,
+                shadowOffsetY = 3.5.dp,
+                showSparkle = true,
+            )
+        }
+        UiMaterialStyle.LIQUID_GLASS -> Unit
     }
     return this.liquidGlass(
         shape = shape,
@@ -366,18 +425,40 @@ fun Modifier.liquidGlassDrawer(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.card,
 ): Modifier {
-    if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
-        val t = retroLcdTokens(dark)
-        return this.retroHardBox(
-            cornerRadius = 8.dp,
-            backgroundColor = t.canvas,
-            borderColor = t.border,
-            shadowColor = t.hardShadow,
-            borderWidth = 2.dp,
-            shadowOffsetX = 4.dp,
-            shadowOffsetY = 0.dp,
-            topBevelColor = t.topBevel,
-        )
+    when (LocalUiMaterialStyle.current) {
+        UiMaterialStyle.RETRO_LCD -> {
+            val t = retroLcdTokens(dark)
+            return this.retroHardBox(
+                cornerRadius = 8.dp,
+                backgroundColor = t.canvas,
+                borderColor = t.border,
+                shadowColor = t.hardShadow,
+                borderWidth = 2.dp,
+                shadowOffsetX = 4.dp,
+                shadowOffsetY = 0.dp,
+                topBevelColor = t.topBevel,
+            )
+        }
+        UiMaterialStyle.SKEUOMORPHIC -> {
+            val s = skeuoTokens(dark)
+            return this.skeuoRaisedPlate(
+                cornerRadius = 20.dp,
+                dark = dark,
+                surfaceTop = s.consoleTop,
+                surfaceBottom = s.consoleBottom,
+                shadowDepth = 4.dp,
+            )
+        }
+        UiMaterialStyle.ANIME_HAKIMI -> {
+            val h = hakimiTokens(dark)
+            return this.hakimiAnimeCard(
+                cornerRadius = 22.dp,
+                dark = dark,
+                backgroundColor = h.canvas,
+                shadowOffsetY = 3.5.dp,
+            )
+        }
+        UiMaterialStyle.LIQUID_GLASS -> Unit
     }
     return this.liquidGlass(
         shape = shape,

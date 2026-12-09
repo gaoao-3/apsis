@@ -1500,7 +1500,28 @@ data class AgyCustomizationItem(
     val kind: String = "rule", // "rule" | "skill" | "hook" | "agent" | "command"
     val name: String = "",
     val description: String = "",
-    val scope: String = "global", // "workspace" | "global"
+    val scope: String = "global", // "workspace" | "global" | "plugin" | "builtin"
+    val path: String = "",
+    val sizeBytes: Long = 0L,
+    val editable: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class AgyCustomizationContentResponse(
+    val path: String = "",
+    val name: String = "",
+    val kind: String = "rule",
+    val scope: String = "global",
+    val editable: Boolean = false,
+    val content: String = "",
+    val sizeBytes: Long = 0L,
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class AgyCustomizationWriteResponse(
+    val ok: Boolean = true,
     val path: String = "",
     val sizeBytes: Long = 0L,
 )

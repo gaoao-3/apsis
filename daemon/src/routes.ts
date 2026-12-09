@@ -412,17 +412,59 @@ export function createApiRouter(ctx: AppContext): Hono {
     const threadId = c.req.query("threadId")?.trim() || null;
     const rawCwd = c.req.query("cwd")?.trim() || null;
     const accountIdParam = c.req.query("accountId")?.trim() || null;
+    const force = c.req.query("force") === "1" || c.req.query("force") === "true";
     const thread = threadId ? ctx.db.getThreadSummary(threadId) : null;
     const workspacePath = rawCwd ?? thread?.cwd ?? null;
     const accountId = accountIdParam ?? thread?.agyAccount ?? null;
     const homePath = ctx.engines.resolveAgyHomePath(accountId);
     try {
-      const overview = await agyCapabilities.getOverview({ homePath, workspacePath });
+      const overview = await agyCapabilities.getOverview({ homePath, workspacePath, force });
       return c.json(overview);
     } catch (err) {
       return c.json(
         { error: err instanceof Error ? err.message : "读取 Antigravity 能力中心失败" },
         500,
+      );
+    }
+  });
+
+  app.get("/api/antigravity/customization", (c) => {
+    const filePath = c.req.query("path")?.trim() || "";
+    const threadId = c.req.query("threadId")?.trim() || null;
+    const rawCwd = c.req.query("cwd")?.trim() || null;
+    const thread = threadId ? ctx.db.getThreadSummary(threadId) : null;
+    const workspacePath = rawCwd ?? thread?.cwd ?? null;
+    try {
+      const result = agyCapabilities.readCustomizationFile({ filePath, workspacePath });
+      return c.json(result);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "读取规则或技能内容失败" },
+        400,
+      );
+    }
+  });
+
+  app.put("/api/antigravity/customization", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      path?: string;
+      content?: string;
+      threadId?: string;
+      cwd?: string;
+    };
+    const thread = body.threadId ? ctx.db.getThreadSummary(body.threadId) : null;
+    const workspacePath = body.cwd?.trim() || thread?.cwd || null;
+    try {
+      const result = agyCapabilities.writeCustomizationFile({
+        filePath: body.path ?? "",
+        content: typeof body.content === "string" ? body.content : "",
+        workspacePath,
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "保存规则文件失败" },
+        400,
       );
     }
   });
@@ -485,6 +527,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const body = (await c.req.json().catch(() => ({}))) as {
       accountId?: string;
       threadId?: string;
+      scope?: "all" | "thread";
       sessionIds?: string[];
       dryRun?: boolean;
       undo?: boolean;
@@ -495,9 +538,11 @@ export function createApiRouter(ctx: AppContext): Hono {
       const ids =
         body.sessionIds && body.sessionIds.length > 0
           ? body.sessionIds
-          : thread?.agySessionId
-            ? [thread.agySessionId]
-            : [];
+          : body.scope === "all"
+            ? []
+            : thread?.agySessionId
+              ? [thread.agySessionId]
+              : [];
       const result = await agyCapabilities.compactConversations({
         homePath,
         sessionIds: ids,
@@ -1545,6 +1590,33 @@ export function createApiRouter(ctx: AppContext): Hono {
         return c.json({ error: err.message, code: err.code }, status);
       }
       return c.json({ error: err instanceof Error ? err.message : "读取子代理对话失败" }, 500);
+    }
+  });
+
+  // 安全读取子代理在父/子 brain 目录内生成的图片资源，供手机端内嵌缩略图与放大预览。
+  app.get("/api/threads/:id/subagent/:childId/asset", (c) => {
+    const threadId = c.req.param("id");
+    const childId = c.req.param("childId");
+    const assetPath = c.req.query("path")?.trim() ?? "";
+    if (!assetPath) {
+      return c.json({ error: "缺少 path 参数", code: "INVALID_ID" }, 400);
+    }
+    try {
+      const asset = ctx.engines.readAgySubagentAsset(threadId, childId, assetPath);
+      return new Response(new Uint8Array(asset.buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": asset.mimeType,
+          "Content-Length": String(asset.buffer.byteLength),
+          "Cache-Control": "private, max-age=3600",
+        },
+      });
+    } catch (err) {
+      if (err instanceof AgySubagentError) {
+        const status = err.code === "NOT_FOUND" ? 404 : err.code === "FORBIDDEN" ? 403 : err.code === "TOO_LARGE" ? 413 : 400;
+        return c.json({ error: err.message, code: err.code }, status);
+      }
+      return c.json({ error: err instanceof Error ? err.message : "读取子代理图片失败" }, 500);
     }
   });
 

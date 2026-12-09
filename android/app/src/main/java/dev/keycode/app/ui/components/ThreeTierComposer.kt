@@ -298,16 +298,31 @@ fun ThreeTierComposer(
 
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val materialStyle = LocalUiMaterialStyle.current
+    val isRetro = materialStyle == UiMaterialStyle.RETRO_LCD
+    val isSkeuo = materialStyle == UiMaterialStyle.SKEUOMORPHIC
+    val isHakimi = materialStyle == UiMaterialStyle.ANIME_HAKIMI
     val retro = retroLcdTokens(dark)
-    val composerShape = if (isRetro) RoundedCornerShape(8.dp) else RoundedCornerShape(28.dp)
+    val skeuo = skeuoTokens(dark)
+    val hakimi = hakimiTokens(dark)
+    val composerShape = when {
+        isRetro -> RoundedCornerShape(8.dp)
+        isSkeuo -> RoundedCornerShape(18.dp)
+        isHakimi -> RoundedCornerShape(20.dp)
+        else -> RoundedCornerShape(28.dp)
+    }
     val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
     val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, top = 0.dp, end = 10.dp, bottom = 10.dp),
+            .padding(
+                start = 10.dp,
+                top = if (isHakimi) 12.dp else 0.dp,
+                end = 10.dp,
+                bottom = 10.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Independent Floating 22dp Liquid Glass Autocomplete Popover (8dp gap above Composer)
@@ -374,8 +389,8 @@ fun ThreeTierComposer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(composerShape)
-                    .then(if (isRetro) Modifier.padding(8.dp) else Modifier),
-                verticalArrangement = if (isRetro) Arrangement.spacedBy(7.dp) else Arrangement.Top,
+                    .then(if (isRetro || isSkeuo || isHakimi) Modifier.padding(if (isSkeuo || isHakimi) 9.dp else 8.dp) else Modifier),
+                verticalArrangement = if (isRetro || isSkeuo || isHakimi) Arrangement.spacedBy(7.dp) else Arrangement.Top,
             ) {
                 if (showTopTelemetryHeader) {
                     ComposerTopTelemetryHeader(
@@ -393,7 +408,7 @@ fun ThreeTierComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
-                            if (isRetro) {
+                            if (isRetro || isSkeuo || isHakimi) {
                                 Modifier
                             } else {
                                 Modifier.padding(
@@ -404,7 +419,7 @@ fun ThreeTierComposer(
                                 )
                             },
                         ),
-                    verticalArrangement = Arrangement.spacedBy(if (isRetro) 7.dp else 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isRetro || isSkeuo || isHakimi) 7.dp else 8.dp),
                 ) {
             // Row 1: Inline Attachments Strip + Borderless Expanding Input Area
             if (!voiceState.isActive) {
@@ -414,12 +429,26 @@ fun ThreeTierComposer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
-                        if (isRetro) {
-                            Modifier
+                        when {
+                            isRetro -> Modifier
                                 .retroInputWell(dark = dark, cornerRadius = 5.dp)
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
-                        } else {
-                            Modifier
+                            isSkeuo -> Modifier
+                                .skeuoRecessedWell(
+                                    cornerRadius = 11.dp,
+                                    dark = dark,
+                                    focused = isInputFocused,
+                                    accentColor = palette.accent,
+                                )
+                                .padding(horizontal = 11.dp, vertical = 9.dp)
+                            isHakimi -> Modifier
+                                .hakimiInputWell(
+                                    cornerRadius = 14.dp,
+                                    dark = dark,
+                                    focused = isInputFocused,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                            else -> Modifier
                         },
                     )
                     .clickable(
@@ -1148,11 +1177,14 @@ fun ThreeTierComposer(
                             "stop" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(width = if (isRetro) 38.dp else 36.dp, height = if (isRetro) 34.dp else 36.dp)
+                                        .size(
+                                            width = if (isRetro || isSkeuo || isHakimi) 38.dp else 36.dp,
+                                            height = if (isRetro || isSkeuo || isHakimi) 34.dp else 36.dp,
+                                        )
                                         .springPress(0.90f)
                                         .then(
-                                            if (isRetro) {
-                                                Modifier.retroHardBox(
+                                            when {
+                                                isRetro -> Modifier.retroHardBox(
                                                     cornerRadius = 5.dp,
                                                     backgroundColor = retro.stopRed,
                                                     borderColor = retro.border,
@@ -1162,8 +1194,23 @@ fun ThreeTierComposer(
                                                     shadowOffsetY = 2.dp,
                                                     topBevelColor = Color.White.copy(alpha = 0.35f),
                                                 )
-                                            } else {
-                                                Modifier
+                                                isSkeuo -> Modifier.skeuoTactileButton(
+                                                    cornerRadius = 10.dp,
+                                                    topColor = skeuo.stopKeyTop,
+                                                    bottomColor = skeuo.stopKeyBottom,
+                                                    bevelColor = Color.White.copy(alpha = 0.36f),
+                                                    shadowColor = skeuo.contactShadow,
+                                                    borderColor = skeuo.border,
+                                                )
+                                                isHakimi -> Modifier.hakimiPawButton(
+                                                    cornerRadius = 14.dp,
+                                                    startColor = hakimi.stopBtnStart,
+                                                    endColor = hakimi.stopBtnEnd,
+                                                    shadowColor = hakimi.celShadow,
+                                                    glossColor = hakimi.glossHighlight,
+                                                    goldRim = hakimi.goldTrim,
+                                                )
+                                                else -> Modifier
                                                     .clip(CircleShape)
                                                     .background(palette.dangerSoft)
                                             },
@@ -1177,7 +1224,7 @@ fun ThreeTierComposer(
                                     KcIcon(
                                         resId = R.drawable.ic_kc_stop,
                                         size = 15.dp,
-                                        tint = if (isRetro) Color.White else palette.danger,
+                                        tint = if (isRetro || isSkeuo || isHakimi) Color.White else palette.danger,
                                     )
                                 }
                             }
@@ -1186,8 +1233,8 @@ fun ThreeTierComposer(
                                     modifier = Modifier
                                         .springPress(0.92f)
                                         .then(
-                                            if (isRetro) {
-                                                Modifier.retroHardBox(
+                                            when {
+                                                isRetro -> Modifier.retroHardBox(
                                                     cornerRadius = 5.dp,
                                                     backgroundColor = retro.sendYellow,
                                                     borderColor = retro.border,
@@ -1197,8 +1244,23 @@ fun ThreeTierComposer(
                                                     shadowOffsetY = 2.dp,
                                                     topBevelColor = retro.sendYellowHighlight,
                                                 )
-                                            } else {
-                                                Modifier
+                                                isSkeuo -> Modifier.skeuoTactileButton(
+                                                    cornerRadius = 10.dp,
+                                                    topColor = skeuo.keyCapTop,
+                                                    bottomColor = skeuo.keyCapBottom,
+                                                    bevelColor = skeuo.keyCapBevel,
+                                                    shadowColor = skeuo.contactShadow,
+                                                    borderColor = skeuo.border,
+                                                )
+                                                isHakimi -> Modifier.hakimiPawButton(
+                                                    cornerRadius = 14.dp,
+                                                    startColor = hakimi.pawBtnStart,
+                                                    endColor = hakimi.pawBtnEnd,
+                                                    shadowColor = hakimi.celShadow,
+                                                    glossColor = hakimi.glossHighlight,
+                                                    goldRim = hakimi.goldTrim,
+                                                )
+                                                else -> Modifier
                                                     .clip(CircleShape)
                                                     .background(palette.accent)
                                             },
@@ -1214,7 +1276,12 @@ fun ThreeTierComposer(
                                     KcIcon(
                                         resId = R.drawable.ic_kc_bolt,
                                         size = 13.dp,
-                                        tint = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                                        tint = when {
+                                            isRetro -> retro.sendYellowInk
+                                            isSkeuo -> skeuo.keyCapInk
+                                            isHakimi -> hakimi.pawBtnInk
+                                            else -> palette.onAccent
+                                        },
                                     )
                                     Text(
                                         text = "引导",
@@ -1222,18 +1289,26 @@ fun ThreeTierComposer(
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                                         ),
-                                        color = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                                        color = when {
+                                            isRetro -> retro.sendYellowInk
+                                            isSkeuo -> skeuo.keyCapInk
+                                            isHakimi -> hakimi.pawBtnInk
+                                            else -> palette.onAccent
+                                        },
                                     )
                                 }
                             }
                             "send" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(width = if (isRetro) 38.dp else 36.dp, height = if (isRetro) 34.dp else 36.dp)
+                                        .size(
+                                            width = if (isRetro || isSkeuo || isHakimi) 38.dp else 36.dp,
+                                            height = if (isRetro || isSkeuo || isHakimi) 34.dp else 36.dp,
+                                        )
                                         .springPress(0.90f)
                                         .then(
-                                            if (isRetro) {
-                                                Modifier.retroHardBox(
+                                            when {
+                                                isRetro -> Modifier.retroHardBox(
                                                     cornerRadius = 5.dp,
                                                     backgroundColor = retro.sendYellow,
                                                     borderColor = retro.border,
@@ -1243,8 +1318,23 @@ fun ThreeTierComposer(
                                                     shadowOffsetY = 2.dp,
                                                     topBevelColor = retro.sendYellowHighlight,
                                                 )
-                                            } else {
-                                                Modifier
+                                                isSkeuo -> Modifier.skeuoTactileButton(
+                                                    cornerRadius = 10.dp,
+                                                    topColor = skeuo.keyCapTop,
+                                                    bottomColor = skeuo.keyCapBottom,
+                                                    bevelColor = skeuo.keyCapBevel,
+                                                    shadowColor = skeuo.contactShadow,
+                                                    borderColor = skeuo.border,
+                                                )
+                                                isHakimi -> Modifier.hakimiPawButton(
+                                                    cornerRadius = 14.dp,
+                                                    startColor = hakimi.pawBtnStart,
+                                                    endColor = hakimi.pawBtnEnd,
+                                                    shadowColor = hakimi.celShadow,
+                                                    glossColor = hakimi.glossHighlight,
+                                                    goldRim = hakimi.goldTrim,
+                                                )
+                                                else -> Modifier
                                                     .clip(CircleShape)
                                                     .background(palette.accent)
                                             },
@@ -1258,7 +1348,12 @@ fun ThreeTierComposer(
                                     KcIcon(
                                         resId = R.drawable.ic_kc_send_up,
                                         size = 17.dp,
-                                        tint = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                                        tint = when {
+                                            isRetro -> retro.sendYellowInk
+                                            isSkeuo -> skeuo.keyCapInk
+                                            isHakimi -> hakimi.pawBtnInk
+                                            else -> palette.onAccent
+                                        },
                                     )
                                 }
                             }

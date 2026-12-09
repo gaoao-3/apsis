@@ -123,7 +123,13 @@ import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.PendingUiFormField
 import dev.keycode.app.data.PendingUiRequest
 import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.HakimiAvatarMood
+import dev.keycode.app.ui.components.HakimiGeminiAvatar
 import dev.keycode.app.ui.components.LocalUiMaterialStyle
+import dev.keycode.app.ui.components.hakimiAnimeCard
+import dev.keycode.app.ui.components.hakimiCelPill
+import dev.keycode.app.ui.components.hakimiTokens
+import dev.keycode.app.ui.components.resolveHakimiApprovalMood
 import dev.keycode.app.ui.components.retroHardBox
 import dev.keycode.app.ui.components.retroInputWell
 import dev.keycode.app.ui.components.retroLcdScreen
@@ -233,23 +239,41 @@ internal fun PendingRequestBanner(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
+    val materialStyle = LocalUiMaterialStyle.current
+    val isRetro = materialStyle == UiMaterialStyle.RETRO_LCD
+    val isHakimi = materialStyle == UiMaterialStyle.ANIME_HAKIMI
     val retro = retroLcdTokens(dark)
+    val hakimi = hakimiTokens(dark)
     val codeFont = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
     val presentation = remember(request.id, request.title, request.message) { analyzePendingRequest(request) }
     var inputVal by remember(request.id) { mutableStateOf(request.prefill.orEmpty()) }
     val isQuestionForm = request.method == "form" && request.fields.isNotEmpty()
     val isQuestionSelect = request.method == "select"
+    val isQuestion = isQuestionForm || isQuestionSelect
+    val hakimiApprovalMood = remember(presentation.riskLevel, presentation.isSandboxBypass, isQuestion) {
+        resolveHakimiApprovalMood(
+            riskLevelKey = presentation.riskLevel.name,
+            isQuestion = isQuestion,
+            isSandboxBypass = presentation.isSandboxBypass,
+        )
+    }
 
     val accentColor = when {
-        isQuestionForm || isQuestionSelect -> if (isRetro) retro.sendYellow else palette.accent
+        isHakimi && isQuestion -> hakimi.auroraMid
+        isHakimi && (presentation.isSandboxBypass || presentation.riskLevel == ApprovalRiskLevel.DANGER) -> hakimi.eyeLeftRuby
+        isHakimi && presentation.riskLevel == ApprovalRiskLevel.CAUTION -> hakimi.eyeRightGold
+        isHakimi -> hakimi.auroraStart
+        isQuestion -> if (isRetro) retro.sendYellow else palette.accent
         presentation.riskLevel == ApprovalRiskLevel.DANGER -> palette.danger
         presentation.riskLevel == ApprovalRiskLevel.CAUTION -> palette.warning
         else -> palette.success
     }
     val containerBg = when {
         isRetro -> retro.card
-        presentation.riskLevel == ApprovalRiskLevel.DANGER && !isQuestionForm && !isQuestionSelect ->
+        isHakimi && !isQuestion && (presentation.isSandboxBypass || presentation.riskLevel == ApprovalRiskLevel.DANGER) ->
+            if (dark) androidx.compose.ui.graphics.Color(0xFF2B1730) else androidx.compose.ui.graphics.Color(0xFFFFF1F6)
+        isHakimi -> hakimi.cardBg
+        presentation.riskLevel == ApprovalRiskLevel.DANGER && !isQuestion ->
             palette.dangerSoft.copy(alpha = 0.92f)
         else -> palette.card
     }
@@ -258,19 +282,30 @@ internal fun PendingRequestBanner(
         .fillMaxWidth()
         .padding(horizontal = 10.dp, vertical = 4.dp)
         .then(
-            if (isRetro) {
-                Modifier.retroHardBox(
+            when {
+                isRetro -> Modifier.retroHardBox(
                     cornerRadius = 8.dp,
                     backgroundColor = containerBg,
-                    borderColor = if (presentation.riskLevel == ApprovalRiskLevel.DANGER && !isQuestionForm && !isQuestionSelect) palette.danger else retro.border,
+                    borderColor = if (presentation.riskLevel == ApprovalRiskLevel.DANGER && !isQuestion) palette.danger else retro.border,
                     shadowColor = retro.hardShadow,
                     borderWidth = 2.dp,
                     shadowOffsetX = 2.5.dp,
                     shadowOffsetY = 3.dp,
                     topBevelColor = retro.topBevel,
                 )
-            } else {
-                Modifier
+                isHakimi -> Modifier.hakimiAnimeCard(
+                    cornerRadius = 18.dp,
+                    dark = dark,
+                    backgroundColor = containerBg,
+                    accentBorder = when (hakimiApprovalMood) {
+                        HakimiAvatarMood.HISSING -> hakimi.eyeLeftRuby
+                        HakimiAvatarMood.ALERT -> hakimi.eyeRightGold
+                        else -> hakimi.goldTrim
+                    },
+                    shadowOffsetY = 3.dp,
+                    showSparkle = true,
+                )
+                else -> Modifier
                     .clip(RoundedCornerShape(16.dp))
                     .background(containerBg)
                     .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
@@ -285,45 +320,84 @@ internal fun PendingRequestBanner(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isHakimi) 9.dp else 6.dp),
             ) {
-                Icon(
-                    imageVector = when {
-                        isQuestionForm || isQuestionSelect -> Icons.Rounded.Psychology
-                        presentation.riskLevel == ApprovalRiskLevel.DANGER -> Icons.Rounded.Error
-                        else -> Icons.Rounded.Build
-                    },
-                    contentDescription = null,
-                    tint = if (isRetro && (isQuestionForm || isQuestionSelect)) retro.foreground else accentColor,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = presentation.cleanTitle,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = palette.foreground,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                if (isHakimi) {
+                    HakimiGeminiAvatar(
+                        size = 38.dp,
+                        dark = dark,
+                        mood = hakimiApprovalMood,
+                    )
+                } else {
+                    Icon(
+                        imageVector = when {
+                            isQuestion -> Icons.Rounded.Psychology
+                            presentation.riskLevel == ApprovalRiskLevel.DANGER -> Icons.Rounded.Error
+                            else -> Icons.Rounded.Build
+                        },
+                        contentDescription = null,
+                        tint = if (isRetro && isQuestion) retro.foreground else accentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Column(
                     modifier = Modifier.weight(1f),
-                )
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = presentation.cleanTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.foreground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isHakimi) {
+                        val hakimiHint = when {
+                            isQuestion -> "哈基米歪头等你回答喵 ✦"
+                            presentation.isSandboxBypass || presentation.riskLevel == ApprovalRiskLevel.DANGER ->
+                                "猫猫高危炸毛警戒 >_< 请仔细核对！"
+                            presentation.riskLevel == ApprovalRiskLevel.SAFE -> "哈基米初审安全，确认后放行 !"
+                            else -> "哈基米正在盯紧审批，请核实后确认 !"
+                        }
+                        Text(
+                            text = hakimiHint,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 val badgeText = when {
-                    isQuestionForm || isQuestionSelect -> "提问"
-                    presentation.isSandboxBypass -> "突破沙箱"
-                    presentation.riskLevel == ApprovalRiskLevel.DANGER -> "高危"
-                    presentation.riskLevel == ApprovalRiskLevel.SAFE -> "安全"
-                    else -> "需确认"
+                    isQuestion -> if (isHakimi) "提问 ✦" else "提问"
+                    presentation.isSandboxBypass -> if (isHakimi) "炸毛拦截" else "突破沙箱"
+                    presentation.riskLevel == ApprovalRiskLevel.DANGER -> if (isHakimi) "高危 >_<" else "高危"
+                    presentation.riskLevel == ApprovalRiskLevel.SAFE -> if (isHakimi) "安全 ✦" else "安全"
+                    else -> if (isHakimi) "盯紧审批 !" else "需确认"
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(if (isRetro) 4.dp else 6.dp))
-                        .background(
-                            if (isRetro && (isQuestionForm || isQuestionSelect)) retro.sendYellow
-                            else accentColor.copy(alpha = 0.16f),
-                        )
                         .then(
-                            if (isRetro) Modifier.border(1.25.dp, retro.border, RoundedCornerShape(4.dp))
-                            else Modifier,
+                            when {
+                                isRetro -> Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (isQuestion) retro.sendYellow else accentColor.copy(alpha = 0.16f))
+                                    .border(1.25.dp, retro.border, RoundedCornerShape(4.dp))
+                                isHakimi -> Modifier.hakimiCelPill(
+                                    cornerRadius = 10.dp,
+                                    dark = dark,
+                                    backgroundColor = accentColor.copy(alpha = if (dark) 0.24f else 0.14f),
+                                    highlightGold = hakimiApprovalMood == HakimiAvatarMood.ALERT,
+                                )
+                                else -> Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(accentColor.copy(alpha = 0.16f))
+                            },
                         )
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .padding(horizontal = if (isHakimi) 8.dp else 6.dp, vertical = if (isHakimi) 3.dp else 2.dp),
                 ) {
                     Text(
                         text = badgeText,
@@ -331,7 +405,7 @@ internal fun PendingRequestBanner(
                             fontWeight = FontWeight.Bold,
                             fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                         ),
-                        color = if (isRetro && (isQuestionForm || isQuestionSelect)) retro.sendYellowInk else accentColor,
+                        color = if (isRetro && isQuestion) retro.sendYellowInk else accentColor,
                         maxLines = 1,
                         softWrap = false,
                     )

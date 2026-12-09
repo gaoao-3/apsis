@@ -1,5 +1,8 @@
 package dev.keycode.app.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -17,6 +20,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,15 +29,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,16 +76,37 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.AgyCapabilitiesOverview
+import dev.keycode.app.data.AgyCustomizationContentResponse
 import dev.keycode.app.data.AgyCustomizationItem
 import dev.keycode.app.data.AgyMcpServerInfo
 import dev.keycode.app.data.AgyPluginInfo
 import dev.keycode.app.data.AgyStorageSummary
+import dev.keycode.app.data.AgyStoredConversationInfo
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
 import java.util.Locale
+
+private object AgyCapabilitiesOverviewCache {
+    private val map = LinkedHashMap<String, AgyCapabilitiesOverview>(16, 0.75f, true)
+
+    @Synchronized
+    fun get(key: String): AgyCapabilitiesOverview? = map[key]
+
+    @Synchronized
+    fun put(key: String, value: AgyCapabilitiesOverview) {
+        map[key] = value
+        while (map.size > 16) {
+            val oldest = map.entries.firstOrNull()?.key ?: break
+            map.remove(oldest)
+        }
+    }
+}
 
 internal fun formatBytesCompact(bytes: Long): String {
     val safe = bytes.coerceAtLeast(0L)
@@ -99,15 +129,38 @@ internal fun customizationKindLabel(kind: String): String =
         else -> kind
     }
 
+internal fun customizationScopeLabel(scope: String): String =
+    when (scope.lowercase(Locale.US)) {
+        "workspace" -> "项目"
+        "global" -> "全局"
+        "plugin" -> "插件"
+        "builtin" -> "内置"
+        else -> scope
+    }
+
 internal fun filterAgyCustomizations(
     items: List<AgyCustomizationItem>,
     selectedKind: String?,
-): List<AgyCustomizationItem> =
-    if (selectedKind.isNullOrBlank()) {
-        items
-    } else {
-        items.filter { it.kind.equals(selectedKind, ignoreCase = true) }
+    query: String = "",
+): List<AgyCustomizationItem> {
+    val q = query.trim().lowercase(Locale.US)
+    return items.filter { item ->
+        val kindOk = selectedKind.isNullOrBlank() || item.kind.equals(selectedKind, ignoreCase = true)
+        val queryOk = q.isEmpty() ||
+            item.name.lowercase(Locale.US).contains(q) ||
+            item.description.lowercase(Locale.US).contains(q) ||
+            item.path.lowercase(Locale.US).contains(q)
+        kindOk && queryOk
     }
+}
+
+internal fun trimChangelogAtLineBoundary(raw: String, maxChars: Int = 8000): String {
+    if (raw.length <= maxChars) return raw
+    val slice = raw.substring(0, maxChars)
+    val lastNewline = slice.lastIndexOf('\n')
+    val clean = if (lastNewline > maxChars / 2) slice.substring(0, lastNewline) else slice
+    return "$clean\n\n…（已截断，完整日志可在宿主机运行 agy changelog 查看）"
+}
 
 internal fun parseArgsLine(raw: String): List<String> =
     raw.trim()
@@ -131,6 +184,12 @@ internal fun parseEnvLines(raw: String): Map<String, String> {
     return result
 }
 
+private fun copyTextToClipboard(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(context, "已复制：$label", Toast.LENGTH_SHORT).show()
+}
+
 private enum class AgyCapTab(val label: String) {
     MCP("MCP"),
     PLUGINS("插件"),
@@ -138,9 +197,20 @@ private enum class AgyCapTab(val label: String) {
     STORAGE("存储 CLI"),
 }
 
+private data class CustomizationModalRequest(
+    val path: String,
+    val title: String,
+    val kind: String,
+    val scope: String,
+    val editable: Boolean,
+    val isCreateNew: Boolean = false,
+    val initialContent: String = "",
+)
+
 /**
  * Antigravity 能力中心底部抽屉：
- * 集中管理宿主机 agy 的 MCP 服务器、插件、工作区/全局规则技能、磁盘存储压缩与 CLI 更新日志。
+ * 集中管理宿主机 agy 的 MCP 服务器、插件、工作区/全局/插件/内置规则技能（支持全文预览与在线编辑）、
+ * 多账号影子 HOME 存储压缩与 CLI 更新日志。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,6 +221,7 @@ fun AntigravityCapabilitiesSheet(
     accountId: String? = null,
     onDismiss: () -> Unit,
 ) {
+    val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
@@ -159,50 +230,89 @@ fun AntigravityCapabilitiesSheet(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
-    var overview by remember { mutableStateOf<AgyCapabilitiesOverview?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    val initialThreadAccount = remember(threadId, accountId, state.threads) {
+        accountId ?: threadId?.let { tid -> state.threads.find { it.id == tid }?.agyAccount }
+    }
+    var selectedAccountId by remember(threadId, accountId) { mutableStateOf(initialThreadAccount) }
+
+    val activeCreds = store.currentCreds()
+    val cacheKey = remember(activeCreds?.baseUrl, threadId, cwd, selectedAccountId) {
+        "${activeCreds?.baseUrl.orEmpty()}|${threadId.orEmpty()}|${cwd.orEmpty()}|${selectedAccountId.orEmpty()}"
+    }
+
+    var overview by remember(cacheKey) { mutableStateOf(AgyCapabilitiesOverviewCache.get(cacheKey)) }
+    var loading by remember(cacheKey) { mutableStateOf(overview == null) }
+    var refreshing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var activeTab by remember { mutableStateOf(AgyCapTab.MCP) }
     var reloadNonce by remember { mutableIntStateOf(0) }
+    var forceNextReload by remember { mutableStateOf(false) }
 
     // Mutation busy states
     var mutatingKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showAddMcpForm by remember { mutableStateOf(false) }
+    var mcpFormResetNonce by remember { mutableIntStateOf(0) }
     var pendingDeleteMcp by remember { mutableStateOf<AgyMcpServerInfo?>(null) }
+
+    // Customizations tab state
     var selectedCustomKind by remember { mutableStateOf<String?>(null) }
+    var customSearchQuery by remember { mutableStateOf("") }
+    var builtinExpanded by remember { mutableStateOf(false) }
+    var viewingCustom by remember { mutableStateOf<CustomizationModalRequest?>(null) }
 
     // Storage & CLI tab state
-    var compacting by remember { mutableStateOf(false) }
+    var compactingAll by remember { mutableStateOf(false) }
+    var compactingSessionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmCompactAll by remember { mutableStateOf(false) }
     var compactOutput by remember { mutableStateOf<String?>(null) }
     var changelogExpanded by remember { mutableStateOf(false) }
     var changelogLoading by remember { mutableStateOf(false) }
     var changelogText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(threadId, cwd, accountId, reloadNonce) {
-        loading = true
+    val orderedAccounts = remember(state.agyAccounts) {
+        state.agyAccounts.sortedWith(
+            compareByDescending<AgyAccountInfo> { it.isDefault }
+                .thenBy { it.displayName().lowercase(Locale.US) },
+        )
+    }
+
+    LaunchedEffect(cacheKey, reloadNonce) {
+        val cached = AgyCapabilitiesOverviewCache.get(cacheKey)
+        if (cached != null && overview == null) {
+            overview = cached
+        }
+        loading = overview == null
+        refreshing = true
         errorMsg = null
         val creds = store.currentCreds()
         if (creds == null) {
             errorMsg = "未连接到开发主机"
             loading = false
+            refreshing = false
             return@LaunchedEffect
         }
+        val force = forceNextReload
+        forceNextReload = false
         runCatching {
             store.api.fetchAgyCapabilities(
                 creds = creds,
                 threadId = threadId,
                 cwd = cwd,
-                accountId = accountId,
+                accountId = selectedAccountId,
+                force = force,
             )
-        }.onSuccess {
-            overview = it
+        }.onSuccess { fetched ->
+            AgyCapabilitiesOverviewCache.put(cacheKey, fetched)
+            overview = fetched
         }.onFailure { err ->
             errorMsg = err.message ?: "加载 Antigravity 能力中心失败"
         }
         loading = false
+        refreshing = false
     }
 
-    fun triggerReload() {
+    fun triggerReload(force: Boolean = false) {
+        forceNextReload = force
         reloadNonce++
     }
 
@@ -212,42 +322,34 @@ fun AntigravityCapabilitiesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.86f)
+                .fillMaxHeight(0.88f)
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp),
         ) {
-            // Header
+            // Header（简洁不拥挤，版本号并入副标题行）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Antigravity 能力中心",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = palette.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        overview?.cliVersion?.let { ver ->
-                            AgyCapPill(
-                                text = "v$ver",
-                                color = palette.accent,
-                                isRetro = isRetro,
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Antigravity 能力中心",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     val subtitle = buildString {
+                        overview?.cliVersion?.let { ver ->
+                            append("agy v$ver · ")
+                        }
                         val ws = overview?.workspacePath?.substringAfterLast('/')
                         if (!ws.isNullOrBlank()) {
                             append("项目：$ws")
                         } else {
-                            append("全局宿主机环境")
+                            append("全局环境")
                         }
                         overview?.storage?.let { st ->
                             append(" · ${st.conversationCount} 会话 · ${formatBytesCompact(st.totalBytes)}")
@@ -265,11 +367,11 @@ fun AntigravityCapabilitiesSheet(
                 IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        triggerReload()
+                        triggerReload(force = true)
                     },
-                    enabled = !loading,
+                    enabled = !refreshing,
                 ) {
-                    if (loading) {
+                    if (refreshing) {
                         CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else {
                         Icon(
@@ -285,6 +387,51 @@ fun AntigravityCapabilitiesSheet(
                         contentDescription = "关闭",
                         tint = palette.secondaryText,
                     )
+                }
+            }
+
+            // 多账号影子 HOME 切换条（宿主机存在多账号时展示）
+            if (orderedAccounts.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "账号",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                    )
+                    AccountChip(
+                        label = "默认宿主",
+                        selected = selectedAccountId == null,
+                        isRetro = isRetro,
+                        onClick = {
+                            if (selectedAccountId != null) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                compactOutput = null
+                                selectedAccountId = null
+                            }
+                        },
+                    )
+                    orderedAccounts.forEach { acc ->
+                        val active = selectedAccountId == acc.id
+                        AccountChip(
+                            label = acc.displayName(),
+                            selected = active,
+                            isRetro = isRetro,
+                            onClick = {
+                                if (!active) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    compactOutput = null
+                                    selectedAccountId = acc.id
+                                }
+                            },
+                        )
+                    }
                 }
             }
 
@@ -388,7 +535,7 @@ fun AntigravityCapabilitiesSheet(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = palette.danger,
                             )
-                            OutlinedButton(onClick = { triggerReload() }) {
+                            OutlinedButton(onClick = { triggerReload(force = true) }) {
                                 Text("重试")
                             }
                         }
@@ -403,8 +550,13 @@ fun AntigravityCapabilitiesSheet(
                                 servers = data.mcpServers,
                                 mutatingKeys = mutatingKeys,
                                 showAddForm = showAddMcpForm,
+                                formResetNonce = mcpFormResetNonce,
                                 isRetro = isRetro,
                                 onToggleAddForm = { showAddMcpForm = !showAddMcpForm },
+                                onJumpToPlugins = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeTab = AgyCapTab.PLUGINS
+                                },
                                 onAddServer = { name, transport, commandOrUrl, args, env ->
                                     scope.launch {
                                         val creds = store.currentCreds() ?: return@launch
@@ -420,9 +572,10 @@ fun AntigravityCapabilitiesSheet(
                                                 env = env,
                                             )
                                         }.onSuccess {
+                                            mcpFormResetNonce++
                                             showAddMcpForm = false
                                             Toast.makeText(context, "已添加 MCP：$name", Toast.LENGTH_SHORT).show()
-                                            triggerReload()
+                                            triggerReload(force = true)
                                         }.onFailure { err ->
                                             Toast.makeText(context, err.message ?: "添加 MCP 失败", Toast.LENGTH_SHORT).show()
                                         }
@@ -442,7 +595,7 @@ fun AntigravityCapabilitiesSheet(
                                                 if (enabled) "已启用 ${server.name}" else "已停用 ${server.name}",
                                                 Toast.LENGTH_SHORT,
                                             ).show()
-                                            triggerReload()
+                                            triggerReload(force = true)
                                         }.onFailure { err ->
                                             Toast.makeText(context, err.message ?: "切换失败", Toast.LENGTH_SHORT).show()
                                         }
@@ -472,7 +625,7 @@ fun AntigravityCapabilitiesSheet(
                                                 if (enabled) "已启用插件 ${plugin.name}" else "已停用插件 ${plugin.name}",
                                                 Toast.LENGTH_SHORT,
                                             ).show()
-                                            triggerReload()
+                                            triggerReload(force = true)
                                         }.onFailure { err ->
                                             Toast.makeText(context, err.message ?: "切换插件失败", Toast.LENGTH_SHORT).show()
                                         }
@@ -486,9 +639,37 @@ fun AntigravityCapabilitiesSheet(
                             AgyCustomizationsTabContent(
                                 modifier = Modifier.weight(1f),
                                 items = data.customizations,
+                                workspacePath = data.workspacePath,
                                 selectedKind = selectedCustomKind,
+                                searchQuery = customSearchQuery,
+                                builtinExpanded = builtinExpanded,
                                 isRetro = isRetro,
                                 onSelectKind = { selectedCustomKind = it },
+                                onSearchQueryChange = { customSearchQuery = it },
+                                onToggleBuiltinExpanded = { builtinExpanded = !builtinExpanded },
+                                onOpenItem = { item ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewingCustom = CustomizationModalRequest(
+                                        path = item.path,
+                                        title = item.name,
+                                        kind = item.kind,
+                                        scope = item.scope,
+                                        editable = item.editable,
+                                    )
+                                },
+                                onCreateWorkspaceGemini = { wsPath ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val targetPath = "${wsPath.trimEnd('/')}/GEMINI.md"
+                                    viewingCustom = CustomizationModalRequest(
+                                        path = targetPath,
+                                        title = "GEMINI.md",
+                                        kind = "rule",
+                                        scope = "workspace",
+                                        editable = true,
+                                        isCreateNew = true,
+                                        initialContent = "# 项目规则 (GEMINI.md)\n\n- 代码风格与架构约定：\n- 测试与构建命令：\n",
+                                    )
+                                },
                             )
                         }
 
@@ -497,37 +678,79 @@ fun AntigravityCapabilitiesSheet(
                                 modifier = Modifier.weight(1f),
                                 storage = data.storage,
                                 homePath = data.homePath,
-                                compacting = compacting,
+                                compactingAll = compactingAll,
+                                compactingSessionIds = compactingSessionIds,
                                 compactOutput = compactOutput,
                                 changelogExpanded = changelogExpanded,
                                 changelogLoading = changelogLoading,
                                 changelogText = changelogText,
                                 isRetro = isRetro,
-                                onRunCompact = { dryRun, undo ->
+                                onDryRunAll = {
                                     scope.launch {
                                         val creds = store.currentCreds() ?: return@launch
-                                        compacting = true
+                                        compactingAll = true
                                         runCatching {
                                             store.api.compactAgyConversations(
                                                 creds = creds,
                                                 threadId = threadId,
-                                                dryRun = dryRun,
-                                                undo = undo,
+                                                accountId = selectedAccountId,
+                                                scope = "all",
+                                                dryRun = true,
                                             )
                                         }.onSuccess { res ->
-                                            compactOutput = res.output.ifBlank {
-                                                when {
-                                                    undo -> "已完成撤销恢复"
-                                                    dryRun -> "预演完成（无变更）"
-                                                    else -> "压缩完成"
-                                                }
-                                            }
-                                            if (!dryRun) triggerReload()
+                                            compactOutput = res.output.ifBlank { "预演完成（当前无需要压缩的闲置会话）" }
                                         }.onFailure { err ->
-                                            compactOutput = "执行失败：${err.message ?: "未知错误"}"
+                                            compactOutput = "预演失败：${err.message ?: "未知错误"}"
                                         }
-                                        compacting = false
+                                        compactingAll = false
                                     }
+                                },
+                                onRequestCompactAll = { confirmCompactAll = true },
+                                onUndoCompact = {
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        compactingAll = true
+                                        runCatching {
+                                            store.api.compactAgyConversations(
+                                                creds = creds,
+                                                threadId = threadId,
+                                                accountId = selectedAccountId,
+                                                scope = "all",
+                                                undo = true,
+                                            )
+                                        }.onSuccess { res ->
+                                            compactOutput = res.output.ifBlank { "已完成撤销恢复" }
+                                            triggerReload(force = false)
+                                        }.onFailure { err ->
+                                            compactOutput = "撤销失败：${err.message ?: "未知错误"}"
+                                        }
+                                        compactingAll = false
+                                    }
+                                },
+                                onCompactSingle = { conv ->
+                                    scope.launch {
+                                        val creds = store.currentCreds() ?: return@launch
+                                        compactingSessionIds = compactingSessionIds + conv.id
+                                        runCatching {
+                                            store.api.compactAgyConversations(
+                                                creds = creds,
+                                                threadId = threadId,
+                                                accountId = selectedAccountId,
+                                                sessionIds = listOf(conv.id),
+                                                dryRun = false,
+                                            )
+                                        }.onSuccess { res ->
+                                            compactOutput = "[${conv.title.ifBlank { conv.id.take(8) }}]\n" +
+                                                res.output.ifBlank { "单会话压缩完成" }
+                                            triggerReload(force = false)
+                                        }.onFailure { err ->
+                                            compactOutput = "压缩失败：${err.message ?: "未知错误"}"
+                                        }
+                                        compactingSessionIds = compactingSessionIds - conv.id
+                                    }
+                                },
+                                onCopySessionId = { conv ->
+                                    copyTextToClipboard(context, "会话 ID", conv.id)
                                 },
                                 onToggleChangelog = {
                                     val next = !changelogExpanded
@@ -551,6 +774,49 @@ fun AntigravityCapabilitiesSheet(
         }
     }
 
+    if (confirmCompactAll) {
+        AlertDialog(
+            onDismissRequest = { confirmCompactAll = false },
+            title = { Text("压缩全部闲置会话？") },
+            text = {
+                Text("将对当前账号下所有闲置 Antigravity 会话执行磁盘压缩（agy 会自动保留原始备份，支持随时撤销）。")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmCompactAll = false
+                        scope.launch {
+                            val creds = store.currentCreds() ?: return@launch
+                            compactingAll = true
+                            runCatching {
+                                store.api.compactAgyConversations(
+                                    creds = creds,
+                                    threadId = threadId,
+                                    accountId = selectedAccountId,
+                                    scope = "all",
+                                    dryRun = false,
+                                )
+                            }.onSuccess { res ->
+                                compactOutput = res.output.ifBlank { "全部闲置会话压缩完成" }
+                                triggerReload(force = false)
+                            }.onFailure { err ->
+                                compactOutput = "执行失败：${err.message ?: "未知错误"}"
+                            }
+                            compactingAll = false
+                        }
+                    },
+                ) {
+                    Text("开始压缩")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCompactAll = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
     pendingDeleteMcp?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteMcp = null },
@@ -567,7 +833,7 @@ fun AntigravityCapabilitiesSheet(
                             runCatching { store.api.removeAgyMcpServer(creds, target.name) }
                                 .onSuccess {
                                     Toast.makeText(context, "已移除 MCP：${target.name}", Toast.LENGTH_SHORT).show()
-                                    triggerReload()
+                                    triggerReload(force = true)
                                 }.onFailure { err ->
                                     Toast.makeText(context, err.message ?: "移除失败", Toast.LENGTH_SHORT).show()
                                 }
@@ -586,6 +852,50 @@ fun AntigravityCapabilitiesSheet(
             },
         )
     }
+
+    viewingCustom?.let { req ->
+        AgyCustomizationViewerDialog(
+            store = store,
+            request = req,
+            threadId = threadId,
+            cwd = cwd ?: overview?.workspacePath,
+            isRetro = isRetro,
+            onSaved = {
+                viewingCustom = null
+                Toast.makeText(context, "已保存 ${req.title}", Toast.LENGTH_SHORT).show()
+                triggerReload(force = false)
+            },
+            onDismiss = { viewingCustom = null },
+        )
+    }
+}
+
+@Composable
+private fun AccountChip(
+    label: String,
+    selected: Boolean,
+    isRetro: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (selected) palette.accent.copy(alpha = 0.16f) else Color.Transparent)
+            .border(1.dp, if (selected) palette.accent else palette.border, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            color = if (selected) palette.accent else palette.secondaryText,
+            maxLines = 1,
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -595,18 +905,20 @@ private fun AgyMcpTabContent(
     servers: List<AgyMcpServerInfo>,
     mutatingKeys: Set<String>,
     showAddForm: Boolean,
+    formResetNonce: Int,
     isRetro: Boolean,
     onToggleAddForm: () -> Unit,
+    onJumpToPlugins: () -> Unit,
     onAddServer: (name: String, transport: String, commandOrUrl: String, args: List<String>, env: Map<String, String>) -> Unit,
     onToggleServer: (AgyMcpServerInfo, Boolean) -> Unit,
     onRequestDelete: (AgyMcpServerInfo) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    var nameDraft by remember { mutableStateOf("") }
-    var transportDraft by remember { mutableStateOf("stdio") }
-    var commandDraft by remember { mutableStateOf("") }
-    var argsDraft by remember { mutableStateOf("") }
-    var envDraft by remember { mutableStateOf("") }
+    var nameDraft by remember(formResetNonce) { mutableStateOf("") }
+    var transportDraft by remember(formResetNonce) { mutableStateOf("stdio") }
+    var commandDraft by remember(formResetNonce) { mutableStateOf("") }
+    var argsDraft by remember(formResetNonce) { mutableStateOf("") }
+    var envDraft by remember(formResetNonce) { mutableStateOf("") }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -718,6 +1030,14 @@ private fun AgyMcpTabContent(
                                 onAddServer(nm, transportDraft, cmd, parsedArgs, parsedEnv)
                             },
                         ) {
+                            if (submitting) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
                             Text(if (submitting) "保存中…" else "保存到 agy")
                         }
                     }
@@ -744,17 +1064,19 @@ private fun AgyMcpTabContent(
         } else {
             items(servers, key = { "${it.source}:${it.name}" }) { server ->
                 val busy = "mcp:${server.name}" in mutatingKeys
+                val isPluginProvided = server.readOnly && server.source.startsWith("plugin:")
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .apsisSheetCard()
+                        .then(if (isPluginProvided) Modifier.clickable(onClick = onJumpToPlugins) else Modifier)
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -782,6 +1104,9 @@ private fun AgyMcpTabContent(
                                 }
                             }
                         }
+                        if (busy) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        }
                         if (!server.readOnly) {
                             IconButton(
                                 onClick = { onRequestDelete(server) },
@@ -802,7 +1127,13 @@ private fun AgyMcpTabContent(
                             enabled = !server.readOnly && !busy,
                         )
                     }
-                    if (server.commandOrUrl.isNotBlank()) {
+                    if (isPluginProvided) {
+                        Text(
+                            text = "由插件 ${server.source.removePrefix("plugin:")} 托管 · 点击前往「插件」页开关",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                        )
+                    } else if (server.commandOrUrl.isNotBlank()) {
                         val cmdLine = buildString {
                             append(server.commandOrUrl)
                             if (server.args.isNotEmpty()) {
@@ -819,12 +1150,6 @@ private fun AgyMcpTabContent(
                             color = palette.secondaryText,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                        )
-                    } else if (server.readOnly) {
-                        Text(
-                            text = "由插件托管提供，请在「插件」标签页开关",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedText,
                         )
                     }
                     if (server.envKeys.isNotEmpty()) {
@@ -923,6 +1248,9 @@ private fun AgyPluginsTabContent(
                                 )
                             }
                         }
+                        if (busy) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        }
                         Switch(
                             checked = plugin.enabled,
                             onCheckedChange = { next -> onTogglePlugin(plugin, next) },
@@ -973,14 +1301,28 @@ private fun AgyPluginsTabContent(
 private fun AgyCustomizationsTabContent(
     modifier: Modifier,
     items: List<AgyCustomizationItem>,
+    workspacePath: String?,
     selectedKind: String?,
+    searchQuery: String,
+    builtinExpanded: Boolean,
     isRetro: Boolean,
     onSelectKind: (String?) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleBuiltinExpanded: () -> Unit,
+    onOpenItem: (AgyCustomizationItem) -> Unit,
+    onCreateWorkspaceGemini: (String) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val filtered = remember(items, selectedKind) { filterAgyCustomizations(items, selectedKind) }
+    val filtered = remember(items, selectedKind, searchQuery) {
+        filterAgyCustomizations(items, selectedKind, searchQuery)
+    }
     val workspaceItems = remember(filtered) { filtered.filter { it.scope == "workspace" } }
-    val globalItems = remember(filtered) { filtered.filter { it.scope != "workspace" } }
+    val userAndPluginItems = remember(filtered) { filtered.filter { it.scope == "global" || it.scope == "plugin" } }
+    val builtinItems = remember(filtered) { filtered.filter { it.scope == "builtin" } }
+    val hasWorkspaceGemini = remember(items) {
+        items.any { it.scope == "workspace" && it.name.equals("GEMINI.md", ignoreCase = true) }
+    }
+    val showBuiltinNow = builtinExpanded || searchQuery.isNotBlank()
 
     val filterOptions = listOf(
         null to "全部",
@@ -996,12 +1338,39 @@ private fun AgyCustomizationsTabContent(
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        item(key = "custom-search") {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = { Text("搜索规则、技能或路径…", style = MaterialTheme.typography.bodySmall) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         item(key = "custom-filter-row") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 filterOptions.forEach { (kindKey, label) ->
                     val active = selectedKind == kindKey
@@ -1020,6 +1389,24 @@ private fun AgyCustomizationsTabContent(
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             ),
                             color = if (active) palette.accent else palette.secondaryText,
+                        )
+                    }
+                }
+                if (!workspacePath.isNullOrBlank() && !hasWorkspaceGemini) {
+                    Spacer(Modifier.width(4.dp))
+                    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+                    Box(
+                        modifier = Modifier
+                            .clip(shape)
+                            .background(palette.success.copy(alpha = 0.14f))
+                            .border(1.dp, palette.success.copy(alpha = 0.6f), shape)
+                            .clickable { onCreateWorkspaceGemini(workspacePath) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "+ 新建 GEMINI.md",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.success,
                         )
                     }
                 }
@@ -1054,21 +1441,53 @@ private fun AgyCustomizationsTabContent(
                 )
             }
             items(workspaceItems, key = { "ws:${it.path}:${it.name}" }) { item ->
-                AgyCustomizationCard(item = item, isRetro = isRetro)
+                AgyCustomizationCard(item = item, isRetro = isRetro, onClick = { onOpenItem(item) })
             }
         }
 
-        if (globalItems.isNotEmpty()) {
-            item(key = "hdr-global") {
+        if (userAndPluginItems.isNotEmpty()) {
+            item(key = "hdr-user-plugin") {
                 Text(
-                    text = "全局 ~/.gemini (${globalItems.size})",
+                    text = "用户全局与插件 (${userAndPluginItems.size})",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = palette.secondaryText,
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
-            items(globalItems, key = { "gl:${it.path}:${it.name}" }) { item ->
-                AgyCustomizationCard(item = item, isRetro = isRetro)
+            items(userAndPluginItems, key = { "up:${it.path}:${it.name}" }) { item ->
+                AgyCustomizationCard(item = item, isRetro = isRetro, onClick = { onOpenItem(item) })
+            }
+        }
+
+        if (builtinItems.isNotEmpty()) {
+            item(key = "hdr-builtin") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
+                        .clickable(onClick = onToggleBuiltinExpanded)
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "CLI 内置技能 (${builtinItems.size})",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = palette.mutedText,
+                    )
+                    Icon(
+                        imageVector = if (showBuiltinNow) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = palette.mutedText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (showBuiltinNow) {
+                items(builtinItems, key = { "bi:${it.path}:${it.name}" }) { item ->
+                    AgyCustomizationCard(item = item, isRetro = isRetro, onClick = { onOpenItem(item) })
+                }
             }
         }
     }
@@ -1078,6 +1497,7 @@ private fun AgyCustomizationsTabContent(
 private fun AgyCustomizationCard(
     item: AgyCustomizationItem,
     isRetro: Boolean,
+    onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val kindColor = when (item.kind.lowercase(Locale.US)) {
@@ -1091,6 +1511,7 @@ private fun AgyCustomizationCard(
         modifier = Modifier
             .fillMaxWidth()
             .apsisSheetCard()
+            .clickable(onClick = onClick)
             .padding(11.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1104,6 +1525,13 @@ private fun AgyCustomizationCard(
                 color = kindColor,
                 isRetro = isRetro,
             )
+            if (item.scope == "plugin") {
+                AgyCapPill(
+                    text = "插件",
+                    color = palette.secondaryText,
+                    isRetro = isRetro,
+                )
+            }
             Text(
                 text = item.name,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -1112,6 +1540,14 @@ private fun AgyCustomizationCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (item.editable) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "可编辑",
+                    tint = palette.accent.copy(alpha = 0.75f),
+                    modifier = Modifier.size(13.dp),
+                )
+            }
             Text(
                 text = formatBytesCompact(item.sizeBytes),
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
@@ -1141,17 +1577,272 @@ private fun AgyCustomizationCard(
 }
 
 @Composable
+private fun AgyCustomizationViewerDialog(
+    store: KeyCodeStore,
+    request: CustomizationModalRequest,
+    threadId: String?,
+    cwd: String?,
+    isRetro: Boolean,
+    onSaved: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var loading by remember(request.path) { mutableStateOf(!request.isCreateNew) }
+    var loadError by remember(request.path) { mutableStateOf<String?>(null) }
+    var loaded by remember(request.path) { mutableStateOf<AgyCustomizationContentResponse?>(null) }
+    var isEditing by remember(request.path) { mutableStateOf(request.isCreateNew) }
+    var draftText by remember(request.path) { mutableStateOf(request.initialContent) }
+    var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(request.path, request.isCreateNew) {
+        if (request.isCreateNew) return@LaunchedEffect
+        loading = true
+        loadError = null
+        val creds = store.currentCreds()
+        if (creds == null) {
+            loadError = "未连接开发主机"
+            loading = false
+            return@LaunchedEffect
+        }
+        runCatching {
+            store.api.readAgyCustomization(
+                creds = creds,
+                filePath = request.path,
+                threadId = threadId,
+                cwd = cwd,
+            )
+        }.onSuccess { res ->
+            loaded = res
+            draftText = res.content
+        }.onFailure { err ->
+            loadError = err.message ?: "读取文件失败"
+        }
+        loading = false
+    }
+
+    val effectiveEditable = loaded?.editable ?: request.editable
+
+    Dialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.84f)
+                .apsisSheetCard(accentBorder = palette.border)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AgyCapPill(customizationKindLabel(request.kind), palette.accent, isRetro)
+                        AgyCapPill(customizationScopeLabel(request.scope), palette.secondaryText, isRetro)
+                        Text(
+                            text = request.title,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = request.path,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                        ),
+                        color = palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!loading && loadError == null && draftText.isNotBlank()) {
+                    IconButton(
+                        onClick = { copyTextToClipboard(context, request.title, draftText) },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "复制内容",
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { if (!saving) onDismiss() },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = palette.secondaryText)
+                }
+            }
+
+            // Body
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
+                    .background(palette.canvas)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
+                    .padding(10.dp),
+            ) {
+                when {
+                    loading -> {
+                        Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+                        }
+                    }
+
+                    loadError != null -> {
+                        Text(
+                            text = loadError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                        )
+                    }
+
+                    isEditing -> {
+                        OutlinedTextField(
+                            value = draftText,
+                            onValueChange = { draftText = it },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight(),
+                        )
+                    }
+
+                    else -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = draftText.ifBlank { "（空文件）" },
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                ),
+                                color = palette.foreground,
+                            )
+                            if (loaded?.truncated == true) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "…（文件超过 256 KB，仅展示前 256 KB）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.warning,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Footer actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (effectiveEditable) {
+                        if (isEditing) "编辑模式" else "支持在线编辑"
+                    } else {
+                        "只读（插件或 CLI 内置）"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isEditing) {
+                        TextButton(
+                            enabled = !saving,
+                            onClick = {
+                                if (request.isCreateNew) {
+                                    onDismiss()
+                                } else {
+                                    draftText = loaded?.content ?: ""
+                                    isEditing = false
+                                }
+                            },
+                        ) {
+                            Text("取消")
+                        }
+                        Button(
+                            enabled = !saving && loadError == null,
+                            onClick = {
+                                scope.launch {
+                                    val creds = store.currentCreds() ?: return@launch
+                                    saving = true
+                                    runCatching {
+                                        store.api.writeAgyCustomization(
+                                            creds = creds,
+                                            filePath = request.path,
+                                            content = draftText,
+                                            threadId = threadId,
+                                            cwd = cwd,
+                                        )
+                                    }.onSuccess {
+                                        onSaved()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "保存失败", Toast.LENGTH_SHORT).show()
+                                    }
+                                    saving = false
+                                }
+                            },
+                        ) {
+                            Text(if (saving) "保存中…" else "保存")
+                        }
+                    } else if (effectiveEditable && !loading && loadError == null) {
+                        OutlinedButton(onClick = { isEditing = true }) {
+                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("编辑")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AgyStorageTabContent(
     modifier: Modifier,
     storage: AgyStorageSummary,
     homePath: String,
-    compacting: Boolean,
+    compactingAll: Boolean,
+    compactingSessionIds: Set<String>,
     compactOutput: String?,
     changelogExpanded: Boolean,
     changelogLoading: Boolean,
     changelogText: String?,
     isRetro: Boolean,
-    onRunCompact: (dryRun: Boolean, undo: Boolean) -> Unit,
+    onDryRunAll: () -> Unit,
+    onRequestCompactAll: () -> Unit,
+    onUndoCompact: () -> Unit,
+    onCompactSingle: (AgyStoredConversationInfo) -> Unit,
+    onCopySessionId: (AgyStoredConversationInfo) -> Unit,
     onToggleChangelog: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1196,18 +1887,18 @@ private fun AgyStorageTabContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
-                        onClick = { onRunCompact(true, false) },
-                        enabled = !compacting,
+                        onClick = onDryRunAll,
+                        enabled = !compactingAll,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (compacting) "执行中…" else "预演压缩", maxLines = 1)
+                        Text(if (compactingAll) "执行中…" else "预演全部", maxLines = 1)
                     }
                     Button(
-                        onClick = { onRunCompact(false, false) },
-                        enabled = !compacting,
+                        onClick = onRequestCompactAll,
+                        enabled = !compactingAll,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (compacting) "压缩中…" else "压缩闲置会话", maxLines = 1)
+                        Text(if (compactingAll) "压缩中…" else "压缩全部闲置", maxLines = 1)
                     }
                 }
                 Row(
@@ -1215,8 +1906,8 @@ private fun AgyStorageTabContent(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     TextButton(
-                        onClick = { onRunCompact(false, true) },
-                        enabled = !compacting,
+                        onClick = onUndoCompact,
+                        enabled = !compactingAll,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text("撤销上次压缩 (--undo)", style = MaterialTheme.typography.labelSmall)
@@ -1226,9 +1917,11 @@ private fun AgyStorageTabContent(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(max = 200.dp)
                             .clip(RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
                             .background(palette.canvas)
                             .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
+                            .verticalScroll(rememberScrollState())
                             .padding(10.dp),
                     ) {
                         Text(
@@ -1247,16 +1940,18 @@ private fun AgyStorageTabContent(
         if (storage.topConversations.isNotEmpty()) {
             item(key = "top-convs-hdr") {
                 Text(
-                    text = "体积最大的会话 (Top ${storage.topConversations.size})",
+                    text = "体积最大的会话 (Top ${storage.topConversations.size} · 点击行复制 ID)",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = palette.secondaryText,
                 )
             }
             items(storage.topConversations, key = { it.id }) { conv ->
+                val busy = conv.id in compactingSessionIds
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .apsisSheetCard()
+                        .clickable { onCopySessionId(conv) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1296,6 +1991,29 @@ private fun AgyStorageTabContent(
                         ),
                         color = palette.accent,
                     )
+                    val btnShape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+                    Box(
+                        modifier = Modifier
+                            .clip(btnShape)
+                            .background(palette.accent.copy(alpha = 0.12f))
+                            .border(0.75.dp, palette.accent.copy(alpha = 0.45f), btnShape)
+                            .clickable(enabled = !busy && !compactingAll) { onCompactSingle(conv) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(strokeWidth = 1.8.dp, modifier = Modifier.size(12.dp))
+                        } else {
+                            Text(
+                                text = "压缩",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.5.sp,
+                                ),
+                                color = palette.accent,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1341,9 +2059,10 @@ private fun AgyStorageTabContent(
                                 )
                             }
                         }
+
                         !changelogText.isNullOrBlank() -> {
                             Text(
-                                text = changelogText.take(6000),
+                                text = trimChangelogAtLineBoundary(changelogText),
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp,

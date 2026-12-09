@@ -40,6 +40,7 @@ import {
   type AgySubagentTranscript,
   findNativeSubagentId,
   listAgySubagents,
+  readAgySubagentAsset,
   readAgySubagentTranscript,
 } from "./subagentTranscript.ts";
 import {
@@ -1251,6 +1252,18 @@ export class AgySessionManager {
     const accountId = session?.accountId ?? summary.agyAccount ?? null;
     const homePath = this.resolveSubagentHomePath(accountId);
     return readAgySubagentTranscript({ homePath, parentId, childId, full });
+  }
+
+  /** 安全读取子代理在 brain 目录内生成的图片资源，供手机端内嵌缩略图预览。 */
+  readSubagentAsset(threadId: string, childId: string, assetPath: string) {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new AgySubagentError("NOT_FOUND", `会话不存在: ${threadId}`);
+    const session = this.sessions.get(threadId);
+    const parentId = session?.sessionId ?? summary.agySessionId ?? null;
+    if (!parentId) throw new AgySubagentError("NOT_FOUND", "当前会话还没有 Antigravity 会话 ID");
+    const accountId = session?.accountId ?? summary.agyAccount ?? null;
+    const homePath = this.resolveSubagentHomePath(accountId);
+    return readAgySubagentAsset({ homePath, parentId, childId, assetPath });
   }
   /** 模型目录：优先用会话里 ACP 返回的，其次问一次 `agy models`（10 分钟缓存）。 */
   async listModels(force = false): Promise<readonly AgyModel[]> {

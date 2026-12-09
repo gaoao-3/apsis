@@ -205,6 +205,8 @@ import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.components.LocalUiMaterialStyle
 import dev.keycode.app.ui.components.retroHardBox
 import dev.keycode.app.ui.components.retroLcdScreen
+import dev.keycode.app.ui.components.hakimiCelPill
+import dev.keycode.app.ui.components.HakimiWelcomeStage
 import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.BottomDockRoundedMask
 import dev.keycode.app.ui.components.TopChromeEdgeMask
@@ -823,6 +825,21 @@ fun ChatScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
+                            val errDark = palette.canvas.luminance() < 0.18f
+                            dev.keycode.app.ui.components.HakimiGeminiAvatar(
+                                size = 90.dp,
+                                dark = errDark,
+                                animated = true,
+                                mood = dev.keycode.app.ui.components.HakimiAvatarMood.HISSING,
+                            )
+                            Text(
+                                text = "哈基米炸毛了！连接或加载出错 >_<",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = palette.danger,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                         Text(
                             text = loadingError!!,
                             color = palette.danger,
@@ -851,20 +868,37 @@ fun ChatScreen(
                             .padding(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "开始新的对话",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
+                        HakimiWelcomeStage(
+                            dark = palette.canvas.luminance() < 0.18f,
+                            onSelectStarter = { prompt, sendNow ->
+                                if (sendNow) {
+                                    stickToBottom = true
+                                    forceScrollTrigger = SystemClock.uptimeMillis()
+                                    store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
+                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    inputText.value = prompt
+                                }
+                            },
                         )
-                        Text(
-                            text = "直接发送需求，或输入 / 调用技能指令、@ 引用工作区文件。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "开始新的对话",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            Text(
+                                text = "直接发送需求，或输入 / 调用技能指令、@ 引用工作区文件。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             } else {
@@ -1213,15 +1247,20 @@ fun ChatScreen(
                                     )
                                 }
                             } else {
-                                if (LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD) {
-                                    KcIcon(
+                                when (LocalUiMaterialStyle.current) {
+                                    UiMaterialStyle.RETRO_LCD -> KcIcon(
                                         resId = R.drawable.ic_px_back,
                                         contentDescription = "返回",
                                         tint = palette.foreground,
                                         size = 18.dp,
                                     )
-                                } else {
-                                    Icon(
+                                    UiMaterialStyle.ANIME_HAKIMI -> KcIcon(
+                                        resId = R.drawable.ic_hk_back,
+                                        contentDescription = "返回",
+                                        tint = palette.foreground,
+                                        size = 19.dp,
+                                    )
+                                    else -> Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                         contentDescription = "返回",
                                         tint = palette.foreground,
@@ -1247,6 +1286,13 @@ fun ChatScreen(
                                             borderWidth = 1.75.dp,
                                             hardShadowOffset = 2.dp,
                                         )
+                                    } else if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
+                                        Modifier.hakimiCelPill(
+                                            cornerRadius = 22.dp,
+                                            dark = dark,
+                                            backgroundColor = palette.card,
+                                            highlightGold = true,
+                                        )
                                     } else {
                                         Modifier.liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                                     },
@@ -1259,12 +1305,42 @@ fun ChatScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
-                            ProviderBrandIcon(
-                                provider = thread?.provider,
-                                modelId = thread?.modelId,
-                                engine = currentDriver,
-                                size = 17.dp,
-                            )
+                            if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
+                                val lastTurn = timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn
+                                val lastFailed = lastTurn != null &&
+                                    dev.keycode.app.ui.components.resolveHakimiTurnMood(
+                                        isStreaming = lastTurn.isStreaming,
+                                        failedToolCount = lastTurn.failedToolCount,
+                                        answerText = lastTurn.finalAnswerText,
+                                    ) == dev.keycode.app.ui.components.HakimiAvatarMood.HISSING
+                                val pendingMood = thread?.pendingRequest?.let { req ->
+                                    val p = analyzePendingRequest(req)
+                                    val isQ = (req.method == "form" && req.fields.isNotEmpty()) || req.method == "select"
+                                    dev.keycode.app.ui.components.resolveHakimiApprovalMood(
+                                        riskLevelKey = p.riskLevel.name,
+                                        isQuestion = isQ,
+                                        isSandboxBypass = p.isSandboxBypass,
+                                    )
+                                }
+                                dev.keycode.app.ui.components.HakimiGeminiAvatar(
+                                    size = 26.dp,
+                                    dark = dark,
+                                    mood = dev.keycode.app.ui.components.resolveHakimiTopBarMood(
+                                        threadStatus = thread?.status,
+                                        hasLoadError = loadingError != null,
+                                        lastTurnFailed = lastFailed,
+                                        pendingApprovalMood = pendingMood,
+                                        isCheckpointOpen = showCheckpointsSheet,
+                                    ),
+                                )
+                            } else {
+                                ProviderBrandIcon(
+                                    provider = thread?.provider,
+                                    modelId = thread?.modelId,
+                                    engine = currentDriver,
+                                    size = 17.dp,
+                                )
+                            }
                             Spacer(Modifier.width(8.dp))
                             Column(
                                 modifier = Modifier.weight(1f, fill = false),
@@ -1318,15 +1394,20 @@ fun ChatScreen(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (isRetroTop) {
-                                KcIcon(
+                            when (LocalUiMaterialStyle.current) {
+                                UiMaterialStyle.RETRO_LCD -> KcIcon(
                                     resId = R.drawable.ic_px_home,
                                     contentDescription = "返回主页",
                                     tint = palette.foreground,
                                     size = 18.dp,
                                 )
-                            } else {
-                                Icon(
+                                UiMaterialStyle.ANIME_HAKIMI -> KcIcon(
+                                    resId = R.drawable.ic_hk_home,
+                                    contentDescription = "返回主页",
+                                    tint = palette.foreground,
+                                    size = 19.dp,
+                                )
+                                else -> Icon(
                                     imageVector = Icons.Rounded.Home,
                                     contentDescription = "返回主页",
                                     tint = palette.foreground,

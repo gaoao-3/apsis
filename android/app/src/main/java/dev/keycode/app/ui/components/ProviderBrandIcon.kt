@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -156,15 +157,30 @@ fun ProviderBrandBadge(
     iconSize: Dp = 17.dp,
 ) {
     val palette = LocalKeyCodePalette.current
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val corner = if (isRetro) 5.dp else 9.dp
+    val style = LocalUiMaterialStyle.current
+    val isRetro = style == UiMaterialStyle.RETRO_LCD
+    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
+    val hakimi = hakimiTokens(dark = palette.canvas.red * 0.299f + palette.canvas.green * 0.587f + palette.canvas.blue * 0.114f < 0.18f)
+    val corner = when {
+        isRetro -> 5.dp
+        isHakimi -> 10.dp
+        else -> 9.dp
+    }
     Box(
         modifier =
             modifier
                 .size(containerSize)
                 .clip(RoundedCornerShape(corner))
-                .background(palette.cardAlt.copy(alpha = if (isRetro) 1f else 0.85f))
-                .border(if (isRetro) 1.25.dp else 0.75.dp, palette.border, RoundedCornerShape(corner)),
+                .background(palette.cardAlt.copy(alpha = if (isRetro || isHakimi) 1f else 0.85f))
+                .border(
+                    width = when {
+                        isHakimi -> 1.4.dp
+                        isRetro -> 1.25.dp
+                        else -> 0.75.dp
+                    },
+                    color = if (isHakimi) hakimi.inkOutline else palette.border,
+                    shape = RoundedCornerShape(corner),
+                ),
         contentAlignment = Alignment.Center,
     ) {
         ProviderBrandIcon(
@@ -210,6 +226,101 @@ internal fun mapToRetroPixelIcon(@DrawableRes resId: Int): Int = when (resId) {
     else -> resId
 }
 
+@DrawableRes
+internal fun mapToHakimiAnimeIcon(@DrawableRes resId: Int): Int = when (resId) {
+    R.drawable.ic_apsis_mark -> R.drawable.ic_hk_apsis_mark
+    R.drawable.ic_kc_pi_agent -> R.drawable.ic_hk_pi_agent
+    R.drawable.ic_kc_agy_agent -> R.drawable.ic_hk_agy_agent
+    R.drawable.ic_kc_menu -> R.drawable.ic_hk_menu
+    R.drawable.ic_kc_folder -> R.drawable.ic_hk_folder
+    R.drawable.ic_kc_git_branch -> R.drawable.ic_hk_git_branch
+    R.drawable.ic_kc_git_diff, R.drawable.ic_tree_git -> R.drawable.ic_hk_git_diff
+    R.drawable.ic_kc_new_chat -> R.drawable.ic_hk_new_chat
+    R.drawable.ic_kc_search, R.drawable.ic_tree_search -> R.drawable.ic_hk_search
+    R.drawable.ic_kc_copy -> R.drawable.ic_hk_copy
+    R.drawable.ic_kc_send_up -> R.drawable.ic_hk_send
+    R.drawable.ic_kc_stop -> R.drawable.ic_hk_stop
+    R.drawable.ic_kc_mic -> R.drawable.ic_hk_mic
+    R.drawable.ic_kc_plus -> R.drawable.ic_hk_plus
+    R.drawable.ic_kc_bolt -> R.drawable.ic_hk_bolt
+    R.drawable.ic_kc_at -> R.drawable.ic_hk_at
+    R.drawable.ic_kc_play -> R.drawable.ic_hk_play
+    R.drawable.ic_kc_thinking, R.drawable.ic_tree_thinking -> R.drawable.ic_hk_thinking
+    R.drawable.ic_kc_host -> R.drawable.ic_hk_host
+    R.drawable.ic_kc_usage -> R.drawable.ic_hk_usage
+    R.drawable.ic_kc_globe, R.drawable.ic_browser_globe, R.drawable.ic_tree_web -> R.drawable.ic_hk_web
+    R.drawable.ic_kc_terminal, R.drawable.ic_tree_terminal, R.drawable.ic_terminal_prompt -> R.drawable.ic_hk_terminal
+    R.drawable.ic_kc_file_code -> R.drawable.ic_hk_file_code
+    R.drawable.ic_tree_file_read -> R.drawable.ic_hk_file_read
+    R.drawable.ic_tree_file_edit -> R.drawable.ic_hk_file_edit
+    R.drawable.ic_tree_todo, R.drawable.ic_tree_task -> R.drawable.ic_hk_todo
+    R.drawable.ic_tree_subagent -> R.drawable.ic_hk_subagent
+    R.drawable.ic_tree_tool -> R.drawable.ic_hk_tool
+    R.drawable.ic_tree_graph -> R.drawable.ic_hk_graph
+    R.drawable.ic_kc_spark, R.drawable.ic_sparkles_gradient -> R.drawable.ic_hk_spark
+    R.drawable.ic_kc_bell -> R.drawable.ic_hk_bell
+    R.drawable.ic_px_back -> R.drawable.ic_hk_back
+    R.drawable.ic_px_home -> R.drawable.ic_hk_home
+    R.drawable.ic_px_settings -> R.drawable.ic_hk_settings
+    else -> resId
+}
+
+/** 34 枚「哈基米赛璐璐双色高光」纯矢量星穹猫耳图标全集（原生多色赛璐璐渲染，不覆盖为单色）。 */
+private val HAKIMI_CEL_ICON_SET: Set<Int> = setOf(
+    R.drawable.ic_hk_apsis_mark,
+    R.drawable.ic_hk_pi_agent,
+    R.drawable.ic_hk_agy_agent,
+    R.drawable.ic_hk_menu,
+    R.drawable.ic_hk_folder,
+    R.drawable.ic_hk_git_branch,
+    R.drawable.ic_hk_git_diff,
+    R.drawable.ic_hk_new_chat,
+    R.drawable.ic_hk_search,
+    R.drawable.ic_hk_copy,
+    R.drawable.ic_hk_send,
+    R.drawable.ic_hk_stop,
+    R.drawable.ic_hk_mic,
+    R.drawable.ic_hk_plus,
+    R.drawable.ic_hk_bolt,
+    R.drawable.ic_hk_at,
+    R.drawable.ic_hk_play,
+    R.drawable.ic_hk_thinking,
+    R.drawable.ic_hk_host,
+    R.drawable.ic_hk_usage,
+    R.drawable.ic_hk_web,
+    R.drawable.ic_hk_terminal,
+    R.drawable.ic_hk_file_code,
+    R.drawable.ic_hk_file_read,
+    R.drawable.ic_hk_file_edit,
+    R.drawable.ic_hk_todo,
+    R.drawable.ic_hk_subagent,
+    R.drawable.ic_hk_tool,
+    R.drawable.ic_hk_graph,
+    R.drawable.ic_hk_spark,
+    R.drawable.ic_hk_bell,
+    R.drawable.ic_hk_back,
+    R.drawable.ic_hk_home,
+    R.drawable.ic_hk_settings,
+)
+
+fun isHakimiCelIconRes(@DrawableRes resId: Int): Boolean = resId in HAKIMI_CEL_ICON_SET
+
+/**
+ * 解析 KcIcon 的最终 tint：
+ * 哈基米主题下的 34 枚星穹猫耳 SVG 图标自带赛璐璐双色填充 + 白色高光 + 宝石星芒，
+ * 返回 Color.Unspecified 保留原生多色渲染（透明度仍通过 Modifier.alpha 忠实继承）。
+ */
+fun resolveHakimiIconTint(
+    @DrawableRes resolvedRes: Int,
+    requestedTint: Color,
+    style: UiMaterialStyle,
+): Color =
+    if (style == UiMaterialStyle.ANIME_HAKIMI && isHakimiCelIconRes(resolvedRes)) {
+        Color.Unspecified
+    } else {
+        requestedTint
+    }
+
 @Composable
 fun KcIcon(
     @DrawableRes resId: Int,
@@ -218,12 +329,21 @@ fun KcIcon(
     size: Dp = 20.dp,
     tint: Color = LocalKeyCodePalette.current.foreground,
 ) {
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val resolvedRes = if (isRetro) mapToRetroPixelIcon(resId) else resId
+    val style = LocalUiMaterialStyle.current
+    val resolvedRes = when (style) {
+        UiMaterialStyle.RETRO_LCD -> mapToRetroPixelIcon(resId)
+        UiMaterialStyle.ANIME_HAKIMI -> mapToHakimiAnimeIcon(resId)
+        else -> resId
+    }
+    val effectiveTint = resolveHakimiIconTint(resolvedRes = resolvedRes, requestedTint = tint, style = style)
+    val preserveAlpha =
+        effectiveTint == Color.Unspecified && tint != Color.Unspecified && tint.alpha < 0.99f
     Icon(
         painter = painterResource(id = resolvedRes),
         contentDescription = contentDescription,
-        tint = tint,
-        modifier = modifier.size(size),
+        tint = effectiveTint,
+        modifier = modifier
+            .size(size)
+            .then(if (preserveAlpha) Modifier.alpha(tint.alpha) else Modifier),
     )
 }

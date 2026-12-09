@@ -353,6 +353,9 @@ fun ReconnectionBanner(
         modifier = modifier,
     ) {
         val palette = LocalKeyCodePalette.current
+        val dark = palette.canvas.luminance() < 0.18f
+        val isHakimi = LocalUiMaterialStyle.current == dev.keycode.app.data.UiMaterialStyle.ANIME_HAKIMI
+        val hakimi = hakimiTokens(dark)
         val isConnecting = connectionState == ConnectionState.CONNECTING
         val infiniteTransition = rememberInfiniteTransition(label = "reconnect-spinner")
         val rotation by infiniteTransition.animateFloat(
@@ -364,24 +367,55 @@ fun ReconnectionBanner(
             ),
             label = "reconnect-rotation",
         )
-        val bannerBg = if (isConnecting) palette.accentSoft else palette.dangerSoft
-        val contentColor = if (isConnecting) palette.accent else palette.danger
+        val bannerBg = when {
+            isHakimi && isConnecting -> hakimi.cardBg
+            isHakimi -> if (dark) Color(0xFF2B1730) else Color(0xFFFFF1F6)
+            isConnecting -> palette.accentSoft
+            else -> palette.dangerSoft
+        }
+        val contentColor = when {
+            isHakimi && isConnecting -> hakimi.auroraMid
+            isHakimi -> hakimi.eyeLeftRuby
+            isConnecting -> palette.accent
+            else -> palette.danger
+        }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(bannerBg)
+                .then(
+                    if (isHakimi) {
+                        Modifier
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .hakimiAnimeCard(
+                                cornerRadius = 14.dp,
+                                dark = dark,
+                                backgroundColor = bannerBg,
+                                accentBorder = if (isConnecting) hakimi.auroraMid else hakimi.eyeLeftRuby,
+                                shadowOffsetY = 2.dp,
+                                showSparkle = false,
+                            )
+                    } else {
+                        Modifier.background(bannerBg)
+                    },
+                )
                 .clickable(enabled = !isConnecting, onClick = onRetry)
-                .padding(horizontal = 14.dp, vertical = 7.dp),
+                .padding(horizontal = if (isHakimi) 12.dp else 14.dp, vertical = if (isHakimi) 7.dp else 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isHakimi) 9.dp else 8.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                if (isConnecting) {
+                if (isHakimi) {
+                    HakimiGeminiAvatar(
+                        size = 30.dp,
+                        dark = dark,
+                        mood = resolveHakimiConnectionMood(isConnected = false, isConnecting = isConnecting),
+                    )
+                } else if (isConnecting) {
                     Icon(
                         imageVector = Icons.Rounded.Sync,
                         contentDescription = "正在连接",
@@ -399,23 +433,44 @@ fun ReconnectionBanner(
                     )
                 }
                 Text(
-                    text = if (isConnecting) {
-                        "正在连接主机，请稍候…"
-                    } else {
-                        connectionError ?: "与主机连接已断开，点击重新连接"
+                    text = when {
+                        isHakimi && isConnecting -> "哈基米正在重连宿主机，稍等喵…"
+                        isHakimi -> connectionError?.let { "宿主机掉线 >_< $it" } ?: "宿主机掉线啦 >_< 点击重新连接！"
+                        isConnecting -> "正在连接主机，请稍候…"
+                        else -> connectionError ?: "与主机连接已断开，点击重新连接"
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (isHakimi) FontWeight.Bold else FontWeight.Medium,
+                    ),
                     color = contentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (!isConnecting) {
-                Text(
-                    text = "重试",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = contentColor,
-                )
+                if (isHakimi) {
+                    Box(
+                        modifier = Modifier
+                            .hakimiCelPill(
+                                cornerRadius = 10.dp,
+                                dark = dark,
+                                backgroundColor = contentColor.copy(alpha = if (dark) 0.22f else 0.14f),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "重试",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = contentColor,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "重试",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = contentColor,
+                    )
+                }
             }
         }
     }

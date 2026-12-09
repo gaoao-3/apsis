@@ -167,3 +167,61 @@ test("scanAgyStorageSummary 统计磁盘占用与主/子会话数，AgyCapabilit
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("AgyCapabilitiesService 区分 plugin/builtin 只读域、安全读写规则文件并缓存插件清单", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cap-rw-"));
+  const workspace = path.join(home, "repo");
+  try {
+    fs.mkdirSync(path.join(workspace, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".gemini", "config", "plugins", "magic-context", "rules"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli", "builtin", "skills", "swarm"), { recursive: true });
+
+    const pluginRule = path.join(home, ".gemini", "config", "plugins", "magic-context", "rules", "ctx.md");
+    const builtinSkill = path.join(home, ".gemini", "antigravity-cli", "builtin", "skills", "swarm", "SKILL.md");
+    fs.writeFileSync(pluginRule, "# Plugin Rule\nreadonly");
+    fs.writeFileSync(builtinSkill, "---\nname: swarm\ndescription: builtin\n---\nbody");
+
+    let pluginCalls = 0;
+    const svc = new AgyCapabilitiesService({
+      hostHome: home,
+      cliRunner: async (args) => {
+        if (args[0] === "--version") return { stdout: "1.5.23\n", stderr: "" };
+        if (args[0] === "plugin" && args[1] === "list") {
+          pluginCalls += 1;
+          return { stdout: "[]", stderr: "" };
+        }
+        return { stdout: "ok\n", stderr: "" };
+      },
+    });
+
+    // 1. 30s 插件缓存生效，force=true 时才绕过
+    await svc.getOverview({ workspacePath: workspace });
+    await svc.getOverview({ workspacePath: workspace });
+    assert.equal(pluginCalls, 1);
+    await svc.getOverview({ workspacePath: workspace, force: true });
+    assert.equal(pluginCalls, 2);
+
+    // 2. scope 与 editable 标记准确
+    const items = scanAgyCustomizations(home, workspace);
+    assert.equal(items.find((i) => i.path === pluginRule)?.scope, "plugin");
+    assert.equal(items.find((i) => i.path === pluginRule)?.editable, false);
+    assert.equal(items.find((i) => i.path === builtinSkill)?.scope, "builtin");
+    assert.equal(items.find((i) => i.path === builtinSkill)?.editable, false);
+
+    // 3. 安全新建并读写项目级 GEMINI.md
+    const wsGemini = path.join(workspace, "GEMINI.md");
+    const created = svc.writeCustomizationFile({ filePath: wsGemini, content: "# My Rules\nhello", workspacePath: workspace });
+    assert.equal(created.ok, true);
+    const readBack = svc.readCustomizationFile({ filePath: wsGemini, workspacePath: workspace });
+    assert.equal(readBack.content, "# My Rules\nhello");
+    assert.equal(readBack.editable, true);
+    assert.equal(readBack.scope, "workspace");
+
+    // 4. 拒绝读取未发现的任意文件，拒绝覆写 builtin / plugin 文件
+    assert.throws(() => svc.readCustomizationFile({ filePath: "/etc/hosts", workspacePath: workspace }));
+    assert.throws(() => svc.writeCustomizationFile({ filePath: builtinSkill, content: "hack", workspacePath: workspace }));
+    assert.throws(() => svc.writeCustomizationFile({ filePath: pluginRule, content: "hack", workspacePath: workspace }));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

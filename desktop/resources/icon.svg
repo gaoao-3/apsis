@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D1322"/>
+      <stop offset="55%" stop-color="#131B2E"/>
+      <stop offset="100%" stop-color="#090D18"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="13" cy="11" r="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0D1322" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="back" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#EC4899"/>
+    </linearGradient>
+    <linearGradient id="halo" x1="5" y1="2" x2="19" y2="6" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="frontA" x1="12" y1="3" x2="12" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="52%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1="5" y1="16" x2="18" y2="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="star" x1="16" y1="5" x2="22" y2="11" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF7EB6"/>
+      <stop offset="55%" stop-color="#C084FC"/>
+      <stop offset="100%" stop-color="#60B5FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.8" y="0.8" width="22.4" height="22.4" rx="5.6" fill="url(#bg)"/>
+  <rect x="0.8" y="0.8" width="22.4" height="22.4" rx="5.6" fill="url(#glow)"/>
+  <rect x="0.95" y="0.95" width="22.1" height="22.1" rx="5.45" fill="none" stroke="#60A5FA" stroke-opacity="0.24" stroke-width="0.3"/>
+  <g transform="translate(2.4, 2.4) scale(0.8)">
+    <path fill="url(#back)" fill-opacity="0.4" d="M12.83,5.48L14.85,9.58L14.16,9.84L13.48,10.1L12.8,10.38L12.11,10.67L11.43,10.96L10.75,11.26L10.08,11.57L9.74,11.72Z"/>
+    <path fill="url(#back)" fill-opacity="0.4" d="M7.8,15.64L5.51,20.27L9.26,20.27L12.48,13.38L12.0,13.59L11.56,13.79L11.13,13.99L10.69,14.19L10.26,14.4L9.82,14.61L9.39,14.82L8.96,15.04L8.53,15.26L8.09,15.48Z"/>
+    <path fill="url(#back)" fill-opacity="0.4" d="M13.06,13.13L16.39,20.27L20.15,20.27L16.03,11.96L15.55,12.13L15.12,12.3L14.68,12.47L14.24,12.65L13.8,12.82L13.36,13.01Z"/>
+    <path fill="none" stroke="url(#halo)" stroke-width="1.05" stroke-linecap="round" d="M17.13,1.63L17.41,1.77L17.62,1.92L17.75,2.09L17.8,2.28L17.78,2.48L17.67,2.69L17.49,2.9L17.23,3.13L16.91,3.35L16.51,3.57L16.06,3.79L15.55,4.0L14.99,4.2L14.39,4.39L13.76,4.56L13.11,4.72L12.44,4.85L11.76,4.97L11.09,5.06L10.43,5.12L9.79,5.16L9.18,5.17L8.61,5.16L8.08,5.12L7.61,5.06L7.2,4.97L6.85,4.86L6.58,4.73"/>
+    <path fill="none" stroke="url(#halo)" stroke-width="1.05" stroke-linecap="round" d="M6.27,3.91L6.42,3.69L6.65,3.47L6.96,3.24L7.33,3.01L7.78,2.78L8.28,2.56L8.84,2.35L9.44,2.16L10.08,1.98L10.74,1.82L11.43,1.67L12.12,1.55L12.81,1.46L13.49,1.39L14.14,1.34L14.77,1.33L15.36,1.34L15.9,1.38"/>
+    <path fill="url(#frontA)" d="M12.0,4.68L14.03,8.78L13.34,9.04L12.65,9.31L11.97,9.58L11.29,9.87L10.61,10.16L9.93,10.46L9.25,10.77L8.91,10.93Z"/>
+    <path fill="url(#frontA)" d="M6.97,14.84L4.68,19.48L8.44,19.48L11.65,12.59L11.17,12.8L10.73,13.0L10.3,13.2L9.87,13.4L9.43,13.6L9.0,13.81L8.56,14.03L8.13,14.25L7.7,14.47L7.27,14.69Z"/>
+    <path fill="url(#frontA)" d="M12.23,12.34L15.56,19.48L19.32,19.48L15.2,11.16L14.73,11.34L14.29,11.5L13.85,11.68L13.41,11.85L12.97,12.03L12.53,12.21Z"/>
+    <path fill="none" stroke="url(#ribbon)" stroke-width="1.45" stroke-linecap="round" d="M5.99,13.87L6.62,13.54L7.24,13.22L7.87,12.9L8.49,12.59L9.12,12.29L9.74,12.0L10.37,11.71L11.0,11.43L11.63,11.16L12.27,10.89L12.9,10.63L13.53,10.38L14.17,10.14L14.8,9.9L15.44,9.67L16.08,9.45L16.72,9.23L17.36,9.02"/>
+    <path fill="url(#star)" d="M19.48,5.22C19.91,7.59 19.91,7.59 22.28,8.02C19.91,8.45 19.91,8.45 19.48,10.82C19.05,8.45 19.05,8.45 16.68,8.02C19.05,7.59 19.05,7.59 19.48,5.22Z"/>
+  </g>
+</svg>

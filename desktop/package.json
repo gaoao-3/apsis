@@ -1,0 +1,84 @@
+{
+  "name": "apsis-desktop",
+  "version": "0.9.54",
+  "description": "Apsis Desktop — Remote Windows workspace client for Apsis/KeyCode AI coding agents",
+  "private": true,
+  "author": "Apsis",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build:web": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "pack:win:dir": "vite build && electron-builder --win dir --x64",
+    "build:win:zip": "vite build && electron-builder --win zip --x64 -c.win.signAndEditExecutable=false",
+    "build:win": "vite build && electron-builder --win nsis portable zip --x64"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
+    "highlight.js": "^11.11.1",
+    "lucide-react": "^0.487.0",
+    "marked": "^15.0.7",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vitest": "^3.0.9"
+  },
+  "build": {
+    "appId": "dev.apsis.desktop",
+    "productName": "Apsis",
+    "copyright": "Copyright © 2026 Apsis",
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "resources/icon.png",
+      "resources/icon.ico",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "asar": true,
+    "win": {
+      "icon": "resources/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "Apsis-v${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Apsis",
+      "artifactName": "Apsis-v${version}-win-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "Apsis-v${version}-win-${arch}-portable.${ext}"
+    }
+  }
+}

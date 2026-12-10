@@ -260,16 +260,77 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  windows-desktop-build:
+    name: Windows Desktop Build
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+        shell: pwsh
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Read app version metadata
+        id: meta
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $sha = (git rev-parse --short HEAD).Trim()
+          "version_name=$($pkg.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "short_sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install desktop dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & unit tests
+        run: |
+          pnpm run typecheck
+          pnpm test
+
+      - name: Build Windows installer & portable executables
+        run: pnpm run build:win
+
+      - name: Stage Windows artifacts
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-ci | Out-Null
+          Get-ChildItem release -File | Where-Object { $_.Extension -in ".exe", ".zip" } | Copy-Item -Destination dist-ci
+          Get-ChildItem dist-ci | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: apsis-windows-v${{ steps.meta.outputs.version_name }}-${{ steps.meta.outputs.short_sha }}
+          path: desktop/dist-ci/*
+          retention-days: 14
+          if-no-files-found: error
+
   github-release:
     name: Publish GitHub Release
     needs:
       - release-plan
       - daemon-typecheck
       - android-build
+      - windows-desktop-build
     if: >-
       always()
       && needs.release-plan.outputs.should_release == 'true'
       && needs.android-build.result == 'success'
+      && needs.windows-desktop-build.result == 'success'
       && needs.daemon-typecheck.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -286,6 +347,21 @@ jobs:
         with:
           name: keycode-apk-v${{ needs.android-build.outputs.version_name }}-${{ needs.android-build.outputs.short_sha }}
           path: release-assets
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: apsis-windows-v${{ needs.windows-desktop-build.outputs.version_name }}-${{ needs.windows-desktop-build.outputs.short_sha }}
+          path: release-assets
+
+      - name: Recompute combined SHA-256 checksums
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          sha256sum *.apk *.exe *.zip | sort > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Determine release tag
         id: rel

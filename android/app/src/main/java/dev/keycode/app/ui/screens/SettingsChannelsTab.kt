@@ -131,6 +131,7 @@ internal fun ChannelsTab(
     var doctorReport by remember { mutableStateOf<DoctorReport?>(null) }
     var doctorLoading by remember { mutableStateOf(false) }
     var doctorError by remember { mutableStateOf<String?>(null) }
+    var selectedSegment by remember { mutableStateOf(0) }
 
     fun triggerDoctor() {
         if (doctorLoading) return
@@ -157,6 +158,15 @@ internal fun ChannelsTab(
         }
     }
 
+    val agyCount = state.agyAccounts.size
+    val segmentLabels = remember(state.channels.size, agyCount, state.piProviders.size) {
+        listOf(
+            "Agent 渠道 (${state.channels.size})",
+            if (agyCount > 0) "Antigravity ($agyCount)" else "Antigravity",
+            "Pi API (${state.piProviders.size})",
+        )
+    }
+
     Column(
         modifier =
             Modifier
@@ -165,26 +175,26 @@ internal fun ChannelsTab(
                 .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // P2-3: 全引擎与宿主机环境一键体检卡片
-        dev.keycode.app.ui.components.DoctorHealthCard(
-            report = doctorReport,
-            loading = doctorLoading,
-            error = doctorError,
-            onRunDoctor = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                triggerDoctor()
-            },
+        SettingsSegmentedBar(
+            items = segmentLabels,
+            selectedIndex = selectedSegment,
+            onSelect = { selectedSegment = it },
         )
 
-        // Agent CLI 更新管理（agy / pi / claude / codex）
-        dev.keycode.app.ui.components.AgentUpdateManagerCard(
-            store = store,
-            isConnected = state.connectionState == dev.keycode.app.data.ConnectionState.CONNECTED,
-            autoLoad = true,
-        )
+        if (selectedSegment == 0) {
+            // P2-3: 全引擎与宿主机环境一键体检卡片
+            dev.keycode.app.ui.components.DoctorHealthCard(
+                report = doctorReport,
+                loading = doctorLoading,
+                error = doctorError,
+                onRunDoctor = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    triggerDoctor()
+                },
+            )
 
-        // Section 1: Agent 渠道列表
-        SectionCard("Agent 渠道 (${state.channels.size})") {
+            // Section 1: Agent 渠道列表
+            SectionCard("Agent 渠道 (${state.channels.size})") {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -299,9 +309,40 @@ internal fun ChannelsTab(
                 }
             }
         }
+        }
 
         // Section 2: Antigravity 账号管理与额度
-        if (state.agyAccounts.isNotEmpty() || state.disabledAgyAccounts.isNotEmpty() || state.channels.any { it.driver == "agy" }) {
+        if (selectedSegment == 1) {
+            if (state.agyAccounts.isEmpty() && state.disabledAgyAccounts.isEmpty() && state.channels.none { it.driver == "agy" }) {
+                SectionCard("Antigravity 账号") {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "尚未在宿主机检测到 Antigravity (agy) 渠道或影子账号。可点击刷新或先在「更新中心」安装 agy CLI。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (refreshingAgyAccounts) return@OutlinedButton
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                refreshingAgyAccounts = true
+                                scope.launch {
+                                    store.refreshAgyAccounts()
+                                    refreshingAgyAccounts = false
+                                }
+                            },
+                            enabled = !refreshingAgyAccounts,
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("刷新检测")
+                        }
+                    }
+                }
+            } else {
             val orderedAccounts =
                 remember(state.agyAccounts) {
                     state.agyAccounts.sortedWith(
@@ -535,9 +576,11 @@ internal fun ChannelsTab(
                     }
                 }
             }
+            }
         }
 
-        // Section 2: Pi 模型 API 渠道 (models.json)
+        // Section 3: Pi 模型 API 渠道 (models.json)
+        if (selectedSegment == 2) {
         SectionCard("Pi 自定义 API 模型渠道 (${state.piProviders.size})") {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -632,6 +675,7 @@ internal fun ChannelsTab(
                     )
                 }
             }
+        }
         }
     }
 

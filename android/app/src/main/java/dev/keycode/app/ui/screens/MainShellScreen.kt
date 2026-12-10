@@ -685,6 +685,8 @@ private fun GeminiFloatingDrawerContent(
         } else {
             RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)
         }
+    val activeDrawerPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val hasDrawerPackWallpaper = activeDrawerPack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.DRAWER_BG) != null
     val drawerSurface = if (isRetro) retro.canvas else if (dark) palette.card else palette.canvas
 
     Surface(
@@ -696,11 +698,18 @@ private fun GeminiFloatingDrawerContent(
             .fillMaxHeight()
             .widthIn(min = 300.dp, max = 328.dp),
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (hasDrawerPackWallpaper) {
+                dev.keycode.app.ui.components.ThemePackWallpaperLayer(
+                    slot = dev.keycode.app.ui.theme.ThemePackSlot.DRAWER_BG,
+                )
+            }
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
                     when {
+                        hasDrawerPackWallpaper -> Modifier
                         isRetro -> Modifier.retroGridCanvas(dark = dark)
                         isHakimi -> Modifier.hakimiStarfieldCanvas(dark = dark)
                         else -> Modifier
@@ -747,29 +756,34 @@ private fun GeminiFloatingDrawerContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (isHakimi) {
-                            HakimiGeminiAvatar(
-                                size = 28.dp,
-                                dark = dark,
-                                mood = resolveHakimiConnectionMood(
-                                    isConnected = connectionState == ConnectionState.CONNECTED,
-                                    isConnecting = connectionState == ConnectionState.CONNECTING,
-                                ),
-                            )
-                        } else {
-                            KcIcon(
-                                resId = R.drawable.ic_apsis_mark,
-                                size = 24.dp,
-                                tint = Color.Unspecified,
-                            )
+                        dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 28.dp) {
+                            if (isHakimi) {
+                                HakimiGeminiAvatar(
+                                    size = 28.dp,
+                                    dark = dark,
+                                    mood = resolveHakimiConnectionMood(
+                                        isConnected = connectionState == ConnectionState.CONNECTED,
+                                        isConnecting = connectionState == ConnectionState.CONNECTING,
+                                    ),
+                                )
+                            } else {
+                                KcIcon(
+                                    resId = R.drawable.ic_apsis_mark,
+                                    size = 24.dp,
+                                    tint = Color.Unspecified,
+                                )
+                            }
                         }
                         Text(
-                            text = if (isHakimi) "Apsis ✦" else "Apsis",
+                            text = activeDrawerPack?.effectiveDrawerBrand
+                                ?: if (isHakimi) "Apsis ✦" else "Apsis",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.2).sp,
                             ),
                             color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Row(
@@ -1696,6 +1710,7 @@ private fun GeminiFloatingDrawerContent(
                 }
             }
         }
+        }
     }
 
 @Composable
@@ -2056,6 +2071,8 @@ private fun GeminiWelcomeCanvas(
         }
     }
 
+    val activeHomePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val hasHomePackWallpaper = activeHomePack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG) != null
     val welcomeBackdrop = rememberLayerBackdrop {
         drawRect(palette.canvas)
         drawContent()
@@ -2066,6 +2083,7 @@ private fun GeminiWelcomeCanvas(
             .fillMaxSize()
             .then(
                 when {
+                    hasHomePackWallpaper -> Modifier.background(palette.canvas)
                     isRetro -> Modifier.retroGridCanvas(dark = dark)
                     isHakimi -> Modifier.hakimiStarfieldCanvas(dark = dark)
                     else -> Modifier
@@ -2083,6 +2101,11 @@ private fun GeminiWelcomeCanvas(
                 },
             ),
     ) {
+        if (hasHomePackWallpaper) {
+            dev.keycode.app.ui.components.ThemePackWallpaperLayer(
+                slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
+            )
+        }
         // Scrollable Hero Content underneath Floating Glass Bars
         Column(
             modifier = Modifier
@@ -2091,13 +2114,61 @@ private fun GeminiWelcomeCanvas(
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                .padding(top = 74.dp, bottom = 148.dp),
+                .padding(top = 74.dp + (if (hasHomePackWallpaper) (activeHomePack.effectiveTopSafeDp / 2).dp else 0.dp), bottom = 148.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Spacer(Modifier.height(10.dp))
 
-            // Gemini Spark + Greeting (哈基米主题下直接呈现 Live2D 星轨互动看板娘舞台)
-            if (isHakimi) {
+            // 主界面欢迎区：启用子主题包时移除旧像素标与异角色看板娘，让顶部插画安全窗与主题包圆徽自然呈现
+            if (hasHomePackWallpaper) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Spacer(Modifier.height((activeHomePack.effectiveTopSafeDp * 0.45f).dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 40.dp) {
+                            KcIcon(
+                                resId = R.drawable.ic_apsis_mark,
+                                size = 34.dp,
+                                tint = Color.Unspecified,
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.card.copy(alpha = 0.78f),
+                            border = androidx.compose.foundation.BorderStroke(0.75.dp, palette.border),
+                        ) {
+                            Text(
+                                text = activeHomePack.pack.manifest.name,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = activeHomePack.effectiveHomeGreeting ?: "今天想构建什么？",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.5).sp,
+                        ),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = activeHomePack.effectiveHomeSubtitle ?: if (selectedProject != null) {
+                            "当前工作区：${selectedProject.name} · 直接键入即可发起会话"
+                        } else {
+                            "左上角打开侧边栏选择或添加宿主机项目"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.mutedText,
+                    )
+                }
+            } else if (isHakimi) {
                 HakimiWelcomeStage(
                     dark = dark,
                     workspaceLabel = if (selectedProject != null) {
@@ -2125,7 +2196,7 @@ private fun GeminiWelcomeCanvas(
                         tint = Color.Unspecified,
                     )
                     Text(
-                        text = "今天想构建什么？",
+                        text = activeHomePack?.effectiveHomeGreeting ?: "今天想构建什么？",
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = (-0.5).sp,
@@ -2133,7 +2204,7 @@ private fun GeminiWelcomeCanvas(
                         color = palette.foreground,
                     )
                     Text(
-                        text = if (selectedProject != null) {
+                        text = activeHomePack?.effectiveHomeSubtitle ?: if (selectedProject != null) {
                             "当前工作区：${selectedProject.name} · 直接键入即可发起会话"
                         } else {
                             "左上角打开侧边栏选择或添加宿主机项目"
@@ -2706,7 +2777,7 @@ private fun GeminiWelcomeCanvas(
                             latencyMs?.let { "${it}ms" },
                         ).joinToString(" · ").ifBlank { null }
                     }
-                    Row(
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
@@ -2723,7 +2794,18 @@ private fun GeminiWelcomeCanvas(
                                     Modifier.liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                                 },
                             )
-                            .clickable { onOpenNewThreadSheet(selectedProject?.id) }
+                            .clickable { onOpenNewThreadSheet(selectedProject?.id) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!isRetro) {
+                            dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
+                                shape = CircleShape,
+                                modifier = Modifier.matchParentSize(),
+                            )
+                        }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
                             .padding(horizontal = if (isRetro) 11.dp else 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
@@ -2773,6 +2855,7 @@ private fun GeminiWelcomeCanvas(
                             tint = if (isRetro) retro.lcdInk else palette.mutedText,
                             modifier = Modifier.size(16.dp),
                         )
+                    }
                     }
 
                     // Right 44dp Host Status Glass Orb
@@ -2836,16 +2919,31 @@ private fun GeminiWelcomeCanvas(
                     onDismiss = { heroVoiceHandle.cancel() },
                 )
 
-                Column(
+                if (!heroVoiceState.isActive) {
+                    dev.keycode.app.ui.components.ThemePackComposerPeekSticker(
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                val heroComposerShape = if (isRetro) RoundedCornerShape(8.dp) else RoundedCornerShape(28.dp)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .liquidGlassComposer(
-                            shape = if (isRetro) RoundedCornerShape(8.dp) else RoundedCornerShape(28.dp),
+                            shape = heroComposerShape,
                             focused = heroFocused || heroVoiceState.isActive,
                             dark = dark,
                             baseColor = palette.composer,
                         )
-                        .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
+                        .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+                ) {
+                    dev.keycode.app.ui.components.ThemePackComposerBackgroundLayer(
+                        shape = heroComposerShape,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .padding(
                             start = if (isRetro) 9.dp else 15.dp,
                             end = if (isRetro) 9.dp else 12.dp,
@@ -2869,10 +2967,13 @@ private fun GeminiWelcomeCanvas(
                                 ),
                         ) {
                             if (heroText.isEmpty()) {
+                                val heroPackHint = activeHomePack?.effectiveComposerHint
                                 Text(
-                                    text = "向 Apsis 提问，直接发起新会话…",
+                                    text = heroPackHint ?: "向 Apsis 提问，直接发起新会话…",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             BasicTextField(
@@ -3081,6 +3182,7 @@ private fun GeminiWelcomeCanvas(
                             }
                         }
                     }
+                }
                 }
             }
         }

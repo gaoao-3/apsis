@@ -129,7 +129,7 @@ internal fun ChatTab(
             ListItem(
                 colors = listItemColors,
                 headlineContent = { Text("显示模型思考过程") },
-                supportingContent = { Text("展示可折叠的 Reasoning 深度思考块（字号、换行与工具显示请在「外观」中实时预览调整）") },
+                supportingContent = { Text("展示可折叠的 Reasoning 深度思考块") },
                 trailingContent = {
                     Switch(
                         checked = prefs.showThinking,
@@ -151,10 +151,105 @@ internal fun ChatTab(
             )
         }
 
-        VoiceInputSettingsCard(
-            prefs = prefs,
-            scope = scope,
-            store = store,
+        SectionCard("代码与差异") {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val codeScrollState = rememberScrollState()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.chrome)
+                        .then(if (prefs.codeBlockWrap) Modifier else Modifier.horizontalScroll(codeScrollState))
+                        .padding(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "1  const clientProfile = await api.users.fetchFullUserProfileWithPreferences(userId, tenantId);",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                lineHeight = 18.sp,
+                            ),
+                            color = palette.accent,
+                            softWrap = prefs.codeBlockWrap,
+                        )
+                        Text(
+                            text = if (prefs.codeBlockWrap) "当前状态：已自动折行显示" else "当前状态：不换行，横向滑动查看",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.mutedText,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("代码自动换行", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
+                        Text("代码与差异过长时自动换行，关闭则横向平滑滚动", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                    }
+                    Switch(
+                        checked = prefs.codeBlockWrap,
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setCodeBlockWrap(it) }
+                        },
+                    )
+                }
+            }
+        }
+
+        SectionCard("工具调用显示") {
+            val toolModes = listOf(
+                Pair(ToolDisplayMode.ALL, "全部展示"),
+                Pair(ToolDisplayMode.HIDE_SUCCESS, "隐藏成功调用"),
+                Pair(ToolDisplayMode.MINIMAL, "极简折叠"),
+                Pair(ToolDisplayMode.ZEN, "禅模式"),
+            )
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                toolModes.forEachIndexed { index, (mode, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setToolDisplayMode(mode) }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = if (prefs.toolDisplayMode == mode) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = palette.foreground,
+                        )
+                        RadioButton(
+                            selected = prefs.toolDisplayMode == mode,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch { store.prefs.setToolDisplayMode(mode) }
+                            },
+                            colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
+                        )
+                    }
+                    if (index < toolModes.lastIndex) {
+                        HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    }
+                }
+            }
+        }
+        Text(
+            text = "控制智能体执行的命令、编辑和搜索过程展示方式。「隐藏成功」仅保留报错，「禅模式」仅展示最终回答。审批请求与错误信息始终正常显示。",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mutedText,
+            modifier = Modifier.padding(horizontal = 16.dp),
         )
 
         SectionCard("默认工作区模式") {
@@ -449,7 +544,7 @@ internal fun ChatTab(
             }
         }
         Text(
-            text = "Applies to the composer when a hardware keyboard is connected.\n连接外接物理键盘时生效，软键盘始终保持换行。",
+            text = "连接外接物理键盘时生效，软键盘始终保持换行。",
             style = MaterialTheme.typography.labelSmall,
             color = palette.mutedText,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp),
@@ -477,7 +572,7 @@ internal fun ChatTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "不活跃天数 (Inactive days)",
+                        text = "不活跃天数",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.foreground,
                     )
@@ -524,6 +619,27 @@ internal fun ChatTab(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun VoiceSettingsTab(
+    prefs: dev.keycode.app.data.AppPreferences,
+    scope: CoroutineScope,
+    store: KeyCodeStore,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        VoiceInputSettingsCard(
+            prefs = prefs,
+            scope = scope,
+            store = store,
+        )
     }
 }
 

@@ -164,6 +164,32 @@ data class AppPreferences(
     val surfaceTintStrength: Float = 0.22f,
     val contrastBoost: Float = 0f,
     val oledPureBlack: Boolean = false,
+    /** 当前激活的 Apsis 子主题包 ID（空字符串表示关闭，沿用默认主题）。 */
+    val activeThemePackId: String = "",
+    /** 子主题包壁纸护眼遮罩透明度（0.0–0.50，零实时模糊）。 */
+    val themePackScrimAlpha: Float = 0.10f,
+    /** 子主题包顶部安全窗留白（dp，0–220，确保顶部插画完整露出）。 */
+    val themePackTopSafeDp: Int = 116,
+    /** 子主题包卡片/气泡不透明度（0.62–1.0）。 */
+    val themePackCardAlpha: Float = 0.90f,
+    /** 子主题包用户气泡圆角（dp，6–28）。 */
+    val themePackBubbleCornerDp: Int = 18,
+    /** 子主题包布局骨架覆盖（空表示跟随包内 layoutArchetype）。 */
+    val themePackLayoutOverride: String = "",
+    /** 子主题包底栏输入框背景图可见度（0.08–0.85）。 */
+    val themePackComposerBgAlpha: Float = 0.34f,
+    /** 是否展示底栏上沿扒栏挂件（若主题包包含 composer_peek）。 */
+    val themePackShowComposerPeek: Boolean = true,
+    /** 是否优先使用子主题包的备选头像（如 Q 版/第二立绘）。 */
+    val themePackUseAltAvatar: Boolean = false,
+    /** 是否应用子主题包自带的配色色板。 */
+    val themePackApplyPalette: Boolean = true,
+    /** 是否同步应用子主题包的字体预设或包内自定义字体。 */
+    val themePackApplyTypography: Boolean = true,
+    /** 收藏的子主题包 ID 集合（用于一键切换与冷启动随机轮换）。 */
+    val favoriteThemePackIds: Set<String> = emptySet(),
+    /** 每次冷启动自动从收藏的主题包中随机轮换一套（Kmeer 经典玩法）。 */
+    val themePackAutoRotateOnLaunch: Boolean = false,
     /** UI 字体预设：apsis_mono_hybrid / apsis_dot_hybrid / apsis_mono_full / apsis_dot_full / system / sans / serif / mono / custom。 */
     val uiFontPreset: String = "apsis_mono_hybrid",
     /** 全局字重偏移（-100 纤细 / 0 标准 / +100 微粗 / +200 加粗 / +300 特粗）。 */
@@ -251,6 +277,19 @@ class PreferencesStore(
         val SURFACE_TINT_STRENGTH = floatPreferencesKey("surface_tint_strength")
         val CONTRAST_BOOST = floatPreferencesKey("contrast_boost")
         val OLED_PURE_BLACK = booleanPreferencesKey("oled_pure_black")
+        val ACTIVE_THEME_PACK_ID = stringPreferencesKey("active_theme_pack_id")
+        val THEME_PACK_SCRIM_ALPHA = floatPreferencesKey("theme_pack_scrim_alpha")
+        val THEME_PACK_TOP_SAFE_DP = intPreferencesKey("theme_pack_top_safe_dp")
+        val THEME_PACK_CARD_ALPHA = floatPreferencesKey("theme_pack_card_alpha")
+        val THEME_PACK_BUBBLE_CORNER_DP = intPreferencesKey("theme_pack_bubble_corner_dp")
+        val THEME_PACK_LAYOUT_OVERRIDE = stringPreferencesKey("theme_pack_layout_override")
+        val THEME_PACK_COMPOSER_BG_ALPHA = floatPreferencesKey("theme_pack_composer_bg_alpha")
+        val THEME_PACK_SHOW_COMPOSER_PEEK = booleanPreferencesKey("theme_pack_show_composer_peek")
+        val THEME_PACK_USE_ALT_AVATAR = booleanPreferencesKey("theme_pack_use_alt_avatar")
+        val THEME_PACK_APPLY_PALETTE = booleanPreferencesKey("theme_pack_apply_palette")
+        val THEME_PACK_APPLY_TYPOGRAPHY = booleanPreferencesKey("theme_pack_apply_typography")
+        val FAVORITE_THEME_PACK_IDS = stringSetPreferencesKey("favorite_theme_pack_ids")
+        val THEME_PACK_AUTO_ROTATE = booleanPreferencesKey("theme_pack_auto_rotate")
         val UI_FONT_PRESET = stringPreferencesKey("ui_font_preset")
         val FONT_WEIGHT_OFFSET = intPreferencesKey("font_weight_offset")
         val FONT_SIZE_SCALE = floatPreferencesKey("font_size_scale")
@@ -367,6 +406,19 @@ class PreferencesStore(
                 surfaceTintStrength = (prefs[Keys.SURFACE_TINT_STRENGTH] ?: 0.22f).coerceIn(0f, 1f),
                 contrastBoost = (prefs[Keys.CONTRAST_BOOST] ?: 0f).coerceIn(0f, 1f),
                 oledPureBlack = prefs[Keys.OLED_PURE_BLACK] ?: false,
+                activeThemePackId = prefs[Keys.ACTIVE_THEME_PACK_ID].orEmpty(),
+                themePackScrimAlpha = (prefs[Keys.THEME_PACK_SCRIM_ALPHA] ?: 0.10f).coerceIn(0f, 0.50f),
+                themePackTopSafeDp = (prefs[Keys.THEME_PACK_TOP_SAFE_DP] ?: 116).coerceIn(0, 220),
+                themePackCardAlpha = (prefs[Keys.THEME_PACK_CARD_ALPHA] ?: 0.90f).coerceIn(0.62f, 1.0f),
+                themePackBubbleCornerDp = (prefs[Keys.THEME_PACK_BUBBLE_CORNER_DP] ?: 18).coerceIn(6, 28),
+                themePackLayoutOverride = prefs[Keys.THEME_PACK_LAYOUT_OVERRIDE].orEmpty(),
+                themePackComposerBgAlpha = (prefs[Keys.THEME_PACK_COMPOSER_BG_ALPHA] ?: 0.34f).coerceIn(0.08f, 0.85f),
+                themePackShowComposerPeek = prefs[Keys.THEME_PACK_SHOW_COMPOSER_PEEK] ?: true,
+                themePackUseAltAvatar = prefs[Keys.THEME_PACK_USE_ALT_AVATAR] ?: false,
+                themePackApplyPalette = prefs[Keys.THEME_PACK_APPLY_PALETTE] ?: true,
+                themePackApplyTypography = prefs[Keys.THEME_PACK_APPLY_TYPOGRAPHY] ?: true,
+                favoriteThemePackIds = prefs[Keys.FAVORITE_THEME_PACK_IDS] ?: emptySet(),
+                themePackAutoRotateOnLaunch = prefs[Keys.THEME_PACK_AUTO_ROTATE] ?: false,
                 uiFontPreset = prefs[Keys.UI_FONT_PRESET] ?: "apsis_mono_hybrid",
                 fontWeightOffset = (prefs[Keys.FONT_WEIGHT_OFFSET] ?: 0).coerceIn(-100, 300),
                 fontSizeScale = (prefs[Keys.FONT_SIZE_SCALE] ?: 1.0f).coerceIn(0.85f, 1.20f),
@@ -678,6 +730,7 @@ class PreferencesStore(
 
     suspend fun applyThemeBundle(bundle: ThemeBundle) {
         context.keyCodeDataStore.edit {
+            it[Keys.ACTIVE_THEME_PACK_ID] = ""
             it[Keys.UI_MATERIAL_STYLE] = bundle.materialStyle.key
             it[Keys.THEME_PRESET] = bundle.themePreset.name
             bundle.suggestedMode?.let { m -> it[Keys.THEME_MODE] = m.name }
@@ -724,6 +777,97 @@ class PreferencesStore(
             it[Keys.CONTRAST_BOOST] = 0f
             it[Keys.OLED_PURE_BLACK] = false
         }
+    }
+
+    suspend fun activateThemePack(
+        packId: String,
+        suggestedMode: ThemeMode? = null,
+        recommendedMaterial: UiMaterialStyle? = null,
+        topSafeDp: Int = 116,
+        cardAlpha: Float = 0.90f,
+        scrimAlpha: Float = 0.10f,
+        composerBgAlpha: Float = 0.34f,
+        bubbleCornerDp: Int = 18,
+    ) {
+        context.keyCodeDataStore.edit {
+            it[Keys.ACTIVE_THEME_PACK_ID] = packId
+            suggestedMode?.let { mode -> it[Keys.THEME_MODE] = mode.name }
+            recommendedMaterial?.let { style -> it[Keys.UI_MATERIAL_STYLE] = style.key }
+            it[Keys.THEME_PACK_TOP_SAFE_DP] = topSafeDp.coerceIn(0, 220)
+            it[Keys.THEME_PACK_CARD_ALPHA] = cardAlpha.coerceIn(0.62f, 1.0f)
+            it[Keys.THEME_PACK_SCRIM_ALPHA] = scrimAlpha.coerceIn(0f, 0.50f)
+            it[Keys.THEME_PACK_COMPOSER_BG_ALPHA] = composerBgAlpha.coerceIn(0.08f, 0.85f)
+            it[Keys.THEME_PACK_BUBBLE_CORNER_DP] = bubbleCornerDp.coerceIn(6, 28)
+            it[Keys.THEME_PACK_LAYOUT_OVERRIDE] = ""
+            it[Keys.THEME_PACK_SHOW_COMPOSER_PEEK] = true
+            it[Keys.THEME_PACK_USE_ALT_AVATAR] = false
+        }
+    }
+
+    suspend fun clearThemePack() {
+        context.keyCodeDataStore.edit {
+            it[Keys.ACTIVE_THEME_PACK_ID] = ""
+        }
+    }
+
+    suspend fun setThemePackScrimAlpha(alpha: Float) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_SCRIM_ALPHA] = alpha.coerceIn(0f, 0.50f) }
+    }
+
+    suspend fun setThemePackTopSafeDp(dp: Int) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_TOP_SAFE_DP] = dp.coerceIn(0, 220) }
+    }
+
+    suspend fun setThemePackCardAlpha(alpha: Float) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_CARD_ALPHA] = alpha.coerceIn(0.62f, 1.0f) }
+    }
+
+    suspend fun setThemePackComposerBgAlpha(alpha: Float) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_COMPOSER_BG_ALPHA] = alpha.coerceIn(0.08f, 0.85f) }
+    }
+
+    suspend fun setThemePackShowComposerPeek(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_SHOW_COMPOSER_PEEK] = enabled }
+    }
+
+    suspend fun setThemePackUseAltAvatar(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_USE_ALT_AVATAR] = enabled }
+    }
+
+    suspend fun setThemePackApplyPalette(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_APPLY_PALETTE] = enabled }
+    }
+
+    suspend fun setThemePackBubbleCornerDp(dp: Int) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_BUBBLE_CORNER_DP] = dp.coerceIn(6, 28) }
+    }
+
+    suspend fun setThemePackLayoutOverride(layoutKey: String) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_LAYOUT_OVERRIDE] = layoutKey.trim() }
+    }
+
+    suspend fun setThemePackApplyTypography(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_APPLY_TYPOGRAPHY] = enabled }
+    }
+
+    suspend fun toggleFavoriteThemePack(packId: String) {
+        context.keyCodeDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_THEME_PACK_IDS] ?: emptySet()
+            prefs[Keys.FAVORITE_THEME_PACK_IDS] = if (packId in current) current - packId else current + packId
+        }
+    }
+
+    suspend fun removeFavoriteThemePack(packId: String) {
+        context.keyCodeDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_THEME_PACK_IDS] ?: return@edit
+            if (packId in current) {
+                prefs[Keys.FAVORITE_THEME_PACK_IDS] = current - packId
+            }
+        }
+    }
+
+    suspend fun setThemePackAutoRotateOnLaunch(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_AUTO_ROTATE] = enabled }
     }
 
     suspend fun setUiFontPreset(preset: String) {

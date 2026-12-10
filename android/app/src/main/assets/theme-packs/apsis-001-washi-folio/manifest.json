@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 2,
+  "id": "apsis-001-washi-folio",
+  "name": "清雅和纸 · 浮光折纸",
+  "englishName": "ORIGAMI FOLIO · WASHI",
+  "author": "Apsis Original",
+  "suggestedMode": "LIGHT",
+  "layoutArchetype": "FOLIO_STAGE",
+  "materialStyle": "ORIGAMI_FOLIO",
+  "palette": {
+    "canvas": "#F5F1E8",
+    "card": "#FCF9F2",
+    "cardAlt": "#EFE9DC",
+    "fg": "#2B2925",
+    "muted": "#767066",
+    "accent": "#D14A38",
+    "accent2": "#3B6E8C",
+    "accent3": "#D4B475",
+    "userBg": "#2F3B47",
+    "userFg": "#FAF7F0",
+    "border": "#DFD7C6"
+  },
+  "stage": {
+    "mode": "TOP_ART_CARD",
+    "topSafeDp": 124,
+    "cardAlpha": 0.89,
+    "wallpaperAlign": "TOP",
+    "offlineSoftenPx": 0
+  },
+  "composer": {
+    "hintText": "落笔提问，或输入 / 快捷指令…",
+    "borderTint": "#D14A38",
+    "bgAlpha": 0.42
+  },
+  "assets": {
+    "homeBg": "home_bg.webp",
+    "chatBg": "chat_bg.webp",
+    "drawerBg": "drawer_bg.webp",
+    "aiAvatar": "ai_avatar.webp",
+    "composerBg": "composer_bg.webp",
+    "topbarBg": "topbar_bg.webp"
+  },
+  "copy": {
+    "homeGreeting": "展卷落墨，今日构建何物？",
+    "drawerBrand": "清雅书斋"
+  },
+  "typography": {
+    "uiFontPreset": "serif"
+  },
+  "bubble": {
+    "cornerDp": 16,
+    "asymmetricTail": true,
+    "bgAlpha": 0.36,
+    "borderTint": "#D14A38"
+  }
+}

@@ -1,0 +1,342 @@
+package dev.keycode.app.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import dev.keycode.app.ui.theme.ActiveThemePackState
+import dev.keycode.app.ui.theme.LocalActiveThemePack
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.ThemePackLayoutArchetype
+import dev.keycode.app.ui.theme.ThemePackSlot
+import dev.keycode.app.ui.theme.themePackModelCacheKey
+
+/**
+ * 构建带文件修改签名（lastModified + length）的 Coil ImageRequest，
+ * 确保本地包原地换图或同 ID 重导后立即穿透内存/磁盘缓存刷新渲染。
+ */
+@Composable
+internal fun rememberThemePackImageRequest(
+    model: Any?,
+    crossfadeMs: Int = 180,
+): ImageRequest? {
+    if (model == null) return null
+    val context = LocalContext.current
+    val cacheKey = themePackModelCacheKey(model)
+    return remember(model, cacheKey, context, crossfadeMs) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .apply {
+                if (cacheKey != null) {
+                    memoryCacheKey(cacheKey)
+                    diskCacheKey(cacheKey)
+                }
+            }
+            .crossfade(crossfadeMs)
+            .build()
+    }
+}
+
+/**
+ * 120Hz 零实时模糊的子主题包壁纸背景层。
+ * 使用 Coil 异步解码 + 离线羽化底图 + 轻量渐变护眼遮罩，不在滚动帧中施加任何 RenderEffect/Blur。
+ */
+@Composable
+fun ThemePackWallpaperLayer(
+    slot: ThemePackSlot,
+    modifier: Modifier = Modifier,
+) {
+    val active = LocalActiveThemePack.current ?: return
+    val model = active.pack.modelFor(slot) ?: return
+    val palette = LocalKeyCodePalette.current
+    val scrimAlpha = active.effectiveScrimAlpha
+
+    val request = rememberThemePackImageRequest(model = model, crossfadeMs = 220) ?: return
+
+    val align = when (active.pack.manifest.stage.wallpaperAlign.uppercase()) {
+        "CENTER" -> Alignment.Center
+        "BOTTOM" -> Alignment.BottomCenter
+        else -> Alignment.TopCenter
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = align,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // 零实时模糊护眼遮罩：顶部保留清晰视窗，中下部平滑加深以保证代码/对话可读性
+        val scrimBrush = when (slot) {
+            ThemePackSlot.DRAWER_BG -> Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.24f).coerceIn(0.18f, 0.72f)),
+                    0.65f to palette.canvas.copy(alpha = (scrimAlpha + 0.18f).coerceIn(0.14f, 0.68f)),
+                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.10f).coerceIn(0.08f, 0.58f)),
+                ),
+            )
+            ThemePackSlot.HOME_BG -> Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.65f).coerceIn(0f, 0.36f)),
+                    0.42f to palette.canvas.copy(alpha = (scrimAlpha * 0.90f).coerceIn(0f, 0.48f)),
+                    0.72f to palette.canvas.copy(alpha = (scrimAlpha + 0.22f).coerceIn(0.16f, 0.74f)),
+                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.30f).coerceIn(0.22f, 0.82f)),
+                ),
+            )
+            ThemePackSlot.CHAT_BG -> Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.75f).coerceIn(0f, 0.40f)),
+                    0.38f to palette.canvas.copy(alpha = scrimAlpha.coerceIn(0f, 0.50f)),
+                    0.68f to palette.canvas.copy(alpha = (scrimAlpha + 0.20f).coerceIn(0.16f, 0.76f)),
+                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.28f).coerceIn(0.22f, 0.84f)),
+                ),
+            )
+            ThemePackSlot.AI_AVATAR,
+            ThemePackSlot.TOPBAR_BG,
+            ThemePackSlot.USER_BUBBLE_BG,
+            ThemePackSlot.COMPOSER_BG,
+            ThemePackSlot.COMPOSER_PEEK,
+            -> Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimBrush),
+        )
+    }
+}
+
+/**
+ * 主题包 AI 头像组件：若当前子主题包自带头像则展示清晰圆裁头像，否则无缝回退至默认图标。
+ */
+@Composable
+fun ThemePackAvatarOrFallback(
+    size: Dp,
+    modifier: Modifier = Modifier,
+    showAccentRing: Boolean = true,
+    fallback: @Composable () -> Unit,
+) {
+    val active = LocalActiveThemePack.current
+    val avatarModel = active?.effectiveAvatarModel
+    if (avatarModel == null) {
+        fallback()
+        return
+    }
+    val palette = LocalKeyCodePalette.current
+    val request = rememberThemePackImageRequest(model = avatarModel, crossfadeMs = 180) ?: run {
+        fallback()
+        return
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = active.pack.manifest.name,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .then(
+                if (showAccentRing) {
+                    Modifier.border(1.25.dp, palette.accent.copy(alpha = 0.82f), CircleShape)
+                } else {
+                    Modifier
+                },
+            ),
+    )
+}
+
+/**
+ * 120Hz 零模糊的底栏输入框背景图图层：
+ * 裁剪至输入框胶囊形状内，底层展示 `composerBg`，叠加柔和水平渐变遮罩以保证左侧输入区文字 100% 清晰。
+ */
+@Composable
+fun ThemePackComposerBackgroundLayer(
+    shape: Shape,
+    modifier: Modifier = Modifier,
+) {
+    val active = LocalActiveThemePack.current ?: return
+    val model = active.effectiveComposerBgModel ?: return
+    val palette = LocalKeyCodePalette.current
+    val visibility = active.effectiveComposerBgAlpha
+    val borderColor = active.pack.manifest.composer.borderArgb?.let(::Color)
+
+    val request = rememberThemePackImageRequest(model = model, crossfadeMs = 200) ?: return
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .then(
+                if (borderColor != null) {
+                    Modifier.border(0.9.dp, borderColor.copy(alpha = 0.36f), shape)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.CenterEnd,
+            modifier = Modifier.fillMaxSize(),
+        )
+        // 左侧更通透清晰方便打字，右侧自然露出插画质感
+        val leftCover = (1f - visibility * 0.72f).coerceIn(0.28f, 0.92f)
+        val rightCover = (1f - visibility).coerceIn(0.14f, 0.86f)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0.0f to palette.composer.copy(alpha = leftCover),
+                            0.55f to palette.composer.copy(alpha = (leftCover + rightCover) * 0.5f),
+                            1.0f to palette.composer.copy(alpha = rightCover),
+                        ),
+                    ),
+                ),
+        )
+    }
+}
+
+/**
+ * 底栏上沿透明扒栏挂件（如探头角色立绘）：
+ * 贴在输入框上沿右侧，不拦截点击事件，保持 120Hz 零开销。
+ */
+@Composable
+fun ThemePackComposerPeekSticker(
+    modifier: Modifier = Modifier,
+    heightOverride: Dp? = null,
+) {
+    val active = LocalActiveThemePack.current ?: return
+    val model = active.effectiveComposerPeekModel ?: return
+    val peekHeight = heightOverride ?: active.pack.manifest.composer.peekHeightDp.dp
+
+    val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180) ?: return
+
+    Box(
+        modifier = modifier
+            .zIndex(2f)
+            .offset(y = 6.dp)
+            .padding(end = 22.dp),
+        contentAlignment = Alignment.BottomEnd,
+    ) {
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            alignment = Alignment.BottomEnd,
+            modifier = Modifier
+                .height(peekHeight)
+                .wrapContentWidth(),
+        )
+    }
+}
+
+/**
+ * 顶栏胶囊专属底图图层（零模糊，左右微渐变保证顶栏模型标题与副标题始终清晰）。
+ */
+@Composable
+fun ThemePackTopbarBackgroundLayer(
+    shape: Shape,
+    modifier: Modifier = Modifier,
+) {
+    val active = LocalActiveThemePack.current ?: return
+    val model = active.effectiveTopbarBgModel ?: return
+    val palette = LocalKeyCodePalette.current
+
+    val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180) ?: return
+
+    Box(modifier = modifier.clip(shape)) {
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.Center,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.chrome.copy(alpha = 0.56f)),
+        )
+    }
+}
+
+/**
+ * 用户聊天气泡专属底纹图层（零模糊，自动叠加高可读保护遮罩）。
+ */
+@Composable
+fun ThemePackUserBubbleBackgroundLayer(
+    shape: Shape,
+    modifier: Modifier = Modifier,
+) {
+    val active = LocalActiveThemePack.current ?: return
+    val model = active.effectiveUserBubbleBgModel ?: return
+    val palette = LocalKeyCodePalette.current
+    val bgAlpha = active.pack.manifest.bubble.bgAlpha.coerceIn(0.10f, 0.85f)
+
+    val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180) ?: return
+
+    Box(modifier = modifier.clip(shape)) {
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.Center,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.userBubble.copy(alpha = (1f - bgAlpha).coerceIn(0.28f, 0.88f))),
+        )
+    }
+}
+
+/**
+ * 根据当前主题包的气泡圆角与布局骨架生成用户气泡形态。
+ */
+fun resolveThemePackUserBubbleShape(
+    active: ActiveThemePackState?,
+    fallback: Shape,
+): Shape {
+    if (active == null) return fallback
+    val baseCorner = active.effectiveBubbleCornerDp
+    val tail = if (active.pack.manifest.bubble.asymmetricTail) (baseCorner / 3).coerceIn(4, 8) else baseCorner
+    return when (active.effectiveLayout) {
+        ThemePackLayoutArchetype.ORBIT_FLOAT ->
+            RoundedCornerShape(topStart = (baseCorner + 4).coerceAtMost(28).dp, topEnd = (baseCorner + 4).coerceAtMost(28).dp, bottomStart = (baseCorner + 4).coerceAtMost(28).dp, bottomEnd = tail.dp)
+        ThemePackLayoutArchetype.ATELIER_RAIL ->
+            RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 4.dp)
+        ThemePackLayoutArchetype.ZEN_SCROLL ->
+            RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomStart = 12.dp, bottomEnd = 12.dp)
+        ThemePackLayoutArchetype.FOLIO_STAGE ->
+            RoundedCornerShape(topStart = baseCorner.dp, topEnd = baseCorner.dp, bottomStart = baseCorner.dp, bottomEnd = tail.dp)
+    }
+}

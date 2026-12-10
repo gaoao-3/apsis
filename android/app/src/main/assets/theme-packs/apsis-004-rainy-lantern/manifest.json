@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 2,
+  "id": "apsis-004-rainy-lantern",
+  "name": "夜雨苔庭 · 琥珀纸灯",
+  "englishName": "RAINY LANTERN · KYOTO",
+  "author": "Apsis Original",
+  "suggestedMode": "DARK",
+  "layoutArchetype": "ZEN_SCROLL",
+  "materialStyle": "ORIGAMI_FOLIO",
+  "palette": {
+    "canvas": "#0D1518",
+    "card": "#142024",
+    "cardAlt": "#1B2B30",
+    "fg": "#E6EFEF",
+    "muted": "#7D989D",
+    "accent": "#F5A623",
+    "accent2": "#6BB8C9",
+    "accent3": "#52A388",
+    "userBg": "#1F363B",
+    "userFg": "#EEF6F6",
+    "border": "#2A4248"
+  },
+  "stage": {
+    "mode": "TOP_ART_CARD",
+    "topSafeDp": 124,
+    "cardAlpha": 0.88,
+    "wallpaperAlign": "TOP",
+    "offlineSoftenPx": 0
+  },
+  "composer": {
+    "hintText": "听雨写代码，输入指令或 / 快捷命令…",
+    "borderTint": "#F5A623",
+    "bgAlpha": 0.46
+  },
+  "assets": {
+    "homeBg": "home_bg.webp",
+    "chatBg": "chat_bg.webp",
+    "drawerBg": "drawer_bg.webp",
+    "aiAvatar": "ai_avatar.webp",
+    "composerBg": "composer_bg.webp",
+    "topbarBg": "topbar_bg.webp"
+  },
+  "copy": {
+    "homeGreeting": "听雨煮茶，静心写代码",
+    "drawerBrand": "苔庭夜雨"
+  },
+  "typography": {
+    "uiFontPreset": "serif"
+  },
+  "bubble": {
+    "cornerDp": 12,
+    "asymmetricTail": false,
+    "bgAlpha": 0.4,
+    "borderTint": "#F5A623"
+  }
+}

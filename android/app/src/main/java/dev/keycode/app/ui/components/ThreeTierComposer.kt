@@ -437,10 +437,17 @@ fun ThreeTierComposer(
         )
 
         // THE 28dp LIQUID GLASS PILL COMPOSER (V1 Integrated Telemetry Header + Input + Action Rail)
+        val activeComposerPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
         val showTopTelemetryHeader =
             !voiceState.isActive &&
                 (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0)
-        Column(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (!voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
+                ThemePackComposerPeekSticker(
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .liquidGlassComposer(
@@ -451,6 +458,10 @@ fun ThreeTierComposer(
                 )
                 .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
         ) {
+            ThemePackComposerBackgroundLayer(
+                shape = composerShape,
+                modifier = Modifier.matchParentSize(),
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -718,8 +729,9 @@ fun ThreeTierComposer(
                         ),
                         decorationBox = { innerTextField ->
                             if (text.isEmpty()) {
+                                val packHint = activeComposerPack?.effectiveComposerHint
                                 Text(
-                                    text = if (isRunning) "输入指令引导当前任务…" else "向 Apsis 提问，输入 / 指令或 @ 文件…",
+                                    text = if (isRunning) "输入指令引导当前任务…" else (packHint ?: "向 Apsis 提问，输入 / 指令或 @ 文件…"),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = palette.mutedText,
                                     maxLines = 1,
@@ -1473,7 +1485,8 @@ fun ThreeTierComposer(
             }
                 } // end inner input+rail Column
             } // end clipped composer Column
-        }
+        } // end composer Box
+        } // end peek+composer Column
     }
 
     if (showModelPicker) {

@@ -1,0 +1,324 @@
+package dev.keycode.app.ui.theme
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import dev.keycode.app.data.ThemeMode
+import dev.keycode.app.data.ThemePreset
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.File
+
+class ThemePackEngineTest {
+
+    @Test
+    fun parseOfficialManifest_readsAllFieldsAndStage() {
+        val raw = """
+            {
+              "schemaVersion": 1,
+              "id": "apsis-001-washi-folio",
+              "name": "清雅和纸 · 浮光折纸",
+              "englishName": "ORIGAMI FOLIO · WASHI",
+              "author": "Apsis Original",
+              "suggestedMode": "LIGHT",
+              "layoutArchetype": "FOLIO_STAGE",
+              "materialStyle": "ORIGAMI_FOLIO",
+              "palette": {
+                "canvas": "#F5F1E8",
+                "card": "#FCF9F2",
+                "fg": "#2B2925",
+                "accent": "#D14A38"
+              },
+              "stage": {
+                "topSafeDp": 124,
+                "cardAlpha": 0.89,
+                "scrimAlpha": 0.08,
+                "wallpaperAlign": "TOP"
+              },
+              "composer": {
+                "hintText": "落笔提问…"
+              },
+              "assets": {
+                "homeBg": "assets/home_bg.webp",
+                "chatBg": "assets/chat_bg.webp",
+                "drawerBg": "assets/drawer_bg.webp",
+                "aiAvatar": "assets/ai_avatar.webp"
+              }
+            }
+        """.trimIndent()
+
+        val manifest = parseThemePackManifestJson(raw, fallbackId = "fallback")
+        assertEquals("apsis-001-washi-folio", manifest.id)
+        assertEquals("清雅和纸 · 浮光折纸", manifest.name)
+        assertEquals(ThemeMode.LIGHT, manifest.suggestedMode)
+        assertEquals(0xFFF5F1E8L, manifest.palette.canvasArgb)
+        assertEquals(0xFFD14A38L, manifest.palette.accentArgb)
+        assertEquals(124, manifest.stage.topSafeDp)
+        assertEquals(0.89f, manifest.stage.cardAlpha, 0.001f)
+        assertEquals("落笔提问…", manifest.composerHint)
+        assertEquals("assets/home_bg.webp", manifest.assets.homeBg)
+        assertEquals("assets/ai_avatar.webp", manifest.assets.aiAvatar)
+    }
+
+    @Test
+    fun parsePersonalManifest_supportsSimplifiedSchemaAndAltAvatar() {
+        val raw = """
+            {
+              "schemaVersion": 1,
+              "id": "personal-murasame-moonblade",
+              "name": "丛雨·朔月寒刃",
+              "mode": "dark",
+              "palette": {
+                "background": "#0E151B",
+                "accent": "#76DEC2",
+                "secondary": "#E55C6E"
+              },
+              "safeWindow": {
+                "topFraction": 0.40,
+                "chatScrimAlpha": 0.14
+              },
+              "assets": {
+                "homeBackground": "home_bg.webp",
+                "chatBackground": "chat_bg.webp",
+                "drawerBackground": "drawer_bg.webp",
+                "aiAvatar": "ai_avatar.webp",
+                "aiAvatarAlt": "ai_avatar_alt.webp"
+              }
+            }
+        """.trimIndent()
+
+        val manifest = parseThemePackManifestJson(raw, fallbackId = "fallback")
+        assertEquals("personal-murasame-moonblade", manifest.id)
+        assertEquals(ThemeMode.DARK, manifest.suggestedMode)
+        assertEquals(0xFF0E151BL, manifest.palette.canvasArgb)
+        assertEquals(0xFF76DEC2L, manifest.palette.accentArgb)
+        assertEquals(0xFFE55C6EL, manifest.palette.accent2Argb)
+        assertEquals(124, manifest.stage.topSafeDp)
+        assertEquals(0.14f, manifest.stage.scrimAlpha, 0.001f)
+        assertEquals("home_bg.webp", manifest.assets.homeBg)
+        assertEquals("ai_avatar_alt.webp", manifest.assets.aiAvatarAlt)
+
+        // Round-trip serialization check
+        val reEncoded = serializeThemePackManifestJson(manifest)
+        val reparsed = parseThemePackManifestJson(reEncoded, fallbackId = "fallback2")
+        assertEquals(manifest.id, reparsed.id)
+        assertEquals(manifest.palette.canvasArgb, reparsed.palette.canvasArgb)
+        assertEquals(manifest.assets.aiAvatarAlt, reparsed.assets.aiAvatarAlt)
+    }
+
+    @Test
+    fun findZipPayloadOffset_detectsRawZipPolyglotAndRejectsPlainPng() {
+        val rawZip = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00)
+        assertEquals(0, findZipPayloadOffset(rawZip))
+
+        val pngHeader = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val body = ByteArray(48) { 0x11 }
+        val zipPayload = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + ByteArray(40) { 0x22 }
+        val polyglot = pngHeader + body + zipPayload
+        assertEquals(pngHeader.size + body.size, findZipPayloadOffset(polyglot))
+
+        val plainPng = pngHeader + body
+        assertEquals(-1, findZipPayloadOffset(plainPng))
+    }
+
+    @Test
+    fun sanitizeZipEntryRelativePath_blocksZipSlip() {
+        assertEquals("manifest.json", sanitizeZipEntryRelativePath("manifest.json"))
+        assertEquals("assets/home_bg.webp", sanitizeZipEntryRelativePath("/assets/home_bg.webp"))
+        assertEquals("assets/chat_bg.webp", sanitizeZipEntryRelativePath("assets\\chat_bg.webp"))
+        assertNull(sanitizeZipEntryRelativePath("../evil.txt"))
+        assertNull(sanitizeZipEntryRelativePath("assets/../../evil.txt"))
+        assertNull(sanitizeZipEntryRelativePath("C:/Windows/win.ini"))
+        assertNull(sanitizeZipEntryRelativePath("assets/"))
+    }
+
+    @Test
+    fun applyThemePackPalette_respectsDarkLightSafety() {
+        val lightPack = ThemePackManifest(
+            id = "light-pack",
+            name = "Light",
+            suggestedMode = ThemeMode.LIGHT,
+            palette = ThemePackPaletteSpec(
+                canvasArgb = 0xFFF5F1E8L,
+                accentArgb = 0xFFD14A38L,
+            ),
+        )
+
+        val darkBase = staticPalette(ThemePreset.T3_CODE, dark = true)
+        val blendedOnDark = applyThemePackPalette(darkBase, lightPack, isDark = true)
+        // Must NOT overwrite dark canvas with light canvas, only accent is borrowed
+        assertTrue(blendedOnDark.canvas.luminance() < 0.20f)
+        assertEquals(Color(0xFFD14A38L), blendedOnDark.accent)
+
+        val lightBase = staticPalette(ThemePreset.T3_CODE, dark = false)
+        val blendedOnLight = applyThemePackPalette(lightBase, lightPack, isDark = false)
+        assertEquals(Color(0xFFF5F1E8L), blendedOnLight.canvas)
+        assertEquals(Color(0xFFD14A38L), blendedOnLight.accent)
+        assertNotNull(blendedOnLight.userBubble)
+    }
+
+    @Test
+    fun resolveThemePackMaterialStyle_avoidsRetroLeakageForArtPacks() {
+        assertEquals(dev.keycode.app.data.UiMaterialStyle.LIQUID_GLASS, resolveThemePackMaterialStyle("ORIGAMI_FOLIO"))
+        assertEquals(dev.keycode.app.data.UiMaterialStyle.LIQUID_GLASS, resolveThemePackMaterialStyle("APSIS_ORBIT"))
+        assertEquals(dev.keycode.app.data.UiMaterialStyle.LIQUID_GLASS, resolveThemePackMaterialStyle(""))
+        assertEquals(dev.keycode.app.data.UiMaterialStyle.RETRO_LCD, resolveThemePackMaterialStyle("RETRO_LCD"))
+        assertEquals(dev.keycode.app.data.UiMaterialStyle.SKEUOMORPHIC, resolveThemePackMaterialStyle("SKEUOMORPHIC"))
+    }
+
+    @Test
+    fun parseComposerConfigAndAssets_roundTripsCleanly() {
+        val raw = """
+            {
+              "id": "personal-murasame-moonblade",
+              "name": "丛雨·朔月寒刃",
+              "composer": {
+                "hintText": "朔月寒刃 · 主人，今夜要构建什么呢…",
+                "cornerDp": 26,
+                "borderTint": "#76DEC2",
+                "bgAlpha": 0.44,
+                "peekHeightDp": 60
+              },
+              "assets": {
+                "composerBg": "composer_bg.webp",
+                "composerPeek": "composer_peek.png"
+              }
+            }
+        """.trimIndent()
+        val parsed = parseThemePackManifestJson(raw, fallbackId = "fallback")
+        assertEquals("朔月寒刃 · 主人，今夜要构建什么呢…", parsed.composerHint)
+        assertEquals(26, parsed.composer.cornerDp)
+        assertEquals(0xFF76DEC2L, parsed.composer.borderArgb)
+        assertEquals(0.44f, parsed.composer.bgAlpha, 0.001f)
+        assertEquals(60, parsed.composer.peekHeightDp)
+        assertEquals("composer_bg.webp", parsed.assets.composerBg)
+        assertEquals("composer_peek.png", parsed.assets.composerPeek)
+
+        val reparsed = parseThemePackManifestJson(serializeThemePackManifestJson(parsed), fallbackId = "fb")
+        assertEquals(parsed.composerHint, reparsed.composerHint)
+        assertEquals(parsed.assets.composerPeek, reparsed.assets.composerPeek)
+        assertEquals(parsed.composer.borderArgb, reparsed.composer.borderArgb)
+    }
+
+    @Test
+    fun parseV2CopyBubbleTypographyAndAssets_roundTripsCleanly() {
+        val raw = """
+            {
+              "schemaVersion": 2,
+              "id": "apsis-001-washi-folio",
+              "name": "清雅和纸",
+              "layoutArchetype": "ZEN_SCROLL",
+              "bubble": {
+                "cornerDp": 14,
+                "asymmetricTail": false,
+                "bgAlpha": 0.48,
+                "borderTint": "#D14A38"
+              },
+              "copy": {
+                "homeGreeting": "展卷落墨，今日构建何物？",
+                "homeSubtitle": "和纸书斋已备好",
+                "drawerBrand": "清雅书斋"
+              },
+              "typography": {
+                "uiFontPreset": "serif",
+                "fontWeightOffset": 100
+              },
+              "assets": {
+                "topbarBg": "topbar_bg.webp",
+                "userBubbleBg": "user_bubble_bg.webp",
+                "uiFont": "assets/ui_font.ttf"
+              }
+            }
+        """.trimIndent()
+        val parsed = parseThemePackManifestJson(raw, fallbackId = "fb")
+        assertEquals(ThemePackLayoutArchetype.ZEN_SCROLL, parsed.resolvedLayout)
+        assertEquals(14, parsed.bubble.cornerDp)
+        assertEquals(false, parsed.bubble.asymmetricTail)
+        assertEquals(0xFFD14A38L, parsed.bubble.borderArgb)
+        assertEquals("展卷落墨，今日构建何物？", parsed.copy.homeGreeting)
+        assertEquals("清雅书斋", parsed.copy.drawerBrand)
+        assertEquals("serif", parsed.typography.uiFontPreset)
+        assertEquals(100, parsed.typography.fontWeightOffset)
+        assertEquals("topbar_bg.webp", parsed.assets.topbarBg)
+        assertEquals("user_bubble_bg.webp", parsed.assets.userBubbleBg)
+        assertEquals("assets/ui_font.ttf", parsed.assets.uiFont)
+
+        val reparsed = parseThemePackManifestJson(serializeThemePackManifestJson(parsed), fallbackId = "fb2")
+        assertEquals(parsed.copy.homeGreeting, reparsed.copy.homeGreeting)
+        assertEquals(parsed.typography.uiFontPreset, reparsed.typography.uiFontPreset)
+        assertEquals(parsed.assets.userBubbleBg, reparsed.assets.userBubbleBg)
+        assertEquals(parsed.bubble.asymmetricTail, reparsed.bubble.asymmetricTail)
+    }
+
+    @Test
+    fun pickNextRotatedThemePack_avoidsCurrentWhenMultipleFavoritesExist() {
+        val p1 = ResolvedThemePack(manifest = ThemePackManifest(id = "p1", name = "One"), isBuiltIn = true)
+        val p2 = ResolvedThemePack(manifest = ThemePackManifest(id = "p2", name = "Two"), isBuiltIn = true)
+        val p3 = ResolvedThemePack(manifest = ThemePackManifest(id = "p3", name = "Three"), isBuiltIn = false)
+        val all = listOf(p1, p2, p3)
+
+        assertNull(pickNextRotatedThemePack(all, emptySet(), "p1"))
+        assertEquals("p2", pickNextRotatedThemePack(all, setOf("p2"), "p2")?.id)
+        for (seed in 1L..20L) {
+            val next = pickNextRotatedThemePack(all, setOf("p1", "p3"), currentPackId = "p1", randomSeed = seed)
+            assertEquals("p3", next?.id)
+        }
+    }
+
+    @Test
+    fun readBoundedBytes_enforcesMaxLimitAndReturnsExactBytes() {
+        val exact = ByteArray(1024) { (it % 251).toByte() }
+        val read = readBoundedBytes(ByteArrayInputStream(exact), maxBytes = 1024L, errorLabel = "too big")
+        assertArrayEquals(exact, read)
+
+        val oversized = ByteArray(1025) { 0x42 }
+        try {
+            readBoundedBytes(ByteArrayInputStream(oversized), maxBytes = 1024L, errorLabel = "exceeded-limit")
+            fail("Expected IllegalStateException for oversized input")
+        } catch (err: IllegalStateException) {
+            assertEquals("exceeded-limit", err.message)
+        }
+    }
+
+    @Test
+    fun themePackModelCacheKey_bustsCacheWhenLocalFileIsOverwritten() {
+        assertNull(themePackModelCacheKey(null))
+        assertEquals("file:///android_asset/theme-packs/a/home_bg.webp", themePackModelCacheKey("file:///android_asset/theme-packs/a/home_bg.webp"))
+
+        val tmp = File.createTempFile("apsis-tp-cache-", ".webp")
+        try {
+            tmp.writeBytes(byteArrayOf(1, 2, 3, 4))
+            val key1 = themePackModelCacheKey(tmp)
+            tmp.writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+            val key2 = themePackModelCacheKey(tmp)
+            assertNotNull(key1)
+            assertNotNull(key2)
+            assertNotEquals("Overwriting local file at same path must change cache key", key1, key2)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun optionalSlotCandidateRelativePaths_coversAllVariantsAndProtectsRequiredSlots() {
+        val peekPaths = optionalSlotCandidateRelativePaths(ThemePackSlot.COMPOSER_PEEK)
+        assertTrue("composer_peek.png" in peekPaths)
+        assertTrue("assets/composer_peek.png" in peekPaths)
+        assertTrue("composer_peek.webp" in peekPaths)
+        assertTrue("assets/composer_peek.webp" in peekPaths)
+
+        val topbarPaths = optionalSlotCandidateRelativePaths(ThemePackSlot.TOPBAR_BG)
+        assertTrue("topbar_bg.png" in topbarPaths)
+        assertTrue("assets/topbar_bg.webp" in topbarPaths)
+
+        assertTrue(optionalSlotCandidateRelativePaths(ThemePackSlot.HOME_BG).isEmpty())
+        assertTrue(optionalSlotCandidateRelativePaths(ThemePackSlot.CHAT_BG).isEmpty())
+        assertTrue(optionalSlotCandidateRelativePaths(ThemePackSlot.AI_AVATAR).isEmpty())
+    }
+}

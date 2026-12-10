@@ -69,6 +69,7 @@ fun KeyCodeTheme(
     dynamicColors: Boolean,
     themeOptions: KeyCodeThemeOptions = KeyCodeThemeOptions.Default,
     fontConfig: KeyCodeFontConfig = KeyCodeFontConfig(),
+    activeThemePack: ActiveThemePackState? = null,
     content: @Composable () -> Unit,
 ) {
     val systemDark = LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
@@ -90,16 +91,25 @@ fun KeyCodeTheme(
     } else {
         staticPalette(themePreset, isDark, customAccentArgb = themeOptions.customAccentArgb)
     }
-    val customizedPalette = applyThemeCustomization(basePalette, themeOptions, isDark)
+    val packBlendedPalette = if (activeThemePack != null && activeThemePack.overrides.applyPalette) {
+        applyThemePackPalette(basePalette, activeThemePack.pack.manifest, isDark)
+    } else {
+        basePalette
+    }
+    val customizedPalette = applyThemeCustomization(packBlendedPalette, themeOptions, isDark)
+    val hasActivePackPalette = activeThemePack != null && activeThemePack.overrides.applyPalette
     val useClassicRetro = uiMaterialStyle == UiMaterialStyle.RETRO_LCD &&
         themePreset == ThemePreset.T3_CODE &&
-        !themeOptions.hasAdvancedOverrides
+        !themeOptions.hasAdvancedOverrides &&
+        !hasActivePackPalette
     val useClassicBraun = uiMaterialStyle == UiMaterialStyle.SKEUOMORPHIC &&
         (themePreset == ThemePreset.BRAUN_STUDIO || themePreset == ThemePreset.T3_CODE) &&
-        !themeOptions.hasAdvancedOverrides
+        !themeOptions.hasAdvancedOverrides &&
+        !hasActivePackPalette
     val useClassicHakimi = uiMaterialStyle == UiMaterialStyle.ANIME_HAKIMI &&
         (themePreset == ThemePreset.HAKIMI_GEMINI || themePreset == ThemePreset.T3_CODE) &&
-        !themeOptions.hasAdvancedOverrides
+        !themeOptions.hasAdvancedOverrides &&
+        !hasActivePackPalette
     val palette = when (uiMaterialStyle) {
         UiMaterialStyle.RETRO_LCD ->
             applyRetroLcdPalette(customizedPalette, isDark, useClassicRetroPalette = useClassicRetro)
@@ -224,6 +234,7 @@ fun KeyCodeTheme(
         LocalCodeFontFamily provides codeFontFamily,
         LocalFontWeightOffset provides fontConfig.fontWeightOffset,
         LocalUiMaterialStyle provides uiMaterialStyle,
+        LocalActiveThemePack provides activeThemePack,
     ) {
         MaterialTheme(
             colorScheme = scheme,

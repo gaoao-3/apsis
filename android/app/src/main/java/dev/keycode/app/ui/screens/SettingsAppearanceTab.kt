@@ -137,6 +137,15 @@ internal fun AppearanceTab(
             )
         }
 
+        // Section 0.2: Apsis 子主题包工坊（内置 4 套原创包 + 本地导入/微调/图种导出）
+        SectionCard("子主题包工坊 · Theme Packs") {
+            dev.keycode.app.ui.components.ThemePackWorkshopSection(
+                prefs = prefs,
+                scope = scope,
+                store = store,
+            )
+        }
+
         // Section 0.5: 精选主题套装（一键切换「材质 + 色板」）
         SectionCard("主题系统 · 精选套装") {
             Column(
@@ -155,7 +164,8 @@ internal fun AppearanceTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         rowBundles.forEach { bundle ->
-                            val isActive = prefs.uiMaterialStyle == bundle.materialStyle &&
+                            val isActive = prefs.activeThemePackId.isBlank() &&
+                                prefs.uiMaterialStyle == bundle.materialStyle &&
                                 prefs.themePreset == bundle.themePreset &&
                                 prefs.accentOverrideArgb == null &&
                                 prefs.surfaceTintArgb == null
@@ -243,16 +253,7 @@ internal fun AppearanceTab(
             )
         }
 
-        // Section 1.3: 自定义字体
-        SectionCard("自定义字体") {
-            dev.keycode.app.ui.components.FontCustomizationPanel(
-                prefs = prefs,
-                scope = scope,
-                store = store,
-            )
-        }
-
-        // Section 1.5: 屏幕刷新率与高刷调度 (参考 Kettu 120Hz LTPO ARR)
+        // Section 1.3: 屏幕刷新率与高刷调度 (参考 Kettu 120Hz LTPO ARR)
         val context = LocalContext.current
         val peakHzBadge = remember(context) { DisplayFrameRateController.formatPeakHzBadge(context) }
         SectionCard("屏幕刷新率与动效调度 ($peakHzBadge)") {
@@ -286,187 +287,6 @@ internal fun AppearanceTab(
                 )
             }
         }
-
-        // Section 2: Text (matching 120168.jpg)
-        SectionCard("文本排版 (Text)") {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                // Preview Card
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.chrome)
-                        .padding(14.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "The quick brown fox jumps over the lazy dog.",
-                            style = when (prefs.chatFontSize) {
-                                "small" -> MaterialTheme.typography.bodySmall
-                                "large" -> MaterialTheme.typography.bodyLarge
-                                else -> MaterialTheme.typography.bodyMedium
-                            }.copy(fontWeight = FontWeight.Medium),
-                            color = palette.foreground,
-                        )
-                        Text(
-                            text = "Messages, labels, and headings scale with this size.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedText,
-                        )
-                    }
-                }
-
-                // Text size dots
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("文本字号大小", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("small" to "小", "medium" to "标准", "large" to "大").forEach { (key, label) ->
-                            FilterChip(
-                                selected = prefs.chatFontSize == key,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch { store.prefs.setChatFontSize(key) }
-                                },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-
-                // Render math switch
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("渲染数学公式 (Render math)", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
-                        Text("使用 KaTeX 离线排版数学公式与矩阵", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                    Switch(
-                        checked = prefs.renderMath,
-                        onCheckedChange = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setRenderMath(it) }
-                        },
-                    )
-                }
-            }
-        }
-
-        // Section 3: Code & Diffs (matching 120168.jpg)
-        SectionCard("代码与差异 (Code & Diffs)") {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                // Code preview
-                // Code preview with active wrapCode reflection
-                val codeScrollState = rememberScrollState()
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.chrome)
-                        .then(if (prefs.codeBlockWrap) Modifier else Modifier.horizontalScroll(codeScrollState))
-                        .padding(12.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "1  const clientProfile = await api.users.fetchFullUserProfileWithPreferences(userId, tenantId);",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                lineHeight = 18.sp,
-                            ),
-                            color = palette.accent,
-                            softWrap = prefs.codeBlockWrap,
-                        )
-                        Text(
-                            text = if (prefs.codeBlockWrap) "↳ [当前状态：已自动折行显示]" else "↳ [当前状态：不换行，横向滑动查看 ➔]",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = palette.mutedText,
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("代码自动换行 (Word break)", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
-                        Text("代码与差异过长时自动换行，关闭则横向平滑滚动", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                    Switch(
-                        checked = prefs.codeBlockWrap,
-                        onCheckedChange = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setCodeBlockWrap(it) }
-                        },
-                    )
-                }
-            }
-        }
-
-        // Section 4: Tool calls in chat (matching 120168.jpg)
-        SectionCard("工具调用显示 (Tool calls)") {
-            val toolModes = listOf(
-                Pair(ToolDisplayMode.ALL, "全部展示"),
-                Pair(ToolDisplayMode.HIDE_SUCCESS, "隐藏成功调用"),
-                Pair(ToolDisplayMode.MINIMAL, "极简折叠"),
-                Pair(ToolDisplayMode.ZEN, "禅模式 (Zen)"),
-            )
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                toolModes.forEachIndexed { index, (mode, label) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch { store.prefs.setToolDisplayMode(mode) }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = if (prefs.toolDisplayMode == mode) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = palette.foreground,
-                        )
-                        RadioButton(
-                            selected = prefs.toolDisplayMode == mode,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch { store.prefs.setToolDisplayMode(mode) }
-                            },
-                            colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
-                        )
-                    }
-                    if (index < toolModes.lastIndex) {
-                        HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-                    }
-                }
-            }
-        }
-        Text(
-            text = "隐藏智能体执行的命令、编辑和搜索过程。「隐藏成功」仅保留报错，「禅模式」仅展示最终回答。审批请求与错误信息始终正常显示。",
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.mutedText,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
     }
 }
 
@@ -488,21 +308,33 @@ private fun ThemeLivePreviewStage(
     val hakimi = hakimiTokens(dark)
     val stageShape = RoundedCornerShape(if (isRetro) 6.dp else 14.dp)
 
-    Column(
+    val activeStagePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val hasStageWallpaper = activeStagePack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG) != null
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(12.dp)
             .clip(stageShape)
-            .ambientCanvas(palette)
+            .then(if (hasStageWallpaper) Modifier.background(palette.canvas) else Modifier.ambientCanvas(palette))
             .border(
                 width = if (isRetro || isHakimi) 1.5.dp else 0.8.dp,
                 color = if (isRetro) retro.border else if (isHakimi) hakimi.border else palette.border,
                 shape = stageShape,
+            ),
+    ) {
+        if (hasStageWallpaper) {
+            dev.keycode.app.ui.components.ThemePackWallpaperLayer(
+                slot = dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG,
+                modifier = Modifier.matchParentSize(),
             )
+        }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 顶部迷你状态条（哈基米二次元下展示矢量猫耳星芒吉祥物）
+        // 顶部迷你状态条（子主题包优先展示圆裁头像，否则回退至当前材质标识）
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -512,18 +344,23 @@ private fun ThemeLivePreviewStage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                when {
-                    isHakimi -> HakimiGeminiAvatar(size = 24.dp, dark = dark)
-                    isSkeuo -> SkeuoIndicatorLed(color = palette.success, size = 8.dp)
-                    else -> StatusDot(palette.success)
+                dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
+                    when {
+                        isHakimi -> HakimiGeminiAvatar(size = 24.dp, dark = dark)
+                        isSkeuo -> SkeuoIndicatorLed(color = palette.success, size = 8.dp)
+                        else -> StatusDot(palette.success)
+                    }
                 }
                 Text(
-                    text = if (isHakimi) "哈基米 Gemini ✦ 二次元" else "Apsis · ${materialStyle.label}",
+                    text = activeStagePack?.pack?.manifest?.name
+                        ?: if (isHakimi) "哈基米 Gemini ✦ 二次元" else "Apsis · ${materialStyle.label}",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Bold,
                         fontFamily = if (isRetro) FontFamily.Monospace else FontFamily.Default,
                     ),
                     color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
@@ -599,44 +436,58 @@ private fun ThemeLivePreviewStage(
             Spacer(Modifier.height(4.dp))
         }
 
-        // 迷你输入控制台（内凹输入井 + 实体发送键帽 / 猫耳控制台）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    when {
-                        isRetro -> Modifier.retroHardBox(
-                            cornerRadius = 6.dp,
-                            backgroundColor = retro.consoleShell,
-                            borderColor = retro.border,
-                            shadowColor = retro.hardShadow,
-                            borderWidth = 1.5.dp,
-                            shadowOffsetX = 0.dp,
-                            shadowOffsetY = 2.5.dp,
-                            topBevelColor = retro.topBevel,
-                        )
-                        isSkeuo -> Modifier.skeuoRaisedPlate(
-                            cornerRadius = 14.dp,
-                            dark = dark,
-                            surfaceTop = skeuo.consoleTop,
-                            surfaceBottom = skeuo.consoleBottom,
-                            shadowDepth = 2.5.dp,
-                        )
-                        isHakimi -> Modifier.hakimiCatEarComposer(
-                            cornerRadius = 16.dp,
-                            dark = dark,
-                            focused = true,
-                        )
-                        else -> Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(palette.composer)
-                            .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
-                    },
+        // 迷你输入控制台（支持子主题包底栏底图、扒栏挂件与专属占位文案实时预览）
+        Column(modifier = Modifier.fillMaxWidth()) {
+            dev.keycode.app.ui.components.ThemePackComposerPeekSticker(
+                modifier = Modifier.fillMaxWidth(),
+                heightOverride = 38.dp,
+            )
+            val miniComposerShape = RoundedCornerShape(18.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        when {
+                            isRetro -> Modifier.retroHardBox(
+                                cornerRadius = 6.dp,
+                                backgroundColor = retro.consoleShell,
+                                borderColor = retro.border,
+                                shadowColor = retro.hardShadow,
+                                borderWidth = 1.5.dp,
+                                shadowOffsetX = 0.dp,
+                                shadowOffsetY = 2.5.dp,
+                                topBevelColor = retro.topBevel,
+                            )
+                            isSkeuo -> Modifier.skeuoRaisedPlate(
+                                cornerRadius = 14.dp,
+                                dark = dark,
+                                surfaceTop = skeuo.consoleTop,
+                                surfaceBottom = skeuo.consoleBottom,
+                                shadowDepth = 2.5.dp,
+                            )
+                            isHakimi -> Modifier.hakimiCatEarComposer(
+                                cornerRadius = 16.dp,
+                                dark = dark,
+                                focused = true,
+                            )
+                            else -> Modifier
+                                .clip(miniComposerShape)
+                                .background(palette.composer)
+                                .border(0.75.dp, palette.border, miniComposerShape)
+                        },
+                    ),
+            ) {
+                dev.keycode.app.ui.components.ThemePackComposerBackgroundLayer(
+                    shape = miniComposerShape,
+                    modifier = Modifier.matchParentSize(),
                 )
-                .padding(horizontal = 8.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -653,7 +504,8 @@ private fun ThemeLivePreviewStage(
                     .padding(horizontal = 9.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = if (isHakimi) "输入咒语或 / 召唤技能喵…" else "输入指令或 / 调起技能…",
+                    text = activeStagePack?.effectiveComposerHint
+                        ?: if (isHakimi) "输入咒语或 / 召唤技能喵…" else "输入指令或 / 调起技能…",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.mutedText,
                     maxLines = 1,
@@ -709,6 +561,9 @@ private fun ThemeLivePreviewStage(
                 )
             }
         }
+            }
+        }
+    }
     }
 }
 

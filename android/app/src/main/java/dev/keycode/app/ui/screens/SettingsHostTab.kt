@@ -32,15 +32,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Analytics
-import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,11 +81,13 @@ import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.ui.components.EditorialHairline
+import dev.keycode.app.ui.components.EditorialNavigationRow
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.ReconnectionBanner
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.TsnetTunnelCard
 import dev.keycode.app.ui.components.UsageQuerySheet
+import dev.keycode.app.ui.components.ambientCanvas
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.CoroutineScope
@@ -98,13 +98,12 @@ fun HostRootScreen(
     store: KeyCodeStore,
     onOpenThread: (String) -> Unit,
     onOpenUsage: (() -> Unit)? = null,
+    onOpenUpdates: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
     val scope = rememberCoroutineScope()
-    var showUsageSheet by remember { mutableStateOf(false) }
-    var showDisconnectDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     val isConnected = state.connectionState == ConnectionState.CONNECTED
@@ -120,7 +119,7 @@ fun HostRootScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.canvas),
+            .ambientCanvas(palette),
     ) {
         KeyCodeHeader(
             title = "主机与隧道",
@@ -134,17 +133,41 @@ fun HostRootScreen(
             onRetry = { scope.launch { store.refreshBootstrap() } },
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            HostTab(
+            HostTabContainer(
                 state = state,
                 store = store,
-                onOpenUsage = {
-                    if (onOpenUsage != null) onOpenUsage() else showUsageSheet = true
-                },
-                onDisconnectClick = { showDisconnectDialog = true },
+                onOpenThread = onOpenThread,
+                onOpenUsage = onOpenUsage,
+                onOpenUpdates = onOpenUpdates,
                 scrollState = scrollState,
             )
         }
     }
+}
+
+@Composable
+internal fun HostTabContainer(
+    state: dev.keycode.app.data.KeyCodeUiState,
+    store: KeyCodeStore,
+    onOpenThread: ((String) -> Unit)? = null,
+    onOpenUsage: (() -> Unit)? = null,
+    onOpenUpdates: (() -> Unit)? = null,
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
+) {
+    val scope = rememberCoroutineScope()
+    var showUsageSheet by remember { mutableStateOf(false) }
+    var showDisconnectDialog by remember { mutableStateOf(false) }
+
+    HostTab(
+        state = state,
+        store = store,
+        onOpenUsage = {
+            if (onOpenUsage != null) onOpenUsage() else showUsageSheet = true
+        },
+        onOpenUpdates = onOpenUpdates,
+        onDisconnectClick = { showDisconnectDialog = true },
+        scrollState = scrollState,
+    )
 
     if (showUsageSheet) {
         UsageQuerySheet(
@@ -155,7 +178,7 @@ fun HostRootScreen(
             latencyMs = state.latencyMs,
             onOpenThread = { tid ->
                 showUsageSheet = false
-                onOpenThread(tid)
+                onOpenThread?.invoke(tid)
             },
             onRefresh = { scope.launch { store.refreshBootstrap() } },
             onSelectDays = { days -> store.fetchUsageStats(days) },
@@ -202,6 +225,7 @@ internal fun HostTab(
     state: dev.keycode.app.data.KeyCodeUiState,
     store: KeyCodeStore,
     onOpenUsage: () -> Unit,
+    onOpenUpdates: (() -> Unit)? = null,
     onDisconnectClick: () -> Unit,
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
 ) {
@@ -223,7 +247,6 @@ internal fun HostTab(
     }
 
     var showAddHostDialog by remember { mutableStateOf(false) }
-    var showAgentUpdateSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -283,7 +306,7 @@ internal fun HostTab(
                 headlineContent = { Text("用量查询仪表盘") },
                 supportingContent = { Text("查看全局 Token 消耗、缓存节省率与会话排行") },
                 leadingContent = { Icon(Icons.Rounded.Analytics, contentDescription = null, tint = palette.accent) },
-                trailingContent = { Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.mutedText) },
+                trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.mutedText) },
                 modifier = Modifier.clickable(onClick = onOpenUsage),
             )
         }
@@ -439,147 +462,18 @@ internal fun HostTab(
             }
         }
 
-        SectionCard("应用与守护进程更新") {
-            val appUpdateState by store.appUpdater.state.collectAsState()
-            val availableRelease by store.appUpdater.availableRelease.collectAsState()
-            var daemonUpdateInfo by remember { mutableStateOf<dev.keycode.app.data.DaemonUpdateCheckResponse?>(null) }
-            var daemonChecking by remember { mutableStateOf(false) }
-            var daemonApplying by remember { mutableStateOf(false) }
-            var daemonMessage by remember { mutableStateOf<String?>(null) }
-
-            ListItem(
-                colors = listItemColors,
-                headlineContent = { Text("Android 客户端") },
-                supportingContent = {
-                    val statusText = when (val st = appUpdateState) {
-                        is dev.keycode.app.service.AppUpdateState.Checking -> "正在检查 GitHub Releases…"
-                        is dev.keycode.app.service.AppUpdateState.Available -> "发现新版本 v${st.release.version}，点击下载安装"
-                        is dev.keycode.app.service.AppUpdateState.Downloading -> "正在下载 v${st.release.version} (${(st.progress * 100).toInt()}%)"
-                        is dev.keycode.app.service.AppUpdateState.UpToDate -> "当前 v${BuildConfig.VERSION_NAME} 已是最新"
-                        is dev.keycode.app.service.AppUpdateState.Failed -> st.message
-                        else -> "当前版本 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-                    }
-                    Text(statusText, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                },
-                trailingContent = {
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (availableRelease != null) {
-                                store.appUpdater.openDialog()
-                            } else {
-                                store.appUpdater.checkForUpdates(manual = true)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.cardAlt),
-                    ) {
-                        Text(
-                            if (availableRelease != null) "安装新版" else "检查更新",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.accent,
-                        )
-                    }
-                },
-            )
-
-            EditorialHairline(startIndent = 16.dp)
-
-            ListItem(
-                colors = listItemColors,
-                headlineContent = { Text("宿主机 Daemon") },
-                supportingContent = {
-                    val info = daemonUpdateInfo
-                    val text = when {
-                        daemonApplying -> "正在宿主机拉取更新并重启服务…"
-                        daemonChecking -> "正在向宿主机查询版本与 GitHub Releases…"
-                        daemonMessage != null -> daemonMessage!!
-                        info != null -> buildString {
-                            append("当前 v${info.currentVersion}")
-                            info.gitCommit?.let { append(" ($it)") }
-                            if (info.updateAvailable && info.latestVersion != null) {
-                                append(" · 可升级至 v${info.latestVersion}")
-                            } else if (info.latestVersion != null) {
-                                append(" · 已是最新")
-                            }
-                            info.reason?.let { append("\n$it") }
-                        }
-                        else -> "支持远程检查 GitHub Releases 并一键 ff-only 更新重启"
-                    }
-                    Text(text, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                },
-                trailingContent = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(
-                            enabled = !daemonChecking && !daemonApplying && isConnected,
-                            onClick = {
-                                daemonChecking = true
-                                daemonMessage = null
-                                scope.launch {
-                                    val c = store.currentCreds()
-                                    if (c != null) {
-                                        runCatching { store.api.checkDaemonUpdate(c) }
-                                            .onSuccess { daemonUpdateInfo = it }
-                                            .onFailure { daemonMessage = it.message ?: "检查失败" }
-                                    }
-                                    daemonChecking = false
-                                }
-                            },
-                        ) {
-                            Text("检查", style = MaterialTheme.typography.labelMedium)
-                        }
-                        if (daemonUpdateInfo?.canSelfUpdate == true && daemonUpdateInfo?.updateAvailable == true) {
-                            Button(
-                                enabled = !daemonApplying,
-                                onClick = {
-                                    daemonApplying = true
-                                    scope.launch {
-                                        val c = store.currentCreds()
-                                        if (c != null) {
-                                            runCatching { store.api.applyDaemonUpdate(c) }
-                                                .onSuccess {
-                                                    daemonMessage = it.message
-                                                    Toast.makeText(context, it.message, Toast.LENGTH_LONG).show()
-                                                }
-                                                .onFailure {
-                                                    daemonMessage = it.message ?: "更新失败"
-                                                }
-                                        }
-                                        daemonApplying = false
-                                    }
-                                },
-                            ) {
-                                Text("一键更新", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                },
-            )
-
-            EditorialHairline(startIndent = 16.dp)
-
-            ListItem(
-                colors = listItemColors,
-                headlineContent = { Text("宿主机 Agent 引擎") },
-                supportingContent = {
-                    Text(
-                        text = "检查并一键升级或安装 agy / pi / claude / codex CLI",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryText,
-                    )
-                },
-                trailingContent = {
-                    Button(
-                        enabled = isConnected,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showAgentUpdateSheet = true
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.cardAlt),
-                    ) {
-                        Text("管理更新", style = MaterialTheme.typography.labelMedium, color = palette.accent)
-                    }
-                },
-            )
+        if (onOpenUpdates != null) {
+            SectionCard("软件与引擎更新") {
+                EditorialNavigationRow(
+                    icon = Icons.Rounded.SystemUpdate,
+                    title = "前往更新中心",
+                    subtitle = "统一管理客户端 APK、宿主机 Daemon 与 Agent CLI",
+                    trailingValue = "v${BuildConfig.VERSION_NAME}",
+                    iconTint = palette.accent,
+                    iconContainer = palette.accentSoft,
+                    onClick = onOpenUpdates,
+                )
+            }
         }
 
         SectionCard("关于 Apsis") {
@@ -609,15 +503,7 @@ internal fun HostTab(
             onDismiss = { showAddHostDialog = false },
         )
     }
-
-    if (showAgentUpdateSheet) {
-        dev.keycode.app.ui.components.AgentUpdateManagerSheet(
-            store = store,
-            isConnected = isConnected,
-            onDismiss = { showAgentUpdateSheet = false },
-        )
-    }
-    }
+}
 
 @Composable
 internal fun AddHostDialog(

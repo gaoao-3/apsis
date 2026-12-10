@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 2,
+  "id": "apsis-002-orbit-starlight",
+  "name": "拱点星轨 · 深空天文台",
+  "englishName": "APSIS ORBIT · OBSERVATORY",
+  "author": "Apsis Original",
+  "suggestedMode": "DARK",
+  "layoutArchetype": "ORBIT_FLOAT",
+  "materialStyle": "APSIS_ORBIT",
+  "palette": {
+    "canvas": "#0B101B",
+    "card": "#131C2E",
+    "cardAlt": "#1A263D",
+    "fg": "#EDF2FB",
+    "muted": "#7F93B5",
+    "accent": "#E8B954",
+    "accent2": "#38D9C0",
+    "accent3": "#5B8DEF",
+    "userBg": "#1C2E4A",
+    "userFg": "#EDF2FB",
+    "border": "#3A4B69"
+  },
+  "stage": {
+    "mode": "TOP_ART_CARD",
+    "topSafeDp": 128,
+    "cardAlpha": 0.88,
+    "wallpaperAlign": "TOP",
+    "offlineSoftenPx": 0
+  },
+  "composer": {
+    "hintText": "PERIGEE · 向星轨指挥舱下达指令…",
+    "borderTint": "#E8B954",
+    "bgAlpha": 0.48
+  },
+  "assets": {
+    "homeBg": "home_bg.webp",
+    "chatBg": "chat_bg.webp",
+    "drawerBg": "drawer_bg.webp",
+    "aiAvatar": "ai_avatar.webp",
+    "composerBg": "composer_bg.webp",
+    "topbarBg": "topbar_bg.webp"
+  },
+  "copy": {
+    "homeGreeting": "星轨就绪，下达指挥指令",
+    "drawerBrand": "天文指挥舱"
+  },
+  "typography": {
+    "uiFontPreset": "apsis_mono_hybrid"
+  },
+  "bubble": {
+    "cornerDp": 22,
+    "asymmetricTail": true,
+    "bgAlpha": 0.42,
+    "borderTint": "#E8B954"
+  }
+}

@@ -248,6 +248,12 @@ object KeyCodeFontManager {
         return loaded
     }
 
+    fun invalidatePath(path: String?) {
+        if (path.isNullOrBlank()) return
+        val prefix = "$path|"
+        cache.keys.filter { it == path || it.startsWith(prefix) }.forEach { cache.remove(it) }
+    }
+
     fun displayFontName(path: String?): String {
         if (path.isNullOrBlank()) return "未导入"
         return File(path).name
@@ -290,12 +296,12 @@ object KeyCodeFontManager {
         // 清理该槽位旧字体
         fontsDir.listFiles()?.forEach { old ->
             if (old.name.startsWith("${slot}_") && old != temp && old != target) {
-                cache.remove(old.absolutePath)
+                invalidatePath(old.absolutePath)
                 old.delete()
             }
         }
         if (target.exists()) {
-            cache.remove(target.absolutePath)
+            invalidatePath(target.absolutePath)
             target.delete()
         }
         if (!temp.renameTo(target)) {

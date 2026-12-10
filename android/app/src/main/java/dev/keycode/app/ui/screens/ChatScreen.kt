@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -209,6 +210,8 @@ import dev.keycode.app.ui.components.hakimiCelPill
 import dev.keycode.app.ui.components.HakimiWelcomeStage
 import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.BottomDockRoundedMask
+import dev.keycode.app.ui.components.ChatTopRightExtensionOrb
+import dev.keycode.app.ui.components.ChatWorkspaceExtensionOverlay
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.scrollToConversationBottom
@@ -464,28 +467,8 @@ fun ChatScreen(
     var stickToBottom by remember(threadId) { mutableStateOf(true) }
     var programmaticScroll by remember(threadId) { mutableStateOf(false) }
     var userScrolling by remember(threadId) { mutableStateOf(false) }
-    // 方案 C3 轻量化工作区工具条：停留顶部/底部或向上滑出时显示，浏览长历史下滑阅读时自动隐去
-    var showWorkspaceToolStrip by remember(threadId) { mutableStateOf(true) }
-    LaunchedEffect(threadId, listState) {
-        var prevIndex = listState.firstVisibleItemIndex
-        var prevOffset = listState.firstVisibleItemScrollOffset
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collect { (idx, off) ->
-                if (!listState.canScrollBackward || !listState.canScrollForward) {
-                    showWorkspaceToolStrip = true
-                } else {
-                    val scrollingUp = idx < prevIndex || (idx == prevIndex && off < prevOffset - 18)
-                    val scrollingDown = idx > prevIndex || (idx == prevIndex && off > prevOffset + 24)
-                    if (scrollingUp) {
-                        showWorkspaceToolStrip = true
-                    } else if (scrollingDown) {
-                        showWorkspaceToolStrip = false
-                    }
-                }
-                prevIndex = idx
-                prevOffset = off
-            }
-    }
+    // 右上角单行极简工作区拓展浮层开关
+    var showWorkspaceMenu by remember(threadId) { mutableStateOf(false) }
 
     val timelineItems =
         remember(messages, liveStream) {
@@ -795,6 +778,8 @@ fun ChatScreen(
         LocalArtifactHost provides artifactHost,
         LocalUriHandler provides inAppUriHandler,
     ) {
+    val activeThemePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val hasChatPackWallpaper = activeThemePack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG) != null
     Box(
         modifier =
             Modifier
@@ -807,9 +792,14 @@ fun ChatScreen(
                 Modifier
                     .fillMaxSize()
                     .layerBackdrop(chatBackdrop)
-                    .ambientCanvas(palette)
+                    .then(if (hasChatPackWallpaper) Modifier else Modifier.ambientCanvas(palette))
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
+            if (hasChatPackWallpaper) {
+                dev.keycode.app.ui.components.ThemePackWallpaperLayer(
+                    slot = dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG,
+                )
+            }
             if (isPreloading) {
                 // 预加载占位由下方覆盖层绘制，这里保持空白，避免闪出「开始新的对话」。
             } else if (loadingError != null && detail == null) {
@@ -941,18 +931,41 @@ fun ChatScreen(
                                         if (expandedCapsuleDrawer != ExpandedCapsuleDrawer.NONE) {
                                             expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
                                         }
+                                        if (showWorkspaceMenu) {
+                                            showWorkspaceMenu = false
+                                        }
                                     },
                                 )
                             },
                     contentPadding =
                         PaddingValues(
-                            start = 14.dp,
-                            top = topBarHeightDp + 44.dp,
-                            end = 14.dp,
+                            start = when (activeThemePack?.effectiveLayout) {
+                                dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ZEN_SCROLL -> 18.dp
+                                dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL -> 10.dp
+                                else -> 14.dp
+                            },
+                            top = topBarHeightDp + 10.dp,
+                            end = when (activeThemePack?.effectiveLayout) {
+                                dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ZEN_SCROLL -> 18.dp
+                                dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL -> 10.dp
+                                else -> 14.dp
+                            },
                             bottom = bottomBarHeightDp + 10.dp,
                         ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(
+                        when (activeThemePack?.effectiveLayout) {
+                            dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ZEN_SCROLL -> 16.dp
+                            dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ORBIT_FLOAT -> 15.dp
+                            dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL -> 9.dp
+                            else -> 12.dp
+                        },
+                    ),
                 ) {
+                    if (hasChatPackWallpaper && activeThemePack.effectiveTopSafeDp > 0) {
+                        item(key = "theme-pack-top-safe-window") {
+                            Spacer(Modifier.height(activeThemePack.effectiveTopSafeDp.dp))
+                        }
+                    }
                     if (hasMoreHistory) {
                         item(key = "load-more-history") {
                             Box(
@@ -1124,14 +1137,9 @@ fun ChatScreen(
             val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
             val dockMaskBottomInset = if (imeBottom > 0) 0.dp else navBarBottomDp
 
-            // 顶部状态栏 + 悬浮顶栏（含轻工具条）渐进柔和遮罩，杜绝滚动文字透在工具胶囊后面
-            val topMaskHeightDp by animateDpAsState(
-                targetValue = topBarHeightDp + if (showWorkspaceToolStrip) 56.dp else 22.dp,
-                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
-                label = "chat-top-mask-height",
-            )
+            // 顶部状态栏 + 单行悬浮顶栏柔和遮罩（已将工作区拓展收纳入右上角，不再占用额外纵向高度）
             TopChromeEdgeMask(
-                height = topMaskHeightDp,
+                height = topBarHeightDp + 16.dp,
                 color = palette.canvas,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -1221,14 +1229,14 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Left 44dp Liquid Glass Menu / Back Orb
+                        // Left 38dp Liquid Glass Menu / Back Orb
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(38.dp)
                                 .springPress(0.90f)
                                 .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                                 .clickable {
@@ -1238,13 +1246,13 @@ fun ChatScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (isDrawerRoot && onOpenDrawer != null) {
-                                KcIcon(resId = R.drawable.ic_kc_menu, size = 19.dp, tint = palette.foreground)
+                                KcIcon(resId = R.drawable.ic_kc_menu, size = 17.dp, tint = palette.foreground)
                                 if (attentionCount > 0) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(9.dp)
-                                            .size(7.dp)
+                                            .padding(7.dp)
+                                            .size(6.5.dp)
                                             .clip(CircleShape)
                                             .background(palette.warning),
                                     )
@@ -1255,31 +1263,31 @@ fun ChatScreen(
                                         resId = R.drawable.ic_px_back,
                                         contentDescription = "返回",
                                         tint = palette.foreground,
-                                        size = 18.dp,
+                                        size = 16.dp,
                                     )
                                     UiMaterialStyle.ANIME_HAKIMI -> KcIcon(
                                         resId = R.drawable.ic_hk_back,
                                         contentDescription = "返回",
                                         tint = palette.foreground,
-                                        size = 19.dp,
+                                        size = 17.dp,
                                     )
                                     else -> Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                         contentDescription = "返回",
                                         tint = palette.foreground,
-                                        modifier = Modifier.size(19.dp),
+                                        modifier = Modifier.size(17.dp),
                                     )
                                 }
                             }
                         }
 
-                        // Center Floating 44dp Model & Provider Capsule (Liquid Glass / Retro Reflective LCD)
+                        // Center Floating 38dp Model & Provider Capsule (Liquid Glass / Retro Reflective LCD)
                         val isRetroTop = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
                         val retroTop = retroLcdTokens(dark)
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp)
+                                .height(38.dp)
                                 .springPress(0.97f)
                                 .then(
                                     if (isRetroTop) {
@@ -1291,7 +1299,7 @@ fun ChatScreen(
                                         )
                                     } else if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
                                         Modifier.hakimiCelPill(
-                                            cornerRadius = 22.dp,
+                                            cornerRadius = 19.dp,
                                             dark = dark,
                                             backgroundColor = palette.card,
                                             highlightGold = true,
@@ -1303,60 +1311,73 @@ fun ChatScreen(
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showModelPicker = true
-                                }
-                                .padding(horizontal = if (isRetroTop) 11.dp else 14.dp),
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (!isRetroTop) {
+                                dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
+                                    shape = CircleShape,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                            }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = if (isRetroTop) 10.dp else 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
-                            if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
-                                val lastTurn = timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn
-                                val lastFailed = lastTurn != null &&
-                                    dev.keycode.app.ui.components.resolveHakimiTurnMood(
-                                        isStreaming = lastTurn.isStreaming,
-                                        failedToolCount = lastTurn.failedToolCount,
-                                        answerText = lastTurn.finalAnswerText,
-                                    ) == dev.keycode.app.ui.components.HakimiAvatarMood.HISSING
-                                val pendingMood = thread?.pendingRequest?.let { req ->
-                                    val p = analyzePendingRequest(req)
-                                    val isQ = (req.method == "form" && req.fields.isNotEmpty()) || req.method == "select"
-                                    dev.keycode.app.ui.components.resolveHakimiApprovalMood(
-                                        riskLevelKey = p.riskLevel.name,
-                                        isQuestion = isQ,
-                                        isSandboxBypass = p.isSandboxBypass,
+                            dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
+                                if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
+                                    val lastTurn = timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn
+                                    val lastFailed = lastTurn != null &&
+                                        dev.keycode.app.ui.components.resolveHakimiTurnMood(
+                                            isStreaming = lastTurn.isStreaming,
+                                            failedToolCount = lastTurn.failedToolCount,
+                                            answerText = lastTurn.finalAnswerText,
+                                        ) == dev.keycode.app.ui.components.HakimiAvatarMood.HISSING
+                                    val pendingMood = thread?.pendingRequest?.let { req ->
+                                        val p = analyzePendingRequest(req)
+                                        val isQ = (req.method == "form" && req.fields.isNotEmpty()) || req.method == "select"
+                                        dev.keycode.app.ui.components.resolveHakimiApprovalMood(
+                                            riskLevelKey = p.riskLevel.name,
+                                            isQuestion = isQ,
+                                            isSandboxBypass = p.isSandboxBypass,
+                                        )
+                                    }
+                                    dev.keycode.app.ui.components.HakimiGeminiAvatar(
+                                        size = 24.dp,
+                                        dark = dark,
+                                        mood = dev.keycode.app.ui.components.resolveHakimiTopBarMood(
+                                            threadStatus = thread?.status,
+                                            hasLoadError = loadingError != null,
+                                            lastTurnFailed = lastFailed,
+                                            pendingApprovalMood = pendingMood,
+                                            isCheckpointOpen = showCheckpointsSheet,
+                                        ),
+                                    )
+                                } else {
+                                    ProviderBrandIcon(
+                                        provider = thread?.provider,
+                                        modelId = thread?.modelId,
+                                        engine = currentDriver,
+                                        size = 16.dp,
                                     )
                                 }
-                                dev.keycode.app.ui.components.HakimiGeminiAvatar(
-                                    size = 26.dp,
-                                    dark = dark,
-                                    mood = dev.keycode.app.ui.components.resolveHakimiTopBarMood(
-                                        threadStatus = thread?.status,
-                                        hasLoadError = loadingError != null,
-                                        lastTurnFailed = lastFailed,
-                                        pendingApprovalMood = pendingMood,
-                                        isCheckpointOpen = showCheckpointsSheet,
-                                    ),
-                                )
-                            } else {
-                                ProviderBrandIcon(
-                                    provider = thread?.provider,
-                                    modelId = thread?.modelId,
-                                    engine = currentDriver,
-                                    size = 17.dp,
-                                )
                             }
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Column(
                                 modifier = Modifier.weight(1f, fill = false),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                verticalArrangement = Arrangement.spacedBy(0.5.dp),
                             ) {
                                 Text(
                                     text = if (isRetroTop) topModelTitle.uppercase() else topModelTitle,
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontWeight = if (isRetroTop) FontWeight.Bold else FontWeight.SemiBold,
                                         fontFamily = if (isRetroTop) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                                        fontSize = if (isRetroTop) 12.sp else 13.sp,
-                                        lineHeight = 16.sp,
+                                        fontSize = if (isRetroTop) 11.5.sp else 12.5.sp,
+                                        lineHeight = 14.5.sp,
                                     ),
                                     color = if (isRetroTop) retroTop.lcdInk else palette.foreground,
                                     maxLines = 1,
@@ -1366,9 +1387,9 @@ fun ChatScreen(
                                     Text(
                                         text = topSubline,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = if (isRetroTop) 10.sp else 10.5.sp,
+                                            fontSize = if (isRetroTop) 9.5.sp else 10.sp,
                                             fontFamily = if (isRetroTop) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                                            lineHeight = 12.sp,
+                                            lineHeight = 11.5.sp,
                                         ),
                                         color = if (isRetroTop) retroTop.lcdInkMuted else palette.mutedText,
                                         maxLines = 1,
@@ -1376,48 +1397,24 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(3.dp))
+                            Spacer(Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = "切换模型或提供商",
                                 tint = if (isRetroTop) retroTop.lcdInk else palette.mutedText,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                         }
-
-                        // Right 44dp Liquid Glass Return-Home Orb (对称极简)
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .springPress(0.90f)
-                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    (onReturnHome ?: onBack)()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            when (LocalUiMaterialStyle.current) {
-                                UiMaterialStyle.RETRO_LCD -> KcIcon(
-                                    resId = R.drawable.ic_px_home,
-                                    contentDescription = "返回主页",
-                                    tint = palette.foreground,
-                                    size = 18.dp,
-                                )
-                                UiMaterialStyle.ANIME_HAKIMI -> KcIcon(
-                                    resId = R.drawable.ic_hk_home,
-                                    contentDescription = "返回主页",
-                                    tint = palette.foreground,
-                                    size = 19.dp,
-                                )
-                                else -> Icon(
-                                    imageVector = Icons.Rounded.Home,
-                                    contentDescription = "返回主页",
-                                    tint = palette.foreground,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
                         }
+
+                        // Right 38dp Workspace Extensions Orb（单行极简对称右球，点击展开工作区拓展与返回主页）
+                        ChatTopRightExtensionOrb(
+                            expanded = showWorkspaceMenu,
+                            dark = dark,
+                            hasArtifacts = workspaceArtifacts.isNotEmpty(),
+                            isMiniPipActive = browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP,
+                            onToggle = { showWorkspaceMenu = !showWorkspaceMenu },
+                        )
                     }
 
                     ReconnectionBanner(
@@ -1429,381 +1426,6 @@ fun ChatScreen(
                             reloadNonce++
                         },
                     )
-                }
-
-                // 方案 C3：一体式液态玻璃工作区悬浮岛（页面产物 | 文件 | Git），消除胶囊缝隙透字，下滑看长历史时丝滑隐去
-                AnimatedVisibility(
-                    visible = showWorkspaceToolStrip,
-                    enter = fadeIn(MotionTokens.FadeTween) + slideInVertically(
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
-                    ) { -it / 2 },
-                    exit = fadeOut(MotionTokens.ExitFadeTween) + slideOutVertically(
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
-                    ) { -it / 2 },
-                ) {
-                    val hasArtifacts = workspaceArtifacts.isNotEmpty()
-                    val shortBranch = thread?.branch?.takeIf { it.isNotBlank() && it.length <= 12 }
-                    val isRetroIsland = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-                    val retroIsland = retroLcdTokens(dark)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .height(34.dp)
-                                .then(
-                                    if (isRetroIsland) {
-                                        Modifier.retroHardBox(
-                                            cornerRadius = 6.dp,
-                                            backgroundColor = retroIsland.card,
-                                            borderColor = retroIsland.border,
-                                            shadowColor = retroIsland.hardShadow,
-                                            borderWidth = 1.75.dp,
-                                            shadowOffsetX = 2.dp,
-                                            shadowOffsetY = 2.5.dp,
-                                            topBevelColor = retroIsland.topBevel,
-                                        )
-                                    } else {
-                                        Modifier.liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                                    },
-                                )
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = if (isRetroIsland) 3.dp else 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            // 页面产物
-                            Row(
-                                modifier = Modifier
-                                    .springPress(0.94f)
-                                    .then(
-                                        when {
-                                            isRetroIsland && hasArtifacts -> Modifier.retroLcdScreen(
-                                                dark = dark,
-                                                cornerRadius = 4.dp,
-                                                borderWidth = 1.25.dp,
-                                            )
-                                            isRetroIsland -> Modifier.clip(RoundedCornerShape(4.dp))
-                                            else -> Modifier
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (hasArtifacts) palette.accent.copy(alpha = if (dark) 0.16f else 0.12f) else Color.Transparent,
-                                                )
-                                        },
-                                    )
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showArtifactLibrary = true
-                                        scope.launch {
-                                            artifactsLoading = true
-                                            store.loadArtifacts(workspaceCwd = workspaceCwd)
-                                            artifactsLoading = false
-                                        }
-                                    }
-                                    .padding(horizontal = if (isRetroIsland) 8.dp else 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                if (isRetroIsland) {
-                                    KcIcon(
-                                        resId = R.drawable.ic_px_artifact,
-                                        contentDescription = "页面产物",
-                                        tint = if (hasArtifacts) retroIsland.lcdInk else palette.secondaryText,
-                                        size = 13.5.dp,
-                                    )
-                                    Text(
-                                        text = "产物",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp,
-                                        ),
-                                        color = if (hasArtifacts) retroIsland.lcdInk else palette.foreground,
-                                        maxLines = 1,
-                                    )
-                                    if (hasArtifacts) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(retroIsland.sendYellow)
-                                                .border(1.dp, retroIsland.border, RoundedCornerShape(3.dp))
-                                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
-                                        ) {
-                                            Text(
-                                                text = "${workspaceArtifacts.size}",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                                ),
-                                                color = retroIsland.sendYellowInk,
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Layers,
-                                        contentDescription = "页面产物",
-                                        tint = if (hasArtifacts) palette.accent else palette.secondaryText,
-                                        modifier = Modifier.size(13.5.dp),
-                                    )
-                                    Text(
-                                        text = if (hasArtifacts) "产物 · ${workspaceArtifacts.size}" else "产物",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.5.sp,
-                                        ),
-                                        color = if (hasArtifacts) palette.accent else palette.foreground.copy(alpha = 0.90f),
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
-                                    .height(14.dp)
-                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
-                            )
-
-                            // 文件
-                            Row(
-                                modifier = Modifier
-                                    .springPress(0.94f)
-                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenFiles(threadId)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                KcIcon(resId = R.drawable.ic_kc_folder, size = 13.5.dp, tint = palette.secondaryText)
-                                Text(
-                                    text = "文件",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
-                                        fontSize = 11.5.sp,
-                                    ),
-                                    color = palette.foreground.copy(alpha = 0.92f),
-                                    maxLines = 1,
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
-                                    .height(14.dp)
-                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
-                            )
-
-                            // Git
-                            Row(
-                                modifier = Modifier
-                                    .springPress(0.94f)
-                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenGit(threadId)
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                KcIcon(resId = R.drawable.ic_kc_git_branch, size = 13.5.dp, tint = palette.secondaryText)
-                                Text(
-                                    text = if (shortBranch != null) "Git·$shortBranch" else "Git",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
-                                        fontFamily = if (isRetroIsland) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                                        fontSize = 11.5.sp,
-                                    ),
-                                    color = palette.foreground.copy(alpha = 0.92f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
-                                    .height(14.dp)
-                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
-                            )
-
-                            // 终端 QuickBash
-                            Row(
-                                modifier = Modifier
-                                    .springPress(0.94f)
-                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showBashSheet = true
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                KcIcon(resId = R.drawable.ic_px_terminal, size = 13.5.dp, tint = palette.secondaryText)
-                                Text(
-                                    text = "终端",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
-                                        fontSize = 11.5.sp,
-                                    ),
-                                    color = palette.foreground.copy(alpha = 0.92f),
-                                    maxLines = 1,
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
-                                    .height(14.dp)
-                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
-                            )
-
-                            // 内置浏览器工作台（参考 t3code，小窗保活时高亮提示）
-                            val isMiniPipActive = browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP
-                            Row(
-                                modifier = Modifier
-                                    .springPress(0.94f)
-                                    .then(
-                                        if (isRetroIsland && isMiniPipActive) {
-                                            Modifier.retroLcdScreen(
-                                                dark = dark,
-                                                cornerRadius = 4.dp,
-                                                borderWidth = 1.25.dp,
-                                            )
-                                        } else {
-                                            Modifier.clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
-                                        },
-                                    )
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (isMiniPipActive) {
-                                            browserSession.expandToFullscreen()
-                                        } else {
-                                            browserSession.openStartPage()
-                                        }
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                KcIcon(
-                                    resId = R.drawable.ic_kc_globe,
-                                    size = 13.5.dp,
-                                    tint = if (isMiniPipActive) (if (isRetroIsland) retroIsland.lcdInk else palette.success) else palette.secondaryText,
-                                )
-                                Text(
-                                    text = if (isMiniPipActive) "小窗中" else "浏览器",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
-                                        fontSize = 11.5.sp,
-                                    ),
-                                    color = if (isMiniPipActive && isRetroIsland) retroIsland.lcdInk else palette.foreground.copy(alpha = 0.92f),
-                                    maxLines = 1,
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
-                                    .height(14.dp)
-                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
-                            )
-
-                            // P2-1: 代码检查点与回滚
-                            Row(
-                                modifier = Modifier
-                                    .springPress(0.94f)
-                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showCheckpointsSheet = true
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = "快照",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
-                                        fontSize = 11.5.sp,
-                                    ),
-                                    color = palette.foreground.copy(alpha = 0.92f),
-                                    maxLines = 1,
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
-                                    .height(14.dp)
-                                    .background(if (isRetroIsland) retroIsland.border else palette.border),
-                            )
-
-                            // P2-2: 会话分叉
-                            Row(
-                                modifier = Modifier
-                                    .springPress(0.94f)
-                                    .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        forkTarget = null to ""
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = "分叉",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
-                                        fontSize = 11.5.sp,
-                                    ),
-                                    color = palette.foreground.copy(alpha = 0.92f),
-                                    maxLines = 1,
-                                )
-                            }
-
-                            if (isAgyThread) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(if (isRetroIsland) 1.5.dp else 0.5.dp)
-                                        .height(14.dp)
-                                        .background(if (isRetroIsland) retroIsland.border else palette.border),
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .springPress(0.94f)
-                                        .clip(if (isRetroIsland) RoundedCornerShape(4.dp) else CircleShape)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            showAgyCapabilitiesSheet = true
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = "能力",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (isRetroIsland) FontWeight.Bold else FontWeight.SemiBold,
-                                            fontSize = 11.5.sp,
-                                        ),
-                                        color = palette.accent,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -2266,6 +1888,40 @@ fun ChatScreen(
                 )
                 }
             }
+
+            // 右上角工作区拓展悬浮菜单（位于顶层 Z 轴，承接产物 / 文件 / Git / 终端 / 浏览器 / 快照 / 分叉 / 能力 / 返回主页）
+            ChatWorkspaceExtensionOverlay(
+                visible = showWorkspaceMenu,
+                topOffsetDp = topBarHeightDp + 4.dp,
+                dark = chromeDark,
+                artifactCount = workspaceArtifacts.size,
+                shortBranch = thread?.branch?.takeIf { it.isNotBlank() && it.length <= 14 },
+                isMiniPipActive = browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP,
+                isAgyThread = isAgyThread,
+                onDismiss = { showWorkspaceMenu = false },
+                onOpenArtifacts = {
+                    showArtifactLibrary = true
+                    scope.launch {
+                        artifactsLoading = true
+                        store.loadArtifacts(workspaceCwd = workspaceCwd)
+                        artifactsLoading = false
+                    }
+                },
+                onOpenFiles = { onOpenFiles(threadId) },
+                onOpenGit = { onOpenGit(threadId) },
+                onOpenTerminal = { showBashSheet = true },
+                onOpenBrowser = {
+                    if (browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP) {
+                        browserSession.expandToFullscreen()
+                    } else {
+                        browserSession.openStartPage()
+                    }
+                },
+                onOpenCheckpoints = { showCheckpointsSheet = true },
+                onForkThread = { forkTarget = null to "" },
+                onOpenAgyCapabilities = { showAgyCapabilitiesSheet = true },
+                onReturnHome = { (onReturnHome ?: onBack)() },
+            )
         }
 
         // t3code 同款可拖拽画中画悬浮预览小窗（与全屏内置浏览器共享同一个活 WebView）

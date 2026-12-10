@@ -43,6 +43,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.ConnectionState
+import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
 
@@ -145,7 +147,34 @@ fun EditorialNavigationRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
+    val style = LocalUiMaterialStyle.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isRetro = style == UiMaterialStyle.RETRO_LCD
+    val isSkeuo = style == UiMaterialStyle.SKEUOMORPHIC
+    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
+    val retro = retroLcdTokens(dark)
+    val hakimi = hakimiTokens(dark)
     val interactionSource = remember { MutableInteractionSource() }
+    val badgeShape = RoundedCornerShape(if (isRetro) 6.dp else if (isHakimi) 12.dp else 10.dp)
+    val badgeModifier = when {
+        isRetro -> Modifier
+            .size(34.dp)
+            .clip(badgeShape)
+            .background(iconContainer)
+            .border(1.25.dp, retro.border, badgeShape)
+        isSkeuo -> Modifier
+            .size(34.dp)
+            .skeuoRaisedPlate(cornerRadius = 10.dp, dark = dark, shadowDepth = 1.5.dp)
+        isHakimi -> Modifier
+            .size(34.dp)
+            .clip(badgeShape)
+            .background(iconContainer)
+            .border(1.25.dp, hakimi.inkOutline.copy(alpha = 0.72f), badgeShape)
+        else -> Modifier
+            .size(34.dp)
+            .clip(badgeShape)
+            .background(iconContainer)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -159,10 +188,7 @@ fun EditorialNavigationRow(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(iconContainer),
+            modifier = badgeModifier,
             contentAlignment = Alignment.Center,
         ) {
             Icon(

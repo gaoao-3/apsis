@@ -58,9 +58,15 @@ import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
 import dev.keycode.app.ui.theme.KeyCodeTheme
 import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionTokens
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        @Volatile
+        private var didColdLaunchThemeRotate: Boolean = false
+    }
+
     private val pendingDeepLink = mutableStateOf<String?>(null)
     private lateinit var frameRateController: DisplayFrameRateController
     private var frameMetricsThread: HandlerThread? = null
@@ -163,6 +169,101 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val installedThemePacks by dev.keycode.app.ui.theme.ThemePackRepository.packs.collectAsState()
+            LaunchedEffect(Unit) {
+                val loaded = dev.keycode.app.ui.theme.ThemePackRepository.refresh(this@MainActivity)
+                if (!didColdLaunchThemeRotate) {
+                    val p = store.prefs.flow.first()
+                    didColdLaunchThemeRotate = true
+                    if (p.themePackAutoRotateOnLaunch && p.favoriteThemePackIds.isNotEmpty()) {
+                        val next = dev.keycode.app.ui.theme.pickNextRotatedThemePack(
+                            allPacks = loaded,
+                            favoriteIds = p.favoriteThemePackIds,
+                            currentPackId = p.activeThemePackId,
+                        )
+                        if (next != null && next.id != p.activeThemePackId) {
+                            store.prefs.activateThemePack(
+                                packId = next.id,
+                                suggestedMode = next.manifest.suggestedMode,
+                                recommendedMaterial = dev.keycode.app.ui.theme.resolveThemePackMaterialStyle(next.manifest.materialStyle),
+                                topSafeDp = next.manifest.stage.topSafeDp,
+                                cardAlpha = next.manifest.stage.cardAlpha,
+                                scrimAlpha = next.manifest.stage.scrimAlpha,
+                                composerBgAlpha = next.manifest.composer.bgAlpha,
+                                bubbleCornerDp = next.manifest.bubble.cornerDp,
+                            )
+                        }
+                    }
+                }
+            }
+            val activeThemePack = remember(
+                installedThemePacks,
+                state.preferences.activeThemePackId,
+                state.preferences.themePackScrimAlpha,
+                state.preferences.themePackTopSafeDp,
+                state.preferences.themePackCardAlpha,
+                state.preferences.themePackBubbleCornerDp,
+                state.preferences.themePackLayoutOverride,
+                state.preferences.themePackComposerBgAlpha,
+                state.preferences.themePackShowComposerPeek,
+                state.preferences.themePackUseAltAvatar,
+                state.preferences.themePackApplyPalette,
+                state.preferences.themePackApplyTypography,
+            ) {
+                val id = state.preferences.activeThemePackId
+                val pack = if (id.isNotBlank()) installedThemePacks.firstOrNull { it.id == id } else null
+                pack?.let {
+                    dev.keycode.app.ui.theme.ActiveThemePackState(
+                        pack = it,
+                        overrides = dev.keycode.app.ui.theme.ThemePackOverrides(
+                            activePackId = id,
+                            scrimAlpha = state.preferences.themePackScrimAlpha,
+                            topSafeDp = state.preferences.themePackTopSafeDp,
+                            cardAlpha = state.preferences.themePackCardAlpha,
+                            bubbleCornerDp = state.preferences.themePackBubbleCornerDp,
+                            layoutOverride = state.preferences.themePackLayoutOverride,
+                            composerBgAlpha = state.preferences.themePackComposerBgAlpha,
+                            showComposerPeek = state.preferences.themePackShowComposerPeek,
+                            useAltAvatar = state.preferences.themePackUseAltAvatar,
+                            applyPalette = state.preferences.themePackApplyPalette,
+                            applyTypography = state.preferences.themePackApplyTypography,
+                        ),
+                    )
+                }
+            }
+            val effectiveFontConfig = remember(
+                state.preferences.uiFontPreset,
+                state.preferences.customUiFontPath,
+                state.preferences.customCodeFontPath,
+                state.preferences.fontWeightOffset,
+                state.preferences.fontSizeScale,
+                activeThemePack,
+            ) {
+                val basePreset = dev.keycode.app.ui.theme.UiFontPreset.fromKey(state.preferences.uiFontPreset)
+                val baseUiPath = state.preferences.customUiFontPath
+                val baseCodePath = state.preferences.customCodeFontPath
+                val baseWeight = state.preferences.fontWeightOffset
+                val applyTypo = activeThemePack != null && activeThemePack.overrides.applyTypography
+                val packUiFont = if (applyTypo) activeThemePack.pack.uiFontFile else null
+                val packCodeFont = if (applyTypo) activeThemePack.pack.codeFontFile else null
+                val packPresetKey = if (applyTypo) activeThemePack.pack.manifest.typography.uiFontPreset else ""
+                val packWeight = if (applyTypo) activeThemePack.pack.manifest.typography.fontWeightOffset else null
+
+                val resolvedUiPreset = when {
+                    packUiFont != null -> dev.keycode.app.ui.theme.UiFontPreset.CUSTOM
+                    packPresetKey.isNotBlank() && !packPresetKey.equals("custom", ignoreCase = true) ->
+                        dev.keycode.app.ui.theme.UiFontPreset.fromKey(packPresetKey)
+                    else -> basePreset
+                }
+                dev.keycode.app.ui.theme.KeyCodeFontConfig(
+                    uiPreset = resolvedUiPreset,
+                    customUiFontPath = packUiFont?.absolutePath ?: baseUiPath,
+                    customCodeFontPath = packCodeFont?.absolutePath ?: baseCodePath,
+                    fontWeightOffset = packWeight ?: baseWeight,
+                    fontSizeScale = state.preferences.fontSizeScale,
+                )
+            }
+
             CompositionLocalProvider(LocalMotionScheduler provides KeyCodeMotionScheduler.Global) {
             KeyCodeTheme(
                 themeMode = state.preferences.themeMode,
@@ -177,13 +278,8 @@ class MainActivity : ComponentActivity() {
                     contrastBoost = state.preferences.contrastBoost,
                     oledPureBlack = state.preferences.oledPureBlack,
                 ),
-                fontConfig = dev.keycode.app.ui.theme.KeyCodeFontConfig(
-                    uiPreset = dev.keycode.app.ui.theme.UiFontPreset.fromKey(state.preferences.uiFontPreset),
-                    customUiFontPath = state.preferences.customUiFontPath,
-                    customCodeFontPath = state.preferences.customCodeFontPath,
-                    fontWeightOffset = state.preferences.fontWeightOffset,
-                    fontSizeScale = state.preferences.fontSizeScale,
-                ),
+                fontConfig = effectiveFontConfig,
+                activeThemePack = activeThemePack,
             ) {
                 LiquidGlassBackdrop {
                     val creds = state.preferences.credentials
@@ -241,6 +337,7 @@ class MainActivity : ComponentActivity() {
                                         navController.popBackStack("home", inclusive = false)
                                     },
                                     onOpenUsage = { navController.navigate("usage") },
+                                    onOpenUpdates = { navController.navigate("settings/updates") },
                                     onBack = { navController.popBackStack() },
                                 )
                             }
@@ -288,6 +385,11 @@ class MainActivity : ComponentActivity() {
                                     store = store,
                                     onBack = { navController.popBackStack() },
                                     onNavigateToWorktrees = { navController.navigate("worktrees") },
+                                    onOpenThread = { tid ->
+                                        store.requestOpenThreadInShell(tid)
+                                        navController.popBackStack("home", inclusive = false)
+                                    },
+                                    onOpenUsage = { navController.navigate("usage") },
                                 )
                             }
                             composable(
@@ -300,6 +402,12 @@ class MainActivity : ComponentActivity() {
                                     section = section,
                                     onBack = { navController.popBackStack() },
                                     onNavigateToWorktrees = { navController.navigate("worktrees") },
+                                    onNavigateToSection = { next -> navController.navigate("settings/$next") },
+                                    onOpenThread = { tid ->
+                                        store.requestOpenThreadInShell(tid)
+                                        navController.popBackStack("home", inclusive = false)
+                                    },
+                                    onOpenUsage = { navController.navigate("usage") },
                                 )
                             }
                             composable("worktrees") {

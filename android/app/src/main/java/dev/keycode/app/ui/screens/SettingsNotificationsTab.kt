@@ -453,7 +453,7 @@ internal fun NotificationsTab(
             }
         }
 
-        SectionCard("流体云 / 实况通知 (Live Updates)") {
+        SectionCard("流体云与实况通知") {
             ListItem(
                 colors = listItemColors,
                 headlineContent = { Text("状态栏实时胶囊与锁屏实况卡") },

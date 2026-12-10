@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -68,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -88,11 +90,16 @@ import dev.keycode.app.ui.components.UsageQuerySheet
 import dev.keycode.app.ui.theme.KeyCodePalette
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.data.UiMaterialStyle
+import dev.keycode.app.ui.components.EditorialSegmentedControl
 import dev.keycode.app.ui.components.LocalUiMaterialStyle
 import dev.keycode.app.ui.components.hakimiAnimeCard
+import dev.keycode.app.ui.components.hakimiCelPill
+import dev.keycode.app.ui.components.hakimiTokens
 import dev.keycode.app.ui.components.retroHardBox
 import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.skeuoRaisedPlate
+import dev.keycode.app.ui.components.skeuoRecessedWell
+import dev.keycode.app.ui.components.skeuoTokens
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -171,6 +178,125 @@ internal fun SectionCard(title: String, content: @Composable () -> Unit) {
                 ),
         ) {
             content()
+        }
+    }
+}
+
+@Composable
+internal fun SettingsSegmentedBar(
+    items: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val style = LocalUiMaterialStyle.current
+    val haptic = LocalHapticFeedback.current
+
+    if (style == UiMaterialStyle.LIQUID_GLASS) {
+        EditorialSegmentedControl(
+            items = items,
+            selectedIndex = selectedIndex,
+            onSelect = onSelect,
+            modifier = modifier.fillMaxWidth(),
+        )
+        return
+    }
+
+    val isRetro = style == UiMaterialStyle.RETRO_LCD
+    val isSkeuo = style == UiMaterialStyle.SKEUOMORPHIC
+    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
+    val retro = retroLcdTokens(dark)
+    val hakimi = hakimiTokens(dark)
+
+    val containerModifier = when {
+        isRetro -> Modifier.retroHardBox(
+            cornerRadius = 6.dp,
+            backgroundColor = retro.card,
+            borderColor = retro.border,
+            shadowColor = retro.hardShadow,
+            borderWidth = 1.5.dp,
+            shadowOffsetX = 2.dp,
+            shadowOffsetY = 2.dp,
+            topBevelColor = retro.topBevel,
+        )
+        isSkeuo -> Modifier.skeuoRecessedWell(
+            cornerRadius = 14.dp,
+            dark = dark,
+        )
+        isHakimi -> Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(hakimi.cardBg.copy(alpha = 0.85f))
+            .border(1.5.dp, hakimi.inkOutline, RoundedCornerShape(16.dp))
+        else -> Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.cardAlt)
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(containerModifier)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            val itemShape = RoundedCornerShape(if (isRetro) 4.dp else if (isHakimi) 12.dp else 10.dp)
+            val activeModifier = when {
+                !selected -> Modifier.clip(itemShape)
+                isRetro -> Modifier
+                    .clip(itemShape)
+                    .background(palette.accent)
+                    .border(1.dp, retro.border, itemShape)
+                isSkeuo -> Modifier.skeuoRaisedPlate(
+                    cornerRadius = 10.dp,
+                    dark = dark,
+                    shadowDepth = 1.5.dp,
+                )
+                isHakimi -> Modifier.hakimiCelPill(
+                    cornerRadius = 12.dp,
+                    dark = dark,
+                    backgroundColor = palette.accentSoft,
+                    highlightGold = true,
+                )
+                else -> Modifier
+                    .clip(itemShape)
+                    .background(palette.card)
+            }
+            val fgColor = when {
+                selected && isRetro -> palette.canvas
+                selected && isHakimi -> palette.accent
+                selected -> palette.foreground
+                else -> palette.mutedText
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .then(activeModifier)
+                    .clickable {
+                        if (!selected) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(index)
+                        }
+                    }
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                    ),
+                    color = fgColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

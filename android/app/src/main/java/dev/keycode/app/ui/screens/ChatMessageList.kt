@@ -285,14 +285,32 @@ internal fun MessageItem(
             val darkBubble = palette.canvas.luminance() < 0.18f
             val retroBubble = retroLcdTokens(darkBubble)
             val hakimiBubble = hakimiTokens(darkBubble)
+            val activeBubblePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+            val defaultBubbleShape = when {
+                isRetroBubble -> RoundedCornerShape(6.dp)
+                isSkeuoBubble -> RoundedCornerShape(16.dp)
+                isHakimiBubble -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+                else -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+            }
+            val resolvedBubbleShape = if (isRetroBubble || isSkeuoBubble || isHakimiBubble) {
+                defaultBubbleShape
+            } else {
+                dev.keycode.app.ui.components.resolveThemePackUserBubbleShape(activeBubblePack, defaultBubbleShape)
+            }
+            val bubbleAlpha = activeBubblePack?.effectiveCardAlpha ?: 1f
+            val bubbleBorderColor = activeBubblePack?.pack?.manifest?.bubble?.borderArgb?.let(::Color)
+            val isAtelierBubble = activeBubblePack?.effectiveLayout == dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL
             Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 Surface(
-                    color = if (isRetroBubble || isSkeuoBubble || isHakimiBubble) Color.Transparent else palette.userBubble,
-                    shape = when {
-                        isRetroBubble -> RoundedCornerShape(6.dp)
-                        isSkeuoBubble -> RoundedCornerShape(16.dp)
-                        isHakimiBubble -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
-                        else -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+                    color = if (isRetroBubble || isSkeuoBubble || isHakimiBubble) Color.Transparent else palette.userBubble.copy(alpha = bubbleAlpha),
+                    shape = resolvedBubbleShape,
+                    border = if (!isRetroBubble && !isSkeuoBubble && !isHakimiBubble && (bubbleBorderColor != null || isAtelierBubble)) {
+                        BorderStroke(
+                            width = if (isAtelierBubble) 1.25.dp else 0.8.dp,
+                            color = (bubbleBorderColor ?: palette.accent).copy(alpha = if (isAtelierBubble) 0.55f else 0.36f),
+                        )
+                    } else {
+                        null
                     },
                     modifier = Modifier
                         .widthIn(max = bubbleMaxWidth)
@@ -328,6 +346,13 @@ internal fun MessageItem(
                             onLongClick = { showActions = true },
                         ),
                 ) {
+                    Box {
+                        if (!isRetroBubble && !isSkeuoBubble && !isHakimiBubble) {
+                            dev.keycode.app.ui.components.ThemePackUserBubbleBackgroundLayer(
+                                shape = resolvedBubbleShape,
+                                modifier = Modifier.matchParentSize(),
+                            )
+                        }
                     Column(
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -399,6 +424,7 @@ internal fun MessageItem(
                         if (message.status != null) {
                             DeliveryStatusRow(message.status, message.id, onRetryMessage, palette)
                         }
+                    }
                     }
                 }
             }
@@ -713,20 +739,22 @@ internal fun AssistantTurnItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (isHakimiTurn) {
-                dev.keycode.app.ui.components.HakimiGeminiAvatar(
-                    size = 24.dp,
-                    dark = darkTurn,
-                    animated = turn.isStreaming,
-                    mood = turnAvatarMood,
-                )
-            } else {
-                ProviderBrandIcon(
-                    provider = null,
-                    modelId = modelName,
-                    engine = driver,
-                    size = 19.dp,
-                )
+            dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
+                if (isHakimiTurn) {
+                    dev.keycode.app.ui.components.HakimiGeminiAvatar(
+                        size = 24.dp,
+                        dark = darkTurn,
+                        animated = turn.isStreaming,
+                        mood = turnAvatarMood,
+                    )
+                } else {
+                    ProviderBrandIcon(
+                        provider = null,
+                        modelId = modelName,
+                        engine = driver,
+                        size = 19.dp,
+                    )
+                }
             }
             val turnTitle = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {
                 "agy" -> "Antigravity"

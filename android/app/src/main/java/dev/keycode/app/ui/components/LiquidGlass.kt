@@ -104,12 +104,14 @@ fun Modifier.liquidGlass(
     surfaceAlpha: Float? = null,
     blurRadius: Dp? = null,
     enableLens: Boolean = true,
+    highlightAlpha: Float? = null,
 ): Modifier {
     val backdrop = LocalLiquidBackdrop.current
     val reduced = GlassMotion.isReduced
     if (backdrop != null) {
         val targetAlpha = surfaceAlpha ?: if (dark) 0.20f else 0.14f
         val resolvedBlur = blurRadius ?: if (shadowElevation > 3.dp) 10.dp else 5.dp
+        val resolvedHighlightAlpha = highlightAlpha ?: if (dark) 0.55f else 0.82f
         return this.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -129,14 +131,18 @@ fun Modifier.liquidGlass(
             highlight = {
                 Highlight.Plain.copy(
                     width = 0.75.dp,
-                    alpha = if (dark) 0.55f else 0.82f,
+                    alpha = resolvedHighlightAlpha,
                 )
             },
             shadow = {
-                Shadow(
-                    radius = shadowElevation * 2,
-                    color = Color.Black.copy(alpha = if (dark) 0.30f else 0.075f),
-                )
+                if (shadowElevation <= 0.dp) {
+                    Shadow(radius = 0.dp, color = Color.Transparent)
+                } else {
+                    Shadow(
+                        radius = shadowElevation * 2,
+                        color = Color.Black.copy(alpha = if (dark) 0.30f else 0.075f),
+                    )
+                }
             },
             onDrawSurface = {
                 drawRect(baseColor.copy(alpha = targetAlpha))
@@ -144,48 +150,57 @@ fun Modifier.liquidGlass(
         )
     }
     val fallbackAlpha = surfaceAlpha ?: if (dark) 0.80f else 0.86f
+    val fallbackBorderAlpha = highlightAlpha ?: if (dark) 0.22f else 0.85f
     return this
-        .shadow(
-            elevation = shadowElevation,
-            shape = shape,
-            ambientColor = Color.Black.copy(alpha = if (dark) 0.34f else 0.10f),
-            spotColor = Color.Black.copy(alpha = if (dark) 0.42f else 0.13f),
+        .then(
+            if (shadowElevation > 0.dp) {
+                Modifier.shadow(
+                    elevation = shadowElevation,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = if (dark) 0.34f else 0.10f),
+                    spotColor = Color.Black.copy(alpha = if (dark) 0.42f else 0.13f),
+                )
+            } else {
+                Modifier
+            },
         )
         .clip(shape)
         .background(baseColor.copy(alpha = fallbackAlpha))
         .drawWithCache {
             val sheen = Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = if (dark) 0.075f else 0.38f),
-                    Color.White.copy(alpha = 0.012f),
+                    Color.White.copy(alpha = if (dark) (fallbackBorderAlpha * 0.32f) else 0.34f),
+                    Color.White.copy(alpha = 0.01f),
                     Color.Transparent,
                 ),
             )
             val topHighlight = Brush.horizontalGradient(
                 listOf(
                     Color.Transparent,
-                    Color.White.copy(alpha = if (dark) 0.34f else 0.86f),
+                    Color.White.copy(alpha = if (dark) fallbackBorderAlpha else 0.82f),
                     Color.Transparent,
                 ),
             )
             onDrawWithContent {
                 drawRect(sheen)
                 drawContent()
-                drawLine(
-                    brush = topHighlight,
-                    start = Offset(size.width * 0.12f, 0.5.dp.toPx()),
-                    end = Offset(size.width * 0.88f, 0.5.dp.toPx()),
-                    strokeWidth = 1.dp.toPx(),
-                )
+                if (fallbackBorderAlpha >= 0.18f) {
+                    drawLine(
+                        brush = topHighlight,
+                        start = Offset(size.width * 0.12f, 0.5.dp.toPx()),
+                        end = Offset(size.width * 0.88f, 0.5.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
             }
         }
         .border(
             width = 0.75.dp,
             brush = Brush.linearGradient(
                 if (dark) {
-                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.055f))
+                    listOf(Color.White.copy(alpha = fallbackBorderAlpha), Color.White.copy(alpha = (fallbackBorderAlpha * 0.30f).coerceAtLeast(0.04f)))
                 } else {
-                    listOf(Color.White.copy(alpha = 0.85f), Color.Black.copy(alpha = 0.075f))
+                    listOf(Color.White.copy(alpha = fallbackBorderAlpha), Color.Black.copy(alpha = 0.075f))
                 },
             ),
             shape = shape,
@@ -236,6 +251,7 @@ fun Modifier.liquidGlassPill(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.card,
     enableLens: Boolean = true,
+    subtle: Boolean = false,
 ): Modifier {
     when (LocalUiMaterialStyle.current) {
         UiMaterialStyle.RETRO_LCD -> {
@@ -253,16 +269,16 @@ fun Modifier.liquidGlassPill(
         }
         UiMaterialStyle.SKEUOMORPHIC -> {
             return this.skeuoRaisedPlate(
-                cornerRadius = 18.dp,
+                cornerRadius = if (subtle) 15.dp else 18.dp,
                 dark = dark,
-                shadowDepth = 2.dp,
+                shadowDepth = if (subtle) 1.dp else 2.dp,
             )
         }
         UiMaterialStyle.ANIME_HAKIMI -> {
             return this.hakimiCelPill(
-                cornerRadius = 22.dp,
+                cornerRadius = if (subtle) 16.dp else 22.dp,
                 dark = dark,
-                backgroundColor = baseColor,
+                backgroundColor = if (subtle) baseColor.copy(alpha = if (dark) 0.72f else 0.84f) else baseColor,
             )
         }
         UiMaterialStyle.LIQUID_GLASS -> Unit
@@ -271,10 +287,19 @@ fun Modifier.liquidGlassPill(
         shape = shape,
         baseColor = baseColor,
         dark = dark,
-        shadowElevation = 4.dp,
-        surfaceAlpha = if (dark) 0.56f else 0.72f,
-        blurRadius = 14.dp,
-        enableLens = enableLens,
+        shadowElevation = if (subtle) 0.dp else 3.dp,
+        surfaceAlpha = if (subtle) {
+            if (dark) 0.44f else 0.64f
+        } else {
+            if (dark) 0.56f else 0.74f
+        },
+        blurRadius = if (subtle) 10.dp else 14.dp,
+        enableLens = if (subtle) false else enableLens,
+        highlightAlpha = if (subtle) {
+            if (dark) 0.14f else 0.46f
+        } else {
+            if (dark) 0.32f else 0.76f
+        },
     )
 }
 
@@ -722,9 +747,9 @@ fun TopChromeEdgeMask(
                                 colorStops =
                                     arrayOf(
                                         0.00f to color,
-                                        0.44f to color,
-                                        0.64f to color.copy(alpha = 0.88f),
-                                        0.84f to color.copy(alpha = 0.40f),
+                                        0.72f to color,
+                                        0.85f to color.copy(alpha = 0.86f),
+                                        0.94f to color.copy(alpha = 0.36f),
                                         1.00f to Color.Transparent,
                                     ),
                             )

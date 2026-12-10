@@ -11,13 +11,6 @@ import dev.keycode.app.ui.components.scrollToConversationBottom
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
 import androidx.compose.ui.graphics.Color
-import dev.keycode.app.data.UiMaterialStyle
-import dev.keycode.app.ui.components.LocalUiMaterialStyle
-import dev.keycode.app.ui.components.retroHardBox
-import dev.keycode.app.ui.components.retroLcdTokens
-import dev.keycode.app.ui.components.hakimiCelBubble
-import dev.keycode.app.ui.components.HakimiPrismaticStreamingCursor
-import dev.keycode.app.ui.components.HakimiStarlightThinkingBar
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.animation.core.LinearEasing
@@ -67,7 +60,6 @@ import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import dev.keycode.app.ui.components.AttachmentMediaKind
@@ -77,9 +69,6 @@ import dev.keycode.app.ui.components.attachmentMediaIcon
 import dev.keycode.app.ui.components.classifyAttachmentMedia
 import dev.keycode.app.ui.components.MessageActionSheet
 import dev.keycode.app.ui.components.formatBytes
-import dev.keycode.app.ui.components.hakimiAnimeCard
-import dev.keycode.app.ui.components.hakimiTokens
-import dev.keycode.app.ui.components.skeuoRaisedPlate
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -278,33 +267,17 @@ internal fun MessageItem(
         "user" -> {
             var showActions by remember { mutableStateOf(false) }
             var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
-            val bubbleStyle = LocalUiMaterialStyle.current
-            val isRetroBubble = bubbleStyle == UiMaterialStyle.RETRO_LCD
-            val isSkeuoBubble = bubbleStyle == UiMaterialStyle.SKEUOMORPHIC
-            val isHakimiBubble = bubbleStyle == UiMaterialStyle.ANIME_HAKIMI
-            val darkBubble = palette.canvas.luminance() < 0.18f
-            val retroBubble = retroLcdTokens(darkBubble)
-            val hakimiBubble = hakimiTokens(darkBubble)
             val activeBubblePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
-            val defaultBubbleShape = when {
-                isRetroBubble -> RoundedCornerShape(6.dp)
-                isSkeuoBubble -> RoundedCornerShape(16.dp)
-                isHakimiBubble -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
-                else -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
-            }
-            val resolvedBubbleShape = if (isRetroBubble || isSkeuoBubble || isHakimiBubble) {
-                defaultBubbleShape
-            } else {
-                dev.keycode.app.ui.components.resolveThemePackUserBubbleShape(activeBubblePack, defaultBubbleShape)
-            }
+            val defaultBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+            val resolvedBubbleShape = dev.keycode.app.ui.components.resolveThemePackUserBubbleShape(activeBubblePack, defaultBubbleShape)
             val bubbleAlpha = activeBubblePack?.effectiveCardAlpha ?: 1f
             val bubbleBorderColor = activeBubblePack?.pack?.manifest?.bubble?.borderArgb?.let(::Color)
             val isAtelierBubble = activeBubblePack?.effectiveLayout == dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL
             Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 Surface(
-                    color = if (isRetroBubble || isSkeuoBubble || isHakimiBubble) Color.Transparent else palette.userBubble.copy(alpha = bubbleAlpha),
+                    color = palette.userBubble.copy(alpha = bubbleAlpha),
                     shape = resolvedBubbleShape,
-                    border = if (!isRetroBubble && !isSkeuoBubble && !isHakimiBubble && (bubbleBorderColor != null || isAtelierBubble)) {
+                    border = if (bubbleBorderColor != null || isAtelierBubble) {
                         BorderStroke(
                             width = if (isAtelierBubble) 1.25.dp else 0.8.dp,
                             color = (bubbleBorderColor ?: palette.accent).copy(alpha = if (isAtelierBubble) 0.55f else 0.36f),
@@ -314,45 +287,16 @@ internal fun MessageItem(
                     },
                     modifier = Modifier
                         .widthIn(max = bubbleMaxWidth)
-                        .then(
-                            when {
-                                isRetroBubble -> Modifier.retroHardBox(
-                                    cornerRadius = 6.dp,
-                                    backgroundColor = palette.userBubble,
-                                    borderColor = retroBubble.border,
-                                    shadowColor = retroBubble.hardShadow,
-                                    borderWidth = 1.75.dp,
-                                    shadowOffsetX = 2.5.dp,
-                                    shadowOffsetY = 2.5.dp,
-                                    topBevelColor = retroBubble.topBevel,
-                                )
-                                isSkeuoBubble -> Modifier.skeuoRaisedPlate(
-                                    cornerRadius = 16.dp,
-                                    dark = darkBubble,
-                                    surfaceTop = androidx.compose.ui.graphics.lerp(
-                                        palette.userBubble,
-                                        Color.White,
-                                        if (darkBubble) 0.06f else 0.42f,
-                                    ),
-                                    surfaceBottom = palette.userBubble,
-                                    shadowDepth = 2.5.dp,
-                                )
-                                isHakimiBubble -> Modifier.hakimiCelBubble(dark = darkBubble)
-                                else -> Modifier
-                            },
-                        )
                         .combinedClickable(
                             onClick = {},
                             onLongClick = { showActions = true },
                         ),
                 ) {
                     Box {
-                        if (!isRetroBubble && !isSkeuoBubble && !isHakimiBubble) {
-                            dev.keycode.app.ui.components.ThemePackUserBubbleBackgroundLayer(
-                                shape = resolvedBubbleShape,
-                                modifier = Modifier.matchParentSize(),
-                            )
-                        }
+                        dev.keycode.app.ui.components.ThemePackUserBubbleBackgroundLayer(
+                            shape = resolvedBubbleShape,
+                            modifier = Modifier.matchParentSize(),
+                        )
                     Column(
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -726,35 +670,17 @@ internal fun AssistantTurnItem(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // 回合唯一模型品牌头（不再每个工具步骤重复）
-        val isHakimiTurn = LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI
-        val darkTurn = palette.canvas.luminance() < 0.18f
-        val hakimiTurn = hakimiTokens(darkTurn)
-        val turnAvatarMood = dev.keycode.app.ui.components.resolveHakimiTurnMood(
-            isStreaming = turn.isStreaming,
-            failedToolCount = turn.failedToolCount,
-            answerText = turn.finalAnswerText,
-        )
-        val isHissingTurn = turnAvatarMood == dev.keycode.app.ui.components.HakimiAvatarMood.HISSING
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
-                if (isHakimiTurn) {
-                    dev.keycode.app.ui.components.HakimiGeminiAvatar(
-                        size = 24.dp,
-                        dark = darkTurn,
-                        animated = turn.isStreaming,
-                        mood = turnAvatarMood,
-                    )
-                } else {
-                    ProviderBrandIcon(
-                        provider = null,
-                        modelId = modelName,
-                        engine = driver,
-                        size = 19.dp,
-                    )
-                }
+                ProviderBrandIcon(
+                    provider = null,
+                    modelId = modelName,
+                    engine = driver,
+                    size = 19.dp,
+                )
             }
             val turnTitle = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {
                 "agy" -> "Antigravity"
@@ -762,46 +688,18 @@ internal fun AssistantTurnItem(
                 "codex" -> "OpenAI Codex"
                 else -> "Apsis"
             }
-            if (isHakimiTurn) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (isHissingTurn) palette.dangerSoft else palette.accentSoft)
-                        .border(
-                            width = 1.25.dp,
-                            color = if (isHissingTurn) hakimiTurn.eyeLeftRuby else hakimiTurn.inkOutline,
-                            shape = RoundedCornerShape(999.dp),
-                        )
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = if (isHissingTurn) "$turnTitle · 哈气 >_<" else turnTitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (isHissingTurn) palette.onDangerSoft else palette.onAccentSoft,
-                    )
-                    KcIcon(
-                        resId = R.drawable.ic_hk_spark,
-                        contentDescription = null,
-                        tint = if (isHissingTurn) hakimiTurn.eyeLeftRuby else hakimiTurn.goldTrim,
-                        size = 12.dp,
-                    )
-                }
-            } else {
-                Text(
-                    text = turnTitle,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.secondaryText,
-                )
-            }
+            Text(
+                text = turnTitle,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.secondaryText,
+            )
             if (turn.isStreaming) {
                 Box(
                     modifier =
                         Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(if (isHakimiTurn) hakimiTurn.eyeLeftRuby else palette.accent),
+                            .background(palette.accent),
                 )
             }
         }
@@ -840,24 +738,17 @@ internal fun AssistantTurnItem(
                 )
             }
         } else if (turn.isStreaming && !turn.hasExecutionTrace) {
-            if (isHakimiTurn) {
-                HakimiStarlightThinkingBar(
-                    dark = darkTurn,
-                    modifier = Modifier.padding(vertical = 4.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp), color = palette.accent)
+                Text(
+                    text = "正在思考并组织回复…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
                 )
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(vertical = 4.dp),
-                ) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp), color = palette.accent)
-                    Text(
-                        text = "正在思考并组织回复…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.mutedText,
-                    )
-                }
             }
         }
 
@@ -1062,24 +953,17 @@ internal fun LiveStreamItem(
                 StreamingCursor()
             }
         } else if (toolCalls.isEmpty()) {
-            if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
-                HakimiStarlightThinkingBar(
-                    dark = palette.canvas.luminance() < 0.18f,
-                    modifier = Modifier.padding(vertical = 4.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(vertical = 4.dp),
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                Text(
+                    text = "正在思考并组织回复…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
                 )
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(vertical = 4.dp),
-                ) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = "正在思考并组织回复…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.mutedText,
-                    )
-                }
             }
         }
     }
@@ -1088,10 +972,6 @@ internal fun LiveStreamItem(
 @Composable
 internal fun StreamingCursor() {
     val palette = LocalKeyCodePalette.current
-    if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
-        HakimiPrismaticStreamingCursor(dark = palette.canvas.luminance() < 0.18f)
-        return
-    }
     val infiniteTransition = rememberInfiniteTransition(label = "cursor-pulse")
     val alphaState = infiniteTransition.animateFloat(
         initialValue = 0.18f,

@@ -133,7 +133,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -202,13 +201,6 @@ import dev.keycode.app.ui.components.ambientCanvas
 import dev.keycode.app.ui.components.extractSubagentEntries
 import dev.keycode.app.ui.components.formatCleanModelName
 import dev.keycode.app.ui.components.isConversationAtBottom
-import dev.keycode.app.data.UiMaterialStyle
-import dev.keycode.app.ui.components.LocalUiMaterialStyle
-import dev.keycode.app.ui.components.retroHardBox
-import dev.keycode.app.ui.components.retroLcdScreen
-import dev.keycode.app.ui.components.hakimiCelPill
-import dev.keycode.app.ui.components.HakimiWelcomeStage
-import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.BottomDockRoundedMask
 import dev.keycode.app.ui.components.ChatTopRightExtensionOrb
 import dev.keycode.app.ui.components.ChatWorkspaceExtensionOverlay
@@ -816,21 +808,6 @@ fun ChatScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
-                            val errDark = palette.canvas.luminance() < 0.18f
-                            dev.keycode.app.ui.components.HakimiGeminiAvatar(
-                                size = 90.dp,
-                                dark = errDark,
-                                animated = true,
-                                mood = dev.keycode.app.ui.components.HakimiAvatarMood.HISSING,
-                            )
-                            Text(
-                                text = "哈基米炸毛了！连接或加载出错 >_<",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = palette.danger,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
                         Text(
                             text = loadingError!!,
                             color = palette.danger,
@@ -859,37 +836,20 @@ fun ChatScreen(
                             .padding(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
-                        HakimiWelcomeStage(
-                            dark = palette.canvas.luminance() < 0.18f,
-                            onSelectStarter = { prompt, sendNow ->
-                                if (sendNow) {
-                                    stickToBottom = true
-                                    forceScrollTrigger = SystemClock.uptimeMillis()
-                                    store.sendOptimistic(threadId, prompt, "auto", emptyList()) { err ->
-                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                    }
-                                } else {
-                                    inputText.value = prompt
-                                }
-                            },
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "开始新的对话",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         )
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "开始新的对话",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            )
-                            Text(
-                                text = "直接发送需求，或输入 / 调用技能指令、@ 引用工作区文件。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
+                        Text(
+                            text = "直接发送需求，或输入 / 调用技能指令、@ 引用工作区文件。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 }
             } else {
@@ -1258,112 +1218,46 @@ fun ChatScreen(
                                     )
                                 }
                             } else {
-                                when (LocalUiMaterialStyle.current) {
-                                    UiMaterialStyle.RETRO_LCD -> KcIcon(
-                                        resId = R.drawable.ic_px_back,
-                                        contentDescription = "返回",
-                                        tint = palette.foreground,
-                                        size = 16.dp,
-                                    )
-                                    UiMaterialStyle.ANIME_HAKIMI -> KcIcon(
-                                        resId = R.drawable.ic_hk_back,
-                                        contentDescription = "返回",
-                                        tint = palette.foreground,
-                                        size = 17.dp,
-                                    )
-                                    else -> Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                        contentDescription = "返回",
-                                        tint = palette.foreground,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "返回",
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(17.dp),
+                                )
                             }
                         }
 
-                        // Center Floating 38dp Model & Provider Capsule (Liquid Glass / Retro Reflective LCD)
-                        val isRetroTop = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-                        val retroTop = retroLcdTokens(dark)
+                        // Center Floating 38dp Model & Provider Capsule (Liquid Glass)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(38.dp)
                                 .springPress(0.97f)
-                                .then(
-                                    if (isRetroTop) {
-                                        Modifier.retroLcdScreen(
-                                            dark = dark,
-                                            cornerRadius = 6.dp,
-                                            borderWidth = 1.75.dp,
-                                            hardShadowOffset = 2.dp,
-                                        )
-                                    } else if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
-                                        Modifier.hakimiCelPill(
-                                            cornerRadius = 19.dp,
-                                            dark = dark,
-                                            backgroundColor = palette.card,
-                                            highlightGold = true,
-                                        )
-                                    } else {
-                                        Modifier.liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                                    },
-                                )
+                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showModelPicker = true
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (!isRetroTop) {
-                                dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
-                                    shape = CircleShape,
-                                    modifier = Modifier.matchParentSize(),
-                                )
-                            }
+                            dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
+                                shape = CircleShape,
+                                modifier = Modifier.matchParentSize(),
+                            )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = if (isRetroTop) 10.dp else 12.dp),
+                                .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
                         ) {
                             dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
-                                if (LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI) {
-                                    val lastTurn = timelineItems.lastOrNull() as? ChatTimelineItem.AssistantTurn
-                                    val lastFailed = lastTurn != null &&
-                                        dev.keycode.app.ui.components.resolveHakimiTurnMood(
-                                            isStreaming = lastTurn.isStreaming,
-                                            failedToolCount = lastTurn.failedToolCount,
-                                            answerText = lastTurn.finalAnswerText,
-                                        ) == dev.keycode.app.ui.components.HakimiAvatarMood.HISSING
-                                    val pendingMood = thread?.pendingRequest?.let { req ->
-                                        val p = analyzePendingRequest(req)
-                                        val isQ = (req.method == "form" && req.fields.isNotEmpty()) || req.method == "select"
-                                        dev.keycode.app.ui.components.resolveHakimiApprovalMood(
-                                            riskLevelKey = p.riskLevel.name,
-                                            isQuestion = isQ,
-                                            isSandboxBypass = p.isSandboxBypass,
-                                        )
-                                    }
-                                    dev.keycode.app.ui.components.HakimiGeminiAvatar(
-                                        size = 24.dp,
-                                        dark = dark,
-                                        mood = dev.keycode.app.ui.components.resolveHakimiTopBarMood(
-                                            threadStatus = thread?.status,
-                                            hasLoadError = loadingError != null,
-                                            lastTurnFailed = lastFailed,
-                                            pendingApprovalMood = pendingMood,
-                                            isCheckpointOpen = showCheckpointsSheet,
-                                        ),
-                                    )
-                                } else {
-                                    ProviderBrandIcon(
-                                        provider = thread?.provider,
-                                        modelId = thread?.modelId,
-                                        engine = currentDriver,
-                                        size = 16.dp,
-                                    )
-                                }
+                                ProviderBrandIcon(
+                                    provider = thread?.provider,
+                                    modelId = thread?.modelId,
+                                    engine = currentDriver,
+                                    size = 16.dp,
+                                )
                             }
                             Spacer(Modifier.width(6.dp))
                             Column(
@@ -1372,14 +1266,13 @@ fun ChatScreen(
                                 verticalArrangement = Arrangement.spacedBy(0.5.dp),
                             ) {
                                 Text(
-                                    text = if (isRetroTop) topModelTitle.uppercase() else topModelTitle,
+                                    text = topModelTitle,
                                     style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = if (isRetroTop) FontWeight.Bold else FontWeight.SemiBold,
-                                        fontFamily = if (isRetroTop) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                                        fontSize = if (isRetroTop) 11.5.sp else 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
                                         lineHeight = 14.5.sp,
                                     ),
-                                    color = if (isRetroTop) retroTop.lcdInk else palette.foreground,
+                                    color = palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1387,11 +1280,10 @@ fun ChatScreen(
                                     Text(
                                         text = topSubline,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = if (isRetroTop) 9.5.sp else 10.sp,
-                                            fontFamily = if (isRetroTop) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                            fontSize = 10.sp,
                                             lineHeight = 11.5.sp,
                                         ),
-                                        color = if (isRetroTop) retroTop.lcdInkMuted else palette.mutedText,
+                                        color = palette.mutedText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1401,7 +1293,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = "切换模型或提供商",
-                                tint = if (isRetroTop) retroTop.lcdInk else palette.mutedText,
+                                tint = palette.mutedText,
                                 modifier = Modifier.size(15.dp),
                             )
                         }

@@ -159,7 +159,7 @@ class ComposerCapsulesTest {
             Completed At: 2026-12-08T21:57:11+08:00
             Created At: 2026-12-08T21:54:20+08:00
             Completed At: 2026-12-08T21:57:11+08:00
-            Generated image is saved at /home/hina/.local/state/magpie-agy-bridge/accounts/390f07506958a457/.gemini/antigravity-cli/brain/1b73c4fa-25ed-42bf-8399-29001c5c2d90/hakimi_gemini_avatar_1796738231652.jpg.
+            Generated image is saved at /home/hina/.local/state/magpie-agy-bridge/accounts/390f07506958a457/.gemini/antigravity-cli/brain/1b73c4fa-25ed-42bf-8399-29001c5c2d90/theme_avatar_1796738231652.jpg.
         """.trimIndent()
         val imgStep = dev.keycode.app.data.AgySubagentStep(
             kind = "tool",
@@ -169,41 +169,41 @@ class ComposerCapsulesTest {
         )
         val parsedImg = dev.keycode.app.ui.screens.parseSubagentToolStep(imgStep)
         assertEquals("生成图片", parsedImg.actionTitle)
-        assertEquals("hakimi_gemini_avatar_1796738231652.jpg", parsedImg.artifactFileName)
+        assertEquals("theme_avatar_1796738231652.jpg", parsedImg.artifactFileName)
         assertEquals(
-            "/home/hina/.local/state/magpie-agy-bridge/accounts/390f07506958a457/.gemini/antigravity-cli/brain/1b73c4fa-25ed-42bf-8399-29001c5c2d90/hakimi_gemini_avatar_1796738231652.jpg",
+            "/home/hina/.local/state/magpie-agy-bridge/accounts/390f07506958a457/.gemini/antigravity-cli/brain/1b73c4fa-25ed-42bf-8399-29001c5c2d90/theme_avatar_1796738231652.jpg",
             parsedImg.artifactFullPath,
         )
-        assertEquals("已保存生成图片：hakimi_gemini_avatar_1796738231652.jpg", parsedImg.headline)
+        assertEquals("已保存生成图片：theme_avatar_1796738231652.jpg", parsedImg.headline)
         assertEquals(171_000L, parsedImg.durationMs)
         org.junit.Assert.assertFalse(parsedImg.headline.contains("Created At"))
 
         val sendStep = dev.keycode.app.data.AgySubagentStep(
             kind = "tool",
             toolName = "send_message",
-            toolArgs = "\"/home/hina/.local/state/magpie-agy-bridge/accounts/390f07506958a457/.gemini/antigravity-cli/brain/1b73c4fa-25ed-42bf-8399-29001c5c2d90/hakimi_gemini_avatar_v2.jpg\"",
+            toolArgs = "\"/home/hina/.local/state/magpie-agy-bridge/accounts/390f07506958a457/.gemini/antigravity-cli/brain/1b73c4fa-25ed-42bf-8399-29001c5c2d90/theme_avatar_v2.jpg\"",
             text = "Created At: 2026-12-08T21:58:28+08:00\nCompleted At: 2026-12-08T21:58:29+08:00\nMessage sent to \"1b73c4fa-25ed-42bf-8399-29001c5c2d90\".",
             status = "completed",
         )
         val parsedSend = dev.keycode.app.ui.screens.parseSubagentToolStep(sendStep)
         assertEquals("回报主代理", parsedSend.actionTitle)
-        assertEquals("已发回主代理：hakimi_gemini_avatar_v2.jpg", parsedSend.headline)
+        assertEquals("已发回主代理：theme_avatar_v2.jpg", parsedSend.headline)
         assertEquals(1_000L, parsedSend.durationMs)
 
         val mission = dev.keycode.app.ui.screens.summarizeSubagentMission(
             listOf(
-                dev.keycode.app.data.AgySubagentStep(kind = "user", text = "绘制哈基米赛璐璐头像"),
+                dev.keycode.app.data.AgySubagentStep(kind = "user", text = "绘制主题头像"),
                 imgStep,
                 dev.keycode.app.data.AgySubagentStep(kind = "thinking", text = "构图检查中"),
                 sendStep,
             ),
         )
-        assertEquals("绘制哈基米赛璐璐头像", mission.missionPrompt)
+        assertEquals("绘制主题头像", mission.missionPrompt)
         assertEquals(listOf("生成图片", "回报主代理", "思考"), mission.activityBadges)
-        assertEquals(listOf("hakimi_gemini_avatar_1796738231652.jpg", "hakimi_gemini_avatar_v2.jpg"), mission.deliverables)
+        assertEquals(listOf("theme_avatar_1796738231652.jpg", "theme_avatar_v2.jpg"), mission.deliverables)
         assertEquals(
-            "/home/hina/.local/state/magpie-agy-bridge/accounts/390f07506958a457/.gemini/antigravity-cli/brain/1b73c4fa-25ed-42bf-8399-29001c5c2d90/hakimi_gemini_avatar_1796738231652.jpg",
-            mission.deliverablePaths["hakimi_gemini_avatar_1796738231652.jpg"],
+            "/home/hina/.local/state/magpie-agy-bridge/accounts/390f07506958a457/.gemini/antigravity-cli/brain/1b73c4fa-25ed-42bf-8399-29001c5c2d90/theme_avatar_1796738231652.jpg",
+            mission.deliverablePaths["theme_avatar_1796738231652.jpg"],
         )
 
         val chips = dev.keycode.app.ui.screens.buildDisambiguatedSubagentChips(

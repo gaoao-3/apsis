@@ -1,7 +1,6 @@
 package dev.keycode.app.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,7 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AgentChannel
 import dev.keycode.app.data.AgyAccountInfo
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
@@ -115,7 +113,6 @@ fun EngineSwitchSheet(
         }
     }
     val sheetReveal = rememberSheetReveal(sheetState)
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -366,7 +363,7 @@ fun EngineSwitchSheet(
                     !isBusy &&
                         (selectedChannel?.enabled ?: true) &&
                         !(selectedDriver == "agy" && usableAccounts.isEmpty()),
-                shape = RoundedCornerShape(if (isRetro) 6.dp else 12.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().springPress(targetScale = 0.96f),
             ) {
                 val isSameChannel = selectedChannel != null && selectedChannel.id == effectiveCurrentId
@@ -442,14 +439,12 @@ private fun SmallChannelBadge(
     containerColor: Color,
     contentColor: Color,
 ) {
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val shape = RoundedCornerShape(if (isRetro) 4.dp else 6.dp)
+    val shape = RoundedCornerShape(6.dp)
     Box(
         modifier =
             Modifier
                 .clip(shape)
                 .background(containerColor)
-                .then(if (isRetro) Modifier.border(1.dp, contentColor.copy(alpha = 0.45f), shape) else Modifier)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(

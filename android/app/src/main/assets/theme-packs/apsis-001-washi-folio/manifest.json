@@ -1,12 +1,11 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "apsis-001-washi-folio",
-  "name": "清雅和纸 · 浮光折纸",
-  "englishName": "ORIGAMI FOLIO · WASHI",
+  "name": "和纸苔庭 · 昼夜书斋",
+  "englishName": "WASHI & RAINY LANTERN · DUAL",
   "author": "Apsis Original",
-  "suggestedMode": "LIGHT",
+  "suggestedMode": "SYSTEM",
   "layoutArchetype": "FOLIO_STAGE",
-  "materialStyle": "ORIGAMI_FOLIO",
   "palette": {
     "canvas": "#F5F1E8",
     "card": "#FCF9F2",
@@ -20,37 +19,62 @@
     "userFg": "#FAF7F0",
     "border": "#DFD7C6"
   },
+  "darkPalette": {
+    "canvas": "#0D1518",
+    "card": "#142024",
+    "cardAlt": "#1B2B30",
+    "fg": "#E6EFEF",
+    "muted": "#7D989D",
+    "accent": "#F5A623",
+    "accent2": "#6BB8C9",
+    "accent3": "#52A388",
+    "userBg": "#1F363B",
+    "userFg": "#EEF6F6",
+    "border": "#2A4248"
+  },
   "stage": {
-    "mode": "TOP_ART_CARD",
     "topSafeDp": 124,
     "cardAlpha": 0.89,
-    "wallpaperAlign": "TOP",
-    "offlineSoftenPx": 0
+    "scrimAlpha": 0.1,
+    "wallpaperAlign": "TOP"
   },
   "composer": {
     "hintText": "落笔提问，或输入 / 快捷指令…",
+    "darkHintText": "听雨写代码，输入指令或 / 快捷命令…",
     "borderTint": "#D14A38",
     "bgAlpha": 0.42
-  },
-  "assets": {
-    "homeBg": "home_bg.webp",
-    "chatBg": "chat_bg.webp",
-    "drawerBg": "drawer_bg.webp",
-    "aiAvatar": "ai_avatar.webp",
-    "composerBg": "composer_bg.webp",
-    "topbarBg": "topbar_bg.webp"
-  },
-  "copy": {
-    "homeGreeting": "展卷落墨，今日构建何物？",
-    "drawerBrand": "清雅书斋"
-  },
-  "typography": {
-    "uiFontPreset": "serif"
   },
   "bubble": {
     "cornerDp": 16,
     "asymmetricTail": true,
     "bgAlpha": 0.36,
     "borderTint": "#D14A38"
+  },
+  "copy": {
+    "homeGreeting": "展卷落墨，今日构建何物？",
+    "drawerBrand": "清雅书斋"
+  },
+  "darkCopy": {
+    "homeGreeting": "听雨煮茶，静心写代码",
+    "drawerBrand": "苔庭夜雨"
+  },
+  "typography": {
+    "uiFontPreset": "serif"
+  },
+  "assets": {
+    "homeBg": "home_bg.webp",
+    "chatBg": "chat_bg.webp",
+    "drawerBg": "drawer_bg.webp",
+    "topbarBg": "topbar_bg.webp",
+    "composerBg": "composer_bg.webp",
+    "aiAvatar": "ai_avatar.webp"
+  },
+  "darkAssets": {
+    "homeBg": "dark/home_bg.webp",
+    "chatBg": "dark/chat_bg.webp",
+    "drawerBg": "dark/drawer_bg.webp",
+    "topbarBg": "dark/topbar_bg.webp",
+    "composerBg": "dark/composer_bg.webp",
+    "aiAvatar": "dark/ai_avatar.webp"
   }
 }

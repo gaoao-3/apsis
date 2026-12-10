@@ -239,54 +239,6 @@ private val IrisDark = palette(
     warning = Color(0xFFFFB900), danger = Color(0xFFFF6467), dangerSoft = Color(0xFF40202E),
 )
 
-private val BraunStudioLight = palette(
-    canvas = Color(0xFFE6E3DC),
-    surface = Color(0xFFF3F1EC),
-    raised = Color(0xFFFAF9F5),
-    groupedCard = Color(0xFFF0EEE8),
-    composer = Color(0xFFEBE8E1),
-    border = Color(0xFFBCB7AC),
-    separator = Color(0xFFCFCAC0),
-    text = Color(0xFF1D1E1C),
-    secondaryText = Color(0xFF4F4E49),
-    mutedText = Color(0xFF7A7870),
-    accent = Color(0xFFE5530A),
-    onAccent = Color.White,
-    accentSoft = Color(0xFFF8E0D2),
-    onAccentSoft = Color(0xFF7B2800),
-    userBubble = Color(0xFFEEECE6),
-    userBubbleText = Color(0xFF1D1E1C),
-    codeBackground = Color(0xFFDDD9D0),
-    success = Color(0xFF2B7A4B),
-    warning = Color(0xFFC26A08),
-    danger = Color(0xFFC9342B),
-    dangerSoft = Color(0xFFF7DCD9),
-)
-
-private val BraunStudioDark = palette(
-    canvas = Color(0xFF18191C),
-    surface = Color(0xFF232529),
-    raised = Color(0xFF2C2F35),
-    groupedCard = Color(0xFF212327),
-    composer = Color(0xFF202226),
-    border = Color(0xFF3E424A),
-    separator = Color(0xFF2F3239),
-    text = Color(0xFFECEAE4),
-    secondaryText = Color(0xFFB5B2AA),
-    mutedText = Color(0xFF83817B),
-    accent = Color(0xFFFF6D2B),
-    onAccent = Color(0xFF1A0A00),
-    accentSoft = Color(0xFF432417),
-    onAccentSoft = Color(0xFFFFC5A8),
-    userBubble = Color(0xFF2B2E34),
-    userBubbleText = Color(0xFFF0EEE8),
-    codeBackground = Color(0xFF131417),
-    success = Color(0xFF56C987),
-    warning = Color(0xFFF4B740),
-    danger = Color(0xFFFF6B63),
-    dangerSoft = Color(0xFF432120),
-)
-
 private val GraphiteProLight = palette(
     canvas = Color(0xFFE3E7EC),
     surface = Color(0xFFF1F4F7),
@@ -335,63 +287,13 @@ private val GraphiteProDark = palette(
     dangerSoft = Color(0xFF401E24),
 )
 
-private val HakimiGeminiLight = palette(
-    canvas = Color(0xFFF4F5FC),
-    surface = Color(0xFFFFFFFF),
-    raised = Color(0xFFECEEFF),
-    groupedCard = Color(0xFFF7F7FE),
-    composer = Color(0xFFFFFFFF),
-    border = Color(0xFFC9C4EA),
-    separator = Color(0xFFE4E2F6),
-    text = Color(0xFF1E1F42),
-    secondaryText = Color(0xFF4F517D),
-    mutedText = Color(0xFF7D7FA8),
-    accent = Color(0xFF5D6DF5),
-    onAccent = Color.White,
-    accentSoft = Color(0xFFE7E9FF),
-    onAccentSoft = Color(0xFF282B6B),
-    userBubble = Color(0xFFE9EBFF),
-    userBubbleText = Color(0xFF1F2046),
-    codeBackground = Color(0xFFEEEFFD),
-    success = Color(0xFF219E7A),
-    warning = Color(0xFFE5A024),
-    danger = Color(0xFFE0286C),
-    dangerSoft = Color(0xFFFFE4EE),
-)
-
-private val HakimiGeminiDark = palette(
-    canvas = Color(0xFF121328),
-    surface = Color(0xFF1C1D3B),
-    raised = Color(0xFF26284F),
-    groupedCard = Color(0xFF181934),
-    composer = Color(0xFF1A1B38),
-    border = Color(0xFF4D4F8C),
-    separator = Color(0xFF2F315E),
-    text = Color(0xFFF3F4FF),
-    secondaryText = Color(0xFFC2C4EA),
-    mutedText = Color(0xFF888BB8),
-    accent = Color(0xFF8392FF),
-    onAccent = Color(0xFF121433),
-    accentSoft = Color(0xFF2B2E63),
-    onAccentSoft = Color(0xFFE1E4FF),
-    userBubble = Color(0xFF2A2B5C),
-    userBubbleText = Color(0xFFF5F6FF),
-    codeBackground = Color(0xFF0D0E1F),
-    success = Color(0xFF5CE2B8),
-    warning = Color(0xFFFFCA55),
-    danger = Color(0xFFFF5C97),
-    dangerSoft = Color(0xFF461D36),
-)
-
 fun staticPalette(
     preset: ThemePreset,
     dark: Boolean,
     customAccentArgb: Long = KeyCodeThemeOptions.DEFAULT_CUSTOM_ACCENT_ARGB,
 ): KeyCodePalette = when (preset) {
     ThemePreset.T3_CODE -> if (dark) T3CodeDark else T3CodeLight
-    ThemePreset.BRAUN_STUDIO -> if (dark) BraunStudioDark else BraunStudioLight
     ThemePreset.GRAPHITE_PRO -> if (dark) GraphiteProDark else GraphiteProLight
-    ThemePreset.HAKIMI_GEMINI -> if (dark) HakimiGeminiDark else HakimiGeminiLight
     ThemePreset.T3_CHAT -> if (dark) T3ChatDark else T3ChatLight
     ThemePreset.GROVE -> if (dark) GroveDark else GroveLight
     ThemePreset.OCEAN -> if (dark) OceanDark else OceanLight

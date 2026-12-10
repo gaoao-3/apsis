@@ -87,7 +87,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -447,39 +446,17 @@ fun HomeScreen(
                         .padding(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val isHakimiEmpty = dev.keycode.app.ui.components.LocalUiMaterialStyle.current == dev.keycode.app.data.UiMaterialStyle.ANIME_HAKIMI
-                    val darkEmpty = palette.canvas.luminance() < 0.18f
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (isHakimiEmpty) {
-                            dev.keycode.app.ui.components.HakimiGeminiAvatar(
-                                size = 76.dp,
-                                dark = darkEmpty,
-                                mood = if (state.showArchived) {
-                                    dev.keycode.app.ui.components.HakimiAvatarMood.THINKING
-                                } else {
-                                    dev.keycode.app.ui.components.HakimiAvatarMood.IDLE
-                                },
-                            )
-                        }
                         Text(
-                            text = when {
-                                isHakimiEmpty && state.showArchived -> "归档箱空空如也喵 ✦"
-                                isHakimiEmpty -> "还没有项目和会话呢 ✦"
-                                state.showArchived -> "暂无已归档会话"
-                                else -> "还没有项目和会话"
-                            },
+                            text = if (state.showArchived) "暂无已归档会话" else "还没有项目和会话",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.foreground,
                         )
                         Text(
-                            text = if (isHakimiEmpty) {
-                                "先添加一个电脑上的代码文件夹，或者直接点「新建会话」找哈基米开聊吧！"
-                            } else {
-                                "先添加一个电脑上的代码文件夹作为项目，或者直接点右上角「新建」开始对话。"
-                            },
+                            text = "先添加一个电脑上的代码文件夹作为项目，或者直接点右上角「新建」开始对话。",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.mutedText,
                         )

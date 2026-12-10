@@ -1,13 +1,25 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "apsis-002-orbit-starlight",
-  "name": "拱点星轨 · 深空天文台",
-  "englishName": "APSIS ORBIT · OBSERVATORY",
+  "name": "星穹星轨 · 昼夜天文",
+  "englishName": "CELESTIAL & ORBIT · DUAL",
   "author": "Apsis Original",
-  "suggestedMode": "DARK",
+  "suggestedMode": "SYSTEM",
   "layoutArchetype": "ORBIT_FLOAT",
-  "materialStyle": "APSIS_ORBIT",
   "palette": {
+    "canvas": "#F7F5FC",
+    "card": "#FFFFFF",
+    "cardAlt": "#F1EDF9",
+    "fg": "#282338",
+    "muted": "#7C7494",
+    "accent": "#7C6DF2",
+    "accent2": "#EC6B9E",
+    "accent3": "#E6B86A",
+    "userBg": "#6B7AF2",
+    "userFg": "#FFFFFF",
+    "border": "#E4DDF5"
+  },
+  "darkPalette": {
     "canvas": "#0B101B",
     "card": "#131C2E",
     "cardAlt": "#1A263D",
@@ -21,36 +33,48 @@
     "border": "#3A4B69"
   },
   "stage": {
-    "mode": "TOP_ART_CARD",
     "topSafeDp": 128,
     "cardAlpha": 0.88,
-    "wallpaperAlign": "TOP",
-    "offlineSoftenPx": 0
+    "scrimAlpha": 0.1,
+    "wallpaperAlign": "TOP"
   },
   "composer": {
-    "hintText": "PERIGEE · 向星轨指挥舱下达指令…",
+    "hintText": "和星穹画师一起构建灵感吧…",
+    "darkHintText": "PERIGEE · 向星轨指挥舱下达指令…",
     "borderTint": "#E8B954",
-    "bgAlpha": 0.48
-  },
-  "assets": {
-    "homeBg": "home_bg.webp",
-    "chatBg": "chat_bg.webp",
-    "drawerBg": "drawer_bg.webp",
-    "aiAvatar": "ai_avatar.webp",
-    "composerBg": "composer_bg.webp",
-    "topbarBg": "topbar_bg.webp"
-  },
-  "copy": {
-    "homeGreeting": "星轨就绪，下达指挥指令",
-    "drawerBrand": "天文指挥舱"
-  },
-  "typography": {
-    "uiFontPreset": "apsis_mono_hybrid"
+    "bgAlpha": 0.44
   },
   "bubble": {
     "cornerDp": 22,
     "asymmetricTail": true,
     "bgAlpha": 0.42,
     "borderTint": "#E8B954"
+  },
+  "copy": {
+    "homeGreeting": "星穹画板已展开，构建灵感吧",
+    "drawerBrand": "星穹画室"
+  },
+  "darkCopy": {
+    "homeGreeting": "星轨就绪，下达指挥指令",
+    "drawerBrand": "天文指挥舱"
+  },
+  "typography": {
+    "uiFontPreset": "apsis_mono_hybrid"
+  },
+  "assets": {
+    "homeBg": "home_bg.webp",
+    "chatBg": "chat_bg.webp",
+    "drawerBg": "drawer_bg.webp",
+    "topbarBg": "topbar_bg.webp",
+    "composerBg": "composer_bg.webp",
+    "aiAvatar": "ai_avatar.webp"
+  },
+  "darkAssets": {
+    "homeBg": "dark/home_bg.webp",
+    "chatBg": "dark/chat_bg.webp",
+    "drawerBg": "dark/drawer_bg.webp",
+    "topbarBg": "dark/topbar_bg.webp",
+    "composerBg": "dark/composer_bg.webp",
+    "aiAvatar": "dark/ai_avatar.webp"
   }
 }

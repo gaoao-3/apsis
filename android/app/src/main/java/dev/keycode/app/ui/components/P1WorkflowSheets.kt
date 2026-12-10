@@ -53,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -65,7 +64,6 @@ import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ProjectRecord
 import dev.keycode.app.data.ScheduledTaskItem
 import dev.keycode.app.data.ScheduledTaskRunItem
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
@@ -123,9 +121,6 @@ fun ExternalSessionsSheet(
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
     val mono = LocalCodeFontFamily.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
 
     var selectedSource by remember { mutableStateOf("all") }
     var sessions by remember { mutableStateOf<List<ExternalSessionItem>>(emptyList()) }
@@ -189,9 +184,9 @@ fun ExternalSessionsSheet(
                 Box(
                     modifier = Modifier
                         .springPress(0.93f)
-                        .clip(RoundedCornerShape(if (isRetro) 5.dp else 99.dp))
+                        .clip(RoundedCornerShape(99.dp))
                         .background(palette.cardAlt)
-                        .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 5.dp else 99.dp))
+                        .border(0.75.dp, palette.border, RoundedCornerShape(99.dp))
                         .clickable { reload() }
                         .padding(horizontal = 9.dp, vertical = 5.dp),
                 ) {
@@ -213,15 +208,8 @@ fun ExternalSessionsSheet(
                     Box(
                         modifier = Modifier
                             .springPress(0.94f)
-                            .then(
-                                if (isRetro && active) {
-                                    Modifier.retroLcdScreen(dark = dark, cornerRadius = 5.dp, borderWidth = 1.25.dp)
-                                } else {
-                                    Modifier
-                                        .clip(RoundedCornerShape(if (isRetro) 5.dp else 99.dp))
-                                        .background(if (active) palette.accentSoft else palette.cardAlt)
-                                },
-                            )
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(if (active) palette.accentSoft else palette.cardAlt)
                             .clickable { selectedSource = key }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
@@ -231,7 +219,7 @@ fun ExternalSessionsSheet(
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = mono,
                             ),
-                            color = if (isRetro && active) retro.lcdInk else if (active) palette.accent else palette.mutedText,
+                            color = if (active) palette.accent else palette.mutedText,
                         )
                     }
                 }
@@ -273,9 +261,9 @@ fun ExternalSessionsSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .revealProgress(rowReveal)
-                                    .clip(RoundedCornerShape(if (isRetro) 6.dp else 12.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(palette.cardAlt.copy(alpha = 0.85f))
-                                    .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 6.dp else 12.dp))
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
                                     .padding(11.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -310,13 +298,9 @@ fun ExternalSessionsSheet(
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 99.dp))
+                                            .clip(RoundedCornerShape(99.dp))
                                             .background(
-                                                when {
-                                                    isImported -> palette.success.copy(alpha = 0.16f)
-                                                    isRetro -> retro.sendYellow
-                                                    else -> palette.accent
-                                                },
+                                                if (isImported) palette.success.copy(alpha = 0.16f) else palette.accent,
                                             )
                                             .clickable(enabled = !isBusy) {
                                                 if (isImported && item.importedThreadId != null) {
@@ -356,11 +340,7 @@ fun ExternalSessionsSheet(
                                                 fontFamily = mono,
                                                 fontWeight = FontWeight.Bold,
                                             ),
-                                            color = when {
-                                                isImported -> palette.success
-                                                isRetro -> retro.sendYellowInk
-                                                else -> Color.White
-                                            },
+                                            color = if (isImported) palette.success else Color.White,
                                         )
                                     }
                                 }
@@ -414,9 +394,6 @@ fun ScheduledTasksSheet(
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
     val mono = LocalCodeFontFamily.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
 
     var tasks by remember { mutableStateOf<List<ScheduledTaskItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -478,8 +455,8 @@ fun ScheduledTasksSheet(
                 Box(
                     modifier = Modifier
                         .springPress(0.93f)
-                        .clip(RoundedCornerShape(if (isRetro) 5.dp else 99.dp))
-                        .background(if (isRetro) retro.sendYellow else palette.accent)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(palette.accent)
                         .clickable { showCreateDialog = true }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
@@ -487,13 +464,13 @@ fun ScheduledTasksSheet(
                         Icon(
                             Icons.Rounded.Add,
                             contentDescription = "新建",
-                            tint = if (isRetro) retro.sendYellowInk else Color.White,
+                            tint = Color.White,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
                             text = "新建",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontFamily = mono),
-                            color = if (isRetro) retro.sendYellowInk else Color.White,
+                            color = Color.White,
                         )
                     }
                 }
@@ -535,9 +512,9 @@ fun ScheduledTasksSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .revealProgress(rowReveal)
-                                .clip(RoundedCornerShape(if (isRetro) 6.dp else 12.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(palette.cardAlt.copy(alpha = 0.85f))
-                                .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 6.dp else 12.dp))
+                                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
                                 .padding(11.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {

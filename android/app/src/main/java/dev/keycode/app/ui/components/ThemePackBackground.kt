@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -70,7 +71,7 @@ fun ThemePackWallpaperLayer(
     modifier: Modifier = Modifier,
 ) {
     val active = LocalActiveThemePack.current ?: return
-    val model = active.pack.modelFor(slot) ?: return
+    val model = active.pack.modelFor(slot, isDark = active.isDark) ?: return
     val palette = LocalKeyCodePalette.current
     val scrimAlpha = active.effectiveScrimAlpha
 
@@ -91,7 +92,9 @@ fun ThemePackWallpaperLayer(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // 零实时模糊护眼遮罩：顶部保留清晰视窗，中下部平滑加深以保证代码/对话可读性
+        // 零实时模糊护眼遮罩：顶部保留清晰视窗，中下部平滑加深以保证标题、代码与对话可读性
+        val isLightCanvas = palette.canvas.luminance() > 0.5f
+        val lightFloor = if (isLightCanvas) 0.10f else 0f
         val scrimBrush = when (slot) {
             ThemePackSlot.DRAWER_BG -> Brush.verticalGradient(
                 colorStops = arrayOf(
@@ -102,18 +105,19 @@ fun ThemePackWallpaperLayer(
             )
             ThemePackSlot.HOME_BG -> Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.65f).coerceIn(0f, 0.36f)),
-                    0.42f to palette.canvas.copy(alpha = (scrimAlpha * 0.90f).coerceIn(0f, 0.48f)),
-                    0.72f to palette.canvas.copy(alpha = (scrimAlpha + 0.22f).coerceIn(0.16f, 0.74f)),
-                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.30f).coerceIn(0.22f, 0.82f)),
+                    0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.55f).coerceIn(0f, 0.30f)),
+                    0.30f to palette.canvas.copy(alpha = (scrimAlpha * 0.85f).coerceIn(0f, 0.40f)),
+                    0.50f to palette.canvas.copy(alpha = (scrimAlpha + 0.34f + lightFloor).coerceIn(0.28f, 0.82f)),
+                    0.74f to palette.canvas.copy(alpha = (scrimAlpha + 0.44f + lightFloor).coerceIn(0.38f, 0.88f)),
+                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.52f + lightFloor).coerceIn(0.46f, 0.92f)),
                 ),
             )
             ThemePackSlot.CHAT_BG -> Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.75f).coerceIn(0f, 0.40f)),
-                    0.38f to palette.canvas.copy(alpha = scrimAlpha.coerceIn(0f, 0.50f)),
-                    0.68f to palette.canvas.copy(alpha = (scrimAlpha + 0.20f).coerceIn(0.16f, 0.76f)),
-                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.28f).coerceIn(0.22f, 0.84f)),
+                    0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.85f + lightFloor).coerceIn(0f, 0.48f)),
+                    0.36f to palette.canvas.copy(alpha = (scrimAlpha + lightFloor).coerceIn(0f, 0.56f)),
+                    0.68f to palette.canvas.copy(alpha = (scrimAlpha + 0.22f + lightFloor * 0.8f).coerceIn(0.18f, 0.78f)),
+                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.30f + lightFloor * 0.6f).coerceIn(0.24f, 0.86f)),
                 ),
             )
             ThemePackSlot.AI_AVATAR,
@@ -272,6 +276,10 @@ fun ThemePackTopbarBackgroundLayer(
 
     val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180) ?: return
 
+    val isLight = palette.canvas.luminance() > 0.5f
+    val edgeAlpha = if (isLight) 0.46f else 0.38f
+    val centerAlpha = if (isLight) 0.74f else 0.62f
+
     Box(modifier = modifier.clip(shape)) {
         AsyncImage(
             model = request,
@@ -283,7 +291,16 @@ fun ThemePackTopbarBackgroundLayer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.chrome.copy(alpha = 0.56f)),
+                .background(
+                    Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0.0f to palette.chrome.copy(alpha = edgeAlpha),
+                            0.24f to palette.chrome.copy(alpha = centerAlpha),
+                            0.76f to palette.chrome.copy(alpha = centerAlpha),
+                            1.0f to palette.chrome.copy(alpha = edgeAlpha),
+                        ),
+                    ),
+                ),
         )
     }
 }

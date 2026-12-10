@@ -4,11 +4,9 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import dev.keycode.app.data.AppMemoryTrimmer
 import dev.keycode.app.data.KeyCodeStore
-import dev.keycode.app.data.MemoryTrimAction
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.ui.components.DiagramRenderer
 import dev.keycode.app.ui.components.EmbeddedWebWarmer
-import dev.keycode.app.ui.components.clearRetroGridTileCache
 
 class KeyCodeApp : Application() {
     lateinit var store: KeyCodeStore
@@ -26,9 +24,6 @@ class KeyCodeApp : Application() {
         }
         AppMemoryTrimmer.register("diagram-renderer") { action ->
             DiagramRenderer.trimMemory(action)
-        }
-        AppMemoryTrimmer.register("retro-grid-tile-cache") { action ->
-            if (action == MemoryTrimAction.AGGRESSIVE) clearRetroGridTileCache() else 0
         }
     }
 

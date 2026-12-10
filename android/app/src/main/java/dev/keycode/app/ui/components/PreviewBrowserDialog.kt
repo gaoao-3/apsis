@@ -102,7 +102,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -121,7 +120,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.keycode.app.data.DiscoveredLocalServer
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -718,9 +716,6 @@ fun PreviewMiniPlayerOverlay(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val isDark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val monoFont = LocalCodeFontFamily.current
 
     val pipWidthDp = 196.dp
@@ -755,33 +750,17 @@ fun PreviewMiniPlayerOverlay(
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                 .width(pipWidthDp)
                 .height(pipHeightDp)
-                .then(
-                    if (isRetro) {
-                        Modifier.retroHardBox(
-                            cornerRadius = 7.dp,
-                            backgroundColor = retro.card,
-                            borderColor = retro.border,
-                            shadowColor = retro.hardShadow,
-                            borderWidth = 2.dp,
-                            shadowOffsetX = 3.dp,
-                            shadowOffsetY = 3.5.dp,
-                            topBevelColor = retro.topBevel,
-                        )
-                    } else {
-                        Modifier
-                            .shadow(12.dp, RoundedCornerShape(16.dp))
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(palette.card)
-                            .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                    },
-                ),
+                .shadow(12.dp, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(palette.card)
+                .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
         ) {
             // Draggable PiP Titlebar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(30.dp)
-                    .background(if (isRetro) retro.lcdBg else palette.cardAlt)
+                    .background(palette.cardAlt)
                     .pointerInput(maxWpx, maxHpx) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -808,7 +787,7 @@ fun PreviewMiniPlayerOverlay(
                         fontFamily = monoFont,
                         fontSize = 10.sp,
                     ),
-                    color = if (isRetro) retro.lcdInk else palette.foreground,
+                    color = palette.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
@@ -821,7 +800,7 @@ fun PreviewMiniPlayerOverlay(
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = "刷新小窗",
-                    tint = if (isRetro) retro.lcdInk else palette.foreground,
+                    tint = palette.foreground,
                     modifier = Modifier
                         .size(15.dp)
                         .clickable {
@@ -832,7 +811,7 @@ fun PreviewMiniPlayerOverlay(
                 Icon(
                     imageVector = Icons.Rounded.OpenInFull,
                     contentDescription = "展开全屏",
-                    tint = if (isRetro) retro.lcdInk else palette.foreground,
+                    tint = palette.foreground,
                     modifier = Modifier
                         .size(15.dp)
                         .clickable {
@@ -843,7 +822,7 @@ fun PreviewMiniPlayerOverlay(
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "关闭小窗",
-                    tint = if (isRetro) retro.lcdInkMuted else palette.mutedText,
+                    tint = palette.mutedText,
                     modifier = Modifier
                         .size(15.dp)
                         .clickable {
@@ -864,7 +843,7 @@ fun PreviewMiniPlayerOverlay(
                         modifier = Modifier
                             .fillMaxWidth(activeTab.progress / 100f)
                             .fillMaxHeight()
-                            .background(if (isRetro) retro.lcdBarOn else palette.accent),
+                            .background(palette.accent),
                     )
                 }
             }
@@ -917,9 +896,6 @@ fun PreviewBrowserDialog(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val isDark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val monoFont = LocalCodeFontFamily.current
 
     val activeTab = session.activeTab
@@ -1031,7 +1007,7 @@ fun PreviewBrowserDialog(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (isRetro) retro.consoleShell else palette.cardAlt)
+                    .background(palette.cardAlt)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1047,19 +1023,12 @@ fun PreviewBrowserDialog(
                         val isCurrent = tab.id == activeTab.id
                         Row(
                             modifier = Modifier
-                                .then(
-                                    if (isRetro && isCurrent) {
-                                        Modifier.retroLcdScreen(dark = isDark, cornerRadius = 4.dp, borderWidth = 1.25.dp)
-                                    } else {
-                                        Modifier
-                                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
-                                            .background(if (isCurrent) palette.card else Color.Transparent)
-                                            .border(
-                                                if (isRetro) 1.dp else 0.6.dp,
-                                                if (isCurrent) palette.border else palette.border.copy(alpha = 0.45f),
-                                                RoundedCornerShape(if (isRetro) 4.dp else 10.dp),
-                                            )
-                                    },
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isCurrent) palette.card else Color.Transparent)
+                                .border(
+                                    0.6.dp,
+                                    if (isCurrent) palette.border else palette.border.copy(alpha = 0.45f),
+                                    RoundedCornerShape(10.dp),
                                 )
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1079,7 +1048,7 @@ fun PreviewBrowserDialog(
                                     fontFamily = monoFont,
                                     fontSize = 11.sp,
                                 ),
-                                color = if (isRetro && isCurrent) retro.lcdInk else if (isCurrent) palette.foreground else palette.mutedText,
+                                color = if (isCurrent) palette.foreground else palette.mutedText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.width(82.dp),
@@ -1088,7 +1057,7 @@ fun PreviewBrowserDialog(
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "关闭标签",
-                                    tint = if (isRetro && isCurrent) retro.lcdInkMuted else palette.mutedText,
+                                    tint = palette.mutedText,
                                     modifier = Modifier
                                         .size(13.dp)
                                         .clickable {
@@ -1110,9 +1079,9 @@ fun PreviewBrowserDialog(
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
-                                .clip(RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(palette.card)
-                                .border(if (isRetro) 1.25.dp else 0.6.dp, if (isRetro) retro.border else palette.border, RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                                .border(0.6.dp, palette.border, RoundedCornerShape(8.dp))
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val created = BrowserTabState()
@@ -1139,12 +1108,12 @@ fun PreviewBrowserDialog(
                     Box(
                         modifier = Modifier
                             .size(28.dp)
-                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
-                            .background(if (isRetro) retro.lcdBg else palette.accentSoft)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.accentSoft)
                             .border(
-                                if (isRetro) 1.25.dp else 0.6.dp,
-                                if (isRetro) retro.border else palette.accent.copy(alpha = 0.45f),
-                                RoundedCornerShape(if (isRetro) 4.dp else 8.dp),
+                                0.6.dp,
+                                palette.accent.copy(alpha = 0.45f),
+                                RoundedCornerShape(8.dp),
                             )
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1156,7 +1125,7 @@ fun PreviewBrowserDialog(
                         Icon(
                             imageVector = Icons.Rounded.PictureInPictureAlt,
                             contentDescription = "缩为悬浮小窗",
-                            tint = if (isRetro) retro.lcdInk else palette.accent,
+                            tint = palette.accent,
                             modifier = Modifier.size(15.dp),
                         )
                     }
@@ -1165,9 +1134,9 @@ fun PreviewBrowserDialog(
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(palette.card)
-                        .border(if (isRetro) 1.25.dp else 0.6.dp, if (isRetro) retro.border else palette.border, RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                        .border(0.6.dp, palette.border, RoundedCornerShape(8.dp))
                         .clickable {
                             keyboardController?.hide()
                             session.hideAndPause()
@@ -1222,16 +1191,9 @@ fun PreviewBrowserDialog(
                     modifier = Modifier
                         .weight(1f)
                         .height(34.dp)
-                        .then(
-                            if (isRetro) {
-                                Modifier.retroLcdScreen(dark = isDark, cornerRadius = 5.dp, borderWidth = 1.25.dp)
-                            } else {
-                                Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.cardAlt)
-                                    .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
-                            },
-                        )
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.cardAlt)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
                         .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -1241,11 +1203,11 @@ fun PreviewBrowserDialog(
                         onValueChange = { addressDraft = it },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodySmall.copy(
-                            color = if (isRetro) retro.lcdInk else palette.foreground,
+                            color = palette.foreground,
                             fontFamily = monoFont,
                             fontSize = 12.sp,
                         ),
-                        cursorBrush = SolidColor(if (isRetro) retro.lcdInk else palette.accent),
+                        cursorBrush = SolidColor(palette.accent),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
                             autoCorrectEnabled = false,
@@ -1270,7 +1232,7 @@ fun PreviewBrowserDialog(
                                         fontFamily = monoFont,
                                         fontSize = 11.5.sp,
                                     ),
-                                    color = if (isRetro) retro.lcdInkMuted else palette.mutedText,
+                                    color = palette.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1392,7 +1354,7 @@ fun PreviewBrowserDialog(
                         modifier = Modifier
                             .fillMaxWidth(activeTab.progress / 100f)
                             .fillMaxHeight()
-                            .background(if (isRetro) retro.lcdBarOn else palette.accent),
+                            .background(palette.accent),
                     )
                 }
             } else {
@@ -1404,7 +1366,7 @@ fun PreviewBrowserDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(if (isRetro) retro.sendYellow else palette.accent)
+                        .background(palette.accent)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -1415,13 +1377,13 @@ fun PreviewBrowserDialog(
                             fontWeight = FontWeight.Bold,
                             fontFamily = monoFont,
                         ),
-                        color = if (isRetro) retro.sendYellowInk else Color.White,
+                        color = Color.White,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
                         text = "取消",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = if (isRetro) retro.sendYellowInk else Color.White,
+                        color = Color.White,
                         modifier = Modifier
                             .clickable { session.togglePicker(false) }
                             .padding(start = 10.dp),
@@ -1474,24 +1436,9 @@ fun PreviewBrowserDialog(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .padding(10.dp)
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroHardBox(
-                                        cornerRadius = 7.dp,
-                                        backgroundColor = retro.card,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.75.dp,
-                                        shadowOffsetX = 2.5.dp,
-                                        shadowOffsetY = 2.5.dp,
-                                    )
-                                } else {
-                                    Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(palette.card)
-                                        .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                                },
-                            )
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.card)
+                            .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1546,13 +1493,8 @@ fun PreviewBrowserDialog(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
-                                    .background(if (isRetro) retro.sendYellow else palette.accent)
-                                    .border(
-                                        if (isRetro) 1.5.dp else 0.dp,
-                                        if (isRetro) retro.border else Color.Transparent,
-                                        RoundedCornerShape(if (isRetro) 5.dp else 10.dp),
-                                    )
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.accent)
                                     .clickable {
                                         val prompt = formatPickedElementPrompt(activeTab.displayUrl, el, session.pickedNote)
                                         session.pickedElement = null
@@ -1569,7 +1511,7 @@ fun PreviewBrowserDialog(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.Send,
                                         contentDescription = null,
-                                        tint = if (isRetro) retro.sendYellowInk else Color.White,
+                                        tint = Color.White,
                                         modifier = Modifier.size(14.dp),
                                     )
                                     Text(
@@ -1578,7 +1520,7 @@ fun PreviewBrowserDialog(
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = monoFont,
                                         ),
-                                        color = if (isRetro) retro.sendYellowInk else Color.White,
+                                        color = Color.White,
                                     )
                                 }
                             }
@@ -1711,7 +1653,7 @@ fun PreviewBrowserDialog(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (isRetro) retro.consoleShell else palette.card)
+                    .background(palette.card)
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -1782,9 +1724,6 @@ private fun PreviewStartPage(
     onOpenUrl: (String) -> Unit,
     onRemoveHistory: (String) -> Unit,
 ) {
-    val isDark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val monoFont = LocalCodeFontFamily.current
 
     Column(
@@ -1798,25 +1737,9 @@ private fun PreviewStartPage(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (isRetro) {
-                        Modifier.retroHardBox(
-                            cornerRadius = 7.dp,
-                            backgroundColor = retro.card,
-                            borderColor = retro.border,
-                            shadowColor = retro.hardShadow,
-                            borderWidth = 1.75.dp,
-                            shadowOffsetX = 2.5.dp,
-                            shadowOffsetY = 2.5.dp,
-                            topBevelColor = retro.topBevel,
-                        )
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(palette.card)
-                            .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
-                    },
-                )
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.card)
+                .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1886,16 +1809,9 @@ private fun PreviewStartPage(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(
-                                    if (isRetro) {
-                                        Modifier.retroLcdScreen(dark = isDark, cornerRadius = 5.dp, borderWidth = 1.25.dp)
-                                    } else {
-                                        Modifier
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(palette.cardAlt)
-                                            .border(0.6.dp, palette.border, RoundedCornerShape(12.dp))
-                                    },
-                                )
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.cardAlt)
+                                .border(0.6.dp, palette.border, RoundedCornerShape(12.dp))
                                 .clickable { onOpenUrl(server.url.ifBlank { "http://localhost:${server.port}" }) }
                                 .padding(horizontal = 11.dp, vertical = 9.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1913,7 +1829,7 @@ private fun PreviewStartPage(
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = monoFont,
                                     ),
-                                    color = if (isRetro) retro.lcdInk else palette.foreground,
+                                    color = palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1925,7 +1841,7 @@ private fun PreviewStartPage(
                                 Text(
                                     text = meta,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
-                                    color = if (isRetro) retro.lcdInkMuted else palette.mutedText,
+                                    color = palette.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1936,7 +1852,7 @@ private fun PreviewStartPage(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontFamily = monoFont,
                                 ),
-                                color = if (isRetro) retro.lcdInk else palette.success,
+                                color = palette.success,
                                 modifier = Modifier.padding(start = 8.dp),
                             )
                         }
@@ -1958,9 +1874,9 @@ private fun PreviewStartPage(
                         ),
                         color = palette.foreground,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 99.dp))
+                            .clip(RoundedCornerShape(99.dp))
                             .background(palette.cardAlt)
-                            .border(if (isRetro) 1.dp else 0.6.dp, palette.border, RoundedCornerShape(if (isRetro) 4.dp else 99.dp))
+                            .border(0.6.dp, palette.border, RoundedCornerShape(99.dp))
                             .clickable { onOpenUrl(quick) }
                             .padding(horizontal = 9.dp, vertical = 4.dp),
                     )
@@ -1973,25 +1889,9 @@ private fun PreviewStartPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (isRetro) {
-                            Modifier.retroHardBox(
-                                cornerRadius = 7.dp,
-                                backgroundColor = retro.card,
-                                borderColor = retro.border,
-                                shadowColor = retro.hardShadow,
-                                borderWidth = 1.75.dp,
-                                shadowOffsetX = 2.5.dp,
-                                shadowOffsetY = 2.5.dp,
-                                topBevelColor = retro.topBevel,
-                            )
-                        } else {
-                            Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(palette.card)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
-                        },
-                    )
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(palette.card)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2093,22 +1993,12 @@ private fun BrowserDockAction(
     palette: KeyCodePalette,
     onClick: () -> Unit,
 ) {
-    val isDark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val monoFont = LocalCodeFontFamily.current
 
     Row(
         modifier = Modifier
-            .then(
-                if (isRetro && active) {
-                    Modifier.retroLcdScreen(dark = isDark, cornerRadius = 5.dp, borderWidth = 1.25.dp)
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
-                        .background(if (active) palette.accentSoft else Color.Transparent)
-                },
-            )
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) palette.accentSoft else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2118,11 +2008,7 @@ private fun BrowserDockAction(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = when {
-                    isRetro && active -> retro.lcdInk
-                    active -> palette.accent
-                    else -> palette.foreground
-                },
+                tint = if (active) palette.accent else palette.foreground,
                 modifier = Modifier.size(16.dp),
             )
             if (alertDot) {
@@ -2143,7 +2029,6 @@ private fun BrowserDockAction(
                 fontSize = 11.sp,
             ),
             color = when {
-                isRetro && active -> retro.lcdInk
                 active -> palette.accent
                 alertDot -> palette.danger
                 else -> palette.foreground

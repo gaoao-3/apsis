@@ -140,11 +140,21 @@ data class ThemePackAssetsSpec(
     val aiAvatarAlt: String? = null,
     val uiFont: String? = null,
     val codeFont: String? = null,
-)
+) {
+    val hasAnyAsset: Boolean
+        get() = homeBg != null || chatBg != null || drawerBg != null ||
+            topbarBg != null || userBubbleBg != null || composerBg != null ||
+            composerPeek != null || aiAvatar != null || aiAvatarAlt != null
+
+    fun allPaths(): List<String> = listOfNotNull(
+        homeBg, chatBg, drawerBg, topbarBg, userBubbleBg,
+        composerBg, composerPeek, aiAvatar, aiAvatarAlt, uiFont, codeFont,
+    )
+}
 
 @Immutable
 data class ThemePackManifest(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val id: String,
     val name: String,
     val englishName: String = "",
@@ -153,15 +163,37 @@ data class ThemePackManifest(
     val layoutArchetype: String = "FOLIO_STAGE",
     val materialStyle: String = "",
     val palette: ThemePackPaletteSpec = ThemePackPaletteSpec(),
+    val darkPalette: ThemePackPaletteSpec = ThemePackPaletteSpec(),
     val stage: ThemePackStageSpec = ThemePackStageSpec(),
     val composer: ThemePackComposerSpec = ThemePackComposerSpec(),
+    val darkComposerHint: String = "",
     val bubble: ThemePackBubbleSpec = ThemePackBubbleSpec(),
     val copy: ThemePackCopySpec = ThemePackCopySpec(),
+    val darkCopy: ThemePackCopySpec = ThemePackCopySpec(),
     val typography: ThemePackTypographySpec = ThemePackTypographySpec(),
     val assets: ThemePackAssetsSpec = ThemePackAssetsSpec(),
+    val darkAssets: ThemePackAssetsSpec = ThemePackAssetsSpec(),
 ) {
     val composerHint: String get() = composer.hintText
     val resolvedLayout: ThemePackLayoutArchetype get() = ThemePackLayoutArchetype.fromKey(layoutArchetype)
+    val isDualMode: Boolean
+        get() = suggestedMode == ThemeMode.SYSTEM || darkPalette.hasAnyColor || darkAssets.hasAnyAsset
+
+    fun paletteFor(isDark: Boolean): ThemePackPaletteSpec =
+        if (isDark && darkPalette.hasAnyColor) darkPalette else palette
+
+    fun copyFor(isDark: Boolean): ThemePackCopySpec = if (isDark) {
+        ThemePackCopySpec(
+            homeGreeting = darkCopy.homeGreeting.ifBlank { copy.homeGreeting },
+            homeSubtitle = darkCopy.homeSubtitle.ifBlank { copy.homeSubtitle },
+            drawerBrand = darkCopy.drawerBrand.ifBlank { copy.drawerBrand },
+        )
+    } else {
+        copy
+    }
+
+    fun composerHintFor(isDark: Boolean): String =
+        if (isDark && darkComposerHint.isNotBlank()) darkComposerHint else composer.hintText
 }
 
 @Immutable
@@ -177,22 +209,54 @@ data class ResolvedThemePack(
     val composerPeekModel: Any? = null,
     val aiAvatarModel: Any? = null,
     val aiAvatarAltModel: Any? = null,
+    val darkHomeBgModel: Any? = null,
+    val darkChatBgModel: Any? = null,
+    val darkDrawerBgModel: Any? = null,
+    val darkTopbarBgModel: Any? = null,
+    val darkUserBubbleBgModel: Any? = null,
+    val darkComposerBgModel: Any? = null,
+    val darkComposerPeekModel: Any? = null,
+    val darkAiAvatarModel: Any? = null,
+    val darkAiAvatarAltModel: Any? = null,
     val uiFontFile: File? = null,
     val codeFontFile: File? = null,
     val installedDir: File? = null,
 ) {
     val id: String get() = manifest.id
-    val hasAltAvatar: Boolean get() = aiAvatarAltModel != null
+    val hasAltAvatar: Boolean get() = aiAvatarAltModel != null || darkAiAvatarAltModel != null
+    val isDualMode: Boolean
+        get() = manifest.isDualMode ||
+            darkHomeBgModel != null ||
+            darkChatBgModel != null ||
+            darkDrawerBgModel != null
 
-    fun modelFor(slot: ThemePackSlot, useAltAvatar: Boolean = false): Any? = when (slot) {
-        ThemePackSlot.HOME_BG -> homeBgModel ?: chatBgModel
-        ThemePackSlot.CHAT_BG -> chatBgModel ?: homeBgModel
-        ThemePackSlot.DRAWER_BG -> drawerBgModel ?: chatBgModel ?: homeBgModel
-        ThemePackSlot.TOPBAR_BG -> topbarBgModel
-        ThemePackSlot.USER_BUBBLE_BG -> userBubbleBgModel
-        ThemePackSlot.COMPOSER_BG -> composerBgModel
-        ThemePackSlot.COMPOSER_PEEK -> composerPeekModel
-        ThemePackSlot.AI_AVATAR -> if (useAltAvatar && aiAvatarAltModel != null) aiAvatarAltModel else aiAvatarModel
+    fun modelFor(slot: ThemePackSlot, useAltAvatar: Boolean = false, isDark: Boolean = false): Any? {
+        if (isDark) {
+            val darkPick = when (slot) {
+                ThemePackSlot.HOME_BG -> darkHomeBgModel ?: darkChatBgModel
+                ThemePackSlot.CHAT_BG -> darkChatBgModel ?: darkHomeBgModel
+                ThemePackSlot.DRAWER_BG -> darkDrawerBgModel ?: darkChatBgModel ?: darkHomeBgModel
+                ThemePackSlot.TOPBAR_BG -> darkTopbarBgModel
+                ThemePackSlot.USER_BUBBLE_BG -> darkUserBubbleBgModel
+                ThemePackSlot.COMPOSER_BG -> darkComposerBgModel
+                ThemePackSlot.COMPOSER_PEEK -> darkComposerPeekModel
+                ThemePackSlot.AI_AVATAR ->
+                    if (useAltAvatar && darkAiAvatarAltModel != null) darkAiAvatarAltModel else darkAiAvatarModel
+            }
+            if (darkPick != null) return darkPick
+        }
+        return when (slot) {
+            ThemePackSlot.HOME_BG -> homeBgModel ?: chatBgModel ?: darkHomeBgModel
+            ThemePackSlot.CHAT_BG -> chatBgModel ?: homeBgModel ?: darkChatBgModel
+            ThemePackSlot.DRAWER_BG -> drawerBgModel ?: chatBgModel ?: homeBgModel ?: darkDrawerBgModel
+            ThemePackSlot.TOPBAR_BG -> topbarBgModel ?: darkTopbarBgModel
+            ThemePackSlot.USER_BUBBLE_BG -> userBubbleBgModel ?: darkUserBubbleBgModel
+            ThemePackSlot.COMPOSER_BG -> composerBgModel ?: darkComposerBgModel
+            ThemePackSlot.COMPOSER_PEEK -> composerPeekModel ?: darkComposerPeekModel
+            ThemePackSlot.AI_AVATAR ->
+                if (useAltAvatar && aiAvatarAltModel != null) aiAvatarAltModel
+                else aiAvatarModel ?: darkAiAvatarModel
+        }
     }
 }
 
@@ -215,33 +279,34 @@ data class ThemePackOverrides(
 data class ActiveThemePackState(
     val pack: ResolvedThemePack,
     val overrides: ThemePackOverrides,
+    val isDark: Boolean = false,
 ) {
     val effectiveAvatarModel: Any?
-        get() = pack.modelFor(ThemePackSlot.AI_AVATAR, useAltAvatar = overrides.useAltAvatar)
+        get() = pack.modelFor(ThemePackSlot.AI_AVATAR, useAltAvatar = overrides.useAltAvatar, isDark = isDark)
 
     val effectiveTopbarBgModel: Any?
-        get() = pack.topbarBgModel
+        get() = pack.modelFor(ThemePackSlot.TOPBAR_BG, isDark = isDark)
 
     val effectiveUserBubbleBgModel: Any?
-        get() = pack.userBubbleBgModel
+        get() = pack.modelFor(ThemePackSlot.USER_BUBBLE_BG, isDark = isDark)
 
     val effectiveComposerBgModel: Any?
-        get() = pack.composerBgModel
+        get() = pack.modelFor(ThemePackSlot.COMPOSER_BG, isDark = isDark)
 
     val effectiveComposerPeekModel: Any?
-        get() = if (overrides.showComposerPeek) pack.composerPeekModel else null
+        get() = if (overrides.showComposerPeek) pack.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = isDark) else null
 
     val effectiveComposerHint: String?
-        get() = pack.manifest.composerHint.takeIf { it.isNotBlank() }
+        get() = pack.manifest.composerHintFor(isDark).takeIf { it.isNotBlank() }
 
     val effectiveHomeGreeting: String?
-        get() = pack.manifest.copy.homeGreeting.takeIf { it.isNotBlank() }
+        get() = pack.manifest.copyFor(isDark).homeGreeting.takeIf { it.isNotBlank() }
 
     val effectiveHomeSubtitle: String?
-        get() = pack.manifest.copy.homeSubtitle.takeIf { it.isNotBlank() }
+        get() = pack.manifest.copyFor(isDark).homeSubtitle.takeIf { it.isNotBlank() }
 
     val effectiveDrawerBrand: String?
-        get() = pack.manifest.copy.drawerBrand.takeIf { it.isNotBlank() }
+        get() = pack.manifest.copyFor(isDark).drawerBrand.takeIf { it.isNotBlank() }
 
     val effectiveLayout: ThemePackLayoutArchetype
         get() = if (overrides.layoutOverride.isNotBlank()) {
@@ -307,14 +372,13 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
     val suggestedMode = when (rawMode) {
         "DARK" -> ThemeMode.DARK
         "LIGHT" -> ThemeMode.LIGHT
-        "SYSTEM" -> ThemeMode.SYSTEM
+        "SYSTEM", "DUAL" -> ThemeMode.SYSTEM
         else -> null
     }
     val layoutArchetype = root.str("layoutArchetype", "recommendedLayout") ?: "FOLIO_STAGE"
     val materialStyle = root.str("materialStyle", "recommendedMaterial").orEmpty()
 
-    val palObj = root.obj("palette")
-    val palette = if (palObj != null) {
+    fun parsePalette(palObj: JsonObject?): ThemePackPaletteSpec = if (palObj != null) {
         ThemePackPaletteSpec(
             canvasArgb = palObj.str("canvas", "background")?.let(::parseHexColor),
             cardArgb = palObj.str("card", "surface")?.let(::parseHexColor),
@@ -332,6 +396,9 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
         ThemePackPaletteSpec()
     }
 
+    val palette = parsePalette(root.obj("palette", "lightPalette"))
+    val darkPalette = parsePalette(root.obj("darkPalette", "paletteDark"))
+
     val stageObj = root.obj("stage")
     val safeObj = root.obj("safeWindow")
     val topSafeDp = (stageObj?.get("topSafeDp") as? JsonPrimitive)?.intOrNull
@@ -344,6 +411,7 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
     val align = stageObj?.str("wallpaperAlign") ?: "TOP"
 
     val compObj = root.obj("composer")
+    val darkCompObj = root.obj("darkComposer")
     val composer = ThemePackComposerSpec(
         hintText = compObj?.str("hintText", "placeholder").orEmpty(),
         cornerDp = ((compObj?.get("cornerDp") as? JsonPrimitive)?.intOrNull ?: 28).coerceIn(10, 32),
@@ -351,6 +419,9 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
         bgAlpha = ((compObj?.get("bgAlpha") as? JsonPrimitive)?.floatOrNull ?: 0.34f).coerceIn(0.08f, 0.85f),
         peekHeightDp = ((compObj?.get("peekHeightDp") as? JsonPrimitive)?.intOrNull ?: 58).coerceIn(32, 92),
     )
+    val darkComposerHint = compObj?.str("darkHintText")
+        ?: darkCompObj?.str("hintText", "placeholder")
+        ?: ""
 
     val bubbleObj = root.obj("bubble")
     val bubble = ThemePackBubbleSpec(
@@ -360,12 +431,13 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
         borderArgb = bubbleObj?.str("borderTint", "border")?.let(::parseHexColor),
     )
 
-    val copyObj = root.obj("copy", "home")
-    val copy = ThemePackCopySpec(
+    fun parseCopy(copyObj: JsonObject?): ThemePackCopySpec = ThemePackCopySpec(
         homeGreeting = copyObj?.str("homeGreeting", "greeting").orEmpty(),
         homeSubtitle = copyObj?.str("homeSubtitle", "subtitle").orEmpty(),
         drawerBrand = copyObj?.str("drawerBrand", "brandTitle").orEmpty(),
     )
+    val copy = parseCopy(root.obj("copy", "home"))
+    val darkCopy = parseCopy(root.obj("darkCopy", "copyDark"))
 
     val typoObj = root.obj("typography", "font")
     val typography = ThemePackTypographySpec(
@@ -373,8 +445,7 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
         fontWeightOffset = (typoObj?.get("fontWeightOffset") as? JsonPrimitive)?.intOrNull?.coerceIn(-100, 300),
     )
 
-    val assetsObj = root.obj("assets")
-    val assets = if (assetsObj != null) {
+    fun parseAssets(assetsObj: JsonObject?): ThemePackAssetsSpec = if (assetsObj != null) {
         ThemePackAssetsSpec(
             homeBg = assetsObj.str("homeBg", "homeBackground"),
             chatBg = assetsObj.str("chatBg", "chatBackground"),
@@ -391,6 +462,8 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
     } else {
         ThemePackAssetsSpec()
     }
+    val assets = parseAssets(root.obj("assets", "lightAssets"))
+    val darkAssets = parseAssets(root.obj("darkAssets", "assetsDark"))
 
     return ThemePackManifest(
         schemaVersion = schemaVersion,
@@ -402,6 +475,7 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
         layoutArchetype = layoutArchetype,
         materialStyle = materialStyle,
         palette = palette,
+        darkPalette = darkPalette,
         stage = ThemePackStageSpec(
             topSafeDp = topSafeDp.coerceIn(0, 220),
             cardAlpha = cardAlpha.coerceIn(0.62f, 1.0f),
@@ -409,14 +483,43 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
             wallpaperAlign = align,
         ),
         composer = composer,
+        darkComposerHint = darkComposerHint,
         bubble = bubble,
         copy = copy,
+        darkCopy = darkCopy,
         typography = typography,
         assets = assets,
+        darkAssets = darkAssets,
     )
 }
 
 fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
+    fun buildPaletteJson(p: ThemePackPaletteSpec): JsonObject = buildJsonObject {
+        p.canvasArgb?.let { put("canvas", formatHexColor(it)) }
+        p.cardArgb?.let { put("card", formatHexColor(it)) }
+        p.cardAltArgb?.let { put("cardAlt", formatHexColor(it)) }
+        p.fgArgb?.let { put("fg", formatHexColor(it)) }
+        p.mutedArgb?.let { put("muted", formatHexColor(it)) }
+        p.accentArgb?.let { put("accent", formatHexColor(it)) }
+        p.accent2Argb?.let { put("accent2", formatHexColor(it)) }
+        p.accent3Argb?.let { put("accent3", formatHexColor(it)) }
+        p.userBgArgb?.let { put("userBg", formatHexColor(it)) }
+        p.userFgArgb?.let { put("userFg", formatHexColor(it)) }
+        p.borderArgb?.let { put("border", formatHexColor(it)) }
+    }
+    fun buildAssetsJson(a: ThemePackAssetsSpec): JsonObject = buildJsonObject {
+        a.homeBg?.let { put("homeBg", it) }
+        a.chatBg?.let { put("chatBg", it) }
+        a.drawerBg?.let { put("drawerBg", it) }
+        a.topbarBg?.let { put("topbarBg", it) }
+        a.userBubbleBg?.let { put("userBubbleBg", it) }
+        a.composerBg?.let { put("composerBg", it) }
+        a.composerPeek?.let { put("composerPeek", it) }
+        a.aiAvatar?.let { put("aiAvatar", it) }
+        a.aiAvatarAlt?.let { put("aiAvatarAlt", it) }
+        a.uiFont?.let { put("uiFont", it) }
+        a.codeFont?.let { put("codeFont", it) }
+    }
     val obj = buildJsonObject {
         put("schemaVersion", manifest.schemaVersion)
         put("id", manifest.id)
@@ -426,22 +529,10 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
         manifest.suggestedMode?.let { put("suggestedMode", it.name) }
         put("layoutArchetype", manifest.layoutArchetype)
         if (manifest.materialStyle.isNotBlank()) put("materialStyle", manifest.materialStyle)
-        put(
-            "palette",
-            buildJsonObject {
-                manifest.palette.canvasArgb?.let { put("canvas", formatHexColor(it)) }
-                manifest.palette.cardArgb?.let { put("card", formatHexColor(it)) }
-                manifest.palette.cardAltArgb?.let { put("cardAlt", formatHexColor(it)) }
-                manifest.palette.fgArgb?.let { put("fg", formatHexColor(it)) }
-                manifest.palette.mutedArgb?.let { put("muted", formatHexColor(it)) }
-                manifest.palette.accentArgb?.let { put("accent", formatHexColor(it)) }
-                manifest.palette.accent2Argb?.let { put("accent2", formatHexColor(it)) }
-                manifest.palette.accent3Argb?.let { put("accent3", formatHexColor(it)) }
-                manifest.palette.userBgArgb?.let { put("userBg", formatHexColor(it)) }
-                manifest.palette.userFgArgb?.let { put("userFg", formatHexColor(it)) }
-                manifest.palette.borderArgb?.let { put("border", formatHexColor(it)) }
-            },
-        )
+        put("palette", buildPaletteJson(manifest.palette))
+        if (manifest.darkPalette.hasAnyColor) {
+            put("darkPalette", buildPaletteJson(manifest.darkPalette))
+        }
         put(
             "stage",
             buildJsonObject {
@@ -455,6 +546,7 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
             "composer",
             buildJsonObject {
                 if (manifest.composer.hintText.isNotBlank()) put("hintText", manifest.composer.hintText)
+                if (manifest.darkComposerHint.isNotBlank()) put("darkHintText", manifest.darkComposerHint)
                 put("cornerDp", manifest.composer.cornerDp)
                 manifest.composer.borderArgb?.let { put("borderTint", formatHexColor(it)) }
                 put("bgAlpha", manifest.composer.bgAlpha)
@@ -480,6 +572,16 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
                 },
             )
         }
+        if (manifest.darkCopy.homeGreeting.isNotBlank() || manifest.darkCopy.homeSubtitle.isNotBlank() || manifest.darkCopy.drawerBrand.isNotBlank()) {
+            put(
+                "darkCopy",
+                buildJsonObject {
+                    if (manifest.darkCopy.homeGreeting.isNotBlank()) put("homeGreeting", manifest.darkCopy.homeGreeting)
+                    if (manifest.darkCopy.homeSubtitle.isNotBlank()) put("homeSubtitle", manifest.darkCopy.homeSubtitle)
+                    if (manifest.darkCopy.drawerBrand.isNotBlank()) put("drawerBrand", manifest.darkCopy.drawerBrand)
+                },
+            )
+        }
         if (manifest.typography.uiFontPreset.isNotBlank() || manifest.typography.fontWeightOffset != null) {
             put(
                 "typography",
@@ -489,22 +591,10 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
                 },
             )
         }
-        put(
-            "assets",
-            buildJsonObject {
-                manifest.assets.homeBg?.let { put("homeBg", it) }
-                manifest.assets.chatBg?.let { put("chatBg", it) }
-                manifest.assets.drawerBg?.let { put("drawerBg", it) }
-                manifest.assets.topbarBg?.let { put("topbarBg", it) }
-                manifest.assets.userBubbleBg?.let { put("userBubbleBg", it) }
-                manifest.assets.composerBg?.let { put("composerBg", it) }
-                manifest.assets.composerPeek?.let { put("composerPeek", it) }
-                manifest.assets.aiAvatar?.let { put("aiAvatar", it) }
-                manifest.assets.aiAvatarAlt?.let { put("aiAvatarAlt", it) }
-                manifest.assets.uiFont?.let { put("uiFont", it) }
-                manifest.assets.codeFont?.let { put("codeFont", it) }
-            },
-        )
+        put("assets", buildAssetsJson(manifest.assets))
+        if (manifest.darkAssets.hasAnyAsset) {
+            put("darkAssets", buildAssetsJson(manifest.darkAssets))
+        }
     }
     return themePackJson.encodeToString(JsonObject.serializer(), obj)
 }
@@ -546,18 +636,6 @@ fun sanitizeThemePackId(raw: String): String {
         .trim('-')
         .take(48)
     return cleaned.ifEmpty { "local-${System.currentTimeMillis()}" }
-}
-
-/**
- * 将主题包 manifest 中的推荐材质映射为纯净无冲突的 UiMaterialStyle。
- * 和纸/星轨/插画类与个人导入包统一采用通透圆角的 LIQUID_GLASS，避免残留掌机像素粗黑框或异角色看板娘。
- */
-fun resolveThemePackMaterialStyle(rawMaterialStyle: String): dev.keycode.app.data.UiMaterialStyle {
-    return when (rawMaterialStyle.trim().uppercase(Locale.US)) {
-        "RETRO_LCD" -> dev.keycode.app.data.UiMaterialStyle.RETRO_LCD
-        "SKEUOMORPHIC" -> dev.keycode.app.data.UiMaterialStyle.SKEUOMORPHIC
-        else -> dev.keycode.app.data.UiMaterialStyle.LIQUID_GLASS
-    }
 }
 
 /**
@@ -634,11 +712,16 @@ fun applyThemePackPalette(
     manifest: ThemePackManifest,
     isDark: Boolean,
 ): KeyCodePalette {
-    val spec = manifest.palette
+    val usingDarkSpec = isDark && manifest.darkPalette.hasAnyColor
+    val spec = manifest.paletteFor(isDark)
     if (!spec.hasAnyColor) return base
 
     val packCanvas = spec.canvasArgb?.let(::Color)
-    val packIsDark = packCanvas?.let { it.luminance() < 0.25f } ?: (manifest.suggestedMode == ThemeMode.DARK)
+    val packIsDark = when {
+        usingDarkSpec -> packCanvas?.let { it.luminance() < 0.35f } ?: true
+        packCanvas != null -> packCanvas.luminance() < 0.25f
+        else -> manifest.suggestedMode == ThemeMode.DARK
+    }
     val modeMatches = packIsDark == isDark
 
     val accent = spec.accentArgb?.let(::Color) ?: base.accent
@@ -715,15 +798,26 @@ fun pickNextRotatedThemePack(
 }
 
 /**
+ * 将已合并进昼夜双态包的旧内置主题包 ID 平滑迁移至对应新 ID：
+ * - apsis-003-celestial-muse → apsis-002-orbit-starlight
+ * - apsis-004-rainy-lantern  → apsis-001-washi-folio
+ */
+fun migrateLegacyThemePackId(id: String): String = when (id.trim()) {
+    "apsis-003-celestial-muse" -> "apsis-002-orbit-starlight"
+    "apsis-004-rainy-lantern" -> "apsis-001-washi-folio"
+    else -> id
+}
+
+/**
  * Apsis 子主题包仓库：管理内置原创主题包与本地导入/微调/导出包。
  * 内置资产位于 `assets/theme-packs/<id>/`，本地包存储于 `filesDir/theme_packs/<id>/`。
  */
 object ThemePackRepository {
     private const val BUILT_IN_ASSET_ROOT = "theme-packs"
     private const val LOCAL_DIR_NAME = "theme_packs"
-    private const val MAX_ZIP_ENTRIES = 40
-    private const val MAX_UNCOMPRESSED_BYTES = 32L * 1024L * 1024L
-    private const val MAX_IMPORT_FILE_BYTES = 36L * 1024L * 1024L
+    private const val MAX_ZIP_ENTRIES = 80
+    private const val MAX_UNCOMPRESSED_BYTES = 48L * 1024L * 1024L
+    private const val MAX_IMPORT_FILE_BYTES = 52L * 1024L * 1024L
     private const val MAX_SLOT_IMAGE_BYTES = 24L * 1024L * 1024L
     private const val MAX_FONT_FILE_BYTES = 24L * 1024L * 1024L
 
@@ -747,8 +841,6 @@ object ThemePackRepository {
     val BUILT_IN_IDS: List<String> = listOf(
         "apsis-001-washi-folio",
         "apsis-002-orbit-starlight",
-        "apsis-003-celestial-muse",
-        "apsis-004-rainy-lantern",
     )
 
     private val _packs = MutableStateFlow<List<ResolvedThemePack>>(emptyList())
@@ -768,7 +860,8 @@ object ThemePackRepository {
 
     fun findById(id: String): ResolvedThemePack? {
         if (id.isBlank()) return null
-        return _packs.value.firstOrNull { it.id == id }
+        val normalized = migrateLegacyThemePackId(id)
+        return _packs.value.firstOrNull { it.id == normalized }
     }
 
     private fun localRoot(context: Context): File =
@@ -783,6 +876,14 @@ object ThemePackRepository {
                 val manifest = parseThemePackManifestJson(raw, fallbackId = id)
                 val topEntries = am.list(basePath)?.toSet().orEmpty()
                 val subAssetsEntries = am.list("$basePath/assets")?.toSet().orEmpty()
+                val darkEntries = am.list("$basePath/dark")?.toSet().orEmpty()
+                val subDarkEntries = am.list("$basePath/assets/dark")?.toSet().orEmpty()
+                fun assetExists(relPath: String): Boolean = when {
+                    relPath.startsWith("assets/dark/") -> relPath.removePrefix("assets/dark/") in subDarkEntries
+                    relPath.startsWith("dark/") -> relPath.removePrefix("dark/") in darkEntries
+                    relPath.startsWith("assets/") -> relPath.removePrefix("assets/") in subAssetsEntries
+                    else -> relPath in topEntries
+                }
                 fun assetUri(rel: String?, fallbackFile: String): String? {
                     val candidates = buildList {
                         if (!rel.isNullOrBlank()) {
@@ -793,13 +894,20 @@ object ThemePackRepository {
                         add(fallbackFile)
                         add("assets/$fallbackFile")
                     }.distinct()
-                    val matched = candidates.firstOrNull { cand ->
-                        if (cand.startsWith("assets/")) {
-                            cand.removePrefix("assets/") in subAssetsEntries
-                        } else {
-                            cand in topEntries
+                    val matched = candidates.firstOrNull(::assetExists) ?: return null
+                    return "file:///android_asset/$basePath/$matched"
+                }
+                fun darkAssetUri(rel: String?, fallbackFile: String): String? {
+                    val candidates = buildList {
+                        if (!rel.isNullOrBlank()) {
+                            val clean = rel.trimStart('/')
+                            add(clean)
+                            if (clean.startsWith("assets/")) add(clean.removePrefix("assets/"))
                         }
-                    } ?: return null
+                        add("dark/$fallbackFile")
+                        add("assets/dark/$fallbackFile")
+                    }.distinct()
+                    val matched = candidates.firstOrNull(::assetExists) ?: return null
                     return "file:///android_asset/$basePath/$matched"
                 }
                 ResolvedThemePack(
@@ -819,6 +927,17 @@ object ThemePackRepository {
                         ?: assetUri(null, "composer_peek.webp"),
                     aiAvatarModel = assetUri(manifest.assets.aiAvatar, "ai_avatar.webp"),
                     aiAvatarAltModel = manifest.assets.aiAvatarAlt?.let { assetUri(it, "ai_avatar_alt.webp") },
+                    darkHomeBgModel = darkAssetUri(manifest.darkAssets.homeBg, "home_bg.webp"),
+                    darkChatBgModel = darkAssetUri(manifest.darkAssets.chatBg, "chat_bg.webp"),
+                    darkDrawerBgModel = darkAssetUri(manifest.darkAssets.drawerBg, "drawer_bg.webp"),
+                    darkTopbarBgModel = darkAssetUri(manifest.darkAssets.topbarBg, "topbar_bg.webp"),
+                    darkUserBubbleBgModel = darkAssetUri(manifest.darkAssets.userBubbleBg, "user_bubble_bg.webp"),
+                    darkComposerBgModel = darkAssetUri(manifest.darkAssets.composerBg, "composer_bg.webp"),
+                    darkComposerPeekModel = darkAssetUri(manifest.darkAssets.composerPeek, "composer_peek.png")
+                        ?: darkAssetUri(null, "composer_peek.webp"),
+                    darkAiAvatarModel = darkAssetUri(manifest.darkAssets.aiAvatar, "ai_avatar.webp"),
+                    darkAiAvatarAltModel = manifest.darkAssets.aiAvatarAlt?.let { darkAssetUri(it, "ai_avatar_alt.webp") }
+                        ?: darkAssetUri(null, "ai_avatar_alt.webp"),
                     installedDir = null,
                 )
             }.getOrNull()
@@ -860,6 +979,15 @@ object ThemePackRepository {
                 composerPeekModel = resolveFile(manifest.assets.composerPeek, "composer_peek.png", "assets/composer_peek.png", "composer_peek.webp", "assets/composer_peek.webp"),
                 aiAvatarModel = resolveFile(manifest.assets.aiAvatar, "ai_avatar.webp", "assets/ai_avatar.webp", "ai_avatar.png", "ai_avatar.jpg"),
                 aiAvatarAltModel = resolveFile(manifest.assets.aiAvatarAlt, "ai_avatar_alt.webp", "ai_avatar_chibi.webp", "assets/ai_avatar_alt.webp"),
+                darkHomeBgModel = resolveFile(manifest.darkAssets.homeBg, "dark/home_bg.webp", "assets/dark/home_bg.webp", "dark/home_bg.png", "dark/home_bg.jpg"),
+                darkChatBgModel = resolveFile(manifest.darkAssets.chatBg, "dark/chat_bg.webp", "assets/dark/chat_bg.webp", "dark/chat_bg.png", "dark/chat_bg.jpg"),
+                darkDrawerBgModel = resolveFile(manifest.darkAssets.drawerBg, "dark/drawer_bg.webp", "assets/dark/drawer_bg.webp", "dark/drawer_bg.png", "dark/drawer_bg.jpg"),
+                darkTopbarBgModel = resolveFile(manifest.darkAssets.topbarBg, "dark/topbar_bg.webp", "assets/dark/topbar_bg.webp", "dark/topbar_bg.png", "dark/topbar_bg.jpg"),
+                darkUserBubbleBgModel = resolveFile(manifest.darkAssets.userBubbleBg, "dark/user_bubble_bg.webp", "assets/dark/user_bubble_bg.webp", "dark/user_bubble_bg.png", "dark/user_bubble_bg.jpg"),
+                darkComposerBgModel = resolveFile(manifest.darkAssets.composerBg, "dark/composer_bg.webp", "assets/dark/composer_bg.webp", "dark/composer_bg.png", "dark/composer_bg.jpg"),
+                darkComposerPeekModel = resolveFile(manifest.darkAssets.composerPeek, "dark/composer_peek.png", "assets/dark/composer_peek.png", "dark/composer_peek.webp", "assets/dark/composer_peek.webp"),
+                darkAiAvatarModel = resolveFile(manifest.darkAssets.aiAvatar, "dark/ai_avatar.webp", "assets/dark/ai_avatar.webp", "dark/ai_avatar.png", "dark/ai_avatar.jpg"),
+                darkAiAvatarAltModel = resolveFile(manifest.darkAssets.aiAvatarAlt, "dark/ai_avatar_alt.webp", "assets/dark/ai_avatar_alt.webp"),
                 uiFontFile = resolveFile(manifest.assets.uiFont, "assets/ui_font.ttf", "assets/ui_font.otf", "ui_font.ttf", "ui_font.otf"),
                 codeFontFile = resolveFile(manifest.assets.codeFont, "assets/code_font.ttf", "assets/code_font.otf", "code_font.ttf", "code_font.otf"),
                 installedDir = dir,
@@ -1026,6 +1154,7 @@ object ThemePackRepository {
         pack: ResolvedThemePack,
         slot: ThemePackSlot,
         imageUri: Uri,
+        forDark: Boolean = false,
     ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
         runCatching {
             val appCtx = context.applicationContext
@@ -1042,7 +1171,8 @@ object ThemePackRepository {
             try {
                 val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
                 val dir = editablePack.installedDir ?: error("主题包目录无效")
-                val assetsDir = File(dir, "assets").apply { mkdirs() }
+                val editDarkVariant = forDark && editablePack.isDualMode
+                val assetsDir = File(dir, if (editDarkVariant) "assets/dark" else "assets").apply { mkdirs() }
                 val outFile = File(assetsDir, slot.fileName)
                 when (slot) {
                     ThemePackSlot.AI_AVATAR -> {
@@ -1067,19 +1197,23 @@ object ThemePackRepository {
                     }
                 }
 
-                val relPath = "assets/${slot.fileName}"
-                val oldAssets = editablePack.manifest.assets
+                val relPath = if (editDarkVariant) "assets/dark/${slot.fileName}" else "assets/${slot.fileName}"
+                val targetAssets = if (editDarkVariant) editablePack.manifest.darkAssets else editablePack.manifest.assets
                 val newAssets = when (slot) {
-                    ThemePackSlot.HOME_BG -> oldAssets.copy(homeBg = relPath)
-                    ThemePackSlot.CHAT_BG -> oldAssets.copy(chatBg = relPath)
-                    ThemePackSlot.DRAWER_BG -> oldAssets.copy(drawerBg = relPath)
-                    ThemePackSlot.TOPBAR_BG -> oldAssets.copy(topbarBg = relPath)
-                    ThemePackSlot.USER_BUBBLE_BG -> oldAssets.copy(userBubbleBg = relPath)
-                    ThemePackSlot.COMPOSER_BG -> oldAssets.copy(composerBg = relPath)
-                    ThemePackSlot.COMPOSER_PEEK -> oldAssets.copy(composerPeek = relPath)
-                    ThemePackSlot.AI_AVATAR -> oldAssets.copy(aiAvatar = relPath)
+                    ThemePackSlot.HOME_BG -> targetAssets.copy(homeBg = relPath)
+                    ThemePackSlot.CHAT_BG -> targetAssets.copy(chatBg = relPath)
+                    ThemePackSlot.DRAWER_BG -> targetAssets.copy(drawerBg = relPath)
+                    ThemePackSlot.TOPBAR_BG -> targetAssets.copy(topbarBg = relPath)
+                    ThemePackSlot.USER_BUBBLE_BG -> targetAssets.copy(userBubbleBg = relPath)
+                    ThemePackSlot.COMPOSER_BG -> targetAssets.copy(composerBg = relPath)
+                    ThemePackSlot.COMPOSER_PEEK -> targetAssets.copy(composerPeek = relPath)
+                    ThemePackSlot.AI_AVATAR -> targetAssets.copy(aiAvatar = relPath)
                 }
-                val updated = editablePack.manifest.copy(assets = newAssets)
+                val updated = if (editDarkVariant) {
+                    editablePack.manifest.copy(schemaVersion = 3, darkAssets = newAssets)
+                } else {
+                    editablePack.manifest.copy(assets = newAssets)
+                }
                 File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
                 refreshSync(appCtx)
                 resolveLocalDir(dir) ?: error("刷新主题包失败")
@@ -1096,32 +1230,43 @@ object ThemePackRepository {
         context: Context,
         pack: ResolvedThemePack,
         slot: ThemePackSlot,
+        forDark: Boolean = false,
     ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
         runCatching {
             val appCtx = context.applicationContext
             val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
             val dir = editablePack.installedDir ?: error("主题包目录无效")
-            val oldAssets = editablePack.manifest.assets
+            val editDarkVariant = forDark && editablePack.isDualMode
+            val targetAssets = if (editDarkVariant) editablePack.manifest.darkAssets else editablePack.manifest.assets
             val targetRel = when (slot) {
-                ThemePackSlot.TOPBAR_BG -> oldAssets.topbarBg
-                ThemePackSlot.USER_BUBBLE_BG -> oldAssets.userBubbleBg
-                ThemePackSlot.COMPOSER_BG -> oldAssets.composerBg
-                ThemePackSlot.COMPOSER_PEEK -> oldAssets.composerPeek
+                ThemePackSlot.TOPBAR_BG -> targetAssets.topbarBg
+                ThemePackSlot.USER_BUBBLE_BG -> targetAssets.userBubbleBg
+                ThemePackSlot.COMPOSER_BG -> targetAssets.composerBg
+                ThemePackSlot.COMPOSER_PEEK -> targetAssets.composerPeek
                 else -> null
             }
             targetRel?.let { File(dir, it.trimStart('/')).delete() }
             optionalSlotCandidateRelativePaths(slot).forEach { rel ->
-                File(dir, rel).delete()
+                if (editDarkVariant) {
+                    File(dir, "dark/${rel.removePrefix("assets/")}").delete()
+                    File(dir, "assets/dark/${rel.removePrefix("assets/")}").delete()
+                } else {
+                    File(dir, rel).delete()
+                }
             }
 
             val newAssets = when (slot) {
-                ThemePackSlot.TOPBAR_BG -> oldAssets.copy(topbarBg = null)
-                ThemePackSlot.USER_BUBBLE_BG -> oldAssets.copy(userBubbleBg = null)
-                ThemePackSlot.COMPOSER_BG -> oldAssets.copy(composerBg = null)
-                ThemePackSlot.COMPOSER_PEEK -> oldAssets.copy(composerPeek = null)
-                else -> oldAssets
+                ThemePackSlot.TOPBAR_BG -> targetAssets.copy(topbarBg = null)
+                ThemePackSlot.USER_BUBBLE_BG -> targetAssets.copy(userBubbleBg = null)
+                ThemePackSlot.COMPOSER_BG -> targetAssets.copy(composerBg = null)
+                ThemePackSlot.COMPOSER_PEEK -> targetAssets.copy(composerPeek = null)
+                else -> targetAssets
             }
-            val updated = editablePack.manifest.copy(assets = newAssets)
+            val updated = if (editDarkVariant) {
+                editablePack.manifest.copy(darkAssets = newAssets)
+            } else {
+                editablePack.manifest.copy(assets = newAssets)
+            }
             File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
             refreshSync(appCtx)
             resolveLocalDir(dir) ?: error("更新主题包失败")
@@ -1233,19 +1378,7 @@ object ThemePackRepository {
         val assetsDir = File(destDir, "assets").apply { mkdirs() }
         val am = context.assets
         val baseAssetPath = "$BUILT_IN_ASSET_ROOT/${pack.id}"
-        listOfNotNull(
-            pack.manifest.assets.homeBg,
-            pack.manifest.assets.chatBg,
-            pack.manifest.assets.drawerBg,
-            pack.manifest.assets.topbarBg,
-            pack.manifest.assets.userBubbleBg,
-            pack.manifest.assets.composerBg,
-            pack.manifest.assets.composerPeek,
-            pack.manifest.assets.aiAvatar,
-            pack.manifest.assets.aiAvatarAlt,
-            pack.manifest.assets.uiFont,
-            pack.manifest.assets.codeFont,
-        ).distinct().forEach { rel ->
+        (pack.manifest.assets.allPaths() + pack.manifest.darkAssets.allPaths()).distinct().forEach { rel ->
             val bytes = readAssetBytes(context, pack, rel) ?: return@forEach
             val out = File(destDir, rel.trimStart('/'))
             out.parentFile?.mkdirs()
@@ -1312,19 +1445,9 @@ object ThemePackRepository {
             }
             putEntry("manifest.json", serializeThemePackManifestJson(pack.manifest).toByteArray(Charsets.UTF_8))
 
-            val assetPaths = listOfNotNull(
-                pack.manifest.assets.homeBg,
-                pack.manifest.assets.chatBg,
-                pack.manifest.assets.drawerBg,
-                pack.manifest.assets.topbarBg,
-                pack.manifest.assets.userBubbleBg,
-                pack.manifest.assets.composerBg,
-                pack.manifest.assets.composerPeek,
-                pack.manifest.assets.aiAvatar,
-                pack.manifest.assets.aiAvatarAlt,
-                pack.manifest.assets.uiFont,
-                pack.manifest.assets.codeFont,
-            ).map { it.trimStart('/') }.distinct()
+            val assetPaths = (pack.manifest.assets.allPaths() + pack.manifest.darkAssets.allPaths())
+                .map { it.trimStart('/') }
+                .distinct()
 
             for (rel in assetPaths) {
                 val bytes = readAssetBytes(context, pack, rel) ?: continue
@@ -1363,12 +1486,20 @@ object ThemePackRepository {
 
         canvas.drawColor(bgInt)
 
-        // 绘制三联预览缩略窗（主界面 / 聊天页 / 侧滑栏）
-        val rels = listOf(
-            pack.manifest.assets.homeBg,
-            pack.manifest.assets.chatBg ?: pack.manifest.assets.homeBg,
-            pack.manifest.assets.drawerBg ?: pack.manifest.assets.homeBg,
-        )
+        // 绘制三联预览缩略窗（双模包展示：昼景主界面 / 夜景主界面 / 对话页；单模包展示：主界面 / 聊天页 / 侧滑栏）
+        val rels = if (pack.isDualMode && pack.manifest.darkAssets.homeBg != null) {
+            listOf(
+                pack.manifest.assets.homeBg,
+                pack.manifest.darkAssets.homeBg,
+                pack.manifest.assets.chatBg ?: pack.manifest.darkAssets.chatBg ?: pack.manifest.assets.homeBg,
+            )
+        } else {
+            listOf(
+                pack.manifest.assets.homeBg,
+                pack.manifest.assets.chatBg ?: pack.manifest.assets.homeBg,
+                pack.manifest.assets.drawerBg ?: pack.manifest.assets.homeBg,
+            )
+        }
         val cardW = 248f
         val cardH = 380f
         val gap = 28f

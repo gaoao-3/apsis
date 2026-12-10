@@ -174,7 +174,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.keycode.app.data.ArtifactDetail
 import dev.keycode.app.data.ArtifactSummary
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionPriority
@@ -294,32 +293,14 @@ fun ArtifactRefCard(
             formatArtifactSize(summary.sizeBytes).takeIf { it.isNotEmpty() }?.let { add(it) }
         }
     }
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val shape = RoundedCornerShape(14.dp)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (isRetro) {
-                    Modifier.retroHardBox(
-                        cornerRadius = 6.dp,
-                        backgroundColor = retro.card,
-                        borderColor = retro.border,
-                        shadowColor = retro.hardShadow,
-                        borderWidth = 1.75.dp,
-                        shadowOffsetX = 2.5.dp,
-                        shadowOffsetY = 2.5.dp,
-                        topBevelColor = retro.topBevel,
-                    )
-                } else {
-                    Modifier
-                        .clip(shape)
-                        .background(palette.card)
-                        .border(0.8.dp, palette.border, shape)
-                },
-            )
+            .clip(shape)
+            .background(palette.card)
+            .border(0.8.dp, palette.border, shape)
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 host.onOpenArtifact(artifactId)
@@ -331,21 +312,14 @@ fun ArtifactRefCard(
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .then(
-                    if (isRetro) {
-                        Modifier.retroLcdScreen(dark = isDark, cornerRadius = 5.dp, borderWidth = 1.5.dp)
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(tint.copy(alpha = if (isDark) 0.18f else 0.12f))
-                    },
-                ),
+                .clip(RoundedCornerShape(10.dp))
+                .background(tint.copy(alpha = if (isDark) 0.18f else 0.12f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = artifactKindIcon(kind),
                 contentDescription = artifactKindLabel(kind),
-                tint = if (isRetro) retro.lcdInk else tint,
+                tint = tint,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -1888,8 +1862,7 @@ private fun ArtifactHtmlWebView(
     onBindScreenshotAction: ((() -> Unit)?) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val uiMaterialStyle = LocalUiMaterialStyle.current
-    val styleName = if (uiMaterialStyle == UiMaterialStyle.RETRO_LCD) "retro" else "glass"
+    val styleName = "glass"
     val accentHex = remember(palette.accent) {
         String.format(Locale.ROOT, "#%06X", palette.accent.toArgb() and 0xFFFFFF)
     }
@@ -2582,7 +2555,7 @@ internal fun rewritePrefersColorSchemeCss(html: String, isDark: Boolean): String
 
 /**
  * 交互页顶部精密遥测进度轨（100% Draw 阶段，0 重组）：
- * - 加载/切版中：掌机像素 LCD 模式渲染 14 格分段追光轨，现代液态玻璃模式渲染语义色流光束；
+ * - 加载/切版中：渲染语义色流光束；
  * - 加载完成瞬间：自动触发 420ms 翡翠绿确认横扫后柔和淡出。
  */
 @Composable
@@ -2592,9 +2565,6 @@ private fun ArtifactTelemetryBar(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val isDark = palette.canvas.luminance() < 0.5f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
 
     var wasActive by remember { mutableStateOf(active) }
     val completionSweep = remember { Animatable(0f) }
@@ -2632,54 +2602,32 @@ private fun ArtifactTelemetryBar(
     Spacer(
         modifier = modifier
             .fillMaxWidth()
-            .height(if (isRetro) 3.dp else 2.5.dp)
+            .height(2.5.dp)
             .drawBehind {
                 val flow = flowState?.value
                 val sweep = sweepState.value
                 if (flow != null) {
-                    if (isRetro) {
-                        val segCount = 14
-                        val gap = 2.dp.toPx()
-                        val segW = ((size.width - gap * (segCount - 1)) / segCount).coerceAtLeast(4f)
-                        val head = flow * (segCount + 2) - 1f
-                        val filledLimit = if (progress != null) (progress * segCount) else -1f
-                        for (i in 0 until segCount) {
-                            val d = head - i
-                            val a = when {
-                                d in 0f..1.2f -> 0.92f
-                                d in 1.2f..2.6f -> 0.48f
-                                filledLimit >= 0f && i < filledLimit -> 0.28f
-                                else -> 0.08f
-                            }
-                            drawRect(
-                                color = retro.lcdInk.copy(alpha = a),
-                                topLeft = Offset(i * (segW + gap), 0f),
-                                size = Size(segW, size.height),
-                            )
-                        }
-                    } else {
-                        drawRect(color = palette.accent.copy(alpha = 0.14f))
-                        if (progress != null && progress > 0f) {
-                            drawRect(
-                                color = palette.accent.copy(alpha = 0.45f),
-                                size = Size(size.width * progress.coerceIn(0f, 1f), size.height),
-                            )
-                        }
-                        val cometW = size.width * 0.34f
-                        val cx = -cometW + flow * (size.width + cometW * 1.4f)
+                    drawRect(color = palette.accent.copy(alpha = 0.14f))
+                    if (progress != null && progress > 0f) {
                         drawRect(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    palette.accent.copy(alpha = 0.92f),
-                                    palette.accent.copy(alpha = 0.35f),
-                                    Color.Transparent,
-                                ),
-                                startX = cx,
-                                endX = cx + cometW,
-                            ),
+                            color = palette.accent.copy(alpha = 0.45f),
+                            size = Size(size.width * progress.coerceIn(0f, 1f), size.height),
                         )
                     }
+                    val cometW = size.width * 0.34f
+                    val cx = -cometW + flow * (size.width + cometW * 1.4f)
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                palette.accent.copy(alpha = 0.92f),
+                                palette.accent.copy(alpha = 0.35f),
+                                Color.Transparent,
+                            ),
+                            startX = cx,
+                            endX = cx + cometW,
+                        ),
+                    )
                 } else if (sweep > 0.001f && sweep < 0.999f) {
                     val fade = (1f - sweep).coerceIn(0f, 1f)
                     drawRect(
@@ -3053,19 +3001,14 @@ fun ArtifactLibrarySheet(
         }
     }
 
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
-
     ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         glassContainerColor = palette.card,
-        retroContainerColor = retro.canvas,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (isRetro) Modifier.retroGridCanvas(dark = isDark) else Modifier)
                 .sheetReveal(sheetReveal)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp),
@@ -3084,9 +3027,7 @@ fun ArtifactLibrarySheet(
                     )
                     Text(
                         text = "$workspaceLabel · 共 ${artifacts.size} 项",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                        ),
+                        style = MaterialTheme.typography.labelSmall,
                         color = palette.mutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -3094,24 +3035,8 @@ fun ArtifactLibrarySheet(
                 }
                 Row(
                     modifier = Modifier
-                        .then(
-                            if (isRetro) {
-                                Modifier.retroHardBox(
-                                    cornerRadius = 5.dp,
-                                    backgroundColor = retro.card,
-                                    borderColor = retro.border,
-                                    shadowColor = retro.hardShadow,
-                                    borderWidth = 1.5.dp,
-                                    shadowOffsetX = 1.5.dp,
-                                    shadowOffsetY = 2.dp,
-                                    topBevelColor = retro.topBevel,
-                                )
-                            } else {
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(palette.accentSoft)
-                            },
-                        )
+                        .clip(CircleShape)
+                        .background(palette.accentSoft)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onRefresh()
@@ -3120,15 +3045,12 @@ fun ArtifactLibrarySheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    if (isRetro) {
-                        KcIcon(resId = dev.keycode.app.R.drawable.ic_px_refresh, size = 13.dp, tint = retro.foreground)
-                    }
                     Text(
                         text = "刷新",
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
+                            fontWeight = FontWeight.SemiBold,
                         ),
-                        color = if (isRetro) retro.foreground else palette.accent,
+                        color = palette.accent,
                     )
                 }
             }
@@ -3137,30 +3059,19 @@ fun ArtifactLibrarySheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (isRetro) {
-                            Modifier.retroInputWell(dark = isDark, cornerRadius = 5.dp)
-                        } else {
-                            Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.cardAlt)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
-                        },
-                    )
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.cardAlt)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isRetro) {
-                    KcIcon(resId = dev.keycode.app.R.drawable.ic_px_search, size = 15.dp, tint = palette.mutedText)
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = palette.mutedText,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = palette.mutedText,
+                    modifier = Modifier.size(16.dp),
+                )
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
@@ -3198,35 +3109,14 @@ fun ArtifactLibrarySheet(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         ),
-                        color = when {
-                            isRetro && selected -> retro.sendYellowInk
-                            isRetro -> palette.secondaryText
-                            selected -> palette.accent
-                            else -> palette.mutedText
-                        },
+                        color = if (selected) palette.accent else palette.mutedText,
                         modifier = Modifier
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroHardBox(
-                                        cornerRadius = 5.dp,
-                                        backgroundColor = if (selected) retro.sendYellow else retro.card,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.5.dp,
-                                        shadowOffsetX = 1.5.dp,
-                                        shadowOffsetY = 1.5.dp,
-                                        topBevelColor = if (selected) retro.sendYellowHighlight else retro.topBevel,
-                                    )
-                                } else {
-                                    Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) palette.accentSoft else palette.cardAlt)
-                                        .border(
-                                            0.75.dp,
-                                            if (selected) palette.accent.copy(alpha = 0.45f) else palette.border,
-                                            CircleShape,
-                                        )
-                                },
+                            .clip(CircleShape)
+                            .background(if (selected) palette.accentSoft else palette.cardAlt)
+                            .border(
+                                0.75.dp,
+                                if (selected) palette.accent.copy(alpha = 0.45f) else palette.border,
+                                CircleShape,
                             )
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -3254,16 +3144,12 @@ fun ArtifactLibrarySheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (isRetro) {
-                        KcIcon(resId = dev.keycode.app.R.drawable.ic_px_artifact, size = 32.dp, tint = palette.mutedText)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Layers,
-                            contentDescription = null,
-                            tint = palette.mutedText.copy(alpha = 0.6f),
-                            modifier = Modifier.size(34.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = null,
+                        tint = palette.mutedText.copy(alpha = 0.6f),
+                        modifier = Modifier.size(34.dp),
+                    )
                     Text(
                         text = if (artifacts.isEmpty()) "当前工作区还没有页面产物" else "没有匹配的页面产物",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -3282,7 +3168,7 @@ fun ArtifactLibrarySheet(
                         .fillMaxWidth()
                         .height(360.dp),
                     contentPadding = PaddingValues(bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (isRetro) 9.dp else 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(filtered, key = { it.id }) { item ->
                         val tint = artifactKindTint(item.kind, isDark)
@@ -3290,25 +3176,9 @@ fun ArtifactLibrarySheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem(placementSpec = MotionTokens.PlacementSpring)
-                                .then(
-                                    if (isRetro) {
-                                        Modifier.retroHardBox(
-                                            cornerRadius = 7.dp,
-                                            backgroundColor = retro.card,
-                                            borderColor = retro.border,
-                                            shadowColor = retro.hardShadow,
-                                            borderWidth = 1.75.dp,
-                                            shadowOffsetX = 2.dp,
-                                            shadowOffsetY = 2.5.dp,
-                                            topBevelColor = retro.topBevel,
-                                        )
-                                    } else {
-                                        Modifier
-                                            .clip(RoundedCornerShape(13.dp))
-                                            .background(palette.cardAlt)
-                                            .border(0.75.dp, palette.border, RoundedCornerShape(13.dp))
-                                    },
-                                )
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(palette.cardAlt)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(13.dp))
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onDismiss()
@@ -3321,32 +3191,16 @@ fun ArtifactLibrarySheet(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .then(
-                                        if (isRetro) {
-                                            Modifier.retroLcdScreen(dark = isDark, cornerRadius = 5.dp, borderWidth = 1.5.dp)
-                                        } else {
-                                            Modifier
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(tint.copy(alpha = if (isDark) 0.18f else 0.12f))
-                                        },
-                                    ),
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(tint.copy(alpha = if (isDark) 0.18f else 0.12f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (isRetro) {
-                                    val pxRes = when (item.kind) {
-                                        "svg", "mermaid" -> dev.keycode.app.R.drawable.ic_px_diagram
-                                        "markdown" -> dev.keycode.app.R.drawable.ic_px_doc
-                                        else -> dev.keycode.app.R.drawable.ic_px_artifact
-                                    }
-                                    KcIcon(resId = pxRes, size = 18.dp, tint = retro.lcdInk)
-                                } else {
-                                    Icon(
-                                        imageVector = artifactKindIcon(item.kind),
-                                        contentDescription = null,
-                                        tint = tint,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = artifactKindIcon(item.kind),
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -3355,7 +3209,7 @@ fun ArtifactLibrarySheet(
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = palette.foreground,
                                     maxLines = 1,
@@ -3365,33 +3219,15 @@ fun ArtifactLibrarySheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    if (isRetro) {
-                                        Text(
-                                            text = "v${item.currentVersion}",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                            ),
-                                            color = retro.lcdInk,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(retro.lcdBg)
-                                                .border(1.dp, retro.border, RoundedCornerShape(3.dp))
-                                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
-                                        )
-                                    }
                                     val meta = buildList {
                                         add(artifactKindLabel(item.kind))
-                                        if (!isRetro) add("v${item.currentVersion}")
+                                        add("v${item.currentVersion}")
                                         formatArtifactSize(item.sizeBytes).takeIf { it.isNotEmpty() }?.let { add(it) }
                                         item.latestNote?.takeIf { it.isNotBlank() }?.let { add(it) }
                                     }.joinToString(" · ")
                                     Text(
                                         text = meta,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = palette.mutedText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -3406,21 +3242,12 @@ fun ArtifactLibrarySheet(
                                 },
                                 modifier = Modifier.size(32.dp),
                             ) {
-                                if (isRetro) {
-                                    KcIcon(
-                                        resId = dev.keycode.app.R.drawable.ic_px_trash,
-                                        contentDescription = "删除产物",
-                                        tint = palette.mutedText,
-                                        size = 15.dp,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "删除产物",
-                                        tint = palette.mutedText,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "删除产物",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(17.dp),
+                                )
                             }
                         }
                     }

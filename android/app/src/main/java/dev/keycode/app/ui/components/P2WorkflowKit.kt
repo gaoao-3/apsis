@@ -90,7 +90,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -107,7 +106,6 @@ import dev.keycode.app.data.DoctorReport
 import dev.keycode.app.data.GitStashEntry
 import dev.keycode.app.data.QueuedMessageItem
 import dev.keycode.app.data.TurnCheckpointItem
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.launch
@@ -196,9 +194,6 @@ fun CheckpointsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetReveal = rememberSheetReveal(sheetState)
     val palette = LocalKeyCodePalette.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isHakimi = LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI
-    val hakimi = hakimiTokens(dark)
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -234,32 +229,24 @@ fun CheckpointsSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (isHakimi) 10.dp else 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f, fill = false),
                 ) {
-                    if (isHakimi) {
-                        HakimiGeminiAvatar(
-                            size = 36.dp,
-                            dark = dark,
-                            mood = resolveHakimiCheckpointMood(isRestoring = restoring),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.History,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
                     Column {
                         Text(
-                            text = if (isHakimi) "星穹检查点 (${checkpoints.size}) ↺" else "代码检查点 (${checkpoints.size})",
+                            text = "代码检查点 (${checkpoints.size})",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         )
                         Text(
-                            text = if (isHakimi) "哈基米无损快照 · 随时时光回溯，不污染 Git" else "每轮对话前自动无损快照，不污染 Git 历史",
+                            text = "每轮对话前自动无损快照，不污染 Git 历史",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isHakimi) hakimi.auroraMid else palette.mutedText,
+                            color = palette.mutedText,
                         )
                     }
                 }
@@ -324,23 +311,9 @@ fun CheckpointsSheet(
                                 Modifier
                                     .fillMaxWidth()
                                     .revealProgress(rowReveal)
-                                    .then(
-                                        if (isHakimi) {
-                                            Modifier.hakimiAnimeCard(
-                                                cornerRadius = 14.dp,
-                                                dark = dark,
-                                                backgroundColor = palette.card,
-                                                accentBorder = if (isSafety) hakimi.eyeRightGold else null,
-                                                shadowOffsetY = 2.dp,
-                                                showSparkle = false,
-                                            )
-                                        } else {
-                                            Modifier
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(palette.card)
-                                                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                                        },
-                                    )
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.card)
+                                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
                                     .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -497,18 +470,7 @@ fun CheckpointsSheet(
     if (showCaptureDialog) {
         AlertDialog(
             onDismissRequest = { showCaptureDialog = false },
-            icon = if (isHakimi) {
-                {
-                    HakimiGeminiAvatar(
-                        size = 56.dp,
-                        dark = dark,
-                        mood = HakimiAvatarMood.HAPPY,
-                    )
-                }
-            } else {
-                null
-            },
-            title = { Text(if (isHakimi) "拍一张哈基米代码快照 ✦" else "创建手动代码快照") },
+            title = { Text("创建手动代码快照") },
             text = {
                 OutlinedTextField(
                     value = captureLabel,
@@ -553,56 +515,17 @@ fun CheckpointsSheet(
     }
 
     pendingRestore?.let { target ->
-        val isSafetyTarget = target.kind == "safety"
         AlertDialog(
             onDismissRequest = { if (!restoring) pendingRestore = null },
-            icon = if (isHakimi) {
-                {
-                    HakimiGeminiAvatar(
-                        size = 66.dp,
-                        dark = dark,
-                        mood = resolveHakimiCheckpointMood(isRestoring = restoring),
-                    )
-                }
-            } else {
-                null
-            },
             title = {
-                Text(
-                    if (isHakimi) "时光回溯到 #${target.seq}？" else "回滚工作区到 #${target.seq}？",
-                )
+                Text("回滚工作区到 #${target.seq}？")
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (isHakimi) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .hakimiCelPill(
-                                    cornerRadius = 12.dp,
-                                    dark = dark,
-                                    backgroundColor = Color(0xFF67D8FF).copy(alpha = if (dark) 0.18f else 0.16f),
-                                    highlightGold = false,
-                                )
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = when {
-                                    restoring -> "✦ 星穹时光倒流中… ↺"
-                                    isSafetyTarget -> "✦ 撤销上次保护回滚 ↺"
-                                    else -> "✦ 时光回溯魔法准备就绪 ↺"
-                                },
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (dark) Color(0xFF9CEBFF) else Color(0xFF2855A8),
-                            )
-                        }
-                    }
-                    Text(
-                        "将把工作区代码恢复到「${target.label.ifBlank { "回合快照" }}」（${target.treeSha.take(7)}）。\n\n" +
-                            "回滚前会自动拍一份「回滚保护」快照，可随时一键撤销，且绝不会删除 .gitignore 忽略的依赖和配置目录。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+                Text(
+                    "将把工作区代码恢复到「${target.label.ifBlank { "回合快照" }}」（${target.treeSha.take(7)}）。\n\n" +
+                        "回滚前会自动拍一份「回滚保护」快照，可随时一键撤销，且绝不会删除 .gitignore 忽略的依赖和配置目录。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             },
             confirmButton = {
                 Button(
@@ -898,16 +821,6 @@ fun DoctorHealthCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isHakimi = LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI
-    val hakimi = hakimiTokens(dark)
-    val doctorMood = remember(loading, report?.overallStatus, error) {
-        resolveHakimiDoctorMood(
-            loading = loading,
-            overallStatus = report?.overallStatus,
-            hasError = !error.isNullOrBlank(),
-        )
-    }
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val spinTransition = rememberInfiniteTransition(label = "doctor-spin")
@@ -926,28 +839,9 @@ fun DoctorHealthCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .then(
-                    if (isHakimi) {
-                        Modifier.hakimiAnimeCard(
-                            cornerRadius = 16.dp,
-                            dark = dark,
-                            backgroundColor = hakimi.cardBg,
-                            accentBorder = when (doctorMood) {
-                                HakimiAvatarMood.HISSING -> hakimi.eyeLeftRuby
-                                HakimiAvatarMood.ALERT -> hakimi.eyeRightGold
-                                HakimiAvatarMood.HAPPY -> hakimi.goldTrim
-                                else -> null
-                            },
-                            shadowOffsetY = 2.5.dp,
-                            showSparkle = doctorMood == HakimiAvatarMood.HAPPY,
-                        )
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.card)
-                            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-                    },
-                )
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.card)
+                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
                 .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
                 .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -960,53 +854,34 @@ fun DoctorHealthCard(
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isHakimi) 10.dp else 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isHakimi) {
-                    HakimiGeminiAvatar(
-                        size = 38.dp,
-                        dark = dark,
-                        mood = doctorMood,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.HealthAndSafety,
-                        contentDescription = null,
-                        tint =
-                            when (report?.overallStatus) {
-                                "error" -> Color(0xFFEF4444)
-                                "warn" -> Color(0xFFF59E0B)
-                                "ok" -> Color(0xFF22C55E)
-                                else -> MaterialTheme.colorScheme.primary
-                            },
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.HealthAndSafety,
+                    contentDescription = null,
+                    tint =
+                        when (report?.overallStatus) {
+                            "error" -> Color(0xFFEF4444)
+                            "warn" -> Color(0xFFF59E0B)
+                            "ok" -> Color(0xFF22C55E)
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                    modifier = Modifier.size(20.dp),
+                )
                 Column {
                     Text(
-                        text = if (isHakimi) "哈基米全引擎体检 (Doctor)" else "全引擎与宿主机体检 (Doctor)",
+                        text = "全引擎与宿主机体检 (Doctor)",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     )
                     Text(
-                        text = when {
-                            isHakimi && loading -> "正在全速扫描引擎、工具链与网络…"
-                            isHakimi && report != null && doctorMood == HakimiAvatarMood.HAPPY ->
-                                "全部健康满分 ^ ^ · 正常 ${report.okCount} 项"
-                            isHakimi && report != null && doctorMood == HakimiAvatarMood.HISSING ->
-                                "发现 ${report.errorCount} 项异常 >_< · 警告 ${report.warnCount} · 正常 ${report.okCount}"
-                            isHakimi && report != null && doctorMood == HakimiAvatarMood.ALERT ->
-                                "发现 ${report.warnCount} 项告警 ! · 正常 ${report.okCount} · 异常 ${report.errorCount}"
-                            report != null ->
+                        text =
+                            if (report != null) {
                                 "正常 ${report.okCount} · 警告 ${report.warnCount} · 异常 ${report.errorCount}"
-                            else ->
+                            } else {
                                 "一键检测 agy / pi / claude / codex、工具链、代理与推送"
-                        },
+                            },
                         style = MaterialTheme.typography.labelSmall,
-                        color = when {
-                            isHakimi && doctorMood == HakimiAvatarMood.HISSING -> hakimi.eyeLeftRuby
-                            isHakimi && doctorMood == HakimiAvatarMood.ALERT -> hakimi.eyeRightGold
-                            else -> palette.mutedText
-                        },
+                        color = palette.mutedText,
                     )
                 }
             }

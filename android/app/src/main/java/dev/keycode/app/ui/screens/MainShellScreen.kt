@@ -110,7 +110,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -141,21 +140,6 @@ import dev.keycode.app.ui.components.RunningPulse
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.UsageQuerySheet
 import dev.keycode.app.ui.components.formatCleanModelName
-import dev.keycode.app.data.UiMaterialStyle
-import dev.keycode.app.ui.components.HakimiAvatarMood
-import dev.keycode.app.ui.components.HakimiGeminiAvatar
-import dev.keycode.app.ui.components.HakimiWelcomeStage
-import dev.keycode.app.ui.components.LocalUiMaterialStyle
-import dev.keycode.app.ui.components.hakimiAnimeCard
-import dev.keycode.app.ui.components.hakimiCelPill
-import dev.keycode.app.ui.components.hakimiStarfieldCanvas
-import dev.keycode.app.ui.components.hakimiTokens
-import dev.keycode.app.ui.components.resolveHakimiConnectionMood
-import dev.keycode.app.ui.components.retroGridCanvas
-import dev.keycode.app.ui.components.retroHardBox
-import dev.keycode.app.ui.components.retroInputWell
-import dev.keycode.app.ui.components.retroLcdScreen
-import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.liquidGlassComposer
 import dev.keycode.app.ui.components.liquidGlassDrawer
 import dev.keycode.app.ui.components.liquidGlassPill
@@ -192,8 +176,6 @@ fun MainShellScreen(
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -624,11 +606,6 @@ private fun GeminiFloatingDrawerContent(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val drawerMaterialStyle = LocalUiMaterialStyle.current
-    val isRetro = drawerMaterialStyle == UiMaterialStyle.RETRO_LCD
-    val isHakimi = drawerMaterialStyle == UiMaterialStyle.ANIME_HAKIMI
-    val retro = retroLcdTokens(dark)
-    val hakimi = hakimiTokens(dark)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -679,21 +656,16 @@ private fun GeminiFloatingDrawerContent(
         label = "drawer-search-border",
     )
 
-    val drawerShape =
-        if (isRetro) {
-            RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
-        } else {
-            RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)
-        }
+    val drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)
     val activeDrawerPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val hasDrawerPackWallpaper = activeDrawerPack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.DRAWER_BG) != null
-    val drawerSurface = if (isRetro) retro.canvas else if (dark) palette.card else palette.canvas
+    val drawerSurface = if (dark) palette.card else palette.canvas
 
     Surface(
         shape = drawerShape,
         color = drawerSurface,
         contentColor = palette.foreground,
-        shadowElevation = if (isRetro) 0.dp else 14.dp,
+        shadowElevation = 14.dp,
         modifier = Modifier
             .fillMaxHeight()
             .widthIn(min = 300.dp, max = 328.dp),
@@ -707,28 +679,12 @@ private fun GeminiFloatingDrawerContent(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    when {
-                        hasDrawerPackWallpaper -> Modifier
-                        isRetro -> Modifier.retroGridCanvas(dark = dark)
-                        isHakimi -> Modifier.hakimiStarfieldCanvas(dark = dark)
-                        else -> Modifier
-                    },
-                )
                 .drawBehind {
-                    val strokeW = when {
-                        isRetro -> 2.dp.toPx()
-                        isHakimi -> 1.5.dp.toPx()
-                        else -> 0.75.dp.toPx()
-                    }
+                    val strokeW = 0.75.dp.toPx()
                     val x = size.width - strokeW * 0.5f
-                    val insetY = if (isRetro) 6.dp.toPx() else 24.dp.toPx()
+                    val insetY = 24.dp.toPx()
                     drawLine(
-                        color = when {
-                            isRetro -> retro.border
-                            isHakimi -> hakimi.inkOutline
-                            else -> palette.border
-                        },
+                        color = palette.border,
                         start = Offset(x, insetY),
                         end = Offset(x, (size.height - insetY).coerceAtLeast(insetY)),
                         strokeWidth = strokeW,
@@ -757,26 +713,14 @@ private fun GeminiFloatingDrawerContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 28.dp) {
-                            if (isHakimi) {
-                                HakimiGeminiAvatar(
-                                    size = 28.dp,
-                                    dark = dark,
-                                    mood = resolveHakimiConnectionMood(
-                                        isConnected = connectionState == ConnectionState.CONNECTED,
-                                        isConnecting = connectionState == ConnectionState.CONNECTING,
-                                    ),
-                                )
-                            } else {
-                                KcIcon(
-                                    resId = R.drawable.ic_apsis_mark,
-                                    size = 24.dp,
-                                    tint = Color.Unspecified,
-                                )
-                            }
+                            KcIcon(
+                                resId = R.drawable.ic_apsis_mark,
+                                size = 24.dp,
+                                tint = Color.Unspecified,
+                            )
                         }
                         Text(
-                            text = activeDrawerPack?.effectiveDrawerBrand
-                                ?: if (isHakimi) "Apsis ✦" else "Apsis",
+                            text = activeDrawerPack?.effectiveDrawerBrand ?: "Apsis",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.2).sp,
@@ -794,69 +738,28 @@ private fun GeminiFloatingDrawerContent(
                             modifier = Modifier
                                 .size(34.dp)
                                 .springPress(0.90f)
-                                .then(
-                                    if (isRetro) {
-                                        Modifier.retroHardBox(
-                                            cornerRadius = 5.dp,
-                                            backgroundColor = retro.card,
-                                            borderColor = retro.border,
-                                            shadowColor = retro.hardShadow,
-                                            borderWidth = 1.5.dp,
-                                            shadowOffsetX = 1.5.dp,
-                                            shadowOffsetY = 2.dp,
-                                            topBevelColor = retro.topBevel,
-                                        )
-                                    } else {
-                                        Modifier
-                                            .clip(CircleShape)
-                                            .background(palette.cardAlt.copy(alpha = if (dark) 0.60f else 0.85f))
-                                            .border(0.75.dp, palette.border, CircleShape)
-                                    },
-                                )
+                                .clip(CircleShape)
+                                .background(palette.cardAlt.copy(alpha = if (dark) 0.60f else 0.85f))
+                                .border(0.75.dp, palette.border, CircleShape)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onAddProject()
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (isRetro) {
-                                KcIcon(
-                                    resId = R.drawable.ic_px_folder_plus,
-                                    contentDescription = "添加项目",
-                                    tint = retro.foreground,
-                                    size = 15.dp,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.CreateNewFolder,
-                                    contentDescription = "添加项目",
-                                    tint = palette.secondaryText,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.CreateNewFolder,
+                                contentDescription = "添加项目",
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                         Row(
                             modifier = Modifier
                                 .springPress(0.94f)
-                                .then(
-                                    if (isRetro) {
-                                        Modifier.retroHardBox(
-                                            cornerRadius = 5.dp,
-                                            backgroundColor = retro.sendYellow,
-                                            borderColor = retro.border,
-                                            shadowColor = retro.hardShadow,
-                                            borderWidth = 1.75.dp,
-                                            shadowOffsetX = 2.dp,
-                                            shadowOffsetY = 2.dp,
-                                            topBevelColor = retro.sendYellowHighlight,
-                                        )
-                                    } else {
-                                        Modifier
-                                            .clip(CircleShape)
-                                            .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.12f))
-                                            .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
-                                    },
-                                )
+                                .clip(CircleShape)
+                                .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.12f))
+                                .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onStartNewChat()
@@ -868,15 +771,14 @@ private fun GeminiFloatingDrawerContent(
                             KcIcon(
                                 resId = R.drawable.ic_kc_new_chat,
                                 size = 14.dp,
-                                tint = if (isRetro) retro.sendYellowInk else palette.accent,
+                                tint = palette.accent,
                             )
                             Text(
                                 text = "新对话",
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
-                                    fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                    fontWeight = FontWeight.SemiBold,
                                 ),
-                                color = if (isRetro) retro.sendYellowInk else palette.accent,
+                                color = palette.accent,
                             )
                         }
                     }
@@ -886,16 +788,9 @@ private fun GeminiFloatingDrawerContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(
-                            if (isRetro) {
-                                Modifier.retroInputWell(dark = dark, cornerRadius = 5.dp)
-                            } else {
-                                Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(palette.cardAlt.copy(alpha = if (dark) 0.58f else 0.85f))
-                                    .border(0.75.dp, searchBorderColor, RoundedCornerShape(14.dp))
-                            },
-                        )
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.cardAlt.copy(alpha = if (dark) 0.58f else 0.85f))
+                        .border(0.75.dp, searchBorderColor, RoundedCornerShape(14.dp))
                         .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -947,32 +842,16 @@ private fun GeminiFloatingDrawerContent(
                     }
                 }
 
-                // 待审批提醒胶囊 / 掌机明黄告警条
+                // 待审批提醒胶囊
                 if (attentionCount > 0) {
                     val waitingThread = threads.firstOrNull { it.status == "waiting" }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .springPress(0.97f)
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroHardBox(
-                                        cornerRadius = 6.dp,
-                                        backgroundColor = retro.sendYellow,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.75.dp,
-                                        shadowOffsetX = 2.dp,
-                                        shadowOffsetY = 2.dp,
-                                        topBevelColor = retro.sendYellowHighlight,
-                                    )
-                                } else {
-                                    Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(palette.warning.copy(alpha = if (dark) 0.15f else 0.12f))
-                                        .border(0.75.dp, palette.warning.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
-                                },
-                            )
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.warning.copy(alpha = if (dark) 0.15f else 0.12f))
+                            .border(0.75.dp, palette.warning.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 waitingThread?.let { onSelectThread(it.id) }
@@ -981,17 +860,13 @@ private fun GeminiFloatingDrawerContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (isRetro) {
-                            KcIcon(resId = R.drawable.ic_px_warn, size = 14.dp, tint = retro.sendYellowInk)
-                        } else {
-                            StatusDot(palette.warning)
-                        }
+                        StatusDot(palette.warning)
                         Text(
                             text = "$attentionCount 个会话等待确认权限",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
+                                fontWeight = FontWeight.SemiBold,
                             ),
-                            color = if (isRetro) retro.sendYellowInk else palette.warning,
+                            color = palette.warning,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -999,17 +874,17 @@ private fun GeminiFloatingDrawerContent(
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = if (isRetro) retro.sendYellowInk else palette.warning,
+                            tint = palette.warning,
                             modifier = Modifier.size(16.dp),
                         )
                     }
                 }
 
-                // 按项目树状分组的会话列表（掌机模式下升级为独立工作区卡带盒）
+                // 按项目树状分组的会话列表
                 val railColor = palette.secondaryText.copy(alpha = if (dark) 0.18f else 0.22f)
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(if (isRetro) 8.dp else 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     contentPadding = PaddingValues(vertical = 2.dp),
                 ) {
                     orderedProjects.forEach { proj ->
@@ -1022,23 +897,7 @@ private fun GeminiFloatingDrawerContent(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .animateItem(placementSpec = MotionTokens.PlacementSpring)
-                                    .then(
-                                        if (isRetro) {
-                                            Modifier.retroHardBox(
-                                                cornerRadius = 7.dp,
-                                                backgroundColor = retro.card,
-                                                borderColor = retro.border,
-                                                shadowColor = retro.hardShadow,
-                                                borderWidth = 1.75.dp,
-                                                shadowOffsetX = 2.dp,
-                                                shadowOffsetY = 2.5.dp,
-                                                topBevelColor = retro.topBevel,
-                                            )
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
+                                    .animateItem(placementSpec = MotionTokens.PlacementSpring),
                             ) {
                                 val chevronRot by animateFloatAsState(
                                     targetValue = if (!isCollapsed && hasThreads) 90f else 0f,
@@ -1048,22 +907,7 @@ private fun GeminiFloatingDrawerContent(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .then(
-                                            if (isRetro) {
-                                                Modifier
-                                                    .clip(
-                                                        RoundedCornerShape(
-                                                            topStart = 5.dp,
-                                                            topEnd = 5.dp,
-                                                            bottomStart = if (!isCollapsed && hasThreads) 0.dp else 5.dp,
-                                                            bottomEnd = if (!isCollapsed && hasThreads) 0.dp else 5.dp,
-                                                        ),
-                                                    )
-                                                    .background(palette.cardAlt)
-                                            } else {
-                                                Modifier.clip(RoundedCornerShape(12.dp))
-                                            },
-                                        )
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             if (hasThreads) {
@@ -1075,12 +919,7 @@ private fun GeminiFloatingDrawerContent(
                                                 onNewThreadInProject(proj.id)
                                             }
                                         }
-                                        .padding(
-                                            start = if (isRetro) 8.dp else 4.dp,
-                                            end = if (isRetro) 8.dp else 4.dp,
-                                            top = if (isRetro) 7.dp else 6.dp,
-                                            bottom = if (isRetro) 7.dp else 6.dp,
-                                        ),
+                                        .padding(horizontal = 4.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
@@ -1100,21 +939,12 @@ private fun GeminiFloatingDrawerContent(
                                         Box(
                                             modifier = Modifier
                                                 .size(22.dp)
-                                                .clip(RoundedCornerShape(if (isRetro) 4.dp else 7.dp))
+                                                .clip(RoundedCornerShape(7.dp))
                                                 .background(
                                                     when {
-                                                        isRetro && hasRunningOrWaiting -> retro.sendYellow
-                                                        isRetro -> retro.card
                                                         hasRunningOrWaiting -> palette.accent.copy(alpha = if (dark) 0.18f else 0.12f)
                                                         hasThreads -> palette.cardAlt.copy(alpha = if (dark) 0.78f else 0.92f)
                                                         else -> palette.cardAlt.copy(alpha = if (dark) 0.42f else 0.58f)
-                                                    },
-                                                )
-                                                .then(
-                                                    if (isRetro) {
-                                                        Modifier.border(1.25.dp, retro.border, RoundedCornerShape(4.dp))
-                                                    } else {
-                                                        Modifier
                                                     },
                                                 ),
                                             contentAlignment = Alignment.Center,
@@ -1123,9 +953,6 @@ private fun GeminiFloatingDrawerContent(
                                                 resId = R.drawable.ic_kc_folder,
                                                 size = 13.dp,
                                                 tint = when {
-                                                    isRetro && hasRunningOrWaiting -> retro.sendYellowInk
-                                                    isRetro && hasThreads -> retro.foreground
-                                                    isRetro -> palette.mutedText
                                                     hasRunningOrWaiting -> palette.accent
                                                     hasThreads -> palette.secondaryText
                                                     else -> palette.mutedText
@@ -1148,63 +975,33 @@ private fun GeminiFloatingDrawerContent(
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontSize = 10.sp,
                                                     fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                                    fontWeight = if (isRetro) FontWeight.Bold else FontWeight.Normal,
+                                                    fontWeight = FontWeight.Normal,
                                                 ),
-                                                color = if (isRetro) retro.lcdInk else palette.mutedText,
+                                                color = palette.mutedText,
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(if (isRetro) 4.dp else 5.dp))
-                                                    .background(
-                                                        if (isRetro) retro.lcdBg
-                                                        else palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.85f),
-                                                    )
-                                                    .then(
-                                                        if (isRetro) Modifier.border(1.dp, retro.border, RoundedCornerShape(4.dp))
-                                                        else Modifier,
-                                                    )
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.85f))
                                                     .padding(horizontal = 5.dp, vertical = 1.dp),
                                             )
                                         }
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .size(if (isRetro) 23.dp else 26.dp)
+                                            .size(26.dp)
                                             .springPress(0.88f)
-                                            .then(
-                                                if (isRetro) {
-                                                    Modifier.retroHardBox(
-                                                        cornerRadius = 4.dp,
-                                                        backgroundColor = retro.card,
-                                                        borderColor = retro.border,
-                                                        shadowColor = retro.hardShadow,
-                                                        borderWidth = 1.25.dp,
-                                                        shadowOffsetX = 1.dp,
-                                                        shadowOffsetY = 1.5.dp,
-                                                    )
-                                                } else {
-                                                    Modifier.clip(CircleShape)
-                                                },
-                                            )
+                                            .clip(CircleShape)
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 onNewThreadInProject(proj.id)
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        if (isRetro) {
-                                            KcIcon(
-                                                resId = R.drawable.ic_px_plus,
-                                                contentDescription = "在 ${proj.name} 新建会话",
-                                                tint = retro.foreground,
-                                                size = 12.dp,
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Add,
-                                                contentDescription = "在 ${proj.name} 新建会话",
-                                                tint = palette.mutedText,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "在 ${proj.name} 新建会话",
+                                            tint = palette.mutedText,
+                                            modifier = Modifier.size(16.dp),
+                                        )
                                     }
                                 }
 
@@ -1222,39 +1019,20 @@ private fun GeminiFloatingDrawerContent(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .then(
-                                                if (isRetro) {
-                                                    Modifier
-                                                        .drawBehind {
-                                                            drawLine(
-                                                                color = retro.border,
-                                                                start = Offset(0f, 0f),
-                                                                end = Offset(size.width, 0f),
-                                                                strokeWidth = 1.5.dp.toPx(),
-                                                            )
-                                                        }
-                                                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                                                } else {
-                                                    Modifier
-                                                        .drawBehind {
-                                                            val x = 14.dp.toPx()
-                                                            drawLine(
-                                                                color = railColor,
-                                                                start = Offset(x, 2.dp.toPx()),
-                                                                end = Offset(x, (size.height - 8.dp.toPx()).coerceAtLeast(2.dp.toPx())),
-                                                                strokeWidth = 1.2.dp.toPx(),
-                                                                cap = StrokeCap.Round,
-                                                            )
-                                                        }
-                                                        .padding(start = 22.dp, top = 2.dp, bottom = 4.dp)
-                                                },
-                                            ),
+                                            .drawBehind {
+                                                val x = 14.dp.toPx()
+                                                drawLine(
+                                                    color = railColor,
+                                                    start = Offset(x, 2.dp.toPx()),
+                                                    end = Offset(x, (size.height - 8.dp.toPx()).coerceAtLeast(2.dp.toPx())),
+                                                    strokeWidth = 1.2.dp.toPx(),
+                                                    cap = StrokeCap.Round,
+                                                )
+                                            }
+                                            .padding(start = 22.dp, top = 2.dp, bottom = 4.dp),
                                         verticalArrangement = Arrangement.spacedBy(3.dp),
                                     ) {
-                                        projThreads.forEachIndexed { thIdx, thread ->
-                                            if (isRetro && thIdx > 0) {
-                                                EditorialHairline(startIndent = 6.dp, endIndent = 6.dp)
-                                            }
+                                        projThreads.forEach { thread ->
                                             DrawerThreadRow(
                                                 thread = thread,
                                                 selected = thread.id == activeThreadId,
@@ -1420,33 +1198,12 @@ private fun GeminiFloatingDrawerContent(
 
                     if (filteredThreads.isEmpty() && projects.isEmpty()) {
                         item(key = "empty_drawer") {
-                            if (isHakimi) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 20.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    HakimiGeminiAvatar(
-                                        size = 56.dp,
-                                        dark = dark,
-                                        mood = if (searchQuery.isNotBlank()) HakimiAvatarMood.THINKING else HakimiAvatarMood.IDLE,
-                                    )
-                                    Text(
-                                        text = if (searchQuery.isNotBlank()) "没找到匹配的会话或项目喵…" else "还没有会话呢，点右上角「新对话」找我吧 ✦",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = palette.secondaryText,
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    text = if (searchQuery.isNotBlank()) "未找到匹配的会话或项目" else "暂无会话，点击右上角「新对话」直接开始。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.mutedText,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 18.dp),
-                                )
-                            }
+                            Text(
+                                text = if (searchQuery.isNotBlank()) "未找到匹配的会话或项目" else "暂无会话，点击右上角「新对话」直接开始。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 18.dp),
+                            )
                         }
                     }
                 }
@@ -1460,32 +1217,9 @@ private fun GeminiFloatingDrawerContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(
-                            when {
-                                isRetro -> Modifier.retroHardBox(
-                                    cornerRadius = 7.dp,
-                                    backgroundColor = retro.consoleShell,
-                                    borderColor = retro.border,
-                                    shadowColor = retro.hardShadow,
-                                    borderWidth = 1.75.dp,
-                                    shadowOffsetX = 2.dp,
-                                    shadowOffsetY = 2.5.dp,
-                                    topBevelColor = retro.topBevel,
-                                )
-                                isHakimi -> Modifier.hakimiAnimeCard(
-                                    cornerRadius = 18.dp,
-                                    dark = dark,
-                                    backgroundColor = hakimi.cardBg,
-                                    accentBorder = if (connectionState == ConnectionState.CONNECTED) hakimi.goldTrim else hakimi.eyeLeftRuby,
-                                    shadowOffsetY = 2.5.dp,
-                                    showSparkle = false,
-                                )
-                                else -> Modifier
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f))
-                                    .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
-                            },
-                        ),
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f))
+                        .border(0.75.dp, palette.border, RoundedCornerShape(18.dp)),
                 ) {
                     Row(
                         modifier = Modifier
@@ -1502,27 +1236,20 @@ private fun GeminiFloatingDrawerContent(
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
-                                .then(
-                                    if (isRetro) {
-                                        Modifier.retroLcdScreen(dark = dark, cornerRadius = 4.dp, borderWidth = 1.25.dp)
-                                    } else {
-                                        Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(connColor.copy(alpha = if (dark) 0.16f else 0.12f))
-                                    },
-                                ),
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(connColor.copy(alpha = if (dark) 0.16f else 0.12f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             KcIcon(
                                 resId = R.drawable.ic_kc_host,
                                 size = 14.5.dp,
-                                tint = if (isRetro) retro.lcdInk else connColor,
+                                tint = connColor,
                             )
                         }
                         Text(
                             text = hostname,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
+                                fontWeight = FontWeight.SemiBold,
                             ),
                             color = palette.foreground,
                             maxLines = 1,
@@ -1531,15 +1258,8 @@ private fun GeminiFloatingDrawerContent(
                         )
                         Row(
                             modifier = Modifier
-                                .then(
-                                    if (isRetro) {
-                                        Modifier.retroLcdScreen(dark = dark, cornerRadius = 4.dp, borderWidth = 1.25.dp)
-                                    } else {
-                                        Modifier
-                                            .clip(CircleShape)
-                                            .background(connColor.copy(alpha = if (dark) 0.15f else 0.11f))
-                                    },
-                                )
+                                .clip(CircleShape)
+                                .background(connColor.copy(alpha = if (dark) 0.15f else 0.11f))
                                 .padding(horizontal = 7.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1555,9 +1275,9 @@ private fun GeminiFloatingDrawerContent(
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.5.sp,
                                     fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                    fontWeight = if (isRetro) FontWeight.Bold else FontWeight.Medium,
+                                    fontWeight = FontWeight.Medium,
                                 ),
-                                color = if (isRetro) retro.lcdInk else connColor,
+                                color = connColor,
                             )
                         }
                         Icon(
@@ -1594,9 +1314,9 @@ private fun GeminiFloatingDrawerContent(
                         )
                         Box(
                             modifier = Modifier
-                                .width(if (isRetro) 1.5.dp else 0.5.dp)
+                                .width(0.5.dp)
                                 .height(18.dp)
-                                .background(if (isRetro) retro.border else palette.border),
+                                .background(palette.border),
                         )
                         DrawerDockActionTile(
                             icon = {
@@ -1616,9 +1336,9 @@ private fun GeminiFloatingDrawerContent(
                         )
                         Box(
                             modifier = Modifier
-                                .width(if (isRetro) 1.5.dp else 0.5.dp)
+                                .width(0.5.dp)
                                 .height(18.dp)
-                                .background(if (isRetro) retro.border else palette.border),
+                                .background(palette.border),
                         )
                         DrawerDockActionTile(
                             icon = {
@@ -1657,9 +1377,9 @@ private fun GeminiFloatingDrawerContent(
                         )
                         Box(
                             modifier = Modifier
-                                .width(if (isRetro) 1.5.dp else 0.5.dp)
+                                .width(0.5.dp)
                                 .height(18.dp)
-                                .background(if (isRetro) retro.border else palette.border),
+                                .background(palette.border),
                         )
                         DrawerDockActionTile(
                             icon = { KcIcon(resId = R.drawable.ic_kc_globe, size = 15.dp, tint = palette.secondaryText) },
@@ -1672,32 +1392,18 @@ private fun GeminiFloatingDrawerContent(
                         )
                         Box(
                             modifier = Modifier
-                                .width(if (isRetro) 1.5.dp else 0.5.dp)
+                                .width(0.5.dp)
                                 .height(18.dp)
-                                .background(if (isRetro) retro.border else palette.border),
+                                .background(palette.border),
                         )
                         DrawerDockActionTile(
                             icon = {
-                                when (LocalUiMaterialStyle.current) {
-                                    UiMaterialStyle.RETRO_LCD -> KcIcon(
-                                        resId = R.drawable.ic_px_settings,
-                                        contentDescription = "设置",
-                                        tint = palette.secondaryText,
-                                        size = 15.dp,
-                                    )
-                                    UiMaterialStyle.ANIME_HAKIMI -> KcIcon(
-                                        resId = R.drawable.ic_hk_settings,
-                                        contentDescription = "设置",
-                                        tint = palette.secondaryText,
-                                        size = 16.dp,
-                                    )
-                                    else -> Icon(
-                                        imageVector = Icons.Rounded.Tune,
-                                        contentDescription = "设置",
-                                        tint = palette.secondaryText,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "设置",
+                                    tint = palette.secondaryText,
+                                    modifier = Modifier.size(15.dp),
+                                )
                             },
                             label = "设置",
                             modifier = Modifier.weight(1f),
@@ -1726,8 +1432,6 @@ private fun DrawerThreadRow(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val isRetroRow = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retroRow = retroLcdTokens(dark)
     var menuOpen by remember { mutableStateOf(false) }
 
     val rowBgState = animateColorAsState(
@@ -1763,26 +1467,19 @@ private fun DrawerThreadRow(
         modifier = Modifier
             .fillMaxWidth()
             .springPress(0.985f)
-            .then(
-                if (isRetroRow && selected) {
-                    Modifier.retroLcdScreen(dark = dark, cornerRadius = 5.dp, borderWidth = 1.5.dp)
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(if (isRetroRow) 5.dp else 13.dp))
-                        .drawBehind {
-                            val radiusPx = (if (isRetroRow) 5.dp else 13.dp).toPx()
-                            val cr = CornerRadius(radiusPx, radiusPx)
-                            val bg = rowBgState.value
-                            if (bg.alpha > 0.005f) {
-                                drawRoundRect(color = bg, cornerRadius = cr)
-                            }
-                            val bd = rowBorderState.value
-                            if (bd.alpha > 0.005f) {
-                                drawRoundRect(color = bd, cornerRadius = cr, style = Stroke(width = 0.75.dp.toPx()))
-                            }
-                        }
-                },
-            )
+            .clip(RoundedCornerShape(13.dp))
+            .drawBehind {
+                val radiusPx = 13.dp.toPx()
+                val cr = CornerRadius(radiusPx, radiusPx)
+                val bg = rowBgState.value
+                if (bg.alpha > 0.005f) {
+                    drawRoundRect(color = bg, cornerRadius = cr)
+                }
+                val bd = rowBorderState.value
+                if (bd.alpha > 0.005f) {
+                    drawRoundRect(color = bd, cornerRadius = cr, style = Stroke(width = 0.75.dp.toPx()))
+                }
+            }
             .clickable(onClick = onClick)
             .padding(start = 8.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1795,31 +1492,22 @@ private fun DrawerThreadRow(
         ) {
             Box(
                 modifier = Modifier
-                    .width(if (isRetroRow) 4.dp else 3.dp)
+                    .width(3.dp)
                     .height(24.dp)
-                    .clip(if (isRetroRow) RoundedCornerShape(1.5.dp) else CircleShape)
-                    .background(if (isRetroRow) retroRow.sendYellow else palette.accent)
-                    .then(
-                        if (isRetroRow) Modifier.border(1.dp, retroRow.border, RoundedCornerShape(1.5.dp))
-                        else Modifier,
-                    ),
+                    .clip(CircleShape)
+                    .background(palette.accent),
             )
         }
         Box(
             modifier = Modifier
                 .size(24.dp)
-                .clip(RoundedCornerShape(if (isRetroRow) 4.dp else 8.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(
-                    when {
-                        isRetroRow && selected -> retroRow.card
-                        isRetroRow -> palette.cardAlt
-                        selected -> palette.accent.copy(alpha = if (dark) 0.18f else 0.14f)
-                        else -> palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.85f)
+                    if (selected) {
+                        palette.accent.copy(alpha = if (dark) 0.18f else 0.14f)
+                    } else {
+                        palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.85f)
                     },
-                )
-                .then(
-                    if (isRetroRow) Modifier.border(1.dp, retroRow.border, RoundedCornerShape(4.dp))
-                    else Modifier,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -1974,11 +1662,6 @@ private fun GeminiWelcomeCanvas(
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val welcomeMaterialStyle = LocalUiMaterialStyle.current
-    val isRetro = welcomeMaterialStyle == UiMaterialStyle.RETRO_LCD
-    val isHakimi = welcomeMaterialStyle == UiMaterialStyle.ANIME_HAKIMI
-    val retro = retroLcdTokens(dark)
-    val hakimi = hakimiTokens(dark)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -2082,11 +1765,10 @@ private fun GeminiWelcomeCanvas(
         modifier = Modifier
             .fillMaxSize()
             .then(
-                when {
-                    hasHomePackWallpaper -> Modifier.background(palette.canvas)
-                    isRetro -> Modifier.retroGridCanvas(dark = dark)
-                    isHakimi -> Modifier.hakimiStarfieldCanvas(dark = dark)
-                    else -> Modifier
+                if (hasHomePackWallpaper) {
+                    Modifier.background(palette.canvas)
+                } else {
+                    Modifier
                         .background(palette.canvas)
                         .background(
                             Brush.radialGradient(
@@ -2150,11 +1832,17 @@ private fun GeminiWelcomeCanvas(
                             )
                         }
                     }
+                    val haloShadow = androidx.compose.ui.graphics.Shadow(
+                        color = palette.canvas.copy(alpha = if (dark) 0.82f else 0.90f),
+                        offset = Offset(0f, 1.5f),
+                        blurRadius = 12f,
+                    )
                     Text(
                         text = activeHomePack.effectiveHomeGreeting ?: "今天想构建什么？",
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = (-0.5).sp,
+                            shadow = haloShadow,
                         ),
                         color = palette.foreground,
                     )
@@ -2164,27 +1852,10 @@ private fun GeminiWelcomeCanvas(
                         } else {
                             "左上角打开侧边栏选择或添加宿主机项目"
                         },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.mutedText,
+                        style = MaterialTheme.typography.bodyMedium.copy(shadow = haloShadow),
+                        color = palette.secondaryText,
                     )
                 }
-            } else if (isHakimi) {
-                HakimiWelcomeStage(
-                    dark = dark,
-                    workspaceLabel = if (selectedProject != null) {
-                        "当前工作区：${selectedProject.name} · 戳我互动或直接开聊 ✦"
-                    } else {
-                        "左上角打开侧边栏选择或添加宿主机项目"
-                    },
-                    onSelectStarter = { prompt, sendImmediately ->
-                        if (sendImmediately) {
-                            launchWithPrompt(prompt)
-                        } else {
-                            heroText = prompt
-                        }
-                    },
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                )
             } else {
                 Column(
                     modifier = Modifier.padding(horizontal = 20.dp),
@@ -2224,32 +1895,16 @@ private fun GeminiWelcomeCanvas(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = if (isRetro) 3.dp else 0.dp),
+                        .padding(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     starters.forEach { (prompt, iconRes, badgeTint) ->
                         Row(
                             modifier = Modifier
                                 .springPress(0.95f)
-                                .then(
-                                    if (isRetro) {
-                                        Modifier.retroHardBox(
-                                            cornerRadius = 6.dp,
-                                            backgroundColor = retro.card,
-                                            borderColor = retro.border,
-                                            shadowColor = retro.hardShadow,
-                                            borderWidth = 1.5.dp,
-                                            shadowOffsetX = 2.dp,
-                                            shadowOffsetY = 2.dp,
-                                            topBevelColor = retro.topBevel,
-                                        )
-                                    } else {
-                                        Modifier
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(palette.card)
-                                            .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
-                                    },
-                                )
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(palette.card)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
                                 .clickable { launchWithPrompt(prompt) }
                                 .padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2258,7 +1913,7 @@ private fun GeminiWelcomeCanvas(
                             Box(
                                 modifier = Modifier
                                     .size(24.dp)
-                                    .clip(RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(badgeTint.copy(alpha = if (dark) 0.18f else 0.13f)),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -2267,7 +1922,7 @@ private fun GeminiWelcomeCanvas(
                             Text(
                                 text = prompt,
                                 style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = if (isRetro) FontWeight.Bold else FontWeight.Medium,
+                                    fontWeight = FontWeight.Medium,
                                 ),
                                 color = palette.foreground,
                             )
@@ -2275,6 +1930,8 @@ private fun GeminiWelcomeCanvas(
                     }
                 }
             }
+
+            val homeCardAlpha = if (hasHomePackWallpaper) activeHomePack.effectiveCardAlpha else 1f
 
             // Quick Resume Card for the chat the user just navigated back from
             if (lastVisitedThread != null) {
@@ -2284,68 +1941,37 @@ private fun GeminiWelcomeCanvas(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
                         .springPress(0.97f)
-                        .then(
-                            when {
-                                isRetro -> Modifier.retroLcdScreen(
-                                    dark = dark,
-                                    cornerRadius = 7.dp,
-                                    borderWidth = 1.75.dp,
-                                    hardShadowOffset = 2.5.dp,
-                                )
-                                isHakimi -> Modifier.hakimiAnimeCard(
-                                    cornerRadius = 20.dp,
-                                    dark = dark,
-                                    backgroundColor = hakimi.cardBg,
-                                    accentBorder = hakimi.goldTrim,
-                                    shadowOffsetY = 2.5.dp,
-                                    showSparkle = true,
-                                )
-                                else -> Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(palette.accent.copy(alpha = if (dark) 0.13f else 0.08f))
-                                    .border(0.85.dp, palette.accent.copy(alpha = if (dark) 0.38f else 0.28f), RoundedCornerShape(20.dp))
-                            },
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            if (hasHomePackWallpaper) palette.card.copy(alpha = homeCardAlpha)
+                            else palette.accent.copy(alpha = if (dark) 0.13f else 0.08f),
                         )
+                        .border(0.85.dp, palette.accent.copy(alpha = if (dark) 0.38f else 0.28f), RoundedCornerShape(20.dp))
                         .clickable { onOpenExistingThread(lastVisitedThread.id) }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
-                    if (!isHakimi) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(34.dp)
-                                .clip(CircleShape)
-                                .background(palette.accent),
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.card.copy(alpha = if (dark) 0.88f else 0.96f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ProviderBrandIcon(
+                            provider = lastVisitedThread.provider,
+                            modelId = lastVisitedThread.modelId,
+                            engine = lastVisitedThread.engine,
+                            size = 18.dp,
                         )
-                    }
-                    if (isHakimi) {
-                        HakimiGeminiAvatar(
-                            size = 34.dp,
-                            dark = dark,
-                            mood = when (lastVisitedThread.status) {
-                                "running" -> HakimiAvatarMood.THINKING
-                                "error", "failed", "timeout" -> HakimiAvatarMood.HISSING
-                                "waiting" -> HakimiAvatarMood.ALERT
-                                else -> HakimiAvatarMood.IDLE
-                            },
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.card.copy(alpha = if (dark) 0.88f else 0.96f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            ProviderBrandIcon(
-                                provider = lastVisitedThread.provider,
-                                modelId = lastVisitedThread.modelId,
-                                engine = lastVisitedThread.engine,
-                                size = 18.dp,
-                            )
-                        }
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -2398,31 +2024,9 @@ private fun GeminiWelcomeCanvas(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(
-                                when {
-                                    isRetro -> Modifier.retroHardBox(
-                                        cornerRadius = 7.dp,
-                                        backgroundColor = retro.card,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.75.dp,
-                                        shadowOffsetX = 2.5.dp,
-                                        shadowOffsetY = 2.5.dp,
-                                        topBevelColor = retro.topBevel,
-                                    )
-                                    isHakimi -> Modifier.hakimiAnimeCard(
-                                        cornerRadius = 20.dp,
-                                        dark = dark,
-                                        backgroundColor = hakimi.cardBg,
-                                        shadowOffsetY = 2.5.dp,
-                                        showSparkle = false,
-                                    )
-                                    else -> Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(palette.card)
-                                        .border(0.75.dp, palette.border, RoundedCornerShape(20.dp))
-                                },
-                            ),
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(palette.card.copy(alpha = homeCardAlpha))
+                            .border(0.75.dp, palette.border, RoundedCornerShape(20.dp)),
                     ) {
                         recentThreads.forEachIndexed { idx, thread ->
                             if (idx > 0) EditorialHairline(startIndent = 54.dp)
@@ -2538,32 +2142,9 @@ private fun GeminiWelcomeCanvas(
                         .weight(1f)
                         .fillMaxHeight()
                         .springPress(0.97f)
-                        .then(
-                            when {
-                                isRetro -> Modifier.retroHardBox(
-                                    cornerRadius = 7.dp,
-                                    backgroundColor = retro.card,
-                                    borderColor = retro.border,
-                                    shadowColor = retro.hardShadow,
-                                    borderWidth = 1.75.dp,
-                                    shadowOffsetX = 2.5.dp,
-                                    shadowOffsetY = 2.5.dp,
-                                    topBevelColor = retro.topBevel,
-                                )
-                                isHakimi -> Modifier.hakimiAnimeCard(
-                                    cornerRadius = 18.dp,
-                                    dark = dark,
-                                    backgroundColor = hakimi.cardBg,
-                                    accentBorder = if (minQuotaPct != null && minQuotaPct < 25) hakimi.eyeRightGold else null,
-                                    shadowOffsetY = 2.5.dp,
-                                    showSparkle = false,
-                                )
-                                else -> Modifier
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(palette.card)
-                                    .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
-                            },
-                        )
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.card.copy(alpha = homeCardAlpha))
+                        .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
                         .clickable(onClick = onOpenUsage)
                         .padding(horizontal = 13.dp, vertical = 11.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -2624,32 +2205,9 @@ private fun GeminiWelcomeCanvas(
                         .weight(1f)
                         .fillMaxHeight()
                         .springPress(0.97f)
-                        .then(
-                            when {
-                                isRetro -> Modifier.retroHardBox(
-                                    cornerRadius = 7.dp,
-                                    backgroundColor = retro.card,
-                                    borderColor = retro.border,
-                                    shadowColor = retro.hardShadow,
-                                    borderWidth = 1.75.dp,
-                                    shadowOffsetX = 2.5.dp,
-                                    shadowOffsetY = 2.5.dp,
-                                    topBevelColor = retro.topBevel,
-                                )
-                                isHakimi -> Modifier.hakimiAnimeCard(
-                                    cornerRadius = 18.dp,
-                                    dark = dark,
-                                    backgroundColor = hakimi.cardBg,
-                                    accentBorder = if (hostOnline) null else hakimi.eyeLeftRuby,
-                                    shadowOffsetY = 2.5.dp,
-                                    showSparkle = false,
-                                )
-                                else -> Modifier
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(palette.card)
-                                    .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
-                            },
-                        )
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.card.copy(alpha = homeCardAlpha))
+                        .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
                         .clickable(onClick = onOpenHost)
                         .padding(horizontal = 13.dp, vertical = 11.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -2680,7 +2238,7 @@ private fun GeminiWelcomeCanvas(
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = palette.accent,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(if (isRetro) 4.dp else 999.dp))
+                                .clip(RoundedCornerShape(999.dp))
                                 .background(palette.accentSoft)
                                 .clickable { showHostFleetSheet = true }
                                 .padding(horizontal = 6.dp, vertical = 1.5.dp),
@@ -2782,31 +2340,18 @@ private fun GeminiWelcomeCanvas(
                             .weight(1f)
                             .height(44.dp)
                             .springPress(0.97f)
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroLcdScreen(
-                                        dark = dark,
-                                        cornerRadius = 6.dp,
-                                        borderWidth = 1.75.dp,
-                                        hardShadowOffset = 2.dp,
-                                    )
-                                } else {
-                                    Modifier.liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                                },
-                            )
+                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                             .clickable { onOpenNewThreadSheet(selectedProject?.id) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (!isRetro) {
-                            dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
-                                shape = CircleShape,
-                                modifier = Modifier.matchParentSize(),
-                            )
-                        }
+                        dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
+                            shape = CircleShape,
+                            modifier = Modifier.matchParentSize(),
+                        )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = if (isRetro) 11.dp else 14.dp),
+                            .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -2823,14 +2368,13 @@ private fun GeminiWelcomeCanvas(
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
                             Text(
-                                text = if (isRetro) defaultModelLabel.uppercase() else defaultModelLabel,
+                                text = defaultModelLabel,
                                 style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
-                                    fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                                    fontSize = if (isRetro) 12.sp else 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
                                     lineHeight = 16.sp,
                                 ),
-                                color = if (isRetro) retro.lcdInk else palette.foreground,
+                                color = palette.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -2838,11 +2382,10 @@ private fun GeminiWelcomeCanvas(
                                 Text(
                                     text = welcomeSubline,
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = if (isRetro) 10.sp else 10.5.sp,
-                                        fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                        fontSize = 10.5.sp,
                                         lineHeight = 12.sp,
                                     ),
-                                    color = if (isRetro) retro.lcdInkMuted else palette.mutedText,
+                                    color = palette.mutedText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -2852,7 +2395,7 @@ private fun GeminiWelcomeCanvas(
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "配置新会话模型与渠道",
-                            tint = if (isRetro) retro.lcdInk else palette.mutedText,
+                            tint = palette.mutedText,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -2925,7 +2468,7 @@ private fun GeminiWelcomeCanvas(
                     )
                 }
 
-                val heroComposerShape = if (isRetro) RoundedCornerShape(8.dp) else RoundedCornerShape(28.dp)
+                val heroComposerShape = RoundedCornerShape(28.dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2945,26 +2488,16 @@ private fun GeminiWelcomeCanvas(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            start = if (isRetro) 9.dp else 15.dp,
-                            end = if (isRetro) 9.dp else 12.dp,
-                            top = if (isRetro) 9.dp else 12.dp,
+                            start = 15.dp,
+                            end = 12.dp,
+                            top = 12.dp,
                             bottom = 9.dp,
                         ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (!heroVoiceState.isActive) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (isRetro) {
-                                        Modifier
-                                            .retroInputWell(dark = dark, cornerRadius = 5.dp)
-                                            .padding(horizontal = 10.dp, vertical = 9.dp)
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             if (heroText.isEmpty()) {
                                 val heroPackHint = activeHomePack?.effectiveComposerHint
@@ -3011,28 +2544,12 @@ private fun GeminiWelcomeCanvas(
                                     modifier = Modifier
                                         .size(32.dp)
                                         .springPress(0.90f)
-                                        .then(
-                                            if (isRetro) {
-                                                Modifier.retroHardBox(
-                                                    cornerRadius = 5.dp,
-                                                    backgroundColor = retro.card,
-                                                    borderColor = retro.border,
-                                                    shadowColor = retro.hardShadow,
-                                                    borderWidth = 1.5.dp,
-                                                    shadowOffsetX = 1.5.dp,
-                                                    shadowOffsetY = 2.dp,
-                                                    topBevelColor = retro.topBevel,
-                                                )
-                                            } else {
-                                                Modifier
-                                                    .clip(CircleShape)
-                                                    .background(palette.cardAlt.copy(alpha = 0.72f))
-                                            },
-                                        )
+                                        .clip(CircleShape)
+                                        .background(palette.cardAlt.copy(alpha = 0.72f))
                                         .clickable { onOpenNewThreadSheet(selectedProject?.id) },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    KcIcon(resId = R.drawable.ic_kc_plus, size = 16.dp, tint = if (isRetro) retro.foreground else palette.secondaryText)
+                                    KcIcon(resId = R.drawable.ic_kc_plus, size = 16.dp, tint = palette.secondaryText)
                                 }
 
                                 // Project Switcher Pill
@@ -3040,38 +2557,21 @@ private fun GeminiWelcomeCanvas(
                                     Row(
                                         modifier = Modifier
                                             .springPress(0.95f)
-                                            .then(
-                                                if (isRetro) {
-                                                    Modifier.retroHardBox(
-                                                        cornerRadius = 5.dp,
-                                                        backgroundColor = retro.lcdBg,
-                                                        borderColor = retro.border,
-                                                        shadowColor = retro.hardShadow,
-                                                        borderWidth = 1.5.dp,
-                                                        shadowOffsetX = 1.5.dp,
-                                                        shadowOffsetY = 2.dp,
-                                                        topBevelColor = retro.topBevel,
-                                                    )
-                                                } else {
-                                                    Modifier
-                                                        .clip(CircleShape)
-                                                        .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.13f))
-                                                        .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
-                                                },
-                                            )
+                                            .clip(CircleShape)
+                                            .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.13f))
+                                            .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
                                             .clickable { projectMenuOpen = true }
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        KcIcon(resId = R.drawable.ic_kc_folder, size = 13.dp, tint = if (isRetro) retro.lcdInk else palette.accent)
+                                        KcIcon(resId = R.drawable.ic_kc_folder, size = 13.dp, tint = palette.accent)
                                         Text(
                                             text = selectedProject?.name ?: "选择项目",
                                             style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
-                                                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                                fontWeight = FontWeight.SemiBold,
                                             ),
-                                            color = if (isRetro) retro.lcdInk else palette.accent,
+                                            color = palette.accent,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -3146,33 +2646,17 @@ private fun GeminiWelcomeCanvas(
                                 "send" -> {
                                     Box(
                                         modifier = Modifier
-                                            .size(width = if (isRetro) 38.dp else 36.dp, height = if (isRetro) 34.dp else 36.dp)
+                                            .size(36.dp)
                                             .springPress(0.90f)
-                                            .then(
-                                                if (isRetro) {
-                                                    Modifier.retroHardBox(
-                                                        cornerRadius = 5.dp,
-                                                        backgroundColor = retro.sendYellow,
-                                                        borderColor = retro.border,
-                                                        shadowColor = retro.hardShadow,
-                                                        borderWidth = 1.75.dp,
-                                                        shadowOffsetX = 2.dp,
-                                                        shadowOffsetY = 2.dp,
-                                                        topBevelColor = retro.sendYellowHighlight,
-                                                    )
-                                                } else {
-                                                    Modifier
-                                                        .clip(CircleShape)
-                                                        .background(palette.accent)
-                                                },
-                                            )
+                                            .clip(CircleShape)
+                                            .background(palette.accent)
                                             .clickable { launchWithPrompt(heroText) },
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         KcIcon(
                                             resId = R.drawable.ic_kc_send_up,
                                             size = 17.dp,
-                                            tint = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                                            tint = palette.onAccent,
                                         )
                                     }
                                 }

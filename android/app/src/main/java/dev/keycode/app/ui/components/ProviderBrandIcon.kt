@@ -11,40 +11,37 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.R
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 @Immutable
 enum class ModelProviderBrand(
     @DrawableRes val drawableRes: Int,
-    @DrawableRes val pixelDrawableRes: Int,
     val displayName: String,
     val brandColor: Color,
     val isAdaptiveInk: Boolean = false,
 ) {
-    GEMINI(R.drawable.ic_provider_gemini, R.drawable.ic_px_provider_gemini, "Google Gemini", Color(0xFF4285F4)),
-    ANTHROPIC(R.drawable.ic_provider_anthropic, R.drawable.ic_px_provider_anthropic, "Anthropic Claude", Color(0xFFD97757)),
-    OPENAI(R.drawable.ic_provider_openai, R.drawable.ic_px_provider_openai, "OpenAI", Color(0xFF10A37F)),
-    ANTIGRAVITY(R.drawable.ic_provider_antigravity, R.drawable.ic_px_provider_antigravity, "Antigravity", Color(0xFF7C9BFF)),
-    DEEPSEEK(R.drawable.ic_provider_deepseek, R.drawable.ic_px_provider_deepseek, "DeepSeek", Color(0xFF4D6BFE)),
-    XAI(R.drawable.ic_provider_xai, R.drawable.ic_px_provider_xai, "xAI Grok", Color(0xFFE8EAED), isAdaptiveInk = true),
-    QWEN(R.drawable.ic_provider_qwen, R.drawable.ic_px_provider_qwen, "Qwen 通义千问", Color(0xFF615CED)),
-    KIMI(R.drawable.ic_provider_kimi, R.drawable.ic_px_provider_kimi, "Kimi / Moonshot", Color(0xFF3B82F6)),
-    ZHIPU(R.drawable.ic_provider_zhipu, R.drawable.ic_px_provider_zhipu, "智谱 GLM", Color(0xFF3859FF)),
-    MINIMAX(R.drawable.ic_provider_minimax, R.drawable.ic_px_provider_minimax, "MiniMax", Color(0xFFF23F5B)),
-    DOUBAO(R.drawable.ic_provider_doubao, R.drawable.ic_px_provider_doubao, "豆包 / 火山方舟", Color(0xFF3370FF)),
-    META(R.drawable.ic_provider_meta, R.drawable.ic_px_provider_meta, "Meta Llama", Color(0xFF0668E1)),
-    MISTRAL(R.drawable.ic_provider_mistral, R.drawable.ic_px_provider_mistral, "Mistral AI", Color(0xFFFF8205)),
-    OPENROUTER(R.drawable.ic_provider_openrouter, R.drawable.ic_px_provider_openrouter, "OpenRouter", Color(0xFF6467F2)),
-    OLLAMA(R.drawable.ic_provider_ollama, R.drawable.ic_px_provider_ollama, "Ollama 本地", Color(0xFFE8EAED), isAdaptiveInk = true),
-    CUSTOM(R.drawable.ic_provider_custom, R.drawable.ic_px_provider_custom, "自定义 API", Color(0xFF34A853)),
+    GEMINI(R.drawable.ic_provider_gemini, "Google Gemini", Color(0xFF4285F4)),
+    ANTHROPIC(R.drawable.ic_provider_anthropic, "Anthropic Claude", Color(0xFFD97757)),
+    OPENAI(R.drawable.ic_provider_openai, "OpenAI", Color(0xFF10A37F)),
+    ANTIGRAVITY(R.drawable.ic_provider_antigravity, "Antigravity", Color(0xFF7C9BFF)),
+    DEEPSEEK(R.drawable.ic_provider_deepseek, "DeepSeek", Color(0xFF4D6BFE)),
+    XAI(R.drawable.ic_provider_xai, "xAI Grok", Color(0xFFE8EAED), isAdaptiveInk = true),
+    QWEN(R.drawable.ic_provider_qwen, "Qwen 通义千问", Color(0xFF615CED)),
+    KIMI(R.drawable.ic_provider_kimi, "Kimi / Moonshot", Color(0xFF3B82F6)),
+    ZHIPU(R.drawable.ic_provider_zhipu, "智谱 GLM", Color(0xFF3859FF)),
+    MINIMAX(R.drawable.ic_provider_minimax, "MiniMax", Color(0xFFF23F5B)),
+    DOUBAO(R.drawable.ic_provider_doubao, "豆包 / 火山方舟", Color(0xFF3370FF)),
+    META(R.drawable.ic_provider_meta, "Meta Llama", Color(0xFF0668E1)),
+    MISTRAL(R.drawable.ic_provider_mistral, "Mistral AI", Color(0xFFFF8205)),
+    OPENROUTER(R.drawable.ic_provider_openrouter, "OpenRouter", Color(0xFF6467F2)),
+    OLLAMA(R.drawable.ic_provider_ollama, "Ollama 本地", Color(0xFFE8EAED), isAdaptiveInk = true),
+    CUSTOM(R.drawable.ic_provider_custom, "自定义 API", Color(0xFF34A853)),
 }
 
 /**
@@ -128,8 +125,6 @@ fun ProviderBrandIcon(
     contentDescription: String? = null,
 ) {
     val palette = LocalKeyCodePalette.current
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val resolvedRes = if (isRetro) brand.pixelDrawableRes else brand.drawableRes
     val resolvedTint =
         when {
             tintOverride != null -> tintOverride
@@ -137,7 +132,7 @@ fun ProviderBrandIcon(
             else -> Color.Unspecified
         }
     Icon(
-        painter = painterResource(id = resolvedRes),
+        painter = painterResource(id = brand.drawableRes),
         contentDescription = contentDescription,
         tint = resolvedTint,
         modifier = modifier.size(size),
@@ -157,28 +152,16 @@ fun ProviderBrandBadge(
     iconSize: Dp = 17.dp,
 ) {
     val palette = LocalKeyCodePalette.current
-    val style = LocalUiMaterialStyle.current
-    val isRetro = style == UiMaterialStyle.RETRO_LCD
-    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
-    val hakimi = hakimiTokens(dark = palette.canvas.red * 0.299f + palette.canvas.green * 0.587f + palette.canvas.blue * 0.114f < 0.18f)
-    val corner = when {
-        isRetro -> 5.dp
-        isHakimi -> 10.dp
-        else -> 9.dp
-    }
+    val corner = 9.dp
     Box(
         modifier =
             modifier
                 .size(containerSize)
                 .clip(RoundedCornerShape(corner))
-                .background(palette.cardAlt.copy(alpha = if (isRetro || isHakimi) 1f else 0.85f))
+                .background(palette.cardAlt.copy(alpha = 0.85f))
                 .border(
-                    width = when {
-                        isHakimi -> 1.4.dp
-                        isRetro -> 1.25.dp
-                        else -> 0.75.dp
-                    },
-                    color = if (isHakimi) hakimi.inkOutline else palette.border,
+                    width = 0.75.dp,
+                    color = palette.border,
                     shape = RoundedCornerShape(corner),
                 ),
         contentAlignment = Alignment.Center,
@@ -192,135 +175,6 @@ fun ProviderBrandBadge(
     }
 }
 
-@DrawableRes
-internal fun mapToRetroPixelIcon(@DrawableRes resId: Int): Int = when (resId) {
-    R.drawable.ic_apsis_mark -> R.drawable.ic_px_apsis_mark
-    R.drawable.ic_kc_pi_agent -> R.drawable.ic_px_pi_agent
-    R.drawable.ic_kc_agy_agent -> R.drawable.ic_px_provider_antigravity
-    R.drawable.ic_kc_menu -> R.drawable.ic_px_menu
-    R.drawable.ic_kc_folder -> R.drawable.ic_px_folder
-    R.drawable.ic_kc_git_branch -> R.drawable.ic_px_git_branch
-    R.drawable.ic_kc_git_diff, R.drawable.ic_tree_git -> R.drawable.ic_px_diff
-    R.drawable.ic_kc_new_chat -> R.drawable.ic_px_new_chat
-    R.drawable.ic_kc_search, R.drawable.ic_tree_search -> R.drawable.ic_px_search
-    R.drawable.ic_kc_copy -> R.drawable.ic_px_copy
-    R.drawable.ic_kc_send_up -> R.drawable.ic_px_send
-    R.drawable.ic_kc_stop -> R.drawable.ic_px_stop
-    R.drawable.ic_kc_mic -> R.drawable.ic_px_mic
-    R.drawable.ic_kc_plus -> R.drawable.ic_px_plus
-    R.drawable.ic_kc_bolt -> R.drawable.ic_px_bolt
-    R.drawable.ic_kc_thinking, R.drawable.ic_tree_thinking -> R.drawable.ic_px_thinking
-    R.drawable.ic_kc_host -> R.drawable.ic_px_host
-    R.drawable.ic_kc_usage -> R.drawable.ic_px_usage
-    R.drawable.ic_kc_globe, R.drawable.ic_browser_globe, R.drawable.ic_tree_web -> R.drawable.ic_px_web
-    R.drawable.ic_kc_terminal, R.drawable.ic_tree_terminal, R.drawable.ic_terminal_prompt -> R.drawable.ic_px_terminal
-    R.drawable.ic_kc_file_code -> R.drawable.ic_px_file_code
-    R.drawable.ic_tree_file_read -> R.drawable.ic_px_file_read
-    R.drawable.ic_tree_file_edit -> R.drawable.ic_px_file_edit
-    R.drawable.ic_tree_todo, R.drawable.ic_tree_task -> R.drawable.ic_px_todo
-    R.drawable.ic_tree_subagent -> R.drawable.ic_px_subagent
-    R.drawable.ic_tree_tool -> R.drawable.ic_px_tool
-    R.drawable.ic_tree_graph -> R.drawable.ic_px_diagram
-    R.drawable.ic_kc_spark, R.drawable.ic_sparkles_gradient -> R.drawable.ic_px_spark
-    R.drawable.ic_kc_bell -> R.drawable.ic_px_bell
-    else -> resId
-}
-
-@DrawableRes
-internal fun mapToHakimiAnimeIcon(@DrawableRes resId: Int): Int = when (resId) {
-    R.drawable.ic_apsis_mark -> R.drawable.ic_hk_apsis_mark
-    R.drawable.ic_kc_pi_agent -> R.drawable.ic_hk_pi_agent
-    R.drawable.ic_kc_agy_agent -> R.drawable.ic_hk_agy_agent
-    R.drawable.ic_kc_menu -> R.drawable.ic_hk_menu
-    R.drawable.ic_kc_folder -> R.drawable.ic_hk_folder
-    R.drawable.ic_kc_git_branch -> R.drawable.ic_hk_git_branch
-    R.drawable.ic_kc_git_diff, R.drawable.ic_tree_git -> R.drawable.ic_hk_git_diff
-    R.drawable.ic_kc_new_chat -> R.drawable.ic_hk_new_chat
-    R.drawable.ic_kc_search, R.drawable.ic_tree_search -> R.drawable.ic_hk_search
-    R.drawable.ic_kc_copy -> R.drawable.ic_hk_copy
-    R.drawable.ic_kc_send_up -> R.drawable.ic_hk_send
-    R.drawable.ic_kc_stop -> R.drawable.ic_hk_stop
-    R.drawable.ic_kc_mic -> R.drawable.ic_hk_mic
-    R.drawable.ic_kc_plus -> R.drawable.ic_hk_plus
-    R.drawable.ic_kc_bolt -> R.drawable.ic_hk_bolt
-    R.drawable.ic_kc_at -> R.drawable.ic_hk_at
-    R.drawable.ic_kc_play -> R.drawable.ic_hk_play
-    R.drawable.ic_kc_thinking, R.drawable.ic_tree_thinking -> R.drawable.ic_hk_thinking
-    R.drawable.ic_kc_host -> R.drawable.ic_hk_host
-    R.drawable.ic_kc_usage -> R.drawable.ic_hk_usage
-    R.drawable.ic_kc_globe, R.drawable.ic_browser_globe, R.drawable.ic_tree_web -> R.drawable.ic_hk_web
-    R.drawable.ic_kc_terminal, R.drawable.ic_tree_terminal, R.drawable.ic_terminal_prompt -> R.drawable.ic_hk_terminal
-    R.drawable.ic_kc_file_code -> R.drawable.ic_hk_file_code
-    R.drawable.ic_tree_file_read -> R.drawable.ic_hk_file_read
-    R.drawable.ic_tree_file_edit -> R.drawable.ic_hk_file_edit
-    R.drawable.ic_tree_todo, R.drawable.ic_tree_task -> R.drawable.ic_hk_todo
-    R.drawable.ic_tree_subagent -> R.drawable.ic_hk_subagent
-    R.drawable.ic_tree_tool -> R.drawable.ic_hk_tool
-    R.drawable.ic_tree_graph -> R.drawable.ic_hk_graph
-    R.drawable.ic_kc_spark, R.drawable.ic_sparkles_gradient -> R.drawable.ic_hk_spark
-    R.drawable.ic_kc_bell -> R.drawable.ic_hk_bell
-    R.drawable.ic_px_back -> R.drawable.ic_hk_back
-    R.drawable.ic_px_home -> R.drawable.ic_hk_home
-    R.drawable.ic_px_settings -> R.drawable.ic_hk_settings
-    else -> resId
-}
-
-/** 34 枚「哈基米赛璐璐双色高光」纯矢量星穹猫耳图标全集（原生多色赛璐璐渲染，不覆盖为单色）。 */
-private val HAKIMI_CEL_ICON_SET: Set<Int> = setOf(
-    R.drawable.ic_hk_apsis_mark,
-    R.drawable.ic_hk_pi_agent,
-    R.drawable.ic_hk_agy_agent,
-    R.drawable.ic_hk_menu,
-    R.drawable.ic_hk_folder,
-    R.drawable.ic_hk_git_branch,
-    R.drawable.ic_hk_git_diff,
-    R.drawable.ic_hk_new_chat,
-    R.drawable.ic_hk_search,
-    R.drawable.ic_hk_copy,
-    R.drawable.ic_hk_send,
-    R.drawable.ic_hk_stop,
-    R.drawable.ic_hk_mic,
-    R.drawable.ic_hk_plus,
-    R.drawable.ic_hk_bolt,
-    R.drawable.ic_hk_at,
-    R.drawable.ic_hk_play,
-    R.drawable.ic_hk_thinking,
-    R.drawable.ic_hk_host,
-    R.drawable.ic_hk_usage,
-    R.drawable.ic_hk_web,
-    R.drawable.ic_hk_terminal,
-    R.drawable.ic_hk_file_code,
-    R.drawable.ic_hk_file_read,
-    R.drawable.ic_hk_file_edit,
-    R.drawable.ic_hk_todo,
-    R.drawable.ic_hk_subagent,
-    R.drawable.ic_hk_tool,
-    R.drawable.ic_hk_graph,
-    R.drawable.ic_hk_spark,
-    R.drawable.ic_hk_bell,
-    R.drawable.ic_hk_back,
-    R.drawable.ic_hk_home,
-    R.drawable.ic_hk_settings,
-)
-
-fun isHakimiCelIconRes(@DrawableRes resId: Int): Boolean = resId in HAKIMI_CEL_ICON_SET
-
-/**
- * 解析 KcIcon 的最终 tint：
- * 哈基米主题下的 34 枚星穹猫耳 SVG 图标自带赛璐璐双色填充 + 白色高光 + 宝石星芒，
- * 返回 Color.Unspecified 保留原生多色渲染（透明度仍通过 Modifier.alpha 忠实继承）。
- */
-fun resolveHakimiIconTint(
-    @DrawableRes resolvedRes: Int,
-    requestedTint: Color,
-    style: UiMaterialStyle,
-): Color =
-    if (style == UiMaterialStyle.ANIME_HAKIMI && isHakimiCelIconRes(resolvedRes)) {
-        Color.Unspecified
-    } else {
-        requestedTint
-    }
-
 @Composable
 fun KcIcon(
     @DrawableRes resId: Int,
@@ -329,21 +183,10 @@ fun KcIcon(
     size: Dp = 20.dp,
     tint: Color = LocalKeyCodePalette.current.foreground,
 ) {
-    val style = LocalUiMaterialStyle.current
-    val resolvedRes = when (style) {
-        UiMaterialStyle.RETRO_LCD -> mapToRetroPixelIcon(resId)
-        UiMaterialStyle.ANIME_HAKIMI -> mapToHakimiAnimeIcon(resId)
-        else -> resId
-    }
-    val effectiveTint = resolveHakimiIconTint(resolvedRes = resolvedRes, requestedTint = tint, style = style)
-    val preserveAlpha =
-        effectiveTint == Color.Unspecified && tint != Color.Unspecified && tint.alpha < 0.99f
     Icon(
-        painter = painterResource(id = resolvedRes),
+        painter = painterResource(id = resId),
         contentDescription = contentDescription,
-        tint = effectiveTint,
-        modifier = modifier
-            .size(size)
-            .then(if (preserveAlpha) Modifier.alpha(tint.alpha) else Modifier),
+        tint = tint,
+        modifier = modifier.size(size),
     )
 }

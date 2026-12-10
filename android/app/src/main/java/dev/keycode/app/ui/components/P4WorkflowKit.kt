@@ -75,7 +75,6 @@ import androidx.compose.ui.window.DialogProperties
 import dev.keycode.app.data.ConnectionCredentials
 import dev.keycode.app.data.FilePreviewResponse
 import dev.keycode.app.data.KeyCodeStore
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.async
@@ -208,8 +207,6 @@ fun QuickEditFileDialog(
     val palette = LocalKeyCodePalette.current
     val mono = LocalCodeFontFamily.current
     val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -234,7 +231,7 @@ fun QuickEditFileDialog(
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = if (isRetro) retro.canvas else palette.canvas,
+            color = palette.canvas,
             contentColor = palette.foreground,
         ) {
             Column(
@@ -248,7 +245,7 @@ fun QuickEditFileDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(if (isRetro) retro.consoleShell else palette.chrome)
+                        .background(palette.chrome)
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -256,9 +253,9 @@ fun QuickEditFileDialog(
                     Box(
                         modifier = Modifier
                             .size(34.dp)
-                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(palette.card)
-                            .border(1.dp, palette.border, RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
                             .clickable(enabled = !saving) { onDismiss() },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -292,9 +289,9 @@ fun QuickEditFileDialog(
                     // 对比切换
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(if (showDiffPreview) palette.accentSoft else palette.card)
-                            .border(1.dp, if (showDiffPreview) palette.accent else palette.border, RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .border(1.dp, if (showDiffPreview) palette.accent else palette.border, RoundedCornerShape(10.dp))
                             .clickable(enabled = isDirty && !saving) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showDiffPreview = !showDiffPreview
@@ -319,24 +316,8 @@ fun QuickEditFileDialog(
                     val canSave = isDirty && !saving
                     Row(
                         modifier = Modifier
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroHardBox(
-                                        cornerRadius = 5.dp,
-                                        backgroundColor = if (canSave) retro.sendYellow else retro.card,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.5.dp,
-                                        shadowOffsetX = 1.5.dp,
-                                        shadowOffsetY = 2.dp,
-                                        topBevelColor = if (canSave) retro.sendYellowHighlight else retro.topBevel,
-                                    )
-                                } else {
-                                    Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (canSave) palette.accent else palette.cardAlt)
-                                },
-                            )
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (canSave) palette.accent else palette.cardAlt)
                             .clickable(enabled = canSave) {
                                 saving = true
                                 errorText = null
@@ -359,20 +340,20 @@ fun QuickEditFileDialog(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
-                                color = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                                color = palette.onAccent,
                             )
                         } else {
                             Icon(
                                 Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = if (canSave) (if (isRetro) retro.sendYellowInk else palette.onAccent) else palette.mutedText,
+                                tint = if (canSave) palette.onAccent else palette.mutedText,
                                 modifier = Modifier.size(15.dp),
                             )
                         }
                         Text(
                             text = if (saving) "保存中" else "保存",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (canSave) (if (isRetro) retro.sendYellowInk else palette.onAccent) else palette.mutedText,
+                            color = if (canSave) palette.onAccent else palette.mutedText,
                         )
                     }
                 }
@@ -466,7 +447,7 @@ fun QuickEditFileDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (isRetro) retro.consoleShell else palette.chrome)
+                            .background(palette.chrome)
                             .border(0.75.dp, palette.border)
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -475,9 +456,9 @@ fun QuickEditFileDialog(
                         CODE_EDIT_SYMBOLS.forEach { (insert, label) ->
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(palette.card)
-                                    .border(1.dp, palette.border, RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         fieldValue = P4CodeEditHelper.insertSymbolAtSelection(fieldValue, insert)
@@ -541,14 +522,13 @@ fun HostSwitcherPill(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val shape = RoundedCornerShape(if (isRetro) 5.dp else 999.dp)
+    val shape = RoundedCornerShape(999.dp)
     val dotColor = if (isConnected) badgeColor else palette.danger
     Row(
         modifier = modifier
             .clip(shape)
-            .background(if (isRetro) palette.cardAlt else palette.card.copy(alpha = 0.72f))
-            .border(if (isRetro) 1.dp else 0.75.dp, palette.border, shape)
+            .background(palette.card.copy(alpha = 0.72f))
+            .border(0.75.dp, palette.border, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -594,7 +574,6 @@ fun HostFleetSheet(
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetReveal = rememberSheetReveal(sheetState)
 
@@ -657,9 +636,9 @@ fun HostFleetSheet(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(palette.accentSoft)
-                            .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                             .clickable { showAddHostDialog = true }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
@@ -671,9 +650,9 @@ fun HostFleetSheet(
                     Box(
                         modifier = Modifier
                             .size(30.dp)
-                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(palette.card)
-                            .border(1.dp, palette.border, RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
                             .clickable(enabled = !probing) { probeAll() },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -720,9 +699,9 @@ fun HostFleetSheet(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(badgeCol.copy(alpha = 0.16f))
-                                .border(1.dp, badgeCol.copy(alpha = 0.55f), RoundedCornerShape(if (isRetro) 5.dp else 10.dp)),
+                                .border(1.dp, badgeCol.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Rounded.Dns, contentDescription = null, tint = badgeCol, modifier = Modifier.size(17.dp))

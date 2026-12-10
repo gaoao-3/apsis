@@ -77,7 +77,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -95,7 +94,6 @@ import dev.keycode.app.data.GitWorktreesResponse
 import dev.keycode.app.data.GlobalSearchHit
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.OfflineOutboxItem
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
@@ -166,9 +164,6 @@ fun GitHubPrCiPanel(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
 
     var overview by remember(threadId) { mutableStateOf<GitHubOverviewResponse?>(null) }
     var loading by remember(threadId) { mutableStateOf(true) }
@@ -209,19 +204,11 @@ fun GitHubPrCiPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Repo Header Deck
-        val headerMod = if (isRetro) {
-            Modifier
-                .fillMaxWidth()
-                .retroLcdScreen(dark = dark, cornerRadius = 6.dp, hardShadowOffset = 2.dp)
-                .padding(12.dp)
-        } else {
-            Modifier
+        Row(
+            modifier = Modifier
                 .fillMaxWidth()
                 .apsisSheetCard(glassCornerRadius = 16.dp)
-                .padding(12.dp)
-        }
-        Row(
-            modifier = headerMod,
+                .padding(12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -232,7 +219,7 @@ fun GitHubPrCiPanel(
                         fontWeight = FontWeight.Bold,
                         fontFamily = mono,
                     ),
-                    color = if (isRetro) retro.lcdInk else palette.foreground,
+                    color = palette.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -248,7 +235,7 @@ fun GitHubPrCiPanel(
                 Text(
                     text = branchLine,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                    color = if (isRetro) retro.lcdInkMuted else palette.secondaryText,
+                    color = palette.secondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -615,8 +602,6 @@ private fun CiFailedLogSheet(
     val mono = LocalCodeFontFamily.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetReveal = rememberSheetReveal(sheetState)
 
@@ -709,24 +694,16 @@ private fun CiFailedLogSheet(
                         }
                     }
                 }
-                val logBoxMod = if (isRetro) {
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 140.dp, max = 320.dp)
-                        .retroInputWell(dark = dark, cornerRadius = 6.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(10.dp)
-                } else {
-                    Modifier
+                Box(
+                    modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 140.dp, max = 320.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.codeBackground)
                         .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
                         .verticalScroll(rememberScrollState())
-                        .padding(10.dp)
-                }
-                Box(modifier = logBoxMod) {
+                        .padding(10.dp),
+                ) {
                     Text(
                         text = log.logTail,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
@@ -877,31 +854,13 @@ fun ActivityInboxTopButton(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val totalBadge = attentionCount + offlineCount
-    val surfaceMod = if (isRetro) {
-        val retro = retroLcdTokens(dark)
-        Modifier.retroHardBox(
-            cornerRadius = 6.dp,
-            backgroundColor = retro.card,
-            borderColor = if (totalBadge > 0) palette.warning else retro.border,
-            shadowColor = retro.hardShadow,
-            borderWidth = 1.5.dp,
-            shadowOffsetX = 1.5.dp,
-            shadowOffsetY = 2.dp,
-            topBevelColor = retro.topBevel,
-        )
-    } else {
-        Modifier
-            .clip(CircleShape)
-            .background(palette.card)
-            .border(0.75.dp, if (totalBadge > 0) palette.warning.copy(alpha = 0.65f) else palette.border, CircleShape)
-    }
     Box(
         modifier = modifier
             .size(36.dp)
-            .then(surfaceMod)
+            .clip(CircleShape)
+            .background(palette.card)
+            .border(0.75.dp, if (totalBadge > 0) palette.warning.copy(alpha = 0.65f) else palette.border, CircleShape)
             .springPress(targetScale = 0.92f)
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -958,7 +917,6 @@ fun ActivityInboxSheet(
     val palette = LocalKeyCodePalette.current
     val mono = LocalCodeFontFamily.current
     val haptic = LocalHapticFeedback.current
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetReveal = rememberSheetReveal(sheetState)
 
@@ -1047,13 +1005,12 @@ fun ActivityInboxSheet(
             ) {
                 listOf("all" to "全部", "urgent" to "待处理", "running" to "运行中", "done" to "已完成").forEach { (key, label) ->
                     val active = selectedFilter == key
-                    val shape = RoundedCornerShape(if (isRetro) 4.dp else 9.dp)
+                    val shape = RoundedCornerShape(9.dp)
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .clip(shape)
                             .background(if (active) palette.accentSoft else Color.Transparent)
-                            .then(if (isRetro && active) Modifier.border(1.dp, palette.accent.copy(alpha = 0.65f), shape) else Modifier)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 selectedFilter = key
@@ -1262,34 +1219,16 @@ private fun P3CompactActionBtn(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
-    val bg = if (primary) (if (isRetro) retro.sendYellow else palette.accent) else (if (isRetro) retro.card else palette.card)
-    val fg = if (primary) (if (isRetro) retro.sendYellowInk else palette.onAccent) else palette.foreground
-    val borderCol = if (primary) (if (isRetro) retro.border else palette.accent) else (if (isRetro) retro.border else palette.border)
-    val surfaceMod = if (isRetro) {
-        Modifier.retroHardBox(
-            cornerRadius = 6.dp,
-            backgroundColor = bg,
-            borderColor = borderCol,
-            shadowColor = retro.hardShadow,
-            borderWidth = 1.5.dp,
-            shadowOffsetX = 1.5.dp,
-            shadowOffsetY = 2.dp,
-            topBevelColor = if (primary) retro.sendYellowHighlight else retro.topBevel,
-        )
-    } else {
-        val shape = RoundedCornerShape(10.dp)
-        Modifier
-            .clip(shape)
-            .background(bg)
-            .border(0.75.dp, borderCol, shape)
-    }
+    val bg = if (primary) palette.accent else palette.card
+    val fg = if (primary) palette.onAccent else palette.foreground
+    val borderCol = if (primary) palette.accent else palette.border
+    val shape = RoundedCornerShape(10.dp)
     Row(
         modifier = modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .then(surfaceMod)
+            .clip(shape)
+            .background(bg)
+            .border(0.75.dp, borderCol, shape)
             .springPress(targetScale = 0.94f)
             .clickable(enabled = enabled) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1317,13 +1256,11 @@ private fun P3InlineChip(
     bg: Color,
     onClick: () -> Unit,
 ) {
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+    val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
             .clip(shape)
             .background(bg)
-            .then(if (isRetro) Modifier.border(1.dp, fg.copy(alpha = 0.45f), shape) else Modifier)
             .springPress(targetScale = 0.94f)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1365,9 +1302,6 @@ fun WorktreesManagerPanel(
     val mono = LocalCodeFontFamily.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val dark = palette.canvas.luminance() < 0.25f
-    val retro = retroLcdTokens(dark)
 
     var data by remember(threadId) { mutableStateOf<GitWorktreesResponse?>(null) }
     var loading by remember(threadId) { mutableStateOf(true) }
@@ -1415,13 +1349,7 @@ fun WorktreesManagerPanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (isRetro) {
-                            Modifier.retroLcdScreen(dark = dark, cornerRadius = 7.dp, borderWidth = 1.75.dp, hardShadowOffset = 2.dp)
-                        } else {
-                            Modifier.apsisSheetCard(glassCornerRadius = 14.dp)
-                        },
-                    )
+                    .apsisSheetCard(glassCornerRadius = 14.dp)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1432,17 +1360,16 @@ fun WorktreesManagerPanel(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isRetro) "■ 活跃 Worktree (${worktrees.size})" else "活跃 Worktree (${worktrees.size})",
+                            text = "活跃 Worktree (${worktrees.size})",
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = if (isRetro) mono else MaterialTheme.typography.titleSmall.fontFamily,
                             ),
-                            color = if (isRetro) retro.lcdInk else palette.foreground,
+                            color = palette.foreground,
                         )
                         Text(
                             text = if (extraCount > 0) "共 $extraCount 个隔离工作区，可一键合并或清理" else "当前仅主工作区，可随时创建隔离 Worktree 并行开发",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isRetro) retro.lcdInkMuted else palette.secondaryText,
+                            color = palette.secondaryText,
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1748,7 +1675,6 @@ fun GlobalSearchResultsCard(
 ) {
     val palette = LocalKeyCodePalette.current
     val mono = LocalCodeFontFamily.current
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
 
     Column(
         modifier = modifier
@@ -1814,7 +1740,7 @@ fun GlobalSearchResultsCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(palette.cardAlt.copy(alpha = 0.72f))
                             .clickable {
                                 if (hit.kind == "artifact" && !hit.artifactId.isNullOrBlank() && onOpenArtifact != null) {
@@ -1885,8 +1811,7 @@ private fun P3StatusTag(
     fg: Color,
     bg: Color,
 ) {
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+    val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
             .clip(shape)

@@ -67,7 +67,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -87,7 +86,6 @@ import dev.keycode.app.data.AgyPluginInfo
 import dev.keycode.app.data.AgyStorageSummary
 import dev.keycode.app.data.AgyStoredConversationInfo
 import dev.keycode.app.data.KeyCodeStore
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -223,9 +221,6 @@ fun AntigravityCapabilitiesSheet(
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -408,7 +403,6 @@ fun AntigravityCapabilitiesSheet(
                     AccountChip(
                         label = "默认宿主",
                         selected = selectedAccountId == null,
-                        isRetro = isRetro,
                         onClick = {
                             if (selectedAccountId != null) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -422,7 +416,6 @@ fun AntigravityCapabilitiesSheet(
                         AccountChip(
                             label = acc.displayName(),
                             selected = active,
-                            isRetro = isRetro,
                             onClick = {
                                 if (!active) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -453,28 +446,15 @@ fun AntigravityCapabilitiesSheet(
                         AgyCapTab.STORAGE -> null
                     }
                     val label = if (count != null) "${tab.label} ($count)" else tab.label
-                    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
-                    val bg = when {
-                        selected && isRetro -> palette.accent
-                        selected -> palette.accent.copy(alpha = 0.16f)
-                        isRetro -> retro.card
-                        else -> palette.card
-                    }
-                    val borderColor = when {
-                        selected -> palette.accent
-                        isRetro -> retro.border
-                        else -> palette.border
-                    }
-                    val textColor = when {
-                        selected && isRetro -> Color.White
-                        selected -> palette.accent
-                        else -> palette.secondaryText
-                    }
+                    val shape = RoundedCornerShape(999.dp)
+                    val bg = if (selected) palette.accent.copy(alpha = 0.16f) else palette.card
+                    val borderColor = if (selected) palette.accent else palette.border
+                    val textColor = if (selected) palette.accent else palette.secondaryText
                     Box(
                         modifier = Modifier
                             .clip(shape)
                             .background(bg)
-                            .border(if (isRetro) 1.25.dp else 0.75.dp, borderColor, shape)
+                            .border(0.75.dp, borderColor, shape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 activeTab = tab
@@ -551,7 +531,6 @@ fun AntigravityCapabilitiesSheet(
                                 mutatingKeys = mutatingKeys,
                                 showAddForm = showAddMcpForm,
                                 formResetNonce = mcpFormResetNonce,
-                                isRetro = isRetro,
                                 onToggleAddForm = { showAddMcpForm = !showAddMcpForm },
                                 onJumpToPlugins = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -611,7 +590,6 @@ fun AntigravityCapabilitiesSheet(
                                 modifier = Modifier.weight(1f),
                                 plugins = data.plugins,
                                 mutatingKeys = mutatingKeys,
-                                isRetro = isRetro,
                                 onTogglePlugin = { plugin, enabled ->
                                     scope.launch {
                                         val creds = store.currentCreds() ?: return@launch
@@ -643,7 +621,6 @@ fun AntigravityCapabilitiesSheet(
                                 selectedKind = selectedCustomKind,
                                 searchQuery = customSearchQuery,
                                 builtinExpanded = builtinExpanded,
-                                isRetro = isRetro,
                                 onSelectKind = { selectedCustomKind = it },
                                 onSearchQueryChange = { customSearchQuery = it },
                                 onToggleBuiltinExpanded = { builtinExpanded = !builtinExpanded },
@@ -684,7 +661,6 @@ fun AntigravityCapabilitiesSheet(
                                 changelogExpanded = changelogExpanded,
                                 changelogLoading = changelogLoading,
                                 changelogText = changelogText,
-                                isRetro = isRetro,
                                 onDryRunAll = {
                                     scope.launch {
                                         val creds = store.currentCreds() ?: return@launch
@@ -859,7 +835,6 @@ fun AntigravityCapabilitiesSheet(
             request = req,
             threadId = threadId,
             cwd = cwd ?: overview?.workspacePath,
-            isRetro = isRetro,
             onSaved = {
                 viewingCustom = null
                 Toast.makeText(context, "已保存 ${req.title}", Toast.LENGTH_SHORT).show()
@@ -874,11 +849,10 @@ fun AntigravityCapabilitiesSheet(
 private fun AccountChip(
     label: String,
     selected: Boolean,
-    isRetro: Boolean,
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+    val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
             .clip(shape)
@@ -906,7 +880,6 @@ private fun AgyMcpTabContent(
     mutatingKeys: Set<String>,
     showAddForm: Boolean,
     formResetNonce: Int,
-    isRetro: Boolean,
     onToggleAddForm: () -> Unit,
     onJumpToPlugins: () -> Unit,
     onAddServer: (name: String, transport: String, commandOrUrl: String, args: List<String>, env: Map<String, String>) -> Unit,
@@ -968,7 +941,7 @@ private fun AgyMcpTabContent(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("stdio" to "STDIO 命令", "http" to "HTTP URL").forEach { (id, label) ->
                             val selected = transportDraft == id
-                            val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+                            val shape = RoundedCornerShape(999.dp)
                             Box(
                                 modifier = Modifier
                                     .clip(shape)
@@ -1093,13 +1066,11 @@ private fun AgyMcpTabContent(
                                 AgyCapPill(
                                     text = server.transport.uppercase(Locale.US),
                                     color = if (server.transport == "plugin") palette.secondaryText else palette.accent,
-                                    isRetro = isRetro,
                                 )
                                 if (server.source.startsWith("plugin:")) {
                                     AgyCapPill(
                                         text = server.source.removePrefix("plugin:"),
                                         color = palette.success,
-                                        isRetro = isRetro,
                                     )
                                 }
                             }
@@ -1161,7 +1132,6 @@ private fun AgyMcpTabContent(
                                 AgyCapPill(
                                     text = "ENV:$k",
                                     color = palette.warning,
-                                    isRetro = isRetro,
                                 )
                             }
                         }
@@ -1178,7 +1148,6 @@ private fun AgyPluginsTabContent(
     modifier: Modifier,
     plugins: List<AgyPluginInfo>,
     mutatingKeys: Set<String>,
-    isRetro: Boolean,
     onTogglePlugin: (AgyPluginInfo, Boolean) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1234,7 +1203,6 @@ private fun AgyPluginsTabContent(
                                     AgyCapPill(
                                         text = "v${plugin.version}",
                                         color = palette.accent,
-                                        isRetro = isRetro,
                                     )
                                 }
                             }
@@ -1263,16 +1231,16 @@ private fun AgyPluginsTabContent(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (plugin.skills.isNotEmpty()) {
-                            AgyCapPill("技能 ${plugin.skills.size}", palette.accent, isRetro)
+                            AgyCapPill("技能 ${plugin.skills.size}", palette.accent)
                         }
                         if (plugin.rules.isNotEmpty()) {
-                            AgyCapPill("规则 ${plugin.rules.size}", palette.success, isRetro)
+                            AgyCapPill("规则 ${plugin.rules.size}", palette.success)
                         }
                         if (plugin.mcpServers.isNotEmpty()) {
-                            AgyCapPill("MCP ${plugin.mcpServers.size}", palette.warning, isRetro)
+                            AgyCapPill("MCP ${plugin.mcpServers.size}", palette.warning)
                         }
                         if (plugin.hooks.isNotEmpty()) {
-                            AgyCapPill("Hook ${plugin.hooks.size}", palette.secondaryText, isRetro)
+                            AgyCapPill("Hook ${plugin.hooks.size}", palette.secondaryText)
                         }
                     }
 
@@ -1305,7 +1273,6 @@ private fun AgyCustomizationsTabContent(
     selectedKind: String?,
     searchQuery: String,
     builtinExpanded: Boolean,
-    isRetro: Boolean,
     onSelectKind: (String?) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onToggleBuiltinExpanded: () -> Unit,
@@ -1374,7 +1341,7 @@ private fun AgyCustomizationsTabContent(
             ) {
                 filterOptions.forEach { (kindKey, label) ->
                     val active = selectedKind == kindKey
-                    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+                    val shape = RoundedCornerShape(999.dp)
                     Box(
                         modifier = Modifier
                             .clip(shape)
@@ -1394,7 +1361,7 @@ private fun AgyCustomizationsTabContent(
                 }
                 if (!workspacePath.isNullOrBlank() && !hasWorkspaceGemini) {
                     Spacer(Modifier.width(4.dp))
-                    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+                    val shape = RoundedCornerShape(999.dp)
                     Box(
                         modifier = Modifier
                             .clip(shape)
@@ -1441,7 +1408,7 @@ private fun AgyCustomizationsTabContent(
                 )
             }
             items(workspaceItems, key = { "ws:${it.path}:${it.name}" }) { item ->
-                AgyCustomizationCard(item = item, isRetro = isRetro, onClick = { onOpenItem(item) })
+                AgyCustomizationCard(item = item, onClick = { onOpenItem(item) })
             }
         }
 
@@ -1455,7 +1422,7 @@ private fun AgyCustomizationsTabContent(
                 )
             }
             items(userAndPluginItems, key = { "up:${it.path}:${it.name}" }) { item ->
-                AgyCustomizationCard(item = item, isRetro = isRetro, onClick = { onOpenItem(item) })
+                AgyCustomizationCard(item = item, onClick = { onOpenItem(item) })
             }
         }
 
@@ -1465,7 +1432,7 @@ private fun AgyCustomizationsTabContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp)
-                        .clip(RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onToggleBuiltinExpanded)
                         .padding(vertical = 6.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1486,7 +1453,7 @@ private fun AgyCustomizationsTabContent(
             }
             if (showBuiltinNow) {
                 items(builtinItems, key = { "bi:${it.path}:${it.name}" }) { item ->
-                    AgyCustomizationCard(item = item, isRetro = isRetro, onClick = { onOpenItem(item) })
+                    AgyCustomizationCard(item = item, onClick = { onOpenItem(item) })
                 }
             }
         }
@@ -1496,7 +1463,6 @@ private fun AgyCustomizationsTabContent(
 @Composable
 private fun AgyCustomizationCard(
     item: AgyCustomizationItem,
-    isRetro: Boolean,
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -1523,13 +1489,11 @@ private fun AgyCustomizationCard(
             AgyCapPill(
                 text = customizationKindLabel(item.kind),
                 color = kindColor,
-                isRetro = isRetro,
             )
             if (item.scope == "plugin") {
                 AgyCapPill(
                     text = "插件",
                     color = palette.secondaryText,
-                    isRetro = isRetro,
                 )
             }
             Text(
@@ -1582,7 +1546,6 @@ private fun AgyCustomizationViewerDialog(
     request: CustomizationModalRequest,
     threadId: String?,
     cwd: String?,
-    isRetro: Boolean,
     onSaved: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1648,8 +1611,8 @@ private fun AgyCustomizationViewerDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        AgyCapPill(customizationKindLabel(request.kind), palette.accent, isRetro)
-                        AgyCapPill(customizationScopeLabel(request.scope), palette.secondaryText, isRetro)
+                        AgyCapPill(customizationKindLabel(request.kind), palette.accent)
+                        AgyCapPill(customizationScopeLabel(request.scope), palette.secondaryText)
                         Text(
                             text = request.title,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
@@ -1695,9 +1658,9 @@ private fun AgyCustomizationViewerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(palette.canvas)
-                    .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
+                    .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
                     .padding(10.dp),
             ) {
                 when {
@@ -1837,7 +1800,6 @@ private fun AgyStorageTabContent(
     changelogExpanded: Boolean,
     changelogLoading: Boolean,
     changelogText: String?,
-    isRetro: Boolean,
     onDryRunAll: () -> Unit,
     onRequestCompactAll: () -> Unit,
     onUndoCompact: () -> Unit,
@@ -1918,9 +1880,9 @@ private fun AgyStorageTabContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 200.dp)
-                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(palette.canvas)
-                            .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 4.dp else 10.dp))
+                            .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
                             .verticalScroll(rememberScrollState())
                             .padding(10.dp),
                     ) {
@@ -1970,7 +1932,7 @@ private fun AgyStorageTabContent(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (conv.isSubagent) {
-                                AgyCapPill("子代理", palette.secondaryText, isRetro)
+                                AgyCapPill("子代理", palette.secondaryText)
                             }
                         }
                         Text(
@@ -1991,7 +1953,7 @@ private fun AgyStorageTabContent(
                         ),
                         color = palette.accent,
                     )
-                    val btnShape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+                    val btnShape = RoundedCornerShape(999.dp)
                     Box(
                         modifier = Modifier
                             .clip(btnShape)
@@ -2106,9 +2068,8 @@ private fun StorageMetricItem(
 private fun AgyCapPill(
     text: String,
     color: Color,
-    isRetro: Boolean,
 ) {
-    val shape = RoundedCornerShape(if (isRetro) 3.dp else 999.dp)
+    val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
             .clip(shape)

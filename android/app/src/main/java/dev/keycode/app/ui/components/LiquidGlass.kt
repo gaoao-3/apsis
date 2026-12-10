@@ -55,7 +55,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.ui.unit.dp
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.KeyCodePalette
 import androidx.compose.runtime.CompositionLocalProvider
@@ -212,14 +211,7 @@ fun Modifier.liquidGlass(
  */
 @Composable
 fun Modifier.ambientCanvas(palette: KeyCodePalette): Modifier {
-    val style = LocalUiMaterialStyle.current
-    val dark = palette.canvas.luminance() < 0.18f
-    return when (style) {
-        UiMaterialStyle.RETRO_LCD -> this.retroGridCanvas(dark = dark)
-        UiMaterialStyle.SKEUOMORPHIC -> this.skeuoChassisCanvas(dark = dark)
-        UiMaterialStyle.ANIME_HAKIMI -> this.hakimiStarfieldCanvas(dark = dark)
-        UiMaterialStyle.LIQUID_GLASS -> this.background(palette.canvas)
-    }
+    return this.background(palette.canvas)
 }
 
 /**
@@ -253,36 +245,6 @@ fun Modifier.liquidGlassPill(
     enableLens: Boolean = true,
     subtle: Boolean = false,
 ): Modifier {
-    when (LocalUiMaterialStyle.current) {
-        UiMaterialStyle.RETRO_LCD -> {
-            val t = retroLcdTokens(dark)
-            return this.retroHardBox(
-                cornerRadius = 6.dp,
-                backgroundColor = t.card,
-                borderColor = t.border,
-                shadowColor = t.hardShadow,
-                borderWidth = 1.75.dp,
-                shadowOffsetX = 2.dp,
-                shadowOffsetY = 2.dp,
-                topBevelColor = t.topBevel,
-            )
-        }
-        UiMaterialStyle.SKEUOMORPHIC -> {
-            return this.skeuoRaisedPlate(
-                cornerRadius = if (subtle) 15.dp else 18.dp,
-                dark = dark,
-                shadowDepth = if (subtle) 1.dp else 2.dp,
-            )
-        }
-        UiMaterialStyle.ANIME_HAKIMI -> {
-            return this.hakimiCelPill(
-                cornerRadius = if (subtle) 16.dp else 22.dp,
-                dark = dark,
-                backgroundColor = if (subtle) baseColor.copy(alpha = if (dark) 0.72f else 0.84f) else baseColor,
-            )
-        }
-        UiMaterialStyle.LIQUID_GLASS -> Unit
-    }
     return this.liquidGlass(
         shape = shape,
         baseColor = baseColor,
@@ -314,41 +276,6 @@ fun Modifier.liquidGlassComposer(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.composer,
 ): Modifier {
-    when (LocalUiMaterialStyle.current) {
-        UiMaterialStyle.RETRO_LCD -> {
-            val t = retroLcdTokens(dark)
-            return this.retroHardBox(
-                cornerRadius = 8.dp,
-                backgroundColor = t.consoleShell,
-                borderColor = if (focused) t.sendYellow else t.border,
-                shadowColor = t.hardShadow,
-                borderWidth = 2.dp,
-                shadowOffsetX = 0.dp,
-                shadowOffsetY = 4.dp,
-                topBevelColor = t.topBevel,
-            )
-        }
-        UiMaterialStyle.SKEUOMORPHIC -> {
-            val s = skeuoTokens(dark)
-            val accent = LocalKeyCodePalette.current.accent
-            return this.skeuoRaisedPlate(
-                cornerRadius = 18.dp,
-                dark = dark,
-                surfaceTop = s.consoleTop,
-                surfaceBottom = s.consoleBottom,
-                accentBorder = if (focused) accent.copy(alpha = 0.72f) else null,
-                shadowDepth = 3.5.dp,
-            )
-        }
-        UiMaterialStyle.ANIME_HAKIMI -> {
-            return this.hakimiCatEarComposer(
-                cornerRadius = 20.dp,
-                dark = dark,
-                focused = focused,
-            )
-        }
-        UiMaterialStyle.LIQUID_GLASS -> Unit
-    }
     val haloAlphaState = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
         animationSpec = MotionTokens.FadeTween,
@@ -399,37 +326,6 @@ fun Modifier.liquidGlassPopover(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.card,
 ): Modifier {
-    when (LocalUiMaterialStyle.current) {
-        UiMaterialStyle.RETRO_LCD -> {
-            val t = retroLcdTokens(dark)
-            return this.retroHardBox(
-                cornerRadius = 7.dp,
-                backgroundColor = t.card,
-                borderColor = t.border,
-                shadowColor = t.hardShadow,
-                borderWidth = 2.dp,
-                shadowOffsetX = 3.dp,
-                shadowOffsetY = 3.dp,
-                topBevelColor = t.topBevel,
-            )
-        }
-        UiMaterialStyle.SKEUOMORPHIC -> {
-            return this.skeuoRaisedPlate(
-                cornerRadius = 16.dp,
-                dark = dark,
-                shadowDepth = 3.5.dp,
-            )
-        }
-        UiMaterialStyle.ANIME_HAKIMI -> {
-            return this.hakimiAnimeCard(
-                cornerRadius = 18.dp,
-                dark = dark,
-                shadowOffsetY = 3.5.dp,
-                showSparkle = true,
-            )
-        }
-        UiMaterialStyle.LIQUID_GLASS -> Unit
-    }
     return this.liquidGlass(
         shape = shape,
         baseColor = baseColor,
@@ -450,41 +346,6 @@ fun Modifier.liquidGlassDrawer(
     dark: Boolean = LocalKeyCodePalette.current.canvas.luminance() < 0.18f,
     baseColor: Color = LocalKeyCodePalette.current.card,
 ): Modifier {
-    when (LocalUiMaterialStyle.current) {
-        UiMaterialStyle.RETRO_LCD -> {
-            val t = retroLcdTokens(dark)
-            return this.retroHardBox(
-                cornerRadius = 8.dp,
-                backgroundColor = t.canvas,
-                borderColor = t.border,
-                shadowColor = t.hardShadow,
-                borderWidth = 2.dp,
-                shadowOffsetX = 4.dp,
-                shadowOffsetY = 0.dp,
-                topBevelColor = t.topBevel,
-            )
-        }
-        UiMaterialStyle.SKEUOMORPHIC -> {
-            val s = skeuoTokens(dark)
-            return this.skeuoRaisedPlate(
-                cornerRadius = 20.dp,
-                dark = dark,
-                surfaceTop = s.consoleTop,
-                surfaceBottom = s.consoleBottom,
-                shadowDepth = 4.dp,
-            )
-        }
-        UiMaterialStyle.ANIME_HAKIMI -> {
-            val h = hakimiTokens(dark)
-            return this.hakimiAnimeCard(
-                cornerRadius = 22.dp,
-                dark = dark,
-                backgroundColor = h.canvas,
-                shadowOffsetY = 3.5.dp,
-            )
-        }
-        UiMaterialStyle.LIQUID_GLASS -> Unit
-    }
     return this.liquidGlass(
         shape = shape,
         baseColor = baseColor,
@@ -723,7 +584,6 @@ fun TopChromeEdgeMask(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     Box(
         modifier =
             modifier
@@ -731,29 +591,16 @@ fun TopChromeEdgeMask(
                 .height(height)
                 .drawWithCache {
                     val brush =
-                        if (isRetro) {
-                            Brush.verticalGradient(
-                                colorStops =
-                                    arrayOf(
-                                        0.00f to color,
-                                        0.64f to color,
-                                        0.82f to color.copy(alpha = 0.88f),
-                                        0.94f to color.copy(alpha = 0.42f),
-                                        1.00f to Color.Transparent,
-                                    ),
-                            )
-                        } else {
-                            Brush.verticalGradient(
-                                colorStops =
-                                    arrayOf(
-                                        0.00f to color,
-                                        0.72f to color,
-                                        0.85f to color.copy(alpha = 0.86f),
-                                        0.94f to color.copy(alpha = 0.36f),
-                                        1.00f to Color.Transparent,
-                                    ),
-                            )
-                        }
+                        Brush.verticalGradient(
+                            colorStops =
+                                arrayOf(
+                                    0.00f to color,
+                                    0.72f to color,
+                                    0.85f to color.copy(alpha = 0.86f),
+                                    0.94f to color.copy(alpha = 0.36f),
+                                    1.00f to Color.Transparent,
+                                ),
+                        )
                     onDrawBehind {
                         drawRect(brush = brush)
                     }

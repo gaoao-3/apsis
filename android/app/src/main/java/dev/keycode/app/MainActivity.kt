@@ -184,8 +184,7 @@ class MainActivity : ComponentActivity() {
                         if (next != null && next.id != p.activeThemePackId) {
                             store.prefs.activateThemePack(
                                 packId = next.id,
-                                suggestedMode = next.manifest.suggestedMode,
-                                recommendedMaterial = dev.keycode.app.ui.theme.resolveThemePackMaterialStyle(next.manifest.materialStyle),
+                                suggestedMode = if (next.isDualMode) null else next.manifest.suggestedMode,
                                 topSafeDp = next.manifest.stage.topSafeDp,
                                 cardAlpha = next.manifest.stage.cardAlpha,
                                 scrimAlpha = next.manifest.stage.scrimAlpha,
@@ -268,7 +267,6 @@ class MainActivity : ComponentActivity() {
             KeyCodeTheme(
                 themeMode = state.preferences.themeMode,
                 themePreset = state.preferences.themePreset,
-                uiMaterialStyle = state.preferences.uiMaterialStyle,
                 dynamicColors = state.preferences.dynamicColors,
                 themeOptions = dev.keycode.app.ui.theme.KeyCodeThemeOptions(
                     customAccentArgb = state.preferences.customAccentArgb,

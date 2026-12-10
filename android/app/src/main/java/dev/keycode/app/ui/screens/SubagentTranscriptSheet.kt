@@ -85,17 +85,9 @@ import dev.keycode.app.data.AgySubagentStep
 import dev.keycode.app.data.AgySubagentTelemetry
 import dev.keycode.app.data.AgySubagentTranscript
 import dev.keycode.app.data.KeyCodeStore
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.components.ApsisModalBottomSheet
-import dev.keycode.app.ui.components.HakimiAvatarMood
-import dev.keycode.app.ui.components.HakimiGeminiAvatar
-import dev.keycode.app.ui.components.LocalUiMaterialStyle
 import dev.keycode.app.ui.components.MarkdownView
 import dev.keycode.app.ui.components.SubagentCapsuleEntry
-import dev.keycode.app.ui.components.hakimiAnimeCard
-import dev.keycode.app.ui.components.hakimiTokens
-import dev.keycode.app.ui.components.retroHardBox
-import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.toolDisplayName
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -449,10 +441,6 @@ internal fun SubagentTranscriptSheet(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val materialStyle = LocalUiMaterialStyle.current
-    val isRetro = materialStyle == UiMaterialStyle.RETRO_LCD
-    val isHakimi = materialStyle == UiMaterialStyle.ANIME_HAKIMI
-    val hakimi = hakimiTokens(dark)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var transcript by remember(childId) { mutableStateOf<AgySubagentTranscript?>(null) }
     var error by remember(childId) { mutableStateOf<String?>(null) }
@@ -549,21 +537,12 @@ internal fun SubagentTranscriptSheet(
                     .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 顶部标题栏 + 哈基米状态表情 + 状态徽章 + 刷新/跟随控制
+            // 顶部标题栏 + 状态徽章 + 刷新/跟随控制
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isHakimi) {
-                    val subMood = when (effectiveStatus) {
-                        "running", "initializing" -> HakimiAvatarMood.THINKING
-                        "completed" -> HakimiAvatarMood.HAPPY
-                        "failed", "killed" -> HakimiAvatarMood.HISSING
-                        else -> HakimiAvatarMood.IDLE
-                    }
-                    HakimiGeminiAvatar(size = 34.dp, dark = dark, mood = subMood)
-                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -793,8 +772,6 @@ internal fun SubagentTranscriptSheet(
                             SubagentMissionOverviewCard(
                                 mission = mission,
                                 dark = dark,
-                                isHakimi = isHakimi,
-                                isRetro = isRetro,
                                 onOpenDeliverable = { fileName, assetPath ->
                                     lightboxTarget = LightboxImageTarget(fileName, assetPath)
                                 },
@@ -821,9 +798,6 @@ internal fun SubagentTranscriptSheet(
                             step = step,
                             stepNumber = stepNumber,
                             dark = dark,
-                            isRetro = isRetro,
-                            isHakimi = isHakimi,
-                            hakimiBorder = hakimi.inkOutline,
                             onOpenImage = { fileName, assetPath ->
                                 lightboxTarget = LightboxImageTarget(fileName, assetPath)
                             },
@@ -852,43 +826,17 @@ internal fun SubagentTranscriptSheet(
 private fun SubagentMissionOverviewCard(
     mission: SubagentMissionSummary,
     dark: Boolean,
-    isHakimi: Boolean,
-    isRetro: Boolean,
     onOpenDeliverable: (fileName: String, assetPath: String) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val retro = retroLcdTokens(dark)
-    val hakimi = hakimiTokens(dark)
     var promptExpanded by remember(mission.missionPrompt) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                when {
-                    isRetro -> Modifier.retroHardBox(
-                        cornerRadius = 7.dp,
-                        backgroundColor = retro.card,
-                        borderColor = retro.border,
-                        shadowColor = retro.hardShadow,
-                        borderWidth = 1.5.dp,
-                        shadowOffsetX = 2.dp,
-                        shadowOffsetY = 2.dp,
-                    )
-                    isHakimi -> Modifier.hakimiAnimeCard(
-                        cornerRadius = 14.dp,
-                        dark = dark,
-                        backgroundColor = hakimi.cardBg,
-                        accentBorder = hakimi.goldTrim,
-                        shadowOffsetY = 2.dp,
-                        showSparkle = false,
-                    )
-                    else -> Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.accentSoft.copy(alpha = if (dark) 0.42f else 0.55f))
-                        .border(1.dp, palette.accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-                },
-            )
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.accentSoft.copy(alpha = if (dark) 0.42f else 0.55f))
+            .border(1.dp, palette.accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1035,14 +983,10 @@ private fun SubagentStepRow(
     step: AgySubagentStep,
     stepNumber: Int?,
     dark: Boolean,
-    isRetro: Boolean,
-    isHakimi: Boolean,
-    hakimiBorder: Color,
     onOpenImage: (fileName: String, assetPath: String) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val codeFont = LocalCodeFontFamily.current
-    val retro = retroLcdTokens(dark)
 
     // 思考过程：轻量化次级折叠条，不与真实执行动作抢视觉焦点
     if (step.kind == "thinking") {
@@ -1122,32 +1066,16 @@ private fun SubagentStepRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (isRetro) {
-                        Modifier.retroHardBox(
-                            cornerRadius = 6.dp,
-                            backgroundColor = retro.card,
-                            borderColor = if (isError) palette.danger else retro.border,
-                            shadowColor = retro.hardShadow,
-                            borderWidth = 1.5.dp,
-                            shadowOffsetX = 1.5.dp,
-                            shadowOffsetY = 2.dp,
-                        )
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.card)
-                            .border(
-                                width = if (isError || isRunning) 1.25.dp else 0.9.dp,
-                                color = when {
-                                    isError -> palette.danger.copy(alpha = 0.7f)
-                                    isRunning -> palette.accent.copy(alpha = 0.7f)
-                                    isHakimi -> hakimiBorder.copy(alpha = 0.35f)
-                                    else -> palette.separator
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                            )
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.card)
+                .border(
+                    width = if (isError || isRunning) 1.25.dp else 0.9.dp,
+                    color = when {
+                        isError -> palette.danger.copy(alpha = 0.7f)
+                        isRunning -> palette.accent.copy(alpha = 0.7f)
+                        else -> palette.separator
                     },
+                    shape = RoundedCornerShape(12.dp),
                 )
                 .clickable(enabled = parsed.cleanDetail != null) { detailExpanded = !detailExpanded }
                 .padding(horizontal = 11.dp, vertical = 9.dp),
@@ -1317,29 +1245,14 @@ private fun SubagentStepRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isRetro) {
-                    Modifier.retroHardBox(
-                        cornerRadius = 6.dp,
-                        backgroundColor = retro.card,
-                        borderColor = if (isUser) palette.accent else retro.border,
-                        shadowColor = retro.hardShadow,
-                        borderWidth = 1.5.dp,
-                        shadowOffsetX = 1.5.dp,
-                        shadowOffsetY = 2.dp,
-                    )
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(
-                            if (isUser) palette.cardAlt else palette.success.copy(alpha = if (dark) 0.12f else 0.08f),
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (isUser) palette.accent.copy(alpha = 0.4f) else palette.success.copy(alpha = 0.38f),
-                            shape = RoundedCornerShape(13.dp),
-                        )
-                },
+            .clip(RoundedCornerShape(13.dp))
+            .background(
+                if (isUser) palette.cardAlt else palette.success.copy(alpha = if (dark) 0.12f else 0.08f),
+            )
+            .border(
+                width = 1.dp,
+                color = if (isUser) palette.accent.copy(alpha = 0.4f) else palette.success.copy(alpha = 0.38f),
+                shape = RoundedCornerShape(13.dp),
             )
             .padding(11.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),

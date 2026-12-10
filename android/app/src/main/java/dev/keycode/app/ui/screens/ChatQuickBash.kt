@@ -31,8 +31,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import dev.keycode.app.ui.components.ApsisModalBottomSheet
 import androidx.compose.material3.Text
@@ -50,7 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -65,18 +70,11 @@ import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.BashResponse
 import dev.keycode.app.data.TerminalSnapshotResponse
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.components.KcIcon
-import dev.keycode.app.ui.components.LocalUiMaterialStyle
 import dev.keycode.app.ui.components.extractLocalPreviewUrls
 import dev.keycode.app.ui.components.normalizePtyLines
 import dev.keycode.app.ui.components.parseAnsiToAnnotatedString
 import dev.keycode.app.ui.components.rememberSheetReveal
-import dev.keycode.app.ui.components.retroGridCanvas
-import dev.keycode.app.ui.components.retroHardBox
-import dev.keycode.app.ui.components.retroInputWell
-import dev.keycode.app.ui.components.retroLcdScreen
-import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.sheetReveal
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.components.stripAnsiCodes
@@ -127,9 +125,6 @@ internal fun QuickBashSheet(
     val haptic = LocalHapticFeedback.current
     val palette = LocalKeyCodePalette.current
     val codeFont = LocalCodeFontFamily.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
 
     var ptyMode by remember { mutableStateOf(pty != null) }
     var ptyBuffer by remember { mutableStateOf("") }
@@ -330,10 +325,10 @@ internal fun QuickBashSheet(
         }
     }
 
-    // 终端内部统一使用高对比度暗屏（磷光黑绿）以确保 ANSI 16/256/RGB 彩色清晰
-    val termBg = if (isRetro) Color(0xFF0E130E) else Color(0xFF111418)
-    val termFg = if (isRetro) Color(0xFFDDF3D7) else Color(0xFFE6EDF3)
-    val termPrompt = if (isRetro) retro.sendYellow else Color(0xFFF5B400)
+    // 终端内部统一使用高对比度暗屏以确保 ANSI 16/256/RGB 彩色清晰
+    val termBg = Color(0xFF111418)
+    val termFg = Color(0xFFE6EDF3)
+    val termPrompt = Color(0xFFF5B400)
     val termOkBg = Color(0xFF1A3A20)
     val termOkFg = Color(0xFF82F27A)
     val termErrBg = Color(0xFF3E1919)
@@ -345,13 +340,11 @@ internal fun QuickBashSheet(
         sheetState = sheetState,
         showDragHandle = false,
         glassContainerColor = palette.chrome,
-        retroContainerColor = retro.canvas,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (fullScreen) Modifier.fillMaxHeight(0.95f) else Modifier.heightIn(min = 430.dp, max = 640.dp))
-                .then(if (isRetro) Modifier.retroGridCanvas(dark = dark) else Modifier)
                 .sheetReveal(sheetReveal)
                 .imePadding()
                 .navigationBarsPadding()
@@ -367,18 +360,14 @@ internal fun QuickBashSheet(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .then(
-                            if (isRetro) Modifier.retroLcdScreen(dark = dark, cornerRadius = 5.dp, borderWidth = 1.5.dp)
-                            else Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(palette.accentSoft),
-                        ),
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.accentSoft),
                     contentAlignment = Alignment.Center,
                 ) {
                     KcIcon(
-                        resId = R.drawable.ic_px_terminal,
+                        resId = R.drawable.ic_kc_terminal,
                         size = 16.dp,
-                        tint = if (isRetro) retro.lcdInk else palette.accent,
+                        tint = palette.accent,
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
@@ -408,39 +397,25 @@ internal fun QuickBashSheet(
                 @Composable
                 fun ConsoleKey(
                     label: String? = null,
-                    iconRes: Int? = null,
+                    icon: ImageVector? = null,
                     active: Boolean = false,
                     onClick: () -> Unit,
                 ) {
                     Box(
                         modifier = Modifier
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroHardBox(
-                                        cornerRadius = 5.dp,
-                                        backgroundColor = if (active) retro.lcdBg else retro.card,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.5.dp,
-                                        shadowOffsetX = 1.5.dp,
-                                        shadowOffsetY = 1.5.dp,
-                                    )
-                                } else {
-                                    Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) palette.accentSoft else palette.card)
-                                        .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
-                                },
-                            )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) palette.accentSoft else palette.card)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
                             .clickable(onClick = onClick)
                             .padding(horizontal = if (label != null) 8.dp else 7.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (iconRes != null) {
-                            KcIcon(
-                                resId = iconRes,
-                                size = 14.dp,
-                                tint = if (active && isRetro) retro.lcdInk else palette.foreground,
+                        if (icon != null) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = palette.foreground,
+                                modifier = Modifier.size(15.dp),
                             )
                         } else if (label != null) {
                             Text(
@@ -450,7 +425,7 @@ internal fun QuickBashSheet(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 10.5.sp,
                                 ),
-                                color = if (active && isRetro) retro.lcdInk else palette.foreground,
+                                color = palette.foreground,
                             )
                         }
                     }
@@ -474,16 +449,19 @@ internal fun QuickBashSheet(
                 ConsoleKey(label = if (wrapLines) "折行" else "横滚", active = wrapLines) {
                     wrapLines = !wrapLines
                 }
-                ConsoleKey(iconRes = R.drawable.ic_px_fullscreen, active = fullScreen) {
+                ConsoleKey(
+                    icon = if (fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    active = fullScreen,
+                ) {
                     fullScreen = !fullScreen
                 }
                 if (ptyMode && pty != null) {
-                    ConsoleKey(iconRes = R.drawable.ic_px_trash) {
+                    ConsoleKey(icon = Icons.Rounded.DeleteOutline) {
                         ptyBuffer = ""
                         scope.launch { runCatching { pty.onClear() } }
                     }
                 } else if (entries.isNotEmpty()) {
-                    ConsoleKey(iconRes = R.drawable.ic_px_trash) {
+                    ConsoleKey(icon = Icons.Rounded.DeleteOutline) {
                         entries.clear()
                     }
                 }
@@ -674,7 +652,7 @@ internal fun QuickBashSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                KcIcon(resId = R.drawable.ic_px_web, size = 11.dp, tint = Color(0xFF82F27A))
+                                KcIcon(resId = R.drawable.ic_kc_globe, size = 11.dp, tint = Color(0xFF82F27A))
                                 Text(
                                     text = "悬浮小窗预览 $shortPort ›",
                                     style = MaterialTheme.typography.labelSmall.copy(
@@ -695,24 +673,9 @@ internal fun QuickBashSheet(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .then(
-                        if (isRetro) {
-                            Modifier.retroHardBox(
-                                cornerRadius = 7.dp,
-                                backgroundColor = termBg,
-                                borderColor = retro.border,
-                                shadowColor = retro.hardShadow,
-                                borderWidth = 1.75.dp,
-                                shadowOffsetX = 2.dp,
-                                shadowOffsetY = 2.5.dp,
-                            )
-                        } else {
-                            Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(termBg)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
-                        },
-                    ),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(termBg)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(12.dp)),
             ) {
                 if (ptyMode && pty != null) {
                     if (ptyError != null) {
@@ -950,7 +913,7 @@ internal fun QuickBashSheet(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
-                                                KcIcon(resId = R.drawable.ic_px_web, size = 11.dp, tint = Color(0xFF82F27A))
+                                                KcIcon(resId = R.drawable.ic_kc_globe, size = 11.dp, tint = Color(0xFF82F27A))
                                                 Text(
                                                     text = "预览 $shortPort ›",
                                                     style = MaterialTheme.typography.labelSmall.copy(
@@ -976,7 +939,7 @@ internal fun QuickBashSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        KcIcon(resId = R.drawable.ic_px_copy, size = 11.dp, tint = Color(0xFFA7BAA4))
+                                        KcIcon(resId = R.drawable.ic_kc_copy, size = 11.dp, tint = Color(0xFFA7BAA4))
                                         Text(
                                             text = "复制",
                                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
@@ -999,7 +962,7 @@ internal fun QuickBashSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            KcIcon(resId = R.drawable.ic_px_send, size = 11.dp, tint = termPrompt)
+                                            KcIcon(resId = R.drawable.ic_kc_send_up, size = 11.dp, tint = termPrompt)
                                             Text(
                                                 text = "发给 Agent",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
@@ -1075,20 +1038,9 @@ internal fun QuickBashSheet(
                     Box(
                         modifier = Modifier
                             .springPress(0.93f)
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroLcdScreen(
-                                        dark = dark,
-                                        cornerRadius = 5.dp,
-                                        borderWidth = 1.25.dp,
-                                    )
-                                } else {
-                                    Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.accentSoft)
-                                        .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                                },
-                            )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.accentSoft)
+                            .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                             .combinedClickable(
                                 enabled = !running,
                                 onClick = {
@@ -1110,7 +1062,7 @@ internal fun QuickBashSheet(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp,
                             ),
-                            color = if (isRetro) retro.lcdInk else palette.accent,
+                            color = palette.accent,
                         )
                     }
                 }
@@ -1118,24 +1070,9 @@ internal fun QuickBashSheet(
                     Box(
                         modifier = Modifier
                             .springPress(0.93f)
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroHardBox(
-                                        cornerRadius = 5.dp,
-                                        backgroundColor = retro.card,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.25.dp,
-                                        shadowOffsetX = 1.dp,
-                                        shadowOffsetY = 1.5.dp,
-                                    )
-                                } else {
-                                    Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.card)
-                                        .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
-                                },
-                            )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.card)
+                            .border(0.75.dp, palette.border, RoundedCornerShape(8.dp))
                             .clickable(enabled = !running) { executeCommand(actualCmd) }
                             .padding(horizontal = 8.dp, vertical = 5.dp),
                     ) {
@@ -1146,7 +1083,7 @@ internal fun QuickBashSheet(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp,
                             ),
-                            color = if (isRetro) retro.lcdInk else palette.accent,
+                            color = palette.accent,
                         )
                     }
                 }
@@ -1178,13 +1115,9 @@ internal fun QuickBashSheet(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .then(
-                            if (isRetro) Modifier.retroInputWell(dark = dark, cornerRadius = 5.dp)
-                            else Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.card)
-                                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp)),
-                        )
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
                         .padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1195,7 +1128,7 @@ internal fun QuickBashSheet(
                             fontFamily = codeFont,
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = if (isRetro) retro.sendYellow else palette.accent,
+                        color = palette.accent,
                     )
                     Box(modifier = Modifier.weight(1f)) {
                         if (cmd.isEmpty()) {
@@ -1232,24 +1165,8 @@ internal fun QuickBashSheet(
                 Box(
                     modifier = Modifier
                         .height(40.dp)
-                        .then(
-                            if (isRetro) {
-                                Modifier.retroHardBox(
-                                    cornerRadius = 5.dp,
-                                    backgroundColor = if (canRun) retro.sendYellow else retro.card,
-                                    borderColor = if (canRun) retro.hardShadow else retro.border,
-                                    shadowColor = retro.hardShadow,
-                                    borderWidth = 1.5.dp,
-                                    shadowOffsetX = 1.5.dp,
-                                    shadowOffsetY = 2.dp,
-                                    topBevelColor = if (canRun) retro.sendYellowHighlight else retro.topBevel,
-                                )
-                            } else {
-                                Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (canRun) palette.accent else palette.cardAlt)
-                            },
-                        )
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (canRun) palette.accent else palette.cardAlt)
                         .clickable(enabled = canRun) { executeCommand(cmd) }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
@@ -1258,7 +1175,7 @@ internal fun QuickBashSheet(
                         CircularProgressIndicator(
                             modifier = Modifier.size(15.dp),
                             strokeWidth = 2.dp,
-                            color = if (isRetro) retro.foreground else palette.foreground,
+                            color = palette.foreground,
                         )
                     } else {
                         Text(
@@ -1267,12 +1184,7 @@ internal fun QuickBashSheet(
                                 fontFamily = codeFont,
                                 fontWeight = FontWeight.Bold,
                             ),
-                            color = when {
-                                isRetro && canRun -> retro.sendYellowInk
-                                isRetro -> retro.mutedText
-                                canRun -> palette.onAccent
-                                else -> palette.mutedText
-                            },
+                            color = if (canRun) palette.onAccent else palette.mutedText,
                         )
                     }
                 }

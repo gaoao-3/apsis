@@ -31,7 +31,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 /**
@@ -149,7 +148,6 @@ private fun ActionRow(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     Row(
         modifier =
             Modifier
@@ -168,7 +166,7 @@ private fun ActionRow(
             modifier =
                 Modifier
                     .size(34.dp)
-                    .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(palette.accent.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {

@@ -56,7 +56,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -68,7 +67,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.ContextStats
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -251,9 +249,6 @@ fun ContextDetailsSheet(
     val haptic = LocalHapticFeedback.current
     val palette = LocalKeyCodePalette.current
     val mono = LocalCodeFontFamily.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(stats.lastRequestAt) {
@@ -304,11 +299,11 @@ fun ContextDetailsSheet(
     }
     // 百分比主色调与健康度徽章完全对齐，避免“充裕(绿)”配“黄色百分比”的视觉割裂
     val heroPctColor = when {
-        !windowKnown -> if (isRetro) retro.lcdInk else palette.accent
+        !windowKnown -> palette.accent
         healthLevel == ContextHealthLevel.CRITICAL -> palette.danger
         healthLevel == ContextHealthLevel.HIGH -> palette.warning
         healthLevel == ContextHealthLevel.MODERATE -> palette.accent
-        else -> if (isRetro) retro.lcdInk else palette.success
+        else -> palette.success
     }
 
     val breakdownItems = remember(stats.breakdown) { stats.breakdown.filter { it.tokens > 0 } }
@@ -361,27 +356,20 @@ fun ContextDetailsSheet(
                     text = healthText,
                     bg = healthBg,
                     fg = healthFg,
-                    isRetro = isRetro,
                 )
             }
 
-            // ── Zone 1 · Hero Context Gauge Panel (Retro LCD Screen / Glass Card) ──
-            val heroModifier = if (isRetro) {
-                Modifier
-                    .fillMaxWidth()
-                    .retroLcdScreen(dark = dark, cornerRadius = 6.dp, hardShadowOffset = 2.dp)
-                    .padding(13.dp)
-            } else {
+            // ── Zone 1 · Hero Context Gauge Panel ──
+            val heroModifier =
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(palette.card)
                     .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
                     .padding(14.dp)
-            }
-            val heroLabelColor = if (isRetro) retro.lcdInkMuted else palette.mutedText
-            val heroSecondaryColor = if (isRetro) retro.lcdInkMuted else palette.secondaryText
-            val heroPrimaryTextColor = if (isRetro) retro.lcdInk else palette.foreground
+            val heroLabelColor = palette.mutedText
+            val heroSecondaryColor = palette.secondaryText
+            val heroPrimaryTextColor = palette.foreground
 
             Column(
                 modifier = heroModifier,
@@ -436,136 +424,57 @@ fun ContextDetailsSheet(
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = mono,
                                 ),
-                                color = if (isRetro) retro.lcdInk else palette.success,
+                                color = palette.success,
                             )
                         }
                     }
                 }
 
-                // Multi-segment telemetry bar (28-cell pixel LCD matrix in RETRO_LCD / sleek segmented bar in GLASS)
+                // Multi-segment telemetry bar
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    val trackColor = if (isRetro) retro.lcdBarOff else palette.separator.copy(alpha = 0.55f)
+                    val trackColor = palette.separator.copy(alpha = 0.55f)
                     val thresholdColor = palette.warning.copy(alpha = 0.90f)
-                    // 预计算最终满格状态下的 28 格配色表，draw 阶段零排序、零集合分配
-                    val precomputedRetroCells = remember(isRetro, windowKnown, safeUsed, safePercent, breakdownItems, heroPctColor, palette) {
-                        if (!isRetro || !windowKnown || safeUsed <= 0) {
-                            emptyList()
-                        } else {
-                            val cellCount = 28
-                            val targetCells = ((safePercent / 100.0).toFloat().coerceIn(0f, 1f) * cellCount)
-                                .roundToInt()
-                                .coerceIn(1, cellCount)
-                            if (breakdownItems.isEmpty()) {
-                                List(targetCells) { heroPctColor }
-                            } else {
-                                val itemSum = breakdownItems.sumOf { it.tokens }.coerceAtLeast(1).toDouble()
-                                val counts = IntArray(breakdownItems.size)
-                                if (targetCells >= breakdownItems.size) {
-                                    counts.fill(1)
-                                    var remain = targetCells - breakdownItems.size
-                                    val exactExtra = breakdownItems.map { (it.tokens / itemSum) * remain }
-                                    exactExtra.forEachIndexed { idx, v ->
-                                        val whole = v.toInt()
-                                        counts[idx] += whole
-                                        remain -= whole
-                                    }
-                                    if (remain > 0) {
-                                        exactExtra.indices
-                                            .sortedByDescending { exactExtra[it] - exactExtra[it].toInt() }
-                                            .take(remain)
-                                            .forEach { counts[it] += 1 }
-                                    }
-                                } else {
-                                    var remain = targetCells
-                                    val exact = breakdownItems.map { (it.tokens / itemSum) * targetCells }
-                                    exact.forEachIndexed { idx, v ->
-                                        val whole = v.toInt()
-                                        counts[idx] = whole
-                                        remain -= whole
-                                    }
-                                    if (remain > 0) {
-                                        exact.indices
-                                            .sortedByDescending { exact[it] - exact[it].toInt() }
-                                            .take(remain)
-                                            .forEach { counts[it] += 1 }
-                                    }
-                                }
-                                buildList(targetCells) {
-                                    breakdownItems.forEachIndexed { idx, item ->
-                                        val c = breakdownCategoryColor(item.id, palette)
-                                        repeat(counts[idx]) { add(c) }
-                                    }
-                                }
-                            }
-                        }
-                    }
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(if (isRetro) 12.dp else 9.dp),
+                            .height(9.dp),
                     ) {
                         val animFillRatio = ((safePercent / 100.0).toFloat().coerceIn(0f, 1f)) * gaugeAnimProgressState.value
-                        if (isRetro) {
-                            val cellCount = 28
-                            val gap = 2.dp.toPx()
-                            val cellW = ((size.width - gap * (cellCount - 1)) / cellCount).coerceAtLeast(3f)
-                            val activeCells = if (windowKnown && safeUsed > 0 && gaugeAnimProgressState.value > 0f) {
-                                (precomputedRetroCells.size * gaugeAnimProgressState.value).roundToInt()
-                                    .coerceIn(1, precomputedRetroCells.size.coerceAtLeast(1))
-                            } else {
-                                0
-                            }
-                            val cellRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-                            for (i in 0 until cellCount) {
-                                val cellColor = if (i < activeCells) {
-                                    precomputedRetroCells.getOrElse(i) { heroPctColor }
-                                } else {
-                                    trackColor
-                                }
-                                drawRoundRect(
-                                    color = cellColor,
-                                    topLeft = Offset(i * (cellW + gap), 0f),
-                                    size = Size(cellW, size.height),
-                                    cornerRadius = cellRadius,
-                                )
-                            }
-                        } else {
-                            val radius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
-                            drawRoundRect(
-                                color = trackColor,
-                                topLeft = Offset.Zero,
-                                size = size,
-                                cornerRadius = radius,
-                            )
-                            if (windowKnown && safeUsed > 0 && animFillRatio > 0f) {
-                                val totalFillW = (size.width * animFillRatio).coerceAtLeast(6.dp.toPx()).coerceAtMost(size.width)
-                                if (breakdownItems.isNotEmpty()) {
-                                    var cursorX = 0f
-                                    val gap = 1.5.dp.toPx()
-                                    breakdownItems.forEachIndexed { index, item ->
-                                        val segFrac = item.tokens.toFloat() / breakdownTotal.toFloat()
-                                        val segW = (totalFillW * segFrac).coerceAtLeast(3.dp.toPx())
-                                        val drawW = (segW - if (index < breakdownItems.lastIndex) gap else 0f)
-                                            .coerceAtLeast(2.dp.toPx())
-                                            .coerceAtMost((size.width - cursorX).coerceAtLeast(0f))
-                                        if (drawW > 0f) {
-                                            drawRoundRect(
-                                                color = breakdownCategoryColor(item.id, palette),
-                                                topLeft = Offset(cursorX, 0f),
-                                                size = Size(drawW, size.height),
-                                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                            )
-                                            cursorX += drawW + gap
-                                        }
+                        val radius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
+                        drawRoundRect(
+                            color = trackColor,
+                            topLeft = Offset.Zero,
+                            size = size,
+                            cornerRadius = radius,
+                        )
+                        if (windowKnown && safeUsed > 0 && animFillRatio > 0f) {
+                            val totalFillW = (size.width * animFillRatio).coerceAtLeast(6.dp.toPx()).coerceAtMost(size.width)
+                            if (breakdownItems.isNotEmpty()) {
+                                var cursorX = 0f
+                                val gap = 1.5.dp.toPx()
+                                breakdownItems.forEachIndexed { index, item ->
+                                    val segFrac = item.tokens.toFloat() / breakdownTotal.toFloat()
+                                    val segW = (totalFillW * segFrac).coerceAtLeast(3.dp.toPx())
+                                    val drawW = (segW - if (index < breakdownItems.lastIndex) gap else 0f)
+                                        .coerceAtLeast(2.dp.toPx())
+                                        .coerceAtMost((size.width - cursorX).coerceAtLeast(0f))
+                                    if (drawW > 0f) {
+                                        drawRoundRect(
+                                            color = breakdownCategoryColor(item.id, palette),
+                                            topLeft = Offset(cursorX, 0f),
+                                            size = Size(drawW, size.height),
+                                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                                        )
+                                        cursorX += drawW + gap
                                     }
-                                } else {
-                                    drawRoundRect(
-                                        color = heroPctColor,
-                                        topLeft = Offset.Zero,
-                                        size = Size(totalFillW, size.height),
-                                        cornerRadius = radius,
-                                    )
                                 }
+                            } else {
+                                drawRoundRect(
+                                    color = heroPctColor,
+                                    topLeft = Offset.Zero,
+                                    size = Size(totalFillW, size.height),
+                                    cornerRadius = radius,
+                                )
                             }
                         }
                         if (canCompact && windowKnown) {
@@ -610,13 +519,13 @@ fun ContextDetailsSheet(
                 // Collapsible Breakdown List with rotating chevron + inline proportional indicator
                 if (breakdownItems.isNotEmpty()) {
                     HorizontalDivider(
-                        color = if (isRetro) retro.border.copy(alpha = 0.55f) else palette.separator.copy(alpha = 0.5f),
+                        color = palette.separator.copy(alpha = 0.5f),
                         thickness = 0.75.dp,
                     )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 breakdownExpanded = !breakdownExpanded
@@ -661,7 +570,7 @@ fun ContextDetailsSheet(
                                         Box(
                                             modifier = Modifier
                                                 .size(7.dp)
-                                                .clip(if (isRetro) RoundedCornerShape(1.5.dp) else CircleShape)
+                                                .clip(CircleShape)
                                                 .background(itemColor),
                                         )
                                         Text(
@@ -704,26 +613,12 @@ fun ContextDetailsSheet(
             // ── Zone 2A · Compact Prompt Cache Warmth Card (Left Accent Strip) ──
             if (cacheWarmth != null) {
                 val warmthAccent = if (cacheWarmth.isWarm) palette.success else palette.warning
-                val cacheCardMod = if (isRetro) {
-                    Modifier
-                        .fillMaxWidth()
-                        .retroHardBox(
-                            cornerRadius = 6.dp,
-                            backgroundColor = retro.card,
-                            borderColor = retro.border,
-                            shadowColor = retro.hardShadow,
-                            borderWidth = 1.5.dp,
-                            shadowOffsetX = 1.5.dp,
-                            shadowOffsetY = 2.dp,
-                            topBevelColor = retro.topBevel,
-                        )
-                } else {
+                val cacheCardMod =
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(palette.card)
                         .border(0.75.dp, warmthAccent.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-                }
                 // 用 drawWithContent 绘制左侧 3.5dp 强调条，消除 IntrinsicSize.Min 二次测量开销
                 Column(
                     modifier = cacheCardMod
@@ -751,7 +646,7 @@ fun ContextDetailsSheet(
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)
-                                        .clip(if (isRetro) RoundedCornerShape(1.dp) else CircleShape)
+                                        .clip(CircleShape)
                                         .background(warmthAccent),
                                 )
                                 Text(
@@ -775,7 +670,6 @@ fun ContextDetailsSheet(
                                 text = cacheWarmth.pillText,
                                 bg = warmthAccent.copy(alpha = 0.14f),
                                 fg = warmthAccent,
-                                isRetro = isRetro,
                             )
                         }
 
@@ -783,31 +677,17 @@ fun ContextDetailsSheet(
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(if (isRetro) 5.dp else 4.dp),
+                                .height(4.dp),
                         ) {
                             val frac = (cacheWarmth.progressFraction * gaugeAnimProgressState.value).coerceIn(0f, 1f)
-                            if (isRetro) {
-                                val segs = 20
-                                val gap = 2.dp.toPx()
-                                val segW = ((size.width - gap * (segs - 1)) / segs).coerceAtLeast(3f)
-                                val lit = (frac * segs).roundToInt().coerceIn(0, segs)
-                                for (i in 0 until segs) {
-                                    drawRect(
-                                        color = if (i < lit) warmthAccent else retro.lcdBarOff,
-                                        topLeft = Offset(i * (segW + gap), 0f),
-                                        size = Size(segW, size.height),
-                                    )
-                                }
-                            } else {
-                                val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                                drawRoundRect(color = palette.chrome, size = size, cornerRadius = r)
-                                if (frac > 0f) {
-                                    drawRoundRect(
-                                        color = warmthAccent,
-                                        size = Size(size.width * frac, size.height),
-                                        cornerRadius = r,
-                                    )
-                                }
+                            val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                            drawRoundRect(color = palette.chrome, size = size, cornerRadius = r)
+                            if (frac > 0f) {
+                                drawRoundRect(
+                                    color = warmthAccent,
+                                    size = Size(size.width * frac, size.height),
+                                    cornerRadius = r,
+                                )
                             }
                         }
 
@@ -823,27 +703,13 @@ fun ContextDetailsSheet(
 
             // ── Zone 2B · Unified Telemetry & Cumulative Token Instrument Card ──
             if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics || hasTokenSummary) {
-                val deckMod = if (isRetro) {
-                    Modifier
-                        .fillMaxWidth()
-                        .retroHardBox(
-                            cornerRadius = 6.dp,
-                            backgroundColor = retro.card,
-                            borderColor = retro.border,
-                            shadowColor = retro.hardShadow,
-                            borderWidth = 1.5.dp,
-                            shadowOffsetX = 1.5.dp,
-                            shadowOffsetY = 2.dp,
-                            topBevelColor = retro.topBevel,
-                        )
-                } else {
+                val deckMod =
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(palette.card)
                         .border(0.75.dp, palette.border, RoundedCornerShape(16.dp))
-                }
-                val dividerColor = if (isRetro) retro.border.copy(alpha = 0.55f) else palette.separator.copy(alpha = 0.55f)
+                val dividerColor = palette.separator.copy(alpha = 0.55f)
 
                 Column(modifier = deckMod) {
                     if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) {
@@ -907,7 +773,7 @@ fun ContextDetailsSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (isRetro) retro.inputWell.copy(alpha = 0.72f) else palette.cardAlt)
+                                .background(palette.cardAlt)
                                 .padding(horizontal = 8.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                         ) {
@@ -930,11 +796,9 @@ fun ContextDetailsSheet(
                         label = if (isCompacting) "压缩中…" else "压缩",
                         icon = Icons.Rounded.Compress,
                         enabled = !isBusy && !isCompacting,
-                        bg = if (isRetro) retro.sendYellow else palette.accent,
-                        fg = if (isRetro) retro.sendYellowInk else palette.onAccent,
-                        borderColor = if (isRetro) retro.border else palette.accent,
-                        isRetro = isRetro,
-                        retroShadow = retro.hardShadow,
+                        bg = palette.accent,
+                        fg = palette.onAccent,
+                        borderColor = palette.accent,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -948,11 +812,9 @@ fun ContextDetailsSheet(
                     label = "复制",
                     icon = Icons.Rounded.ContentCopy,
                     enabled = true,
-                    bg = if (isRetro) retro.card else palette.card,
+                    bg = palette.card,
                     fg = palette.foreground,
-                    borderColor = if (isRetro) retro.border else palette.border,
-                    isRetro = isRetro,
-                    retroShadow = retro.hardShadow,
+                    borderColor = palette.border,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -991,11 +853,9 @@ fun ContextDetailsSheet(
                     label = "清空",
                     icon = Icons.Rounded.DeleteSweep,
                     enabled = !isBusy,
-                    bg = palette.danger.copy(alpha = if (isRetro) 0.14f else 0.10f),
+                    bg = palette.danger.copy(alpha = 0.10f),
                     fg = palette.danger,
-                    borderColor = palette.danger.copy(alpha = if (isRetro) 0.72f else 0.35f),
-                    isRetro = isRetro,
-                    retroShadow = retro.hardShadow,
+                    borderColor = palette.danger.copy(alpha = 0.35f),
                     modifier = Modifier.weight(1f),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1013,14 +873,13 @@ private fun ContextStatusBadge(
     text: String,
     bg: Color,
     fg: Color,
-    isRetro: Boolean,
 ) {
-    val shape = RoundedCornerShape(if (isRetro) 4.dp else 999.dp)
+    val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
             .clip(shape)
             .background(bg)
-            .border(if (isRetro) 1.dp else 0.5.dp, fg.copy(alpha = if (isRetro) 0.55f else 0.22f), shape)
+            .border(0.5.dp, fg.copy(alpha = 0.22f), shape)
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
         Text(
@@ -1087,28 +946,15 @@ private fun ContextActionButton(
     bg: Color,
     fg: Color,
     borderColor: Color,
-    isRetro: Boolean,
-    retroShadow: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(if (isRetro) 6.dp else 12.dp)
-    val surfaceMod = if (isRetro) {
-        Modifier.retroHardBox(
-            cornerRadius = 6.dp,
-            backgroundColor = bg,
-            borderColor = borderColor,
-            shadowColor = retroShadow,
-            borderWidth = 1.5.dp,
-            shadowOffsetX = 1.5.dp,
-            shadowOffsetY = 2.dp,
-        )
-    } else {
+    val shape = RoundedCornerShape(12.dp)
+    val surfaceMod =
         Modifier
             .clip(shape)
             .background(bg)
             .border(0.75.dp, borderColor, shape)
-    }
     Row(
         modifier = modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }

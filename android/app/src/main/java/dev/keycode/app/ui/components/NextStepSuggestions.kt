@@ -42,8 +42,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.ToolCallRecord
-import androidx.compose.ui.text.font.FontFamily
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 enum class NextStepIconKind {
@@ -271,11 +269,6 @@ fun NextStepSuggestionStrip(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val dark = palette.canvas.luminance() < 0.18f
-    val style = LocalUiMaterialStyle.current
-    val isRetro = style == UiMaterialStyle.RETRO_LCD
-    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
-    val retro = retroLcdTokens(dark)
-    val hakimi = hakimiTokens(dark)
 
     AnimatedVisibility(
         visible = visible && suggestions.isNotEmpty(),
@@ -293,26 +286,16 @@ fun NextStepSuggestionStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (isHakimi) {
-                    KcIcon(
-                        resId = R.drawable.ic_hk_spark,
-                        contentDescription = null,
-                        tint = hakimi.goldTrim,
-                        size = 13.dp,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = palette.accent.copy(alpha = 0.85f),
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.accent.copy(alpha = 0.85f),
+                    modifier = Modifier.size(12.dp),
+                )
                 Text(
                     text = "下一步建议 · 点击直发 · 长按填入",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 10.5.sp,
-                        fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                     ),
                     color = palette.mutedText,
                 )
@@ -321,8 +304,7 @@ fun NextStepSuggestionStrip(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = if (isRetro || isHakimi) 3.dp else 0.dp),
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -338,43 +320,22 @@ fun NextStepSuggestionStrip(
                     Row(
                         modifier = Modifier
                             .springPress(0.95f)
-                            .then(
-                                when {
-                                    isRetro -> Modifier.retroHardBox(
-                                        cornerRadius = 6.dp,
-                                        backgroundColor = if (chip.isFromModel) retro.lcdBg else retro.card,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.5.dp,
-                                        shadowOffsetX = 2.dp,
-                                        shadowOffsetY = 2.dp,
-                                        topBevelColor = retro.topBevel,
-                                    )
-                                    isHakimi -> Modifier.hakimiCelPill(
-                                        cornerRadius = 18.dp,
-                                        dark = dark,
-                                        backgroundColor = if (chip.isFromModel) palette.accentSoft else hakimi.cardBg,
-                                        highlightGold = chip.isFromModel,
-                                    )
-                                    else -> Modifier
-                                        .clip(shape)
-                                        .background(
-                                            if (chip.isFromModel) {
-                                                palette.accent.copy(alpha = if (dark) 0.14f else 0.09f)
-                                            } else {
-                                                palette.card
-                                            },
-                                        )
-                                        .border(
-                                            width = 0.75.dp,
-                                            color = if (chip.isFromModel) {
-                                                palette.accent.copy(alpha = if (dark) 0.34f else 0.26f)
-                                            } else {
-                                                palette.border
-                                            },
-                                            shape = shape,
-                                        )
+                            .clip(shape)
+                            .background(
+                                if (chip.isFromModel) {
+                                    palette.accent.copy(alpha = if (dark) 0.14f else 0.09f)
+                                } else {
+                                    palette.card
                                 },
+                            )
+                            .border(
+                                width = 0.75.dp,
+                                color = if (chip.isFromModel) {
+                                    palette.accent.copy(alpha = if (dark) 0.34f else 0.26f)
+                                } else {
+                                    palette.border
+                                },
+                                shape = shape,
                             )
                             .combinedClickable(
                                 onClick = {
@@ -393,28 +354,24 @@ fun NextStepSuggestionStrip(
                         Box(
                             modifier = Modifier
                                 .size(22.dp)
-                                .clip(if (isRetro) RoundedCornerShape(4.dp) else CircleShape)
-                                .background(
-                                    if (isRetro) retro.lcdInk.copy(alpha = 0.12f)
-                                    else chipTint.copy(alpha = if (dark) 0.18f else 0.12f),
-                                ),
+                                .clip(CircleShape)
+                                .background(chipTint.copy(alpha = if (dark) 0.18f else 0.12f)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            val resolvedTint = if (isRetro && chip.isFromModel) retro.lcdInk else chipTint
                             when (chip.iconKind) {
-                                NextStepIconKind.GIT -> KcIcon(resId = R.drawable.ic_tree_git, size = 12.dp, tint = resolvedTint)
-                                NextStepIconKind.TEST -> KcIcon(resId = R.drawable.ic_tree_terminal, size = 12.dp, tint = resolvedTint)
-                                NextStepIconKind.MODEL_HINT -> KcIcon(resId = R.drawable.ic_tree_thinking, size = 12.dp, tint = resolvedTint)
+                                NextStepIconKind.GIT -> KcIcon(resId = R.drawable.ic_tree_git, size = 12.dp, tint = chipTint)
+                                NextStepIconKind.TEST -> KcIcon(resId = R.drawable.ic_tree_terminal, size = 12.dp, tint = chipTint)
+                                NextStepIconKind.MODEL_HINT -> KcIcon(resId = R.drawable.ic_tree_thinking, size = 12.dp, tint = chipTint)
                                 NextStepIconKind.CONFIRM -> Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
-                                    tint = resolvedTint,
+                                    tint = chipTint,
                                     modifier = Modifier.size(13.dp),
                                 )
                                 NextStepIconKind.FOLLOW_UP -> Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                     contentDescription = null,
-                                    tint = resolvedTint,
+                                    tint = chipTint,
                                     modifier = Modifier.size(13.dp),
                                 )
                             }
@@ -422,10 +379,9 @@ fun NextStepSuggestionStrip(
                         Text(
                             text = chip.label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isRetro) FontWeight.Bold else FontWeight.Medium,
-                                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                fontWeight = FontWeight.Medium,
                             ),
-                            color = if (isRetro && chip.isFromModel) retro.lcdInk else palette.foreground,
+                            color = palette.foreground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

@@ -25,8 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
@@ -46,14 +46,12 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
@@ -118,8 +116,7 @@ private data class WorkspaceMenuTileSpec(
 
 /**
  * 锚定在聊天页右上角的悬浮拓展面板：
- * 承接原第二行工作区工具条（产物 / 文件 / Git / 终端 / 浏览器 / 快照 / 分叉 / 能力）与「返回主页」，
- * 并完整适配液态玻璃、复古像素、拟物机械与哈基米二次元 4 套界面材质。
+ * 承接原第二行工作区工具条（产物 / 文件 / Git / 终端 / 浏览器 / 快照 / 分叉 / 能力）与「返回主页」。
  */
 @Composable
 fun ChatWorkspaceExtensionOverlay(
@@ -142,13 +139,7 @@ fun ChatWorkspaceExtensionOverlay(
     onReturnHome: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val style = LocalUiMaterialStyle.current
     val haptic = LocalHapticFeedback.current
-    val isRetro = style == UiMaterialStyle.RETRO_LCD
-    val isSkeuo = style == UiMaterialStyle.SKEUOMORPHIC
-    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
-    val retro = retroLcdTokens(dark)
-    val hakimi = hakimiTokens(dark)
 
     BackHandler(enabled = visible) {
         onDismiss()
@@ -184,34 +175,12 @@ fun ChatWorkspaceExtensionOverlay(
                 transformOrigin = TransformOrigin(0.92f, 0f),
             ),
         ) {
-            val panelModifier = when {
-                isRetro -> Modifier.retroHardBox(
-                    cornerRadius = 8.dp,
-                    backgroundColor = retro.card,
-                    borderColor = retro.border,
-                    shadowColor = retro.hardShadow,
-                    borderWidth = 1.75.dp,
-                    shadowOffsetX = 3.dp,
-                    shadowOffsetY = 3.dp,
-                    topBevelColor = retro.topBevel,
-                )
-                isSkeuo -> Modifier.skeuoRaisedPlate(
-                    cornerRadius = 18.dp,
-                    dark = dark,
-                    shadowDepth = 3.dp,
-                )
-                isHakimi -> Modifier.hakimiAnimeCard(
-                    cornerRadius = 20.dp,
-                    dark = dark,
-                    shadowOffsetY = 3.dp,
-                    showSparkle = true,
-                )
-                else -> Modifier.liquidGlass(
-                    shape = RoundedCornerShape(20.dp),
-                    dark = dark,
-                    baseColor = palette.card,
-                )
-            }
+            val panelModifier = Modifier.liquidGlass(
+                shape = RoundedCornerShape(20.dp),
+                dark = dark,
+                baseColor = palette.card,
+                surfaceAlpha = if (dark) 0.74f else 0.86f,
+            )
 
             val hasArtifacts = artifactCount > 0
             val tiles = buildList {
@@ -221,8 +190,7 @@ fun ChatWorkspaceExtensionOverlay(
                         badge = if (hasArtifacts) "$artifactCount" else null,
                         highlighted = hasArtifacts,
                         highlightColor = palette.accent,
-                        iconRes = if (isRetro) R.drawable.ic_px_artifact else null,
-                        iconVector = if (isRetro) null else Icons.Rounded.Layers,
+                        iconVector = Icons.Rounded.Layers,
                         onClick = {
                             onDismiss()
                             onOpenArtifacts()
@@ -253,7 +221,7 @@ fun ChatWorkspaceExtensionOverlay(
                 add(
                     WorkspaceMenuTileSpec(
                         title = "终端",
-                        iconRes = R.drawable.ic_px_terminal,
+                        iconRes = R.drawable.ic_kc_terminal,
                         onClick = {
                             onDismiss()
                             onOpenTerminal()
@@ -285,7 +253,7 @@ fun ChatWorkspaceExtensionOverlay(
                 add(
                     WorkspaceMenuTileSpec(
                         title = "分叉",
-                        iconVector = Icons.Rounded.CallSplit,
+                        iconVector = Icons.AutoMirrored.Rounded.CallSplit,
                         onClick = {
                             onDismiss()
                             onForkThread()
@@ -326,7 +294,6 @@ fun ChatWorkspaceExtensionOverlay(
                         text = "工作区拓展",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.SemiBold,
-                            fontFamily = if (isRetro) LocalCodeFontFamily.current else FontFamily.Default,
                         ),
                         color = palette.mutedText,
                     )
@@ -354,9 +321,6 @@ fun ChatWorkspaceExtensionOverlay(
                             WorkspaceMenuTile(
                                 spec = spec,
                                 dark = dark,
-                                isRetro = isRetro,
-                                isSkeuo = isSkeuo,
-                                isHakimi = isHakimi,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -367,33 +331,18 @@ fun ChatWorkspaceExtensionOverlay(
                 }
 
                 HorizontalDivider(
-                    color = if (isRetro) retro.border.copy(alpha = 0.65f) else palette.separator.copy(alpha = 0.65f),
-                    thickness = if (isRetro) 1.dp else 0.5.dp,
+                    color = palette.separator.copy(alpha = 0.65f),
+                    thickness = 0.5.dp,
                 )
 
                 // 底部快捷动作：返回主页
-                val homeShape = RoundedCornerShape(if (isRetro) 6.dp else 12.dp)
+                val homeShape = RoundedCornerShape(12.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .springPress(0.96f)
                         .clip(homeShape)
-                        .background(
-                            when {
-                                isRetro -> retro.topBevel.copy(alpha = 0.25f)
-                                isHakimi -> hakimi.cardBg
-                                else -> palette.cardAlt.copy(alpha = if (dark) 0.72f else 0.85f)
-                            },
-                        )
-                        .then(
-                            if (isRetro) {
-                                Modifier.border(1.25.dp, retro.border, homeShape)
-                            } else if (isHakimi) {
-                                Modifier.border(1.25.dp, hakimi.inkOutline.copy(alpha = 0.65f), homeShape)
-                            } else {
-                                Modifier
-                            },
-                        )
+                        .background(palette.cardAlt.copy(alpha = if (dark) 0.72f else 0.85f))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onDismiss()
@@ -403,32 +352,17 @@ fun ChatWorkspaceExtensionOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    when (style) {
-                        UiMaterialStyle.RETRO_LCD -> KcIcon(
-                            resId = R.drawable.ic_px_home,
-                            contentDescription = "返回主页",
-                            tint = palette.foreground,
-                            size = 15.dp,
-                        )
-                        UiMaterialStyle.ANIME_HAKIMI -> KcIcon(
-                            resId = R.drawable.ic_hk_home,
-                            contentDescription = "返回主页",
-                            tint = palette.foreground,
-                            size = 16.dp,
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Rounded.Home,
-                            contentDescription = "返回主页",
-                            tint = palette.foreground,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Home,
+                        contentDescription = "返回主页",
+                        tint = palette.foreground,
+                        modifier = Modifier.size(16.dp),
+                    )
                     Spacer(Modifier.width(7.dp))
                     Text(
                         text = "返回主页",
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
-                            fontFamily = if (isRetro) LocalCodeFontFamily.current else FontFamily.Default,
+                            fontWeight = FontWeight.SemiBold,
                         ),
                         color = palette.foreground,
                     )
@@ -442,64 +376,30 @@ fun ChatWorkspaceExtensionOverlay(
 private fun WorkspaceMenuTile(
     spec: WorkspaceMenuTileSpec,
     dark: Boolean,
-    isRetro: Boolean,
-    isSkeuo: Boolean,
-    isHakimi: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    val retro = retroLcdTokens(dark)
-    val hakimi = hakimiTokens(dark)
     val accent = spec.highlightColor ?: palette.accent
-    val tileShape = RoundedCornerShape(if (isRetro) 6.dp else 12.dp)
+    val tileShape = RoundedCornerShape(12.dp)
 
-    val containerModifier = when {
-        isRetro && spec.highlighted -> Modifier.retroLcdScreen(
-            dark = dark,
-            cornerRadius = 6.dp,
-            borderWidth = 1.25.dp,
+    val containerModifier = Modifier
+        .clip(tileShape)
+        .background(
+            if (spec.highlighted) {
+                accent.copy(alpha = if (dark) 0.16f else 0.12f)
+            } else {
+                palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.78f)
+            },
         )
-        isRetro -> Modifier
-            .clip(tileShape)
-            .background(retro.card)
-            .border(1.25.dp, retro.border, tileShape)
-        isSkeuo -> Modifier.skeuoRecessedWell(
-            cornerRadius = 11.dp,
-            dark = dark,
-            focused = spec.highlighted,
-            accentColor = if (spec.highlighted) accent else null,
+        .border(
+            width = 0.6.dp,
+            color = if (spec.highlighted) accent.copy(alpha = 0.32f) else palette.border.copy(alpha = 0.45f),
+            shape = tileShape,
         )
-        isHakimi -> Modifier
-            .clip(tileShape)
-            .background(if (spec.highlighted) accent.copy(alpha = if (dark) 0.18f else 0.14f) else hakimi.cardBg)
-            .border(1.25.dp, if (spec.highlighted) accent.copy(alpha = 0.72f) else hakimi.inkOutline.copy(alpha = 0.55f), tileShape)
-        else -> Modifier
-            .clip(tileShape)
-            .background(
-                if (spec.highlighted) {
-                    accent.copy(alpha = if (dark) 0.16f else 0.12f)
-                } else {
-                    palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.78f)
-                },
-            )
-            .border(
-                width = 0.6.dp,
-                color = if (spec.highlighted) accent.copy(alpha = 0.32f) else palette.border.copy(alpha = 0.45f),
-                shape = tileShape,
-            )
-    }
 
-    val iconTint = when {
-        spec.highlighted && isRetro -> retro.lcdInk
-        spec.highlighted -> accent
-        else -> palette.secondaryText
-    }
-    val textColor = when {
-        spec.highlighted && isRetro -> retro.lcdInk
-        spec.highlighted -> accent
-        else -> palette.foreground
-    }
+    val iconTint = if (spec.highlighted) accent else palette.secondaryText
+    val textColor = if (spec.highlighted) accent else palette.foreground
 
     Row(
         modifier = modifier
@@ -532,8 +432,7 @@ private fun WorkspaceMenuTile(
         Text(
             text = spec.title,
             style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (spec.highlighted || isRetro) FontWeight.Bold else FontWeight.Medium,
-                fontFamily = if (isRetro) LocalCodeFontFamily.current else FontFamily.Default,
+                fontWeight = if (spec.highlighted) FontWeight.Bold else FontWeight.Medium,
                 fontSize = 12.sp,
             ),
             color = textColor,
@@ -542,15 +441,15 @@ private fun WorkspaceMenuTile(
             modifier = Modifier.weight(1f),
         )
         if (!spec.badge.isNullOrBlank()) {
-            val badgeShape = RoundedCornerShape(if (isRetro) 3.dp else 6.dp)
+            val badgeShape = RoundedCornerShape(6.dp)
             Box(
                 modifier = Modifier
                     .clip(badgeShape)
                     .background(
-                        when {
-                            isRetro && spec.highlighted -> retro.sendYellow
-                            spec.highlighted -> accent.copy(alpha = if (dark) 0.24f else 0.16f)
-                            else -> palette.chrome
+                        if (spec.highlighted) {
+                            accent.copy(alpha = if (dark) 0.24f else 0.16f)
+                        } else {
+                            palette.chrome
                         },
                     )
                     .padding(horizontal = 5.dp, vertical = 1.dp),
@@ -562,11 +461,7 @@ private fun WorkspaceMenuTile(
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = LocalCodeFontFamily.current,
                     ),
-                    color = when {
-                        isRetro && spec.highlighted -> retro.sendYellowInk
-                        spec.highlighted -> accent
-                        else -> palette.mutedText
-                    },
+                    color = if (spec.highlighted) accent else palette.mutedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

@@ -50,10 +50,8 @@ private data class ThemeCardMeta(
 )
 
 private val THEME_CARDS = listOf(
-    ThemeCardMeta(ThemePreset.HAKIMI_GEMINI, "哈基米 Gemini", Color(0xFF5D6DF5), Color(0xFF1C1D3B)),
-    ThemeCardMeta(ThemePreset.BRAUN_STUDIO, "博朗工坊", Color(0xFFE6E3DC), Color(0xFFE5530A)),
+    ThemeCardMeta(ThemePreset.T3_CODE, "Apsis 默认", Color(0xFFF8FAFF), Color(0xFF131314)),
     ThemeCardMeta(ThemePreset.GRAPHITE_PRO, "钛灰精工", Color(0xFFE3E7EC), Color(0xFF1D5FD6)),
-    ThemeCardMeta(ThemePreset.T3_CODE, "Apsis", Color(0xFFF8FAFF), Color(0xFF131314)),
     ThemeCardMeta(ThemePreset.MATERIAL_YOU, "Material You", Color(0xFFE5B59D), Color(0xFF6B422B)),
     ThemeCardMeta(ThemePreset.T3_CHAT, "Sakura 樱粉", Color(0xFFFF7DA7), Color(0xFF64103B)),
     ThemeCardMeta(ThemePreset.GROVE, "Grove", Color(0xFF4BA885), Color(0xFF143B2A)),
@@ -79,9 +77,9 @@ fun ThemePresetSettings(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Section: Color scheme (3 cards side by side, matching 120168.jpg)
+        // Section: Color scheme
         Text(
-            text = "配色方案 (Color scheme)",
+            text = "深浅模式",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             color = palette.mutedText,
         )
@@ -132,12 +130,22 @@ fun ThemePresetSettings(
             )
         }
 
-        // Section: Themes (2 columns grid matching 120168.jpg)
-        Text(
-            text = "主题预设 (Themes)",
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = palette.mutedText,
-        )
+        // Section: Base Color Presets
+        val packOwnsPalette = preferences.activeThemePackId.isNotBlank() && preferences.themePackApplyPalette
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "基础配色预设",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = palette.mutedText,
+            )
+            if (packOwnsPalette) {
+                Text(
+                    text = "当前由主题包接管色板；点击下方任意配色可立即混搭，同时保留当前壁纸与挂件。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
+                )
+            }
+        }
 
         THEME_CARDS.chunked(2).forEach { rowCards ->
             Row(
@@ -147,7 +155,7 @@ fun ThemePresetSettings(
                 rowCards.forEach { card ->
                     ThemeVisualCard(
                         meta = card,
-                        selected = preferences.themePreset == card.preset,
+                        selected = !packOwnsPalette && preferences.themePreset == card.preset,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

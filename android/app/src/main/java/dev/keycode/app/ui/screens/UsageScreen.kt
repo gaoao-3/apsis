@@ -74,7 +74,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,12 +88,6 @@ import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.data.UsageDailyStat
 import dev.keycode.app.data.UsageResponse
 import dev.keycode.app.ui.components.QuotaPill
-import dev.keycode.app.data.UiMaterialStyle
-import dev.keycode.app.ui.components.LocalUiMaterialStyle
-import dev.keycode.app.ui.components.PixelSegmentBar
-import dev.keycode.app.ui.components.retroHardBox
-import dev.keycode.app.ui.components.retroLcdScreen
-import dev.keycode.app.ui.components.retroLcdTokens
 import dev.keycode.app.ui.components.ambientCanvas
 import dev.keycode.app.ui.components.formatCompactContextPercent
 import dev.keycode.app.ui.components.formatProviderDisplayName
@@ -189,8 +182,6 @@ fun UsageScreen(
         )
     }
 
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val cardBg = if (isDark) palette.card.copy(alpha = 0.84f) else palette.card.copy(alpha = 0.92f)
     val cardBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
 
@@ -198,21 +189,15 @@ fun UsageScreen(
         modifier = Modifier
             .fillMaxSize()
             .ambientCanvas(palette)
-            .then(
-                if (isRetro) {
-                    Modifier
-                } else {
-                    Modifier.background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                palette.accent.copy(alpha = if (isDark) 0.16f else 0.11f),
-                                Color.Transparent,
-                            ),
-                            center = Offset(220f, 0f),
-                            radius = 900f,
-                        ),
-                    )
-                },
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        palette.accent.copy(alpha = if (isDark) 0.16f else 0.11f),
+                        Color.Transparent,
+                    ),
+                    center = Offset(220f, 0f),
+                    radius = 900f,
+                ),
             ),
     ) {
         Column(
@@ -237,25 +222,9 @@ fun UsageScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroHardBox(
-                                        cornerRadius = 6.dp,
-                                        backgroundColor = retro.card,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.75.dp,
-                                        shadowOffsetX = 2.dp,
-                                        shadowOffsetY = 2.dp,
-                                        topBevelColor = retro.topBevel,
-                                    )
-                                } else {
-                                    Modifier
-                                        .clip(CircleShape)
-                                        .background(cardBg)
-                                        .border(0.75.dp, cardBorder, CircleShape)
-                                },
-                            )
+                            .clip(CircleShape)
+                            .background(cardBg)
+                            .border(0.75.dp, cardBorder, CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onBack()
@@ -288,25 +257,14 @@ fun UsageScreen(
                                 val isAllScope = usageScope != "apsis"
                                 Row(
                                     modifier = Modifier
-                                        .then(
-                                            if (isRetro) {
-                                                Modifier.retroLcdScreen(
-                                                    dark = isDark,
-                                                    cornerRadius = 4.dp,
-                                                    borderWidth = 1.25.dp,
-                                                )
-                                            } else {
-                                                Modifier
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (isAllScope) palette.accentSoft else palette.cardAlt.copy(alpha = 0.88f),
-                                                    )
-                                                    .border(
-                                                        0.65.dp,
-                                                        if (isAllScope) palette.accent.copy(alpha = 0.35f) else cardBorder,
-                                                        CircleShape,
-                                                    )
-                                            },
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isAllScope) palette.accentSoft else palette.cardAlt.copy(alpha = 0.88f),
+                                        )
+                                        .border(
+                                            0.65.dp,
+                                            if (isAllScope) palette.accent.copy(alpha = 0.35f) else cardBorder,
+                                            CircleShape,
                                         )
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -322,9 +280,8 @@ fun UsageScreen(
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 10.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                                         ),
-                                        color = if (isRetro) retro.lcdInk else if (isAllScope) palette.accent else palette.foreground,
+                                        color = if (isAllScope) palette.accent else palette.foreground,
                                         maxLines = 1,
                                     )
                                 }
@@ -381,25 +338,9 @@ fun UsageScreen(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .then(
-                            if (isRetro) {
-                                Modifier.retroHardBox(
-                                    cornerRadius = 6.dp,
-                                    backgroundColor = retro.card,
-                                    borderColor = retro.border,
-                                    shadowColor = retro.hardShadow,
-                                    borderWidth = 1.75.dp,
-                                    shadowOffsetX = 2.dp,
-                                    shadowOffsetY = 2.dp,
-                                    topBevelColor = retro.topBevel,
-                                )
-                            } else {
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(cardBg)
-                                    .border(0.75.dp, cardBorder, CircleShape)
-                            },
-                        )
+                        .clip(CircleShape)
+                        .background(cardBg)
+                        .border(0.75.dp, cardBorder, CircleShape)
                         .clickable(enabled = !isSpinning) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (activeTab == UsageMainTab.QUOTA) {
@@ -498,24 +439,9 @@ fun UsageScreen(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .then(
-                                        if (isRetro) {
-                                            Modifier.retroHardBox(
-                                                cornerRadius = 6.dp,
-                                                backgroundColor = retro.consoleShell,
-                                                borderColor = retro.border,
-                                                shadowColor = retro.hardShadow,
-                                                borderWidth = 1.5.dp,
-                                                shadowOffsetX = 1.5.dp,
-                                                shadowOffsetY = 2.dp,
-                                            )
-                                        } else {
-                                            Modifier
-                                                .clip(CircleShape)
-                                                .background(palette.cardAlt.copy(alpha = 0.85f))
-                                                .border(0.6.dp, cardBorder, CircleShape)
-                                        },
-                                    )
+                                    .clip(CircleShape)
+                                    .background(palette.cardAlt.copy(alpha = 0.85f))
+                                    .border(0.6.dp, cardBorder, CircleShape)
                                     .padding(3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
@@ -523,28 +449,20 @@ fun UsageScreen(
                                     val selected = selectedRangeKey == key
                                     Box(
                                         modifier = Modifier
-                                            .then(
-                                                if (isRetro && selected) {
-                                                    Modifier.retroLcdScreen(dark = isDark, cornerRadius = 4.dp, borderWidth = 1.25.dp)
-                                                } else {
-                                                    Modifier
-                                                        .clip(if (isRetro) RoundedCornerShape(4.dp) else CircleShape)
-                                                        .background(if (selected) palette.card else Color.Transparent)
-                                                },
-                                            )
+                                            .clip(CircleShape)
+                                            .background(if (selected) palette.card else Color.Transparent)
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 store.fetchUsageStats(usageRangeKeyToDays(key), usageScope)
                                             }
-                                            .padding(horizontal = if (isRetro) 8.dp else 10.dp, vertical = 5.dp),
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
                                     ) {
                                         Text(
                                             text = label,
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                                             ),
-                                            color = if (isRetro && selected) retro.lcdInk else if (selected) palette.foreground else palette.mutedText,
+                                            color = if (selected) palette.foreground else palette.mutedText,
                                         )
                                     }
                                 }
@@ -552,39 +470,17 @@ fun UsageScreen(
 
                             Row(
                                 modifier = Modifier
-                                    .then(
-                                        if (isRetro) {
-                                            Modifier.retroHardBox(
-                                                cornerRadius = 6.dp,
-                                                backgroundColor = retro.consoleShell,
-                                                borderColor = retro.border,
-                                                shadowColor = retro.hardShadow,
-                                                borderWidth = 1.5.dp,
-                                                shadowOffsetX = 1.5.dp,
-                                                shadowOffsetY = 2.dp,
-                                            )
-                                        } else {
-                                            Modifier
-                                                .clip(CircleShape)
-                                                .background(palette.cardAlt.copy(alpha = 0.85f))
-                                                .border(0.6.dp, cardBorder, CircleShape)
-                                        },
-                                    )
+                                    .clip(CircleShape)
+                                    .background(palette.cardAlt.copy(alpha = 0.85f))
+                                    .border(0.6.dp, cardBorder, CircleShape)
                                     .padding(3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 val isCost = metricMode == UsageMetricMode.COST
                                 Box(
                                     modifier = Modifier
-                                        .then(
-                                            if (isRetro && !isCost) {
-                                                Modifier.retroLcdScreen(dark = isDark, cornerRadius = 4.dp, borderWidth = 1.25.dp)
-                                            } else {
-                                                Modifier
-                                                    .clip(if (isRetro) RoundedCornerShape(4.dp) else CircleShape)
-                                                    .background(if (!isCost) palette.accent else Color.Transparent)
-                                            },
-                                        )
+                                        .clip(CircleShape)
+                                        .background(if (!isCost) palette.accent else Color.Transparent)
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             metricMode = UsageMetricMode.TOKEN
@@ -594,24 +490,17 @@ fun UsageScreen(
                                     Text(
                                         text = "Token",
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
-                                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                            fontWeight = FontWeight.SemiBold,
                                         ),
-                                        color = if (isRetro && !isCost) retro.lcdInk else if (!isCost) Color.White else palette.mutedText,
+                                        color = if (!isCost) Color.White else palette.mutedText,
                                     )
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .clip(if (isRetro) RoundedCornerShape(4.dp) else CircleShape)
+                                        .clip(CircleShape)
                                         .then(
                                             if (isCost) {
-                                                if (isRetro) {
-                                                    Modifier
-                                                        .background(retro.sendYellow)
-                                                        .border(1.25.dp, retro.border, RoundedCornerShape(4.dp))
-                                                } else {
-                                                    Modifier.background(Brush.horizontalGradient(listOf(palette.warning, UsageAmberDeep)))
-                                                }
+                                                Modifier.background(Brush.horizontalGradient(listOf(palette.warning, UsageAmberDeep)))
                                             } else {
                                                 Modifier
                                             },
@@ -625,10 +514,9 @@ fun UsageScreen(
                                     Text(
                                         text = "真实费用",
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (isRetro) FontWeight.Bold else FontWeight.SemiBold,
-                                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
+                                            fontWeight = FontWeight.SemiBold,
                                         ),
-                                        color = if (isCost) (if (isRetro) retro.sendYellowInk else Color.White) else palette.mutedText,
+                                        color = if (isCost) Color.White else palette.mutedText,
                                     )
                                 }
                             }
@@ -723,30 +611,12 @@ private fun UsageSlidingTabs(
     palette: KeyCodePalette,
     modifier: Modifier = Modifier,
 ) {
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val dark = palette.canvas.luminance() < 0.18f
-    val retro = retroLcdTokens(dark)
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (isRetro) {
-                    Modifier.retroHardBox(
-                        cornerRadius = 6.dp,
-                        backgroundColor = retro.consoleShell,
-                        borderColor = retro.border,
-                        shadowColor = retro.hardShadow,
-                        borderWidth = 1.75.dp,
-                        shadowOffsetX = 2.dp,
-                        shadowOffsetY = 2.dp,
-                    )
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(palette.cardAlt.copy(alpha = 0.85f))
-                        .border(0.75.dp, cardBorder, RoundedCornerShape(15.dp))
-                },
-            )
+            .clip(RoundedCornerShape(15.dp))
+            .background(palette.cardAlt.copy(alpha = 0.85f))
+            .border(0.75.dp, cardBorder, RoundedCornerShape(15.dp))
             .padding(3.dp),
     ) {
         val segmentWidth = maxWidth / 2
@@ -760,15 +630,8 @@ private fun UsageSlidingTabs(
                 .offset(x = thumbOffset)
                 .width(segmentWidth)
                 .height(36.dp)
-                .then(
-                    if (isRetro) {
-                        Modifier.retroLcdScreen(dark = dark, cornerRadius = 4.dp, borderWidth = 1.25.dp)
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.card)
-                    },
-                ),
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.card),
         )
         Row(
             modifier = Modifier
@@ -958,9 +821,7 @@ private fun UsageHeroChartCard(
 
     val safeSelectedIdx = selectedBarIndex.coerceIn(0, (dailyStats.lastIndex).coerceAtLeast(0))
     val selectedDay = dailyStats.getOrNull(safeSelectedIdx)
-    val isRetroHero = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val darkHero = palette.canvas.luminance() < 0.18f
-    val retroHero = retroLcdTokens(darkHero)
     val chartCacheReadColor = palette.success
     val chartInputColor = if (darkHero) UsageDarkInputBlue else palette.accent
     val chartCacheWriteColor = if (darkHero) UsageDarkCacheWriteViolet else UsageAccentCyan
@@ -970,25 +831,9 @@ private fun UsageHeroChartCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isRetroHero) {
-                    Modifier.retroHardBox(
-                        cornerRadius = 7.dp,
-                        backgroundColor = retroHero.card,
-                        borderColor = retroHero.border,
-                        shadowColor = retroHero.hardShadow,
-                        borderWidth = 1.75.dp,
-                        shadowOffsetX = 2.5.dp,
-                        shadowOffsetY = 2.5.dp,
-                        topBevelColor = retroHero.topBevel,
-                    )
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(0.75.dp, cardBorder, RoundedCornerShape(22.dp))
-                },
-            )
+            .clip(RoundedCornerShape(22.dp))
+            .background(cardBg)
+            .border(0.75.dp, cardBorder, RoundedCornerShape(22.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1467,9 +1312,6 @@ private fun UsageAsymmetricKpiRow(
         }
     }
 
-    val isRetroKpi = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val darkKpi = palette.canvas.luminance() < 0.18f
-    val retroKpi = retroLcdTokens(darkKpi)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1481,25 +1323,9 @@ private fun UsageAsymmetricKpiRow(
             modifier = Modifier
                 .weight(1.16f)
                 .fillMaxHeight()
-                .then(
-                    if (isRetroKpi) {
-                        Modifier.retroHardBox(
-                            cornerRadius = 7.dp,
-                            backgroundColor = retroKpi.card,
-                            borderColor = retroKpi.border,
-                            shadowColor = retroKpi.hardShadow,
-                            borderWidth = 1.75.dp,
-                            shadowOffsetX = 2.5.dp,
-                            shadowOffsetY = 2.5.dp,
-                            topBevelColor = retroKpi.topBevel,
-                        )
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(cardBg)
-                            .border(0.75.dp, cardBorder, RoundedCornerShape(20.dp))
-                    },
-                )
+                .clip(RoundedCornerShape(20.dp))
+                .background(cardBg)
+                .border(0.75.dp, cardBorder, RoundedCornerShape(20.dp))
                 .padding(13.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1553,31 +1379,17 @@ private fun UsageAsymmetricKpiRow(
             modifier = Modifier
                 .weight(0.84f)
                 .fillMaxHeight()
-                .then(
-                    if (isRetroKpi) {
-                        Modifier.retroLcdScreen(
-                            dark = darkKpi,
-                            cornerRadius = 7.dp,
-                            borderWidth = 1.75.dp,
-                            hardShadowOffset = 2.5.dp,
-                        )
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(cardBg)
-                            .border(0.75.dp, cardBorder, RoundedCornerShape(20.dp))
-                    },
-                )
+                .clip(RoundedCornerShape(20.dp))
+                .background(cardBg)
+                .border(0.75.dp, cardBorder, RoundedCornerShape(20.dp))
                 .then(if (!isCost) Modifier.clickable(onClick = onSwitchToCost) else Modifier)
                 .padding(13.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 text = if (isCost) "订阅抵扣价值" else "模型真实消耗 ›",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontFamily = if (isRetroKpi) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                ),
-                color = if (isRetroKpi) retroKpi.lcdInkMuted else palette.mutedText,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.mutedText,
                 maxLines = 1,
             )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1592,7 +1404,7 @@ private fun UsageAsymmetricKpiRow(
                         fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         fontSize = 20.sp,
                     ),
-                    color = if (isRetroKpi) retroKpi.lcdInk else if (isCost) palette.accent else palette.warning,
+                    color = if (isCost) palette.accent else palette.warning,
                     maxLines = 1,
                 )
                 Text(
@@ -1601,10 +1413,8 @@ private fun UsageAsymmetricKpiRow(
                     } else {
                         if (cacheSavedUsd > 0.0) "缓存已省 ${formatUsageUsd(cacheSavedUsd)}" else "按官方单价折算"
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = if (isRetroKpi) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                    ),
-                    color = if (isRetroKpi) retroKpi.lcdInkMuted else palette.mutedText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1775,31 +1585,12 @@ private fun UsageBreakdownCard(
         }
     }
 
-    val isRetroBreakdown = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val darkBreakdown = palette.canvas.luminance() < 0.18f
-    val retroBreakdown = retroLcdTokens(darkBreakdown)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isRetroBreakdown) {
-                    Modifier.retroHardBox(
-                        cornerRadius = 7.dp,
-                        backgroundColor = retroBreakdown.card,
-                        borderColor = retroBreakdown.border,
-                        shadowColor = retroBreakdown.hardShadow,
-                        borderWidth = 1.75.dp,
-                        shadowOffsetX = 2.5.dp,
-                        shadowOffsetY = 2.5.dp,
-                        topBevelColor = retroBreakdown.topBevel,
-                    )
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(0.75.dp, cardBorder, RoundedCornerShape(22.dp))
-                },
-            )
+            .clip(RoundedCornerShape(22.dp))
+            .background(cardBg)
+            .border(0.75.dp, cardBorder, RoundedCornerShape(22.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1815,24 +1606,9 @@ private fun UsageBreakdownCard(
             )
             Row(
                 modifier = Modifier
-                    .then(
-                        if (isRetroBreakdown) {
-                            Modifier.retroHardBox(
-                                cornerRadius = 5.dp,
-                                backgroundColor = retroBreakdown.consoleShell,
-                                borderColor = retroBreakdown.border,
-                                shadowColor = retroBreakdown.hardShadow,
-                                borderWidth = 1.25.dp,
-                                shadowOffsetX = 1.dp,
-                                shadowOffsetY = 1.5.dp,
-                            )
-                        } else {
-                            Modifier
-                                .clip(CircleShape)
-                                .background(palette.cardAlt.copy(alpha = 0.85f))
-                                .border(0.6.dp, cardBorder, CircleShape)
-                        },
-                    )
+                    .clip(CircleShape)
+                    .background(palette.cardAlt.copy(alpha = 0.85f))
+                    .border(0.6.dp, cardBorder, CircleShape)
                     .padding(2.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -1844,15 +1620,8 @@ private fun UsageBreakdownCard(
                     val active = groupBy == key
                     Box(
                         modifier = Modifier
-                            .then(
-                                if (isRetroBreakdown && active) {
-                                    Modifier.retroLcdScreen(dark = darkBreakdown, cornerRadius = 3.dp, borderWidth = 1.dp)
-                                } else {
-                                    Modifier
-                                        .clip(if (isRetroBreakdown) RoundedCornerShape(3.dp) else CircleShape)
-                                        .background(if (active) palette.card else Color.Transparent)
-                                },
-                            )
+                            .clip(CircleShape)
+                            .background(if (active) palette.card else Color.Transparent)
                             .clickable { onSelectGroupBy(key) }
                             .padding(horizontal = 9.dp, vertical = 4.dp),
                     ) {
@@ -1860,9 +1629,8 @@ private fun UsageBreakdownCard(
                             text = label,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                fontFamily = if (isRetroBreakdown) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                             ),
-                            color = if (isRetroBreakdown && active) retroBreakdown.lcdInk else if (active) palette.foreground else palette.mutedText,
+                            color = if (active) palette.foreground else palette.mutedText,
                         )
                     }
                 }
@@ -1938,30 +1706,20 @@ private fun UsageBreakdownCard(
                                 color = palette.foreground,
                             )
                         }
-                        if (isRetroBreakdown) {
-                            PixelSegmentBar(
-                                fraction = row.shareFraction.toDouble(),
-                                onColor = if (darkBreakdown) retroBreakdown.lcdBarOn else retroBreakdown.border,
-                                offColor = palette.cardAlt,
-                                segments = 16,
-                                height = 6.dp,
-                            )
-                        } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(palette.cardAlt),
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
+                                    .fillMaxWidth(row.shareFraction)
+                                    .fillMaxHeight()
                                     .clip(CircleShape)
-                                    .background(palette.cardAlt),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(row.shareFraction)
-                                        .fillMaxHeight()
-                                        .clip(CircleShape)
-                                        .background(Brush.horizontalGradient(listOf(row.startColor, row.endColor))),
-                                )
-                            }
+                                    .background(Brush.horizontalGradient(listOf(row.startColor, row.endColor))),
+                            )
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2049,31 +1807,16 @@ private fun UsageQuotaTabContent(
     }
 
     // Account Pool Fleet Summary Hero
-    val isRetroQuota = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val darkQuota = palette.canvas.luminance() < 0.18f
-    val retroQuota = retroLcdTokens(darkQuota)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isRetroQuota) {
-                    Modifier.retroLcdScreen(
-                        dark = darkQuota,
-                        cornerRadius = 7.dp,
-                        borderWidth = 1.75.dp,
-                        hardShadowOffset = 2.5.dp,
-                    )
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(palette.accentSoft, cardBg),
-                            ),
-                        )
-                        .border(0.9.dp, palette.accent.copy(alpha = 0.30f), RoundedCornerShape(22.dp))
-                },
+            .clip(RoundedCornerShape(22.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(palette.accentSoft, cardBg),
+                ),
             )
+            .border(0.9.dp, palette.accent.copy(alpha = 0.30f), RoundedCornerShape(22.dp))
             .padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp),
     ) {
@@ -2085,18 +1828,15 @@ private fun UsageQuotaTabContent(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = "账号池余量总览",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = if (isRetroQuota) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                    ),
-                    color = if (isRetroQuota) retroQuota.lcdInkMuted else palette.mutedText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
                 )
                 Text(
                     text = "${enabledAccounts.size} 个可用账号 · ${formatQuotaRefreshIntervalLabel(refreshIntervalMinutes)}",
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        fontFamily = if (isRetroQuota) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                     ),
-                    color = if (isRetroQuota) retroQuota.lcdInk else palette.foreground,
+                    color = palette.foreground,
                 )
             }
             if (bestAccount != null) {
@@ -2104,12 +1844,11 @@ private fun UsageQuotaTabContent(
                     text = "推荐 ${bestAccount.first.displayName().take(8)}",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        fontFamily = if (isRetroQuota) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                     ),
-                    color = if (isRetroQuota) retroQuota.lcdBg else palette.success,
+                    color = palette.success,
                     modifier = Modifier
-                        .clip(if (isRetroQuota) RoundedCornerShape(4.dp) else CircleShape)
-                        .background(if (isRetroQuota) retroQuota.lcdInk else palette.success.copy(alpha = 0.14f))
+                        .clip(CircleShape)
+                        .background(palette.success.copy(alpha = 0.14f))
                         .padding(horizontal = 8.dp, vertical = 3.5.dp),
                 )
             }
@@ -2123,23 +1862,13 @@ private fun UsageQuotaTabContent(
             ) {
                 previewAccounts.forEach { acc ->
                     val frac = minAgyQuotaFraction(acc.quota)
-                    val col = if (isRetroQuota) retroQuota.lcdInk else (frac?.let { quotaLevelColor(it, palette) } ?: palette.mutedText)
+                    val col = frac?.let { quotaLevelColor(it, palette) } ?: palette.mutedText
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(if (isRetroQuota) 5.dp else 13.dp))
-                            .background(
-                                if (isRetroQuota) {
-                                    if (darkQuota) Color.Black.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.30f)
-                                } else {
-                                    palette.card.copy(alpha = 0.9f)
-                                },
-                            )
-                            .border(
-                                if (isRetroQuota) 1.25.dp else 0.6.dp,
-                                if (isRetroQuota) retroQuota.lcdInk.copy(alpha = 0.7f) else cardBorder,
-                                RoundedCornerShape(if (isRetroQuota) 5.dp else 13.dp),
-                            )
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(palette.card.copy(alpha = 0.9f))
+                            .border(0.6.dp, cardBorder, RoundedCornerShape(13.dp))
                             .padding(horizontal = 9.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -2147,9 +1876,8 @@ private fun UsageQuotaTabContent(
                             text = acc.displayName(),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = if (isRetroQuota) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                             ),
-                            color = if (isRetroQuota) retroQuota.lcdInk else palette.foreground,
+                            color = palette.foreground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -2161,31 +1889,21 @@ private fun UsageQuotaTabContent(
                             ),
                             color = col,
                         )
-                        if (isRetroQuota) {
-                            PixelSegmentBar(
-                                fraction = frac ?: 0.0,
-                                onColor = retroQuota.lcdBarOn,
-                                offColor = retroQuota.lcdBarOff,
-                                segments = 8,
-                                height = 5.dp,
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.cardAlt),
-                            ) {
-                                if (frac != null && frac > 0.0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(frac.toFloat().coerceIn(0.04f, 1f))
-                                            .fillMaxHeight()
-                                            .clip(CircleShape)
-                                            .background(col),
-                                    )
-                                }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(palette.cardAlt),
+                        ) {
+                            if (frac != null && frac > 0.0) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(frac.toFloat().coerceIn(0.04f, 1f))
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(col),
+                                )
                             }
                         }
                     }
@@ -2205,17 +1923,15 @@ private fun UsageQuotaTabContent(
                     text = "自动刷新频率",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        fontFamily = if (isRetroQuota) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                     ),
-                    color = if (isRetroQuota) retroQuota.lcdInkMuted else palette.mutedText,
+                    color = palette.mutedText,
                 )
                 Text(
                     text = if (refreshIntervalMinutes > 0) "宿主后台串行同步" else "点击右上角手动同步",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 10.sp,
-                        fontFamily = if (isRetroQuota) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                     ),
-                    color = if (isRetroQuota) retroQuota.lcdInkMuted else palette.mutedText,
+                    color = palette.mutedText,
                 )
             }
             FlowRow(
@@ -2226,19 +1942,12 @@ private fun UsageQuotaTabContent(
                     val selected = refreshIntervalMinutes == mins
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(if (isRetroQuota) 4.dp else 99.dp))
-                            .background(
-                                when {
-                                    isRetroQuota && selected -> retroQuota.lcdInk
-                                    isRetroQuota -> if (darkQuota) Color.Black.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.34f)
-                                    selected -> palette.accent
-                                    else -> palette.card.copy(alpha = 0.85f)
-                                },
-                            )
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(if (selected) palette.accent else palette.card.copy(alpha = 0.85f))
                             .border(
-                                if (isRetroQuota) 1.25.dp else 0.6.dp,
-                                if (isRetroQuota) retroQuota.lcdInk.copy(alpha = if (selected) 1f else 0.6f) else if (selected) palette.accent else cardBorder,
-                                RoundedCornerShape(if (isRetroQuota) 4.dp else 99.dp),
+                                0.6.dp,
+                                if (selected) palette.accent else cardBorder,
+                                RoundedCornerShape(99.dp),
                             )
                             .clickable { onUpdateRefreshInterval(mins) }
                             .padding(horizontal = 9.dp, vertical = 4.dp),
@@ -2250,30 +1959,18 @@ private fun UsageQuotaTabContent(
                                 fontSize = 11.sp,
                                 fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                             ),
-                            color = when {
-                                isRetroQuota && selected -> retroQuota.lcdBg
-                                isRetroQuota -> retroQuota.lcdInk
-                                selected -> Color.White
-                                else -> palette.foreground
-                            },
+                            color = if (selected) Color.White else palette.foreground,
                         )
                     }
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(if (isRetroQuota) 4.dp else 99.dp))
-                        .background(
-                            when {
-                                isRetroQuota && isCustomActive -> retroQuota.lcdInk
-                                isRetroQuota -> if (darkQuota) Color.Black.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.34f)
-                                isCustomActive -> palette.accent
-                                else -> palette.card.copy(alpha = 0.85f)
-                            },
-                        )
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (isCustomActive) palette.accent else palette.card.copy(alpha = 0.85f))
                         .border(
-                            if (isRetroQuota) 1.25.dp else 0.6.dp,
-                            if (isRetroQuota) retroQuota.lcdInk.copy(alpha = if (isCustomActive) 1f else 0.6f) else if (isCustomActive) palette.accent else cardBorder,
-                            RoundedCornerShape(if (isRetroQuota) 4.dp else 99.dp),
+                            0.6.dp,
+                            if (isCustomActive) palette.accent else cardBorder,
+                            RoundedCornerShape(99.dp),
                         )
                         .clickable {
                             customMinutesDraft = if (refreshIntervalMinutes > 0) refreshIntervalMinutes.toString() else "30"
@@ -2288,12 +1985,7 @@ private fun UsageQuotaTabContent(
                             fontSize = 11.sp,
                             fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
-                        color = when {
-                            isRetroQuota && isCustomActive -> retroQuota.lcdBg
-                            isRetroQuota -> retroQuota.lcdInk
-                            isCustomActive -> Color.White
-                            else -> palette.foreground
-                        },
+                        color = if (isCustomActive) Color.White else palette.foreground,
                     )
                 }
             }
@@ -2400,31 +2092,12 @@ private fun RefinedAgyAccountCard(
         else -> cardBorder
     }
 
-    val isRetroAcct = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val darkAcct = palette.canvas.luminance() < 0.18f
-    val retroAcct = retroLcdTokens(darkAcct)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isRetroAcct) {
-                    Modifier.retroHardBox(
-                        cornerRadius = 7.dp,
-                        backgroundColor = retroAcct.card,
-                        borderColor = if (isHealthDisabled && !isArchived) retroAcct.stopRed else retroAcct.border,
-                        shadowColor = retroAcct.hardShadow,
-                        borderWidth = 1.75.dp,
-                        shadowOffsetX = 2.5.dp,
-                        shadowOffsetY = 2.5.dp,
-                        topBevelColor = retroAcct.topBevel,
-                    )
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(cardBg)
-                        .border(if (account.isDefault && !isArchived) 1.dp else 0.75.dp, border, RoundedCornerShape(22.dp))
-                },
-            )
+            .clip(RoundedCornerShape(22.dp))
+            .background(cardBg)
+            .border(if (account.isDefault && !isArchived) 1.dp else 0.75.dp, border, RoundedCornerShape(22.dp))
             .padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -2491,24 +2164,9 @@ private fun RefinedAgyAccountCard(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .then(
-                            if (isRetroAcct) {
-                                Modifier.retroHardBox(
-                                    cornerRadius = 5.dp,
-                                    backgroundColor = retroAcct.consoleShell,
-                                    borderColor = retroAcct.border,
-                                    shadowColor = retroAcct.hardShadow,
-                                    borderWidth = 1.5.dp,
-                                    shadowOffsetX = 1.5.dp,
-                                    shadowOffsetY = 1.5.dp,
-                                )
-                            } else {
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(palette.cardAlt.copy(alpha = 0.85f))
-                                    .border(0.6.dp, cardBorder, CircleShape)
-                            },
-                        )
+                        .clip(CircleShape)
+                        .background(palette.cardAlt.copy(alpha = 0.85f))
+                        .border(0.6.dp, cardBorder, CircleShape)
                         .clickable(enabled = !isRefreshing, onClick = onRefresh),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -2674,32 +2332,21 @@ private fun RefinedBucketMeter(
                 color = color,
             )
         }
-        val isRetroMeter = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-        if (isRetroMeter) {
-            PixelSegmentBar(
-                fraction = fraction,
-                onColor = color,
-                offColor = palette.cardAlt,
-                segments = 12,
-                height = 7.dp,
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(CircleShape)
-                    .background(palette.cardAlt),
-            ) {
-                if (fraction > 0.0) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(fraction.toFloat().coerceIn(0.03f, 1f))
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(color),
-                    )
-                }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape)
+                .background(palette.cardAlt),
+        ) {
+            if (fraction > 0.0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction.toFloat().coerceIn(0.03f, 1f))
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(color),
+                )
             }
         }
         if (reset.isNotEmpty()) {

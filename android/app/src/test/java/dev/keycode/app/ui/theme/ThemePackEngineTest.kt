@@ -164,15 +164,6 @@ class ThemePackEngineTest {
     }
 
     @Test
-    fun resolveThemePackMaterialStyle_avoidsRetroLeakageForArtPacks() {
-        assertEquals(dev.keycode.app.data.UiMaterialStyle.LIQUID_GLASS, resolveThemePackMaterialStyle("ORIGAMI_FOLIO"))
-        assertEquals(dev.keycode.app.data.UiMaterialStyle.LIQUID_GLASS, resolveThemePackMaterialStyle("APSIS_ORBIT"))
-        assertEquals(dev.keycode.app.data.UiMaterialStyle.LIQUID_GLASS, resolveThemePackMaterialStyle(""))
-        assertEquals(dev.keycode.app.data.UiMaterialStyle.RETRO_LCD, resolveThemePackMaterialStyle("RETRO_LCD"))
-        assertEquals(dev.keycode.app.data.UiMaterialStyle.SKEUOMORPHIC, resolveThemePackMaterialStyle("SKEUOMORPHIC"))
-    }
-
-    @Test
     fun parseComposerConfigAndAssets_roundTripsCleanly() {
         val raw = """
             {
@@ -320,5 +311,102 @@ class ThemePackEngineTest {
         assertTrue(optionalSlotCandidateRelativePaths(ThemePackSlot.HOME_BG).isEmpty())
         assertTrue(optionalSlotCandidateRelativePaths(ThemePackSlot.CHAT_BG).isEmpty())
         assertTrue(optionalSlotCandidateRelativePaths(ThemePackSlot.AI_AVATAR).isEmpty())
+    }
+
+    @Test
+    fun parseAndResolveDualModeV3Pack_switchesLightAndDarkAssetsPalettesAndCopy() {
+        val raw = """
+            {
+              "schemaVersion": 3,
+              "id": "apsis-001-washi-folio",
+              "name": "和纸苔庭 · 昼夜书斋",
+              "mode": "DUAL",
+              "palette": {
+                "canvas": "#F5F1E8",
+                "accent": "#D14A38"
+              },
+              "darkPalette": {
+                "canvas": "#0D1518",
+                "accent": "#F5A623"
+              },
+              "composer": {
+                "hintText": "落笔提问…",
+                "darkHintText": "听雨写代码…"
+              },
+              "copy": {
+                "homeGreeting": "展卷落墨",
+                "drawerBrand": "清雅书斋"
+              },
+              "darkCopy": {
+                "homeGreeting": "听雨煮茶",
+                "drawerBrand": "苔庭夜雨"
+              },
+              "assets": {
+                "homeBg": "home_bg.webp",
+                "composerPeek": "composer_peek.png"
+              },
+              "darkAssets": {
+                "homeBg": "dark/home_bg.webp"
+              }
+            }
+        """.trimIndent()
+
+        val manifest = parseThemePackManifestJson(raw, fallbackId = "fb")
+        assertTrue(manifest.isDualMode)
+        assertEquals(ThemeMode.SYSTEM, manifest.suggestedMode)
+        assertEquals(0xFFF5F1E8L, manifest.paletteFor(isDark = false).canvasArgb)
+        assertEquals(0xFF0D1518L, manifest.paletteFor(isDark = true).canvasArgb)
+        assertEquals("展卷落墨", manifest.copyFor(isDark = false).homeGreeting)
+        assertEquals("听雨煮茶", manifest.copyFor(isDark = true).homeGreeting)
+        assertEquals("清雅书斋", manifest.copyFor(isDark = false).drawerBrand)
+        assertEquals("苔庭夜雨", manifest.copyFor(isDark = true).drawerBrand)
+        assertEquals("落笔提问…", manifest.composerHintFor(isDark = false))
+        assertEquals("听雨写代码…", manifest.composerHintFor(isDark = true))
+
+        // Round-trip serialization preserves dual-mode dark fields
+        val reparsed = parseThemePackManifestJson(serializeThemePackManifestJson(manifest), fallbackId = "fb2")
+        assertTrue(reparsed.isDualMode)
+        assertEquals(0xFF0D1518L, reparsed.darkPalette.canvasArgb)
+        assertEquals("dark/home_bg.webp", reparsed.darkAssets.homeBg)
+        assertEquals("听雨煮茶", reparsed.darkCopy.homeGreeting)
+        assertEquals("听雨写代码…", reparsed.darkComposerHint)
+
+        // Palette blending applies full Light palette in Light mode and full Dark palette in Dark mode
+        val lightApplied = applyThemePackPalette(staticPalette(ThemePreset.T3_CODE, dark = false), manifest, isDark = false)
+        assertEquals(Color(0xFFF5F1E8L), lightApplied.canvas)
+        assertEquals(Color(0xFFD14A38L), lightApplied.accent)
+
+        val darkApplied = applyThemePackPalette(staticPalette(ThemePreset.T3_CODE, dark = true), manifest, isDark = true)
+        assertEquals(Color(0xFF0D1518L), darkApplied.canvas)
+        assertEquals(Color(0xFFF5A623L), darkApplied.accent)
+
+        // ActiveThemePackState swaps slots live with fallback for shared slots like composerPeek
+        val resolved = ResolvedThemePack(
+            manifest = manifest,
+            isBuiltIn = true,
+            homeBgModel = "light_home",
+            composerPeekModel = "shared_peek",
+            darkHomeBgModel = "dark_home",
+        )
+        assertTrue(resolved.isDualMode)
+        val dayState = ActiveThemePackState(resolved, ThemePackOverrides(), isDark = false)
+        val nightState = ActiveThemePackState(resolved, ThemePackOverrides(), isDark = true)
+        assertEquals("light_home", resolved.modelFor(ThemePackSlot.HOME_BG, isDark = false))
+        assertEquals("dark_home", resolved.modelFor(ThemePackSlot.HOME_BG, isDark = true))
+        assertEquals("shared_peek", dayState.effectiveComposerPeekModel)
+        assertEquals("shared_peek", nightState.effectiveComposerPeekModel)
+        assertEquals("展卷落墨", dayState.effectiveHomeGreeting)
+        assertEquals("听雨煮茶", nightState.effectiveHomeGreeting)
+        assertEquals("落笔提问…", dayState.effectiveComposerHint)
+        assertEquals("听雨写代码…", nightState.effectiveComposerHint)
+    }
+
+    @Test
+    fun migrateLegacyThemePackId_mapsRemovedBuiltInsAndPreservesOthers() {
+        assertEquals("apsis-002-orbit-starlight", migrateLegacyThemePackId("apsis-003-celestial-muse"))
+        assertEquals("apsis-001-washi-folio", migrateLegacyThemePackId("apsis-004-rainy-lantern"))
+        assertEquals("apsis-001-washi-folio", migrateLegacyThemePackId("apsis-001-washi-folio"))
+        assertEquals("local-custom-pack", migrateLegacyThemePackId("local-custom-pack"))
+        assertEquals("", migrateLegacyThemePackId(""))
     }
 }

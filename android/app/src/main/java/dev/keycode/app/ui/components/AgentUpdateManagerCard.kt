@@ -73,7 +73,6 @@ import dev.keycode.app.data.AgentUpdateInfo
 import dev.keycode.app.data.AgentUpdatesOverview
 import dev.keycode.app.data.ApiException
 import dev.keycode.app.data.KeyCodeStore
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.launch
@@ -147,11 +146,6 @@ fun AgentUpdateManagerCard(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val style = LocalUiMaterialStyle.current
-    val isRetro = style == UiMaterialStyle.RETRO_LCD
-    val isHakimi = style == UiMaterialStyle.ANIME_HAKIMI
-    val retro = retroLcdTokens(dark)
-    val hakimi = hakimiTokens(dark)
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -259,31 +253,9 @@ fun AgentUpdateManagerCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                when {
-                    isRetro -> Modifier.retroHardBox(
-                        cornerRadius = 8.dp,
-                        backgroundColor = retro.card,
-                        borderColor = retro.border,
-                        shadowColor = retro.hardShadow,
-                        borderWidth = 1.5.dp,
-                        shadowOffsetX = 2.dp,
-                        shadowOffsetY = 2.dp,
-                    )
-                    isHakimi -> Modifier.hakimiAnimeCard(
-                        cornerRadius = 16.dp,
-                        dark = dark,
-                        backgroundColor = hakimi.cardBg,
-                        accentBorder = hakimi.goldTrim,
-                        shadowOffsetY = 2.dp,
-                        showSparkle = false,
-                    )
-                    else -> Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.card)
-                        .border(0.75.dp, palette.separator, RoundedCornerShape(16.dp))
-                },
-            )
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.card)
+            .border(0.75.dp, palette.separator, RoundedCornerShape(16.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

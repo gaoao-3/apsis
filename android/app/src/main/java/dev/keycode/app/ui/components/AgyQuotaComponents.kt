@@ -45,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -57,7 +56,6 @@ import dev.keycode.app.data.AgyAccountQuota
 import dev.keycode.app.data.AgyQuotaBucket
 import dev.keycode.app.data.AgyQuotaCredit
 import dev.keycode.app.data.AgyQuotaGroup
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import java.time.Instant
@@ -652,36 +650,23 @@ private fun AgyQuotaBucketRow(
             )
         }
 
-        // Dual-mode progress bar (20-cell PixelSegmentBar in RETRO_LCD / smooth bar in GLASS)
-        val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-        if (isRetro) {
-            val retro = retroLcdTokens(palette.canvas.luminance() < 0.18f)
-            PixelSegmentBar(
-                fraction = fraction,
-                onColor = barColor,
-                offColor = retro.lcdBarOff,
-                segments = 20,
-                height = 7.dp,
-            )
-        } else {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(palette.separator.copy(alpha = 0.45f)),
-            ) {
-                if (fraction > 0.0) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(fraction.toFloat().coerceIn(0.02f, 1f))
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(barColor),
-                    )
-                }
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(palette.separator.copy(alpha = 0.45f)),
+        ) {
+            if (fraction > 0.0) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(fraction.toFloat().coerceIn(0.02f, 1f))
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(barColor),
+                )
             }
         }
     }
@@ -693,14 +678,12 @@ internal fun QuotaPill(
     bg: Color,
     fg: Color,
 ) {
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val shape = RoundedCornerShape(if (isRetro) 4.dp else 6.dp)
+    val shape = RoundedCornerShape(6.dp)
     Box(
         modifier =
             Modifier
                 .clip(shape)
                 .background(bg)
-                .then(if (isRetro) Modifier.border(1.dp, fg.copy(alpha = 0.45f), shape) else Modifier)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(
@@ -854,27 +837,12 @@ private fun QuotaActionButton(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val dark = palette.canvas.luminance() < 0.18f
-    val surfaceMod = if (isRetro) {
-        val retro = retroLcdTokens(dark)
-        Modifier.retroHardBox(
-            cornerRadius = 6.dp,
-            backgroundColor = retro.card,
-            borderColor = retro.border,
-            shadowColor = retro.hardShadow,
-            borderWidth = 1.5.dp,
-            shadowOffsetX = 1.5.dp,
-            shadowOffsetY = 2.dp,
-            topBevelColor = retro.topBevel,
-        )
-    } else {
-        val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(10.dp)
+    val surfaceMod =
         Modifier
             .clip(shape)
             .background(palette.card)
             .border(0.75.dp, palette.border, shape)
-    }
     Row(
         modifier =
             Modifier

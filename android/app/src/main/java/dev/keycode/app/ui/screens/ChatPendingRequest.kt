@@ -111,7 +111,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -123,18 +122,6 @@ import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.PendingUiFormField
 import dev.keycode.app.data.PendingUiRequest
-import dev.keycode.app.data.UiMaterialStyle
-import dev.keycode.app.ui.components.HakimiAvatarMood
-import dev.keycode.app.ui.components.HakimiGeminiAvatar
-import dev.keycode.app.ui.components.LocalUiMaterialStyle
-import dev.keycode.app.ui.components.hakimiAnimeCard
-import dev.keycode.app.ui.components.hakimiCelPill
-import dev.keycode.app.ui.components.hakimiTokens
-import dev.keycode.app.ui.components.resolveHakimiApprovalMood
-import dev.keycode.app.ui.components.retroHardBox
-import dev.keycode.app.ui.components.retroInputWell
-import dev.keycode.app.ui.components.retroLcdScreen
-import dev.keycode.app.ui.components.retroLcdTokens
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
@@ -283,40 +270,20 @@ internal fun PendingRequestBanner(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val materialStyle = LocalUiMaterialStyle.current
-    val isRetro = materialStyle == UiMaterialStyle.RETRO_LCD
-    val isHakimi = materialStyle == UiMaterialStyle.ANIME_HAKIMI
-    val retro = retroLcdTokens(dark)
-    val hakimi = hakimiTokens(dark)
     val codeFont = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
     val presentation = remember(request.id, request.title, request.message, request.autoReview) { analyzePendingRequest(request) }
     var inputVal by remember(request.id) { mutableStateOf(request.prefill.orEmpty()) }
     val isQuestionForm = request.method == "form" && request.fields.isNotEmpty()
     val isQuestionSelect = request.method == "select"
     val isQuestion = isQuestionForm || isQuestionSelect
-    val hakimiApprovalMood = remember(presentation.riskLevel, presentation.isSandboxBypass, isQuestion) {
-        resolveHakimiApprovalMood(
-            riskLevelKey = presentation.riskLevel.name,
-            isQuestion = isQuestion,
-            isSandboxBypass = presentation.isSandboxBypass,
-        )
-    }
 
     val accentColor = when {
-        isHakimi && isQuestion -> hakimi.auroraMid
-        isHakimi && (presentation.isSandboxBypass || presentation.riskLevel == ApprovalRiskLevel.DANGER) -> hakimi.eyeLeftRuby
-        isHakimi && presentation.riskLevel == ApprovalRiskLevel.CAUTION -> hakimi.eyeRightGold
-        isHakimi -> hakimi.auroraStart
-        isQuestion -> if (isRetro) retro.sendYellow else palette.accent
+        isQuestion -> palette.accent
         presentation.riskLevel == ApprovalRiskLevel.DANGER -> palette.danger
         presentation.riskLevel == ApprovalRiskLevel.CAUTION -> palette.warning
         else -> palette.success
     }
     val containerBg = when {
-        isRetro -> retro.card
-        isHakimi && !isQuestion && (presentation.isSandboxBypass || presentation.riskLevel == ApprovalRiskLevel.DANGER) ->
-            if (dark) androidx.compose.ui.graphics.Color(0xFF2B1730) else androidx.compose.ui.graphics.Color(0xFFFFF1F6)
-        isHakimi -> hakimi.cardBg
         presentation.riskLevel == ApprovalRiskLevel.DANGER && !isQuestion ->
             palette.dangerSoft.copy(alpha = 0.92f)
         else -> palette.card
@@ -325,36 +292,9 @@ internal fun PendingRequestBanner(
     val cardModifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 10.dp, vertical = 4.dp)
-        .then(
-            when {
-                isRetro -> Modifier.retroHardBox(
-                    cornerRadius = 8.dp,
-                    backgroundColor = containerBg,
-                    borderColor = if (presentation.riskLevel == ApprovalRiskLevel.DANGER && !isQuestion) palette.danger else retro.border,
-                    shadowColor = retro.hardShadow,
-                    borderWidth = 2.dp,
-                    shadowOffsetX = 2.5.dp,
-                    shadowOffsetY = 3.dp,
-                    topBevelColor = retro.topBevel,
-                )
-                isHakimi -> Modifier.hakimiAnimeCard(
-                    cornerRadius = 18.dp,
-                    dark = dark,
-                    backgroundColor = containerBg,
-                    accentBorder = when (hakimiApprovalMood) {
-                        HakimiAvatarMood.HISSING -> hakimi.eyeLeftRuby
-                        HakimiAvatarMood.ALERT -> hakimi.eyeRightGold
-                        else -> hakimi.goldTrim
-                    },
-                    shadowOffsetY = 3.dp,
-                    showSparkle = true,
-                )
-                else -> Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(containerBg)
-                    .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-            },
-        )
+        .clip(RoundedCornerShape(16.dp))
+        .background(containerBg)
+        .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
 
     Box(modifier = cardModifier) {
         Column(
@@ -364,26 +304,18 @@ internal fun PendingRequestBanner(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isHakimi) 9.dp else 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (isHakimi) {
-                    HakimiGeminiAvatar(
-                        size = 38.dp,
-                        dark = dark,
-                        mood = hakimiApprovalMood,
-                    )
-                } else {
-                    Icon(
-                        imageVector = when {
-                            isQuestion -> Icons.Rounded.Psychology
-                            presentation.riskLevel == ApprovalRiskLevel.DANGER -> Icons.Rounded.Error
-                            else -> Icons.Rounded.Build
-                        },
-                        contentDescription = null,
-                        tint = if (isRetro && isQuestion) retro.foreground else accentColor,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+                Icon(
+                    imageVector = when {
+                        isQuestion -> Icons.Rounded.Psychology
+                        presentation.riskLevel == ApprovalRiskLevel.DANGER -> Icons.Rounded.Error
+                        else -> Icons.Rounded.Build
+                    },
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp),
+                )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -395,61 +327,26 @@ internal fun PendingRequestBanner(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (isHakimi) {
-                        val hakimiHint = when {
-                            isQuestion -> "哈基米歪头等你回答喵 ✦"
-                            presentation.isSandboxBypass || presentation.riskLevel == ApprovalRiskLevel.DANGER ->
-                                "猫猫高危炸毛警戒 >_< 请仔细核对！"
-                            presentation.riskLevel == ApprovalRiskLevel.SAFE -> "哈基米初审安全，确认后放行 !"
-                            else -> "哈基米正在盯紧审批，请核实后确认 !"
-                        }
-                        Text(
-                            text = hakimiHint,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = accentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
                 val badgeText = when {
-                    isQuestion -> if (isHakimi) "提问 ✦" else "提问"
-                    presentation.isSandboxBypass -> if (isHakimi) "炸毛拦截" else "突破沙箱"
-                    presentation.riskLevel == ApprovalRiskLevel.DANGER -> if (isHakimi) "高危 >_<" else "高危"
-                    presentation.riskLevel == ApprovalRiskLevel.SAFE -> if (isHakimi) "安全 ✦" else "安全"
-                    else -> if (isHakimi) "盯紧审批 !" else "需确认"
+                    isQuestion -> "提问"
+                    presentation.isSandboxBypass -> "突破沙箱"
+                    presentation.riskLevel == ApprovalRiskLevel.DANGER -> "高危"
+                    presentation.riskLevel == ApprovalRiskLevel.SAFE -> "安全"
+                    else -> "需确认"
                 }
                 Box(
                     modifier = Modifier
-                        .then(
-                            when {
-                                isRetro -> Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (isQuestion) retro.sendYellow else accentColor.copy(alpha = 0.16f))
-                                    .border(1.25.dp, retro.border, RoundedCornerShape(4.dp))
-                                isHakimi -> Modifier.hakimiCelPill(
-                                    cornerRadius = 10.dp,
-                                    dark = dark,
-                                    backgroundColor = accentColor.copy(alpha = if (dark) 0.24f else 0.14f),
-                                    highlightGold = hakimiApprovalMood == HakimiAvatarMood.ALERT,
-                                )
-                                else -> Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(accentColor.copy(alpha = 0.16f))
-                            },
-                        )
-                        .padding(horizontal = if (isHakimi) 8.dp else 6.dp, vertical = if (isHakimi) 3.dp else 2.dp),
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(accentColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(
                         text = badgeText,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
                         ),
-                        color = if (isRetro && isQuestion) retro.sendYellowInk else accentColor,
+                        color = accentColor,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -457,26 +354,15 @@ internal fun PendingRequestBanner(
             }
 
             if (!presentation.escalationReason.isNullOrBlank() && !isQuestion) {
-                val reasonCorner = when {
-                    isRetro -> 5.dp
-                    isHakimi -> 12.dp
-                    else -> 10.dp
-                }
-                val reasonBg = when {
-                    isRetro -> accentColor.copy(alpha = 0.12f)
-                    isHakimi -> accentColor.copy(alpha = if (dark) 0.16f else 0.10f)
-                    else -> accentColor.copy(alpha = if (dark) 0.14f else 0.09f)
-                }
-                val reasonBorder = when {
-                    isRetro -> retro.border
-                    else -> accentColor.copy(alpha = if (dark) 0.42f else 0.30f)
-                }
+                val reasonCorner = 10.dp
+                val reasonBg = accentColor.copy(alpha = if (dark) 0.14f else 0.09f)
+                val reasonBorder = accentColor.copy(alpha = if (dark) 0.42f else 0.30f)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(reasonCorner))
                         .background(reasonBg)
-                        .border(if (isRetro) 1.25.dp else 1.dp, reasonBorder, RoundedCornerShape(reasonCorner))
+                        .border(1.dp, reasonBorder, RoundedCornerShape(reasonCorner))
                         .padding(horizontal = 9.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -539,9 +425,9 @@ internal fun PendingRequestBanner(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 120.dp)
-                        .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(palette.codeBackground)
-                        .border(if (isRetro) 1.5.dp else 1.dp, if (isRetro) retro.border else palette.separator.copy(alpha = 0.5f), RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
@@ -562,8 +448,6 @@ internal fun PendingRequestBanner(
                         requestId = request.id,
                         subtitle = request.message,
                         fields = request.fields,
-                        isRetro = isRetro,
-                        dark = dark,
                         onSubmitJson = { jsonValue -> onRespond(jsonValue, null, false) },
                         onCancel = { onRespond(null, null, true) },
                     )
@@ -618,24 +502,9 @@ internal fun PendingRequestBanner(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(
-                                        if (isRetro) {
-                                            Modifier.retroHardBox(
-                                                cornerRadius = 6.dp,
-                                                backgroundColor = palette.cardAlt,
-                                                borderColor = retro.border,
-                                                shadowColor = retro.hardShadow,
-                                                borderWidth = 1.5.dp,
-                                                shadowOffsetX = 1.5.dp,
-                                                shadowOffsetY = 2.dp,
-                                            )
-                                        } else {
-                                            Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(palette.cardAlt)
-                                                .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
-                                        },
-                                    )
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.cardAlt)
+                                    .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
                                     .clickable { onRespond(opt, null, false) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                             ) {
@@ -682,13 +551,10 @@ private fun ElicitationFormContent(
     requestId: String,
     subtitle: String?,
     fields: List<PendingUiFormField>,
-    isRetro: Boolean,
-    dark: Boolean,
     onSubmitJson: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val retro = retroLcdTokens(dark)
     val singleAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
     val multiAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, List<String>>() }
     val boolAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
@@ -797,8 +663,6 @@ private fun ElicitationFormContent(
                                 label = opt.label,
                                 selected = selected,
                                 multi = false,
-                                isRetro = isRetro,
-                                dark = dark,
                                 onClick = {
                                     otherMode[field.id] = false
                                     singleAnswers[field.id] = opt.value
@@ -810,8 +674,6 @@ private fun ElicitationFormContent(
                             label = "其他（自定义输入）",
                             selected = isOther,
                             multi = false,
-                            isRetro = isRetro,
-                            dark = dark,
                             onClick = { otherMode[field.id] = !isOther },
                         )
                         if (isOther) {
@@ -819,8 +681,6 @@ private fun ElicitationFormContent(
                                 value = otherTexts[field.id].orEmpty(),
                                 onValueChange = { otherTexts[field.id] = it },
                                 placeholder = "输入你的回答…",
-                                isRetro = isRetro,
-                                dark = dark,
                             )
                         }
                     }
@@ -832,8 +692,6 @@ private fun ElicitationFormContent(
                                 label = opt.label,
                                 selected = selected,
                                 multi = true,
-                                isRetro = isRetro,
-                                dark = dark,
                                 onClick = {
                                     multiAnswers[field.id] =
                                         if (selected) current - opt.value else current + opt.value
@@ -845,8 +703,6 @@ private fun ElicitationFormContent(
                             label = "其他（自定义补充）",
                             selected = isOther,
                             multi = true,
-                            isRetro = isRetro,
-                            dark = dark,
                             onClick = { otherMode[field.id] = !isOther },
                         )
                         if (isOther) {
@@ -854,8 +710,6 @@ private fun ElicitationFormContent(
                                 value = otherTexts[field.id].orEmpty(),
                                 onValueChange = { otherTexts[field.id] = it },
                                 placeholder = "输入补充选项…",
-                                isRetro = isRetro,
-                                dark = dark,
                             )
                         }
                     }
@@ -868,8 +722,6 @@ private fun ElicitationFormContent(
                                         label = label,
                                         selected = selected,
                                         multi = false,
-                                        isRetro = isRetro,
-                                        dark = dark,
                                         onClick = { boolAnswers[field.id] = bVal },
                                     )
                                 }
@@ -881,8 +733,6 @@ private fun ElicitationFormContent(
                             value = textAnswers[field.id].orEmpty(),
                             onValueChange = { textAnswers[field.id] = it },
                             placeholder = "请输入回答…",
-                            isRetro = isRetro,
-                            dark = dark,
                         )
                     }
                 }
@@ -897,23 +747,8 @@ private fun ElicitationFormContent(
         Box(
             modifier = Modifier
                 .weight(0.36f)
-                .then(
-                    if (isRetro) {
-                        Modifier.retroHardBox(
-                            cornerRadius = 6.dp,
-                            backgroundColor = palette.cardAlt,
-                            borderColor = retro.border,
-                            shadowColor = retro.hardShadow,
-                            borderWidth = 1.5.dp,
-                            shadowOffsetX = 1.5.dp,
-                            shadowOffsetY = 2.dp,
-                        )
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
-                    },
-                )
+                .clip(RoundedCornerShape(10.dp))
+                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
                 .clickable(onClick = onCancel)
                 .padding(vertical = 10.dp),
             contentAlignment = Alignment.Center,
@@ -927,24 +762,8 @@ private fun ElicitationFormContent(
         Box(
             modifier = Modifier
                 .weight(0.64f)
-                .then(
-                    if (isRetro) {
-                        Modifier.retroHardBox(
-                            cornerRadius = 6.dp,
-                            backgroundColor = if (canSubmit) retro.sendYellow else palette.cardAlt,
-                            borderColor = retro.border,
-                            shadowColor = retro.hardShadow,
-                            borderWidth = 1.75.dp,
-                            shadowOffsetX = 2.dp,
-                            shadowOffsetY = 2.dp,
-                            topBevelColor = if (canSubmit) retro.sendYellowHighlight else androidx.compose.ui.graphics.Color.Transparent,
-                        )
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (canSubmit) palette.accent else palette.cardAlt)
-                    },
-                )
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (canSubmit) palette.accent else palette.cardAlt)
                 .clickable(enabled = canSubmit) { onSubmitJson(buildPayload()) }
                 .padding(vertical = 10.dp),
             contentAlignment = Alignment.Center,
@@ -952,11 +771,7 @@ private fun ElicitationFormContent(
             Text(
                 text = "提交回答",
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = when {
-                    !canSubmit -> palette.mutedText
-                    isRetro -> retro.sendYellowInk
-                    else -> palette.onAccent
-                },
+                color = if (canSubmit) palette.onAccent else palette.mutedText,
             )
         }
     }
@@ -967,27 +782,20 @@ private fun FormOptionRow(
     label: String,
     selected: Boolean,
     multi: Boolean,
-    isRetro: Boolean,
-    dark: Boolean,
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val retro = retroLcdTokens(dark)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                when {
-                    isRetro && selected -> Modifier.retroLcdScreen(dark = dark, cornerRadius = 5.dp)
-                    isRetro -> Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(palette.cardAlt)
-                        .border(1.25.dp, retro.border, RoundedCornerShape(5.dp))
-                    selected -> Modifier
+                if (selected) {
+                    Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(palette.accentSoft)
                         .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                    else -> Modifier
+                } else {
+                    Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(palette.cardAlt)
                         .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
@@ -1009,18 +817,14 @@ private fun FormOptionRow(
                 fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                 fontWeight = FontWeight.Bold,
             ),
-            color = when {
-                isRetro && selected -> retro.lcdInk
-                selected -> palette.accent
-                else -> palette.mutedText
-            },
+            color = if (selected) palette.accent else palette.mutedText,
         )
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             ),
-            color = if (isRetro && selected) retro.lcdInk else palette.foreground,
+            color = palette.foreground,
             modifier = Modifier.weight(1f),
         )
     }
@@ -1031,23 +835,14 @@ private fun FormInlineInput(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    isRetro: Boolean,
-    dark: Boolean,
 ) {
     val palette = LocalKeyCodePalette.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isRetro) {
-                    Modifier.retroInputWell(dark = dark, cornerRadius = 5.dp)
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.cardAlt)
-                        .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
-                },
-            )
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.cardAlt)
+            .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 9.dp),
     ) {
         if (value.isEmpty()) {

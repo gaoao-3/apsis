@@ -17,11 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.BuildConfig
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.service.AppUpdateController
 import dev.keycode.app.service.AppUpdateState
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -35,27 +33,12 @@ fun AppUpdateDialog(
     if (!visible) return
 
     val palette = LocalKeyCodePalette.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isHakimi = LocalUiMaterialStyle.current == UiMaterialStyle.ANIME_HAKIMI
-    fun hakimiIcon(stateKey: String): (@Composable () -> Unit)? =
-        if (isHakimi) {
-            {
-                HakimiGeminiAvatar(
-                    size = 58.dp,
-                    dark = dark,
-                    mood = resolveHakimiUpdateMood(stateKey),
-                )
-            }
-        } else {
-            null
-        }
 
     when (val s = state) {
         is AppUpdateState.Checking -> {
             AlertDialog(
                 onDismissRequest = { controller.dismissDialog() },
-                icon = hakimiIcon("checking"),
-                title = { Text(if (isHakimi) "哈基米正在侦查新版本…" else "正在检查更新…") },
+                title = { Text("正在检查更新…") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -71,8 +54,7 @@ fun AppUpdateDialog(
         is AppUpdateState.UpToDate -> {
             AlertDialog(
                 onDismissRequest = { controller.dismissDialog() },
-                icon = hakimiIcon("up_to_date"),
-                title = { Text(if (isHakimi) "已是最新版啦 ✦" else "已是最新版本") },
+                title = { Text("已是最新版本") },
                 text = { Text("当前安装版本 v${BuildConfig.VERSION_NAME} 已是最新。") },
                 confirmButton = {
                     Button(onClick = { controller.dismissDialog() }) { Text("知道了") }
@@ -83,8 +65,7 @@ fun AppUpdateDialog(
         is AppUpdateState.Available -> {
             AlertDialog(
                 onDismissRequest = { controller.dismissDialog() },
-                icon = hakimiIcon("available"),
-                title = { Text(if (isHakimi) "发现新版本 v${s.release.version} ✦" else "发现新版本 v${s.release.version}") },
+                title = { Text("发现新版本 v${s.release.version}") },
                 text = {
                     Column(
                         modifier = Modifier
@@ -137,7 +118,6 @@ fun AppUpdateDialog(
             val totalMb = s.totalBytes / (1024f * 1024f)
             AlertDialog(
                 onDismissRequest = { controller.dismissDialog() },
-                icon = hakimiIcon("downloading"),
                 title = { Text("正在下载 v${s.release.version}") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -168,7 +148,6 @@ fun AppUpdateDialog(
         is AppUpdateState.Verifying -> {
             AlertDialog(
                 onDismissRequest = {},
-                icon = hakimiIcon("verifying"),
                 title = { Text("正在校验安装包…") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -183,8 +162,7 @@ fun AppUpdateDialog(
         is AppUpdateState.NeedsInstallPermission -> {
             AlertDialog(
                 onDismissRequest = { controller.dismissDialog() },
-                icon = hakimiIcon("permission"),
-                title = { Text(if (isHakimi) "需要安装权限 !" else "需要安装应用权限") },
+                title = { Text("需要安装应用权限") },
                 text = { Text("安装包已下载完成，请在系统设置中允许 Apsis 安装未知来源应用，返回后将自动继续安装。") },
                 confirmButton = {
                     Button(onClick = { controller.openInstallPermissionSettings() }) {
@@ -200,8 +178,7 @@ fun AppUpdateDialog(
         is AppUpdateState.ReadyToInstall -> {
             AlertDialog(
                 onDismissRequest = { controller.dismissDialog() },
-                icon = hakimiIcon("ready"),
-                title = { Text(if (isHakimi) "安装包已就绪 ✦" else "安装包已就绪") },
+                title = { Text("安装包已就绪") },
                 text = { Text("v${s.release.version} 已准备好，如果系统安装界面未弹出，可点击下方重试。") },
                 confirmButton = {
                     Button(onClick = { controller.retryInstall() }) { Text("拉起安装器") }
@@ -215,8 +192,7 @@ fun AppUpdateDialog(
         is AppUpdateState.Failed -> {
             AlertDialog(
                 onDismissRequest = { controller.dismissDialog() },
-                icon = hakimiIcon("failed"),
-                title = { Text(if (isHakimi) "更新失败啦 >_<" else "更新失败") },
+                title = { Text("更新失败") },
                 text = { Text(s.message, style = MaterialTheme.typography.bodySmall) },
                 confirmButton = {
                     Button(onClick = { controller.retryInstall() }) { Text("重试") }

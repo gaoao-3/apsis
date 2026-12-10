@@ -79,7 +79,6 @@ import androidx.compose.ui.window.DialogProperties
 import dev.keycode.app.R
 import dev.keycode.app.data.FilePreviewResponse
 import dev.keycode.app.data.ToolCallRecord
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
@@ -290,9 +289,6 @@ internal fun TurnChangedFilesStrip(
     if (files.isEmpty()) return
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    val isDark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val monoFont = LocalCodeFontFamily.current
     var expanded by remember(files) { mutableStateOf(files.size <= 3) }
     val chevronRotation by animateFloatAsState(
@@ -304,25 +300,9 @@ internal fun TurnChangedFilesStrip(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (isRetro) {
-                    Modifier.retroHardBox(
-                        cornerRadius = 6.dp,
-                        backgroundColor = retro.card,
-                        borderColor = retro.border,
-                        shadowColor = retro.hardShadow,
-                        borderWidth = 1.5.dp,
-                        shadowOffsetX = 2.dp,
-                        shadowOffsetY = 2.dp,
-                        topBevelColor = retro.topBevel,
-                    )
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.cardAlt.copy(alpha = 0.72f))
-                        .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
-                },
-            )
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.cardAlt.copy(alpha = 0.72f))
+            .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -366,12 +346,12 @@ internal fun TurnChangedFilesStrip(
                     Row(
                         modifier = Modifier
                             .springPress(0.94f)
-                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 99.dp))
-                            .background(if (isRetro) retro.card else palette.card)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(palette.card)
                             .border(
-                                if (isRetro) 1.dp else 0.5.dp,
-                                if (isRetro) retro.border else palette.border,
-                                RoundedCornerShape(if (isRetro) 4.dp else 99.dp),
+                                0.5.dp,
+                                palette.border,
+                                RoundedCornerShape(99.dp),
                             )
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -394,37 +374,37 @@ internal fun TurnChangedFilesStrip(
                     Row(
                         modifier = Modifier
                             .springPress(0.94f)
-                            .clip(RoundedCornerShape(if (isRetro) 4.dp else 99.dp))
-                            .background(if (isRetro) retro.lcdBg else palette.accentSoft)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(palette.accentSoft)
                             .border(
-                                if (isRetro) 1.dp else 0.5.dp,
-                                if (isRetro) retro.border else palette.accent.copy(alpha = 0.35f),
-                            RoundedCornerShape(if (isRetro) 4.dp else 99.dp),
+                                0.5.dp,
+                                palette.accent.copy(alpha = 0.35f),
+                                RoundedCornerShape(99.dp),
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenGitDiff()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Difference,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(12.dp),
                         )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenGitDiff()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Difference,
-                        contentDescription = null,
-                        tint = if (isRetro) retro.lcdInk else palette.accent,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = "审查 Diff ›",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = monoFont,
-                            fontSize = 10.5.sp,
-                        ),
-                        color = if (isRetro) retro.lcdInk else palette.accent,
-                    )
-                }
+                        Text(
+                            text = "审查 Diff ›",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = monoFont,
+                                fontSize = 10.5.sp,
+                            ),
+                            color = palette.accent,
+                        )
+                    }
             }
             }
         }
@@ -441,7 +421,7 @@ internal fun TurnChangedFilesStrip(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(6.dp))
-                            .background(palette.card.copy(alpha = if (isRetro) 0.5f else 0.72f))
+                            .background(palette.card.copy(alpha = 0.72f))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onOpenFile(HostFileLinkTarget(file.relativePath))
@@ -525,8 +505,6 @@ internal fun WorkspaceFileQuickPreviewDialog(
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
     val isDark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val monoFont = LocalCodeFontFamily.current
     val highlightColors = rememberHighlightColors(palette)
 
@@ -572,7 +550,7 @@ internal fun WorkspaceFileQuickPreviewDialog(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (isRetro) retro.consoleShell else palette.card)
+                    .background(palette.card)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -601,10 +579,10 @@ internal fun WorkspaceFileQuickPreviewDialog(
                                     fontFamily = monoFont,
                                     fontSize = 10.sp,
                                 ),
-                                color = if (isRetro) retro.sendYellowInk else palette.accent,
+                                color = palette.accent,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(if (isRetro) retro.sendYellow else palette.accentSoft)
+                                    .background(palette.accentSoft)
                                     .padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
@@ -625,12 +603,12 @@ internal fun WorkspaceFileQuickPreviewDialog(
                     if (lines.isNotEmpty()) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(if (isRetro) 5.dp else 99.dp))
-                                .background(if (isRetro) retro.lcdBg else palette.accentSoft)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(palette.accentSoft)
                                 .border(
-                                    if (isRetro) 1.25.dp else 0.6.dp,
-                                    if (isRetro) retro.border else palette.accent.copy(alpha = 0.4f),
-                                    RoundedCornerShape(if (isRetro) 5.dp else 99.dp),
+                                    0.6.dp,
+                                    palette.accent.copy(alpha = 0.4f),
+                                    RoundedCornerShape(99.dp),
                                 )
                                 .clickable {
                                     val s = (hlStart ?: 1).coerceIn(1, lines.size)
@@ -651,7 +629,7 @@ internal fun WorkspaceFileQuickPreviewDialog(
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = monoFont,
                                 ),
-                                color = if (isRetro) retro.lcdInk else palette.accent,
+                                color = palette.accent,
                             )
                         }
                     }
@@ -840,9 +818,6 @@ internal fun PromptStashSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetReveal = rememberSheetReveal(sheetState)
     val palette = LocalKeyCodePalette.current
-    val isDark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val monoFont = LocalCodeFontFamily.current
     var tab by remember { mutableIntStateOf(if (stashedDrafts.isNotEmpty()) 0 else 1) }
 
@@ -868,15 +843,8 @@ internal fun PromptStashSheet(
                         Row(
                             modifier = Modifier
                                 .springPress(0.95f)
-                                .then(
-                                    if (isRetro && active) {
-                                        Modifier.retroLcdScreen(dark = isDark, cornerRadius = 5.dp, borderWidth = 1.25.dp)
-                                    } else {
-                                        Modifier
-                                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 99.dp))
-                                            .background(if (active) palette.accentSoft else palette.cardAlt)
-                                    },
-                                )
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (active) palette.accentSoft else palette.cardAlt)
                                 .clickable { tab = idx }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -885,7 +853,7 @@ internal fun PromptStashSheet(
                             Icon(
                                 imageVector = if (idx == 0) Icons.Rounded.Bookmarks else Icons.Rounded.History,
                                 contentDescription = null,
-                                tint = if (isRetro && active) retro.lcdInk else if (active) palette.accent else palette.mutedText,
+                                tint = if (active) palette.accent else palette.mutedText,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
@@ -894,7 +862,7 @@ internal fun PromptStashSheet(
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = monoFont,
                                 ),
-                                color = if (isRetro && active) retro.lcdInk else if (active) palette.accent else palette.mutedText,
+                                color = if (active) palette.accent else palette.mutedText,
                             )
                         }
                     }
@@ -928,9 +896,9 @@ internal fun PromptStashSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(if (isRetro) 6.dp else 12.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(palette.cardAlt.copy(alpha = 0.8f))
-                                .border(0.75.dp, palette.border, RoundedCornerShape(if (isRetro) 6.dp else 12.dp))
+                                .border(0.75.dp, palette.border, RoundedCornerShape(12.dp))
                                 .clickable {
                                     onPickItem(item, tab == 0)
                                     onDismiss()
@@ -976,9 +944,6 @@ internal fun AssistantQuotePickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetReveal = rememberSheetReveal(sheetState)
     val palette = LocalKeyCodePalette.current
-    val isDark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(isDark)
     val monoFont = LocalCodeFontFamily.current
 
     val paragraphs = remember(sourceMarkdown) { extractQuoteParagraphs(sourceMarkdown) }
@@ -1019,12 +984,12 @@ internal fun AssistantQuotePickerSheet(
                             .fillMaxWidth()
                             .revealProgress(rowReveal, riseDp = 5)
                             .springPress(0.98f)
-                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
-                            .background(if (isSelected) (if (isRetro) retro.lcdBg else palette.accentSoft) else palette.cardAlt.copy(alpha = 0.72f))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) palette.accentSoft else palette.cardAlt.copy(alpha = 0.72f))
                             .border(
                                 if (isSelected) 1.5.dp else 0.6.dp,
-                                if (isSelected) (if (isRetro) retro.border else palette.accent) else palette.border,
-                                RoundedCornerShape(if (isRetro) 5.dp else 10.dp),
+                                if (isSelected) palette.accent else palette.border,
+                                RoundedCornerShape(10.dp),
                             )
                             .clickable { selectedText = para }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1032,7 +997,7 @@ internal fun AssistantQuotePickerSheet(
                         Text(
                             text = para,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isSelected && isRetro) retro.lcdInk else palette.foreground,
+                            color = palette.foreground,
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1054,13 +1019,8 @@ internal fun AssistantQuotePickerSheet(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
-                        .background(if (isRetro) retro.sendYellow else palette.accent)
-                        .border(
-                            if (isRetro) 1.5.dp else 0.dp,
-                            if (isRetro) retro.border else Color.Transparent,
-                            RoundedCornerShape(if (isRetro) 5.dp else 10.dp),
-                        )
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.accent)
                         .clickable(enabled = selectedText.isNotBlank()) {
                             onConfirmQuote(formatCitedFollowUp(selectedText))
                             onDismiss()
@@ -1074,7 +1034,7 @@ internal fun AssistantQuotePickerSheet(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
                             contentDescription = null,
-                            tint = if (isRetro) retro.sendYellowInk else Color.White,
+                            tint = Color.White,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
@@ -1083,7 +1043,7 @@ internal fun AssistantQuotePickerSheet(
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = monoFont,
                             ),
-                            color = if (isRetro) retro.sendYellowInk else Color.White,
+                            color = Color.White,
                         )
                     }
                 }

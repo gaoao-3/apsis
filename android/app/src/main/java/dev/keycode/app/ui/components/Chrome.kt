@@ -60,10 +60,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.text.font.FontFamily
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
 @Composable
@@ -77,11 +73,8 @@ fun KeyCodeHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val palette = LocalKeyCodePalette.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
     val separatorAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (scrolled || isRetro) 1f else 0f,
+        targetValue = if (scrolled) 1f else 0f,
         animationSpec = MotionTokens.FadeTween,
         label = "header-sep-alpha",
     )
@@ -89,7 +82,7 @@ fun KeyCodeHeader(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .background(if (isRetro) retro.consoleShell else palette.chrome),
+                .background(palette.chrome),
     ) {
         Column(modifier = Modifier.statusBarsPadding()) {
             Row(
@@ -97,45 +90,17 @@ fun KeyCodeHeader(
                     Modifier
                         .fillMaxWidth()
                         .height(56.dp)
-                        .padding(horizontal = if (isRetro) 12.dp else 8.dp),
+                        .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when {
                     onBack != null ->
-                        if (isRetro) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .springPress(0.92f)
-                                    .retroHardBox(
-                                        cornerRadius = 6.dp,
-                                        backgroundColor = retro.card,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.75.dp,
-                                        shadowOffsetX = 2.dp,
-                                        shadowOffsetY = 2.dp,
-                                        topBevelColor = retro.topBevel,
-                                    )
-                                    .clickable(onClick = onBack),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "返回",
-                                    tint = palette.foreground,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                        } else {
-                            IconButton(onClick = onBack) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "返回",
-                                    tint = palette.foreground,
-                                )
-                            }
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "返回",
+                                tint = palette.foreground,
+                            )
                         }
 
                     showLogo -> {
@@ -153,13 +118,11 @@ fun KeyCodeHeader(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         title,
-                        style = (if (showLogo || onBack == null) {
+                        style = if (showLogo || onBack == null) {
                             MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                         } else {
                             MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        }).copy(
-                            fontFamily = if (isRetro) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else FontFamily.Default,
-                        ),
+                        },
                         color = palette.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -353,9 +316,6 @@ fun ReconnectionBanner(
         modifier = modifier,
     ) {
         val palette = LocalKeyCodePalette.current
-        val dark = palette.canvas.luminance() < 0.18f
-        val isHakimi = LocalUiMaterialStyle.current == dev.keycode.app.data.UiMaterialStyle.ANIME_HAKIMI
-        val hakimi = hakimiTokens(dark)
         val isConnecting = connectionState == ConnectionState.CONNECTING
         val infiniteTransition = rememberInfiniteTransition(label = "reconnect-spinner")
         val rotation by infiniteTransition.animateFloat(
@@ -367,55 +327,24 @@ fun ReconnectionBanner(
             ),
             label = "reconnect-rotation",
         )
-        val bannerBg = when {
-            isHakimi && isConnecting -> hakimi.cardBg
-            isHakimi -> if (dark) Color(0xFF2B1730) else Color(0xFFFFF1F6)
-            isConnecting -> palette.accentSoft
-            else -> palette.dangerSoft
-        }
-        val contentColor = when {
-            isHakimi && isConnecting -> hakimi.auroraMid
-            isHakimi -> hakimi.eyeLeftRuby
-            isConnecting -> palette.accent
-            else -> palette.danger
-        }
+        val bannerBg = if (isConnecting) palette.accentSoft else palette.dangerSoft
+        val contentColor = if (isConnecting) palette.accent else palette.danger
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (isHakimi) {
-                        Modifier
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                            .hakimiAnimeCard(
-                                cornerRadius = 14.dp,
-                                dark = dark,
-                                backgroundColor = bannerBg,
-                                accentBorder = if (isConnecting) hakimi.auroraMid else hakimi.eyeLeftRuby,
-                                shadowOffsetY = 2.dp,
-                                showSparkle = false,
-                            )
-                    } else {
-                        Modifier.background(bannerBg)
-                    },
-                )
+                .background(bannerBg)
                 .clickable(enabled = !isConnecting, onClick = onRetry)
-                .padding(horizontal = if (isHakimi) 12.dp else 14.dp, vertical = if (isHakimi) 7.dp else 7.dp),
+                .padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isHakimi) 9.dp else 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                if (isHakimi) {
-                    HakimiGeminiAvatar(
-                        size = 30.dp,
-                        dark = dark,
-                        mood = resolveHakimiConnectionMood(isConnected = false, isConnecting = isConnecting),
-                    )
-                } else if (isConnecting) {
+                if (isConnecting) {
                     Icon(
                         imageVector = Icons.Rounded.Sync,
                         contentDescription = "正在连接",
@@ -433,14 +362,13 @@ fun ReconnectionBanner(
                     )
                 }
                 Text(
-                    text = when {
-                        isHakimi && isConnecting -> "哈基米正在重连宿主机，稍等喵…"
-                        isHakimi -> connectionError?.let { "宿主机掉线 >_< $it" } ?: "宿主机掉线啦 >_< 点击重新连接！"
-                        isConnecting -> "正在连接主机，请稍候…"
-                        else -> connectionError ?: "与主机连接已断开，点击重新连接"
+                    text = if (isConnecting) {
+                        "正在连接主机，请稍候…"
+                    } else {
+                        connectionError ?: "与主机连接已断开，点击重新连接"
                     },
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = if (isHakimi) FontWeight.Bold else FontWeight.Medium,
+                        fontWeight = FontWeight.Medium,
                     ),
                     color = contentColor,
                     maxLines = 1,
@@ -448,29 +376,11 @@ fun ReconnectionBanner(
                 )
             }
             if (!isConnecting) {
-                if (isHakimi) {
-                    Box(
-                        modifier = Modifier
-                            .hakimiCelPill(
-                                cornerRadius = 10.dp,
-                                dark = dark,
-                                backgroundColor = contentColor.copy(alpha = if (dark) 0.22f else 0.14f),
-                            )
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = "重试",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = contentColor,
-                        )
-                    }
-                } else {
-                    Text(
-                        text = "重试",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = contentColor,
-                    )
-                }
+                Text(
+                    text = "重试",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = contentColor,
+                )
             }
         }
     }

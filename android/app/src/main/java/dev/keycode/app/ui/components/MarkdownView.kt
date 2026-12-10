@@ -68,7 +68,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -93,7 +92,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -1562,9 +1560,6 @@ private fun CodeFenceBox(
     val context = LocalContext.current
     val shape = RoundedCornerShape(14.dp)
     val palette = LocalKeyCodePalette.current
-    val dark = palette.canvas.luminance() < 0.18f
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val retro = retroLcdTokens(dark)
 
     val highlightColors = rememberHighlightColors(palette)
     val highlighted = remember(lang, code, highlightColors) { highlightCode(lang, code, highlightColors) }
@@ -1578,30 +1573,15 @@ private fun CodeFenceBox(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .then(
-                    if (isRetro) {
-                        Modifier.retroHardBox(
-                            cornerRadius = 6.dp,
-                            backgroundColor = palette.codeBackground,
-                            borderColor = retro.border,
-                            shadowColor = retro.hardShadow,
-                            borderWidth = 1.75.dp,
-                            shadowOffsetX = 2.dp,
-                            shadowOffsetY = 2.5.dp,
-                        )
-                    } else {
-                        Modifier
-                            .clip(shape)
-                            .background(palette.codeBackground)
-                            .border(0.75.dp, palette.border, shape)
-                    },
-                ),
+                .clip(shape)
+                .background(palette.codeBackground)
+                .border(0.75.dp, palette.border, shape),
     ) {
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .background(if (isRetro) retro.lcdBg else palette.cardAlt.copy(alpha = 0.78f))
+                    .background(palette.cardAlt.copy(alpha = 0.78f))
                     .padding(start = 11.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1613,7 +1593,7 @@ private fun CodeFenceBox(
                 KcIcon(
                     resId = if (isShellCmd) R.drawable.ic_tree_terminal else R.drawable.ic_tree_file_read,
                     size = 13.5.dp,
-                    tint = if (isRetro) retro.lcdInk else palette.mutedText,
+                    tint = palette.mutedText,
                 )
                 Text(
                     text = lang.ifEmpty { "代码" }.uppercase(),
@@ -1622,14 +1602,12 @@ private fun CodeFenceBox(
                             fontFamily = LocalCodeFontFamily.current,
                             fontWeight = FontWeight.Bold,
                         ),
-                    color = if (isRetro) retro.lcdInk else palette.secondaryText,
+                    color = palette.secondaryText,
                 )
                 Text(
                     text = "· $lineCount 行",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = if (isRetro) LocalCodeFontFamily.current else FontFamily.Default,
-                    ),
-                    color = if (isRetro) retro.lcdInkMuted else palette.mutedText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedText,
                 )
             }
             Row(

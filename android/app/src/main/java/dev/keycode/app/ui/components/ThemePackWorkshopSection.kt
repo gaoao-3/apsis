@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -78,7 +79,6 @@ import dev.keycode.app.ui.theme.ThemePackLayoutArchetype
 import dev.keycode.app.ui.theme.ThemePackRepository
 import dev.keycode.app.ui.theme.ThemePackSlot
 import dev.keycode.app.ui.theme.pickNextRotatedThemePack
-import dev.keycode.app.ui.theme.resolveThemePackMaterialStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
@@ -99,6 +99,7 @@ fun ThemePackWorkshopSection(
 ) {
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.18f
     val haptic = LocalHapticFeedback.current
     val packs by ThemePackRepository.packs.collectAsState()
 
@@ -121,8 +122,7 @@ fun ThemePackWorkshopSection(
         scope.launch {
             store.prefs.activateThemePack(
                 packId = pack.id,
-                suggestedMode = pack.manifest.suggestedMode,
-                recommendedMaterial = resolveThemePackMaterialStyle(pack.manifest.materialStyle),
+                suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
                 topSafeDp = pack.manifest.stage.topSafeDp,
                 cardAlpha = pack.manifest.stage.cardAlpha,
                 scrimAlpha = pack.manifest.stage.scrimAlpha,
@@ -160,14 +160,13 @@ fun ThemePackWorkshopSection(
         if (uri == null || slot == null || targetPack == null) return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
-            val res = ThemePackRepository.replaceSlotImage(context, targetPack, slot, uri)
+            val res = ThemePackRepository.replaceSlotImage(context, targetPack, slot, uri, forDark = isDark)
             busy = false
             res.onSuccess { updatedPack ->
                 if (updatedPack.id != prefs.activeThemePackId) {
                     store.prefs.activateThemePack(
                         packId = updatedPack.id,
                         suggestedMode = null,
-                        recommendedMaterial = null,
                         topSafeDp = prefs.themePackTopSafeDp,
                         cardAlpha = prefs.themePackCardAlpha,
                         scrimAlpha = prefs.themePackScrimAlpha,
@@ -227,12 +226,40 @@ fun ThemePackWorkshopSection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            text = "内置 4 套原创主题包；支持导入 .apsis-theme.zip / .apsis-theme.png 图种或相册图片，并支持收藏随机轮换、8 槽位换图、布局/字体联动与一键打包分享。",
+            text = "官方内置深浅二合一昼夜主题包，随系统自动无缝切换昼/夜壁纸与配色；亦支持导入 .zip / .png 图种或相册图片。",
             style = MaterialTheme.typography.bodySmall,
             color = palette.mutedText,
         )
 
-        // 横向主题包画廊（每张卡片带 ❤️ 收藏标）
+        // 快捷昼夜模式切换条（便于实时体验深浅二合一主题包的昼/夜双景切换）
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                ThemeMode.SYSTEM to "跟随系统",
+                ThemeMode.LIGHT to "浅色昼景",
+                ThemeMode.DARK to "深色夜景",
+            ).forEach { (mode, label) ->
+                FilterChip(
+                    selected = prefs.themeMode == mode,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch { store.prefs.setThemeMode(mode) }
+                    },
+                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // 横向主题包画廊（本地导入包优先展示，方便直接看到刚导入与当前激活的包）
+        val orderedPacks = remember(packs, prefs.activeThemePackId) {
+            packs.sortedWith(
+                compareByDescending<ResolvedThemePack> { it.id == prefs.activeThemePackId }
+                    .thenBy { it.isBuiltIn },
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -247,11 +274,12 @@ fun ThemePackWorkshopSection(
                 },
             )
 
-            packs.forEach { pack ->
+            orderedPacks.forEach { pack ->
                 val isSelected = prefs.activeThemePackId == pack.id
                 val isFavorite = pack.id in prefs.favoriteThemePackIds
                 ThemePackGalleryCard(
                     pack = pack,
+                    isDark = isDark,
                     selected = isSelected,
                     favorite = isFavorite,
                     onClick = {
@@ -389,7 +417,12 @@ fun ThemePackWorkshopSection(
             HorizontalDivider(color = palette.separator)
 
             Text(
-                text = "当前包微调 · ${activePack.manifest.name}",
+                text = buildString {
+                    append("当前包微调 · ${activePack.manifest.name}")
+                    if (activePack.isDualMode) {
+                        append(if (isDark) "（深色夜景）" else "（浅色昼景）")
+                    }
+                },
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.foreground,
             )
@@ -441,7 +474,7 @@ fun ThemePackWorkshopSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ThemePackSlot.entries.forEach { slot ->
-                    val hasSlotImage = activePack.modelFor(slot) != null
+                    val hasSlotImage = activePack.modelFor(slot, isDark = isDark) != null
                     FilterChip(
                         selected = hasSlotImage && slot.optional,
                         onClick = {
@@ -463,14 +496,13 @@ fun ThemePackWorkshopSection(
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             busy = true
                                             scope.launch {
-                                                val res = ThemePackRepository.clearSlotImage(context, activePack, slot)
+                                                val res = ThemePackRepository.clearSlotImage(context, activePack, slot, forDark = isDark)
                                                 busy = false
                                                 res.onSuccess { updated ->
                                                     if (updated.id != prefs.activeThemePackId) {
                                                         store.prefs.activateThemePack(
                                                             packId = updated.id,
                                                             suggestedMode = null,
-                                                            recommendedMaterial = null,
                                                             topSafeDp = prefs.themePackTopSafeDp,
                                                             cardAlpha = prefs.themePackCardAlpha,
                                                             scrimAlpha = prefs.themePackScrimAlpha,
@@ -487,7 +519,19 @@ fun ThemePackWorkshopSection(
                         } else {
                             null
                         },
-                        label = { Text("换${slot.label.removeSuffix("壁纸")}") },
+                        label = {
+                            val shortLabel = when (slot) {
+                                ThemePackSlot.HOME_BG -> "主界面"
+                                ThemePackSlot.CHAT_BG -> "聊天"
+                                ThemePackSlot.DRAWER_BG -> "侧栏"
+                                ThemePackSlot.TOPBAR_BG -> "顶栏"
+                                ThemePackSlot.USER_BUBBLE_BG -> "气泡"
+                                ThemePackSlot.COMPOSER_BG -> "底栏"
+                                ThemePackSlot.COMPOSER_PEEK -> "挂件"
+                                ThemePackSlot.AI_AVATAR -> "头像"
+                            }
+                            Text(shortLabel)
+                        },
                     )
                 }
             }
@@ -556,7 +600,7 @@ fun ThemePackWorkshopSection(
             }
 
             // 底栏背景图可见度
-            if (activePack.composerBgModel != null) {
+            if (activePack.modelFor(ThemePackSlot.COMPOSER_BG, isDark = isDark) != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -617,7 +661,7 @@ fun ThemePackWorkshopSection(
             }
 
             // 开关：扒栏挂件
-            if (activePack.composerPeekModel != null) {
+            if (activePack.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = isDark) != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -670,8 +714,7 @@ fun ThemePackWorkshopSection(
                     if (updated.id != prefs.activeThemePackId) {
                         store.prefs.activateThemePack(
                             packId = updated.id,
-                            suggestedMode = updated.manifest.suggestedMode,
-                            recommendedMaterial = resolveThemePackMaterialStyle(updated.manifest.materialStyle),
+                            suggestedMode = if (updated.isDualMode) null else updated.manifest.suggestedMode,
                             topSafeDp = prefs.themePackTopSafeDp,
                             cardAlpha = prefs.themePackCardAlpha,
                             scrimAlpha = prefs.themePackScrimAlpha,
@@ -772,6 +815,7 @@ private fun ThemePackDisableCard(
 @Composable
 private fun ThemePackGalleryCard(
     pack: ResolvedThemePack,
+    isDark: Boolean,
     selected: Boolean,
     favorite: Boolean,
     onClick: () -> Unit,
@@ -780,8 +824,8 @@ private fun ThemePackGalleryCard(
 ) {
     val palette = LocalKeyCodePalette.current
     val shape = RoundedCornerShape(16.dp)
-    val bgModel = pack.modelFor(ThemePackSlot.HOME_BG)
-    val avModel = pack.aiAvatarModel
+    val bgModel = pack.modelFor(ThemePackSlot.HOME_BG, isDark = isDark)
+    val avModel = pack.modelFor(ThemePackSlot.AI_AVATAR, isDark = isDark)
 
     val bgRequest = rememberThemePackImageRequest(model = bgModel, crossfadeMs = 160)
     val avRequest = rememberThemePackImageRequest(model = avModel, crossfadeMs = 160)
@@ -826,10 +870,10 @@ private fun ThemePackGalleryCard(
         // 左上角标签
         val badgeText = buildString {
             append(if (pack.isBuiltIn) "官方" else "本地")
-            when (pack.manifest.suggestedMode) {
-                ThemeMode.DARK -> append("·深")
-                ThemeMode.LIGHT -> append("·浅")
-                else -> {}
+            when {
+                pack.isDualMode -> append("·昼夜")
+                pack.manifest.suggestedMode == ThemeMode.DARK -> append("·深")
+                pack.manifest.suggestedMode == ThemeMode.LIGHT -> append("·浅")
             }
         }
         Text(

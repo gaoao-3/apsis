@@ -83,9 +83,7 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WarningAmber
 import dev.keycode.app.ui.components.KcIcon
-import dev.keycode.app.ui.components.LocalUiMaterialStyle
 import dev.keycode.app.ui.components.springPress
-import dev.keycode.app.data.UiMaterialStyle
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -277,7 +275,6 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
     val toolIconSpec = resolveToolIconSpec(tc)
     val toolTitle = resolveToolTitle(tc)
     val actionLabel = resolveTaskActionLabel(tc.taskAction)
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
@@ -360,7 +357,6 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
                 if (tc.status == "running") {
                     ToolActivityEqualizer(
                         color = toolIconSpec.resolveTint(palette.canvas.luminance() < 0.5f),
-                        isRetro = isRetro,
                     )
                 }
                 if (tc.durationMs != null) {

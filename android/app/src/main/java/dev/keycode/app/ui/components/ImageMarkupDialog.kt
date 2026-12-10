@@ -60,7 +60,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -74,7 +73,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.keycode.app.data.AttachmentRef
-import dev.keycode.app.data.UiMaterialStyle
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -302,9 +300,6 @@ fun ImageMarkupDialog(
     onSaveAnnotated: suspend (name: String, mime: String, base64: String, previewBytes: ByteArray) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val isRetro = LocalUiMaterialStyle.current == UiMaterialStyle.RETRO_LCD
-    val dark = palette.canvas.luminance() < 0.25f
-    val retro = retroLcdTokens(dark)
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
@@ -348,7 +343,7 @@ fun ImageMarkupDialog(
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = if (isRetro) retro.canvas else Color(0xFF0E1117),
+            color = Color(0xFF0E1117),
             contentColor = palette.foreground,
         ) {
             Column(
@@ -361,7 +356,7 @@ fun ImageMarkupDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(if (isRetro) retro.consoleShell else Color(0xFF161B22))
+                        .background(Color(0xFF161B22))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -369,24 +364,24 @@ fun ImageMarkupDialog(
                     Box(
                         modifier = Modifier
                             .size(34.dp)
-                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
-                            .background(if (isRetro) retro.card else Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, if (isRetro) retro.border else Color.White.copy(alpha = 0.14f), RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
                             .clickable(enabled = !saving) { onDismiss() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = if (isRetro) retro.foreground else Color.White, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "截图圈注",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (isRetro) retro.foreground else Color.White,
+                            color = Color.White,
                         )
                         Text(
                             text = attachment.name,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isRetro) retro.mutedText else Color.White.copy(alpha = 0.65f),
+                            color = Color.White.copy(alpha = 0.65f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -395,9 +390,9 @@ fun ImageMarkupDialog(
                     Box(
                         modifier = Modifier
                             .size(34.dp)
-                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
-                            .background(if (isRetro) retro.card else Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, if (isRetro) retro.border else Color.White.copy(alpha = 0.14f), RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
                             .clickable(enabled = strokes.isNotEmpty() && !saving) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 strokes.removeAt(strokes.lastIndex)
@@ -407,7 +402,7 @@ fun ImageMarkupDialog(
                         Icon(
                             Icons.AutoMirrored.Rounded.Undo,
                             contentDescription = "撤销",
-                            tint = (if (isRetro) retro.foreground else Color.White).copy(alpha = if (strokes.isNotEmpty()) 1f else 0.35f),
+                            tint = Color.White.copy(alpha = if (strokes.isNotEmpty()) 1f else 0.35f),
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -415,9 +410,9 @@ fun ImageMarkupDialog(
                     Box(
                         modifier = Modifier
                             .size(34.dp)
-                            .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
-                            .background(if (isRetro) retro.card else Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, if (isRetro) retro.border else Color.White.copy(alpha = 0.14f), RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
                             .clickable(enabled = strokes.isNotEmpty() && !saving) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 strokes.clear()
@@ -427,7 +422,7 @@ fun ImageMarkupDialog(
                         Icon(
                             Icons.Rounded.DeleteOutline,
                             contentDescription = "清空",
-                            tint = (if (isRetro) retro.foreground else Color.White).copy(alpha = if (strokes.isNotEmpty()) 1f else 0.35f),
+                            tint = Color.White.copy(alpha = if (strokes.isNotEmpty()) 1f else 0.35f),
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -435,24 +430,8 @@ fun ImageMarkupDialog(
                     val canSave = sourceBitmap != null && !saving
                     Row(
                         modifier = Modifier
-                            .then(
-                                if (isRetro) {
-                                    Modifier.retroHardBox(
-                                        cornerRadius = 5.dp,
-                                        backgroundColor = retro.sendYellow,
-                                        borderColor = retro.border,
-                                        shadowColor = retro.hardShadow,
-                                        borderWidth = 1.5.dp,
-                                        shadowOffsetX = 1.5.dp,
-                                        shadowOffsetY = 2.dp,
-                                        topBevelColor = retro.sendYellowHighlight,
-                                    )
-                                } else {
-                                    Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(palette.accent)
-                                },
-                            )
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.accent)
                             .clickable(enabled = canSave) {
                                 val bmp = sourceBitmap ?: return@clickable
                                 saving = true
@@ -489,20 +468,20 @@ fun ImageMarkupDialog(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
-                                color = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                                color = palette.onAccent,
                             )
                         } else {
                             Icon(
                                 Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                                tint = palette.onAccent,
                                 modifier = Modifier.size(15.dp),
                             )
                         }
                         Text(
                             text = if (saving) "合成中" else "应用",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (isRetro) retro.sendYellowInk else palette.onAccent,
+                            color = palette.onAccent,
                         )
                     }
                 }
@@ -705,7 +684,7 @@ fun ImageMarkupDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(if (isRetro) retro.consoleShell else Color(0xFF161B22))
+                        .background(Color(0xFF161B22))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -724,18 +703,14 @@ fun ImageMarkupDialog(
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(if (isRetro) 5.dp else 10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(
-                                        when {
-                                            selected -> palette.accentSoft
-                                            isRetro -> retro.card
-                                            else -> Color.White.copy(alpha = 0.06f)
-                                        },
+                                        if (selected) palette.accentSoft else Color.White.copy(alpha = 0.06f),
                                     )
                                     .border(
                                         width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) palette.accent else (if (isRetro) retro.border else Color.White.copy(alpha = 0.12f)),
-                                        shape = RoundedCornerShape(if (isRetro) 5.dp else 10.dp),
+                                        color = if (selected) palette.accent else Color.White.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(10.dp),
                                     )
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -748,7 +723,7 @@ fun ImageMarkupDialog(
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = tool.label,
-                                    tint = if (selected) palette.accent else (if (isRetro) retro.foreground else Color.White.copy(alpha = 0.85f)),
+                                    tint = if (selected) palette.accent else Color.White.copy(alpha = 0.85f),
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(Modifier.size(4.dp))
@@ -757,7 +732,7 @@ fun ImageMarkupDialog(
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     ),
-                                    color = if (selected) palette.accent else (if (isRetro) retro.foreground else Color.White.copy(alpha = 0.85f)),
+                                    color = if (selected) palette.accent else Color.White.copy(alpha = 0.85f),
                                 )
                             }
                         }
@@ -795,12 +770,12 @@ fun ImageMarkupDialog(
                                 val picked = idx == strokeSizeIndex
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(if (isRetro) 4.dp else 8.dp))
+                                        .clip(RoundedCornerShape(8.dp))
                                         .background(if (picked) palette.accentSoft else Color.Transparent)
                                         .border(
                                             1.dp,
-                                            if (picked) palette.accent else (if (isRetro) retro.border else Color.White.copy(alpha = 0.16f)),
-                                            RoundedCornerShape(if (isRetro) 4.dp else 8.dp),
+                                            if (picked) palette.accent else Color.White.copy(alpha = 0.16f),
+                                            RoundedCornerShape(8.dp),
                                         )
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -811,7 +786,7 @@ fun ImageMarkupDialog(
                                     Text(
                                         text = label,
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (picked) palette.accent else (if (isRetro) retro.mutedText else Color.White.copy(alpha = 0.7f)),
+                                        color = if (picked) palette.accent else Color.White.copy(alpha = 0.7f),
                                     )
                                 }
                             }

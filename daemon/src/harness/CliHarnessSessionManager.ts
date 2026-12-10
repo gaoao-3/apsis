@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { inspectProcessTree, terminateProcessTree } from "../processTree.ts";
 import crypto from "node:crypto";
 
 import {
@@ -566,6 +567,7 @@ interface ActiveHarnessRun {
   readonly child: ChildProcessWithoutNullStreams;
   readonly acc: HarnessTurnAccumulator;
   aborted: boolean;
+  treeReaped: boolean;
   flushTimer: NodeJS.Timeout | null;
 }
 
@@ -628,10 +630,12 @@ export class CliHarnessSessionManager {
     run.aborted = true;
     this.clearFlushTimer(run);
     this.activeRuns.delete(threadId);
-    try {
-      run.child.kill("SIGTERM");
-    } catch {
-      /* already exited */
+    if (!run.treeReaped) {
+      run.treeReaped = true;
+      terminateProcessTree(run.child.pid, {
+        detached: process.platform !== "win32",
+        graceMs: 1500,
+      });
     }
   }
 
@@ -646,18 +650,13 @@ export class CliHarnessSessionManager {
     run.aborted = true;
     this.clearFlushTimer(run);
     this.activeRuns.delete(threadId);
-    try {
-      run.child.kill("SIGTERM");
-    } catch {
-      /* already exited */
+    if (!run.treeReaped) {
+      run.treeReaped = true;
+      terminateProcessTree(run.child.pid, {
+        detached: process.platform !== "win32",
+        graceMs: 1500,
+      });
     }
-    setTimeout(() => {
-      try {
-        run.child.kill("SIGKILL");
-      } catch {
-        /* already exited */
-      }
-    }, 1500).unref();
     this.commitTurn(run, "已中断", "interrupted");
   }
 
@@ -761,6 +760,37 @@ export class CliHarnessSessionManager {
     return { disposition: "started", message: userMsg };
   }
 
+  getManagedProcesses(): Array<{
+    readonly threadId: string;
+    readonly engine: CliHarnessDriver;
+    readonly pid: number;
+    readonly busy: boolean;
+    readonly hasSubagentActivity: boolean;
+    readonly processCount: number;
+    readonly descendantCount: number;
+    readonly rssBytes: number;
+    readonly idleMs: number;
+  }> {
+    const out = [];
+    for (const [threadId, run] of this.activeRuns) {
+      const pid = run.child.pid;
+      if (!pid) continue;
+      const stats = inspectProcessTree(pid);
+      out.push({
+        threadId,
+        engine: run.driver,
+        pid,
+        busy: true,
+        hasSubagentActivity: false,
+        processCount: stats.processCount,
+        descendantCount: stats.descendantPids.length,
+        rssBytes: stats.totalRssBytes,
+        idleMs: 0,
+      });
+    }
+    return out;
+  }
+
   shutdown(): void {
     for (const threadId of [...this.activeRuns.keys()]) {
       this.disposeSession(threadId);
@@ -837,6 +867,7 @@ export class CliHarnessSessionManager {
     const child = spawn(runtime.binPath, args, {
       cwd,
       env,
+      detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
 
@@ -863,6 +894,7 @@ export class CliHarnessSessionManager {
       child,
       acc,
       aborted: false,
+      treeReaped: false,
       flushTimer: null,
     };
     this.activeRuns.set(threadId, run);
@@ -900,6 +932,15 @@ export class CliHarnessSessionManager {
     const finalize = (code: number | null, signal: NodeJS.Signals | null, spawnErr?: Error) => {
       if (finished) return;
       finished = true;
+      // 根进程已由 libuv 回收：仅对尚未回收的进程组清扫残留子进程 / 子代理
+      if (!run.treeReaped) {
+        run.treeReaped = true;
+        terminateProcessTree(child.pid, {
+          detached: process.platform !== "win32",
+          graceMs: 800,
+          skipRootSignaling: true,
+        });
+      }
       if (stdoutBuf.trim()) {
         this.handleStreamLine(run, stdoutBuf.trim());
       }

@@ -59,8 +59,30 @@ import {
   defaultPromptCacheTtlMs,
   resolveEffectiveContextWindow,
 } from "../modelWindow.ts";
+import { inspectProcessTree } from "../processTree.ts";
 
-const IDLE_REAP_MS = 10 * 60_000;
+function parsePositiveDurationMs(envValue: string | undefined, fallbackMs: number): number {
+  const rawStr = envValue?.trim();
+  if (!rawStr) return fallbackMs;
+  const raw = Number(rawStr);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallbackMs;
+}
+
+const IDLE_REAP_MS = parsePositiveDurationMs(process.env.KEYCODE_IDLE_REAP_MS, 10 * 60_000);
+/** 运行过子代理/swarm 的会话常驻内存显著更高，无运行中子代理且空闲 3 分钟后优先回收整棵进程树。 */
+const SUBAGENT_IDLE_REAP_MS = parsePositiveDurationMs(
+  process.env.KEYCODE_SUBAGENT_IDLE_REAP_MS,
+  3 * 60_000,
+);
+/** 超过该时间未更新的 "running" 子代理记录视为已崩溃/失联，不再永久阻断空闲进程回收。 */
+const LIVE_SUBAGENT_STALE_MS = 30 * 60_000;
+/** 常驻温热空闲 agy acp 会话上限（LRU 淘汰最久未用的空闲进程，防止切会话累积数 GB 内存）。 */
+const MAX_IDLE_AGY_SESSIONS = (() => {
+  const rawStr = process.env.KEYCODE_MAX_IDLE_AGY_SESSIONS?.trim();
+  if (!rawStr) return 2;
+  const raw = Number(rawStr);
+  return Number.isFinite(raw) && raw >= 0 ? Math.min(16, Math.floor(raw)) : 2;
+})();
 /** 单个工具的输出上限：保留尾部（报错通常在后面），头部明确标注被截断。 */
 const TOOL_TEXT_LIMIT = 8_000;
 const TOOL_ARGS_LIMIT = 2_000;
@@ -996,6 +1018,8 @@ interface ManagedAgySession {
   /** 回合已被外部（看门狗 / 用户中断）强行收尾，后续 promise 回包不应再改状态。 */
   settledExternally: boolean;
   streamFlushTimer: NodeJS.Timeout | null;
+  /** 本会话是否调用过子代理/swarm/workflow 工具（用于空闲后加速回收整棵子进程树）。 */
+  hasSubagentActivity: boolean;
   /** 等待当前回合结束后发出的消息队列。 */
   readonly queue: QueuedPrompt[];
   readonly pendingPermissions: Map<string, PendingPermission>;
@@ -1777,6 +1801,7 @@ export class AgySessionManager {
       permission: summary.agyPermission,
       settledExternally: false,
       streamFlushTimer: null,
+      hasSubagentActivity: false,
       queue: [],
       pendingPermissions: new Map(),
       pendingElicitations: new Map(),
@@ -1854,6 +1879,8 @@ export class AgySessionManager {
       // 恢复会话后把保存的模型/档位/模式重新应用一遍（冷恢复会回到默认值）。
       await this.applySavedSelections(managed, summary);
       assertCurrentEpoch();
+      // 启动新会话后立即执行一次空闲 LRU 上限检查，避免多会话切换堆积常驻 agy acp 进程。
+      this.enforceIdleSessionCap(threadId);
       return managed;
     } catch (error) {
       this.killSessionResources(managed);
@@ -2366,15 +2393,96 @@ export class AgySessionManager {
     return true;
   }
 
+  private hasLiveSubagents(managed: ManagedAgySession): boolean {
+    if (!managed.sessionId) return false;
+    try {
+      const homePath = this.resolveSubagentHomePath(managed.accountId);
+      const subs = listAgySubagents({ homePath, parentId: managed.sessionId });
+      const staleCutoff = Date.now() - LIVE_SUBAGENT_STALE_MS;
+      return subs.some((s) => {
+        if (s.status !== "running") return false;
+        const updatedMs = s.updatedAt ? Date.parse(s.updatedAt) : Number.NaN;
+        return !Number.isFinite(updatedMs) || updatedMs >= staleCutoff;
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  private isSessionBusy(managed: ManagedAgySession): boolean {
+    return (
+      managed.activeTurn !== null ||
+      this.ensureInFlight.has(managed.threadId) ||
+      managed.queue.length > 0 ||
+      managed.pendingPermissions.size > 0 ||
+      managed.pendingElicitations.size > 0 ||
+      this.hasLiveSubagents(managed)
+    );
+  }
+
+  /** 按 LRU 淘汰超出常驻上限的空闲 agy 会话（优先淘汰更久未活跃且无运行中子代理的会话）。 */
+  private enforceIdleSessionCap(excludeThreadId?: string): number {
+    const idleCandidates: ManagedAgySession[] = [];
+    for (const managed of this.sessions.values()) {
+      if (managed.threadId === excludeThreadId) continue;
+      if (this.isSessionBusy(managed)) continue;
+      idleCandidates.push(managed);
+    }
+    if (idleCandidates.length <= MAX_IDLE_AGY_SESSIONS) return 0;
+    idleCandidates.sort((a, b) => {
+      // 同为空闲时优先淘汰曾派生子代理的重型会话，再按最久未活跃排序
+      if (a.hasSubagentActivity !== b.hasSubagentActivity) {
+        return a.hasSubagentActivity ? -1 : 1;
+      }
+      return a.lastActivityAt - b.lastActivityAt;
+    });
+    const toEvict = idleCandidates.length - MAX_IDLE_AGY_SESSIONS;
+    let evicted = 0;
+    for (const victim of idleCandidates.slice(0, toEvict)) {
+      this.disposeSession(victim.threadId);
+      evicted += 1;
+    }
+    return evicted;
+  }
+
+  getManagedProcesses(): Array<{
+    readonly threadId: string;
+    readonly engine: "agy";
+    readonly pid: number;
+    readonly busy: boolean;
+    readonly hasSubagentActivity: boolean;
+    readonly processCount: number;
+    readonly descendantCount: number;
+    readonly rssBytes: number;
+    readonly idleMs: number;
+  }> {
+    const now = Date.now();
+    const out = [];
+    for (const [threadId, managed] of this.sessions) {
+      const pid = managed.proc.pid;
+      if (!pid) continue;
+      const stats = inspectProcessTree(pid);
+      const busy = this.isSessionBusy(managed);
+      out.push({
+        threadId,
+        engine: "agy" as const,
+        pid,
+        busy,
+        hasSubagentActivity: managed.hasSubagentActivity,
+        processCount: stats.processCount,
+        descendantCount: stats.descendantPids.length,
+        rssBytes: stats.totalRssBytes,
+        idleMs: busy ? 0 : Math.max(0, now - managed.lastActivityAt),
+      });
+    }
+    return out;
+  }
+
   /** 回收当前处于空闲态的常驻 ACP 子进程（例如 agy CLI 升级后，让后续会话自动拉起新版二进制）。 */
   recycleIdleSessions(): number {
     let recycled = 0;
     for (const [threadId, managed] of [...this.sessions.entries()]) {
-      if (
-        managed.activeTurn ||
-        managed.pendingPermissions.size > 0 ||
-        managed.pendingElicitations.size > 0
-      ) {
+      if (this.isSessionBusy(managed)) {
         continue;
       }
       this.disposeSession(threadId);
@@ -2392,12 +2500,25 @@ export class AgySessionManager {
   private reapIdle(): void {
     const now = Date.now();
     const cutoff = now - IDLE_REAP_MS;
+    const subagentCutoff = now - SUBAGENT_IDLE_REAP_MS;
     // 无运行中工具时若静默超过 10 分钟，视为 provider/流卡死；prompt 未返回且工具仍在跑时不误杀。
     // prompt 已返回的后台任务若也长期无心跳，则允许收尾，避免 deferred turn 永久悬挂。
     const stallCutoff = now - Math.max(this.config.turnStallMs * 3, 10 * 60_000);
-    for (const [threadId, managed] of this.sessions) {
+    for (const [threadId, managed] of [...this.sessions.entries()]) {
       if (!managed.activeTurn) {
-        if (managed.lastActivityAt < cutoff) this.disposeSession(threadId);
+        if (
+          this.ensureInFlight.has(threadId) ||
+          managed.queue.length > 0 ||
+          managed.pendingPermissions.size > 0 ||
+          managed.pendingElicitations.size > 0 ||
+          this.hasLiveSubagents(managed)
+        ) {
+          continue;
+        }
+        const effectiveCutoff = managed.hasSubagentActivity ? subagentCutoff : cutoff;
+        if (managed.lastActivityAt < effectiveCutoff) {
+          this.disposeSession(threadId);
+        }
         continue;
       }
       if (managed.lastActivityAt >= stallCutoff) continue;
@@ -2409,6 +2530,7 @@ export class AgySessionManager {
       if (hasRunningTool && !managed.activeTurn.promptCompleted) continue;
       this.forceSettleStalledTurn(managed);
     }
+    this.enforceIdleSessionCap();
   }
 
   /** 卡住的回合：取消 ACP 侧请求，提交已有文本并标成 error。 */
@@ -3036,8 +3158,11 @@ export class AgySessionManager {
     const existing = turn.toolCalls.get(toolCallId);
     const rawOutput = call.rawOutput as { output?: string } | undefined;
     const contentText = describeToolContent(call.content);
-  const status = toolStatus(call.status);
-  const task = extractAgyTaskMetadata(call);
+    const status = toolStatus(call.status);
+    const task = extractAgyTaskMetadata(call);
+    if (task?.taskKind === "subagent") {
+      managed.hasSubagentActivity = true;
+    }
     if (!turn.toolStartedAt.has(toolCallId)) {
       turn.toolStartedAt.set(toolCallId, Date.now());
     }

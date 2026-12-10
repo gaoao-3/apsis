@@ -4,8 +4,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.data.ThemePreset
+import dev.keycode.app.ui.components.applyTintToIconSvg
+import dev.keycode.app.ui.components.isMonochromeIconSvg
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -408,5 +411,198 @@ class ThemePackEngineTest {
         assertEquals("apsis-001-washi-folio", migrateLegacyThemePackId("apsis-001-washi-folio"))
         assertEquals("local-custom-pack", migrateLegacyThemePackId("local-custom-pack"))
         assertEquals("", migrateLegacyThemePackId(""))
+    }
+
+    @Test
+    fun parseSerializeAndResolveIcons_supportsDualModeAndTintModes() {
+        val raw = """
+            {
+              "schemaVersion": 3,
+              "id": "dual-icons-pack",
+              "name": "双模图标测试包",
+              "suggestedMode": "SYSTEM",
+              "icons": {
+                "tintMode": "AUTO",
+                "appIcon": "icons/app_icon.png",
+                "menu": "icons/menu.svg",
+                "send": "icons/send.svg",
+                "new_chat": "icons/new_chat.png"
+              },
+              "darkIcons": {
+                "tintMode": "ORIGINAL",
+                "appIcon": "dark/icons/app_icon.png",
+                "send": "dark/icons/send.png"
+              }
+            }
+        """.trimIndent()
+
+        val manifest = parseThemePackManifestJson(raw, fallbackId = "fb")
+        assertTrue(manifest.isDualMode)
+        assertEquals(ThemePackIconTintMode.AUTO, manifest.iconTintModeFor(isDark = false))
+        assertEquals(ThemePackIconTintMode.ORIGINAL, manifest.iconTintModeFor(isDark = true))
+        assertEquals("icons/menu.svg", manifest.icons.pathFor(ThemePackIconSlot.MENU))
+        assertEquals("icons/new_chat.png", manifest.icons.pathFor(ThemePackIconSlot.NEW_CHAT))
+        assertEquals("icons/app_icon.png", manifest.icons.appIcon)
+        assertEquals("dark/icons/send.png", manifest.darkIcons.pathFor(ThemePackIconSlot.SEND))
+
+        // Round-trip serialization preserves icons & darkIcons
+        val reparsed = parseThemePackManifestJson(serializeThemePackManifestJson(manifest), fallbackId = "fb2")
+        assertEquals("icons/menu.svg", reparsed.icons.pathFor(ThemePackIconSlot.MENU))
+        assertEquals("icons/new_chat.png", reparsed.icons.pathFor(ThemePackIconSlot.NEW_CHAT))
+        assertEquals("icons/app_icon.png", reparsed.icons.appIcon)
+        assertEquals("dark/icons/send.png", reparsed.darkIcons.pathFor(ThemePackIconSlot.SEND))
+        assertEquals(ThemePackIconTintMode.ORIGINAL, reparsed.iconTintModeFor(isDark = true))
+
+        // ResolvedThemePack resolves dark icon overrides with light fallback
+        val resolved = ResolvedThemePack(
+            manifest = manifest,
+            isBuiltIn = false,
+            aiAvatarModel = "day_avatar",
+            iconModels = mapOf(
+                ThemePackIconSlot.MENU to "day_menu.svg",
+                ThemePackIconSlot.SEND to "day_send.svg",
+            ),
+            darkIconModels = mapOf(
+                ThemePackIconSlot.SEND to "night_send.png",
+            ),
+            appIconModel = "day_app.png",
+            darkAppIconModel = "night_app.png",
+        )
+        assertEquals(2, resolved.customIconCountFor(isDark = false))
+        assertEquals(2, resolved.customIconCountFor(isDark = true))
+        assertEquals("day_menu.svg", resolved.iconModelFor(ThemePackIconSlot.MENU, isDark = false))
+        assertEquals("day_menu.svg", resolved.iconModelFor(ThemePackIconSlot.MENU, isDark = true))
+        assertEquals("day_send.svg", resolved.iconModelFor(ThemePackIconSlot.SEND, isDark = false))
+        assertEquals("night_send.png", resolved.iconModelFor(ThemePackIconSlot.SEND, isDark = true))
+        assertEquals("day_app.png", resolved.appIconModelFor(isDark = false))
+        assertEquals("night_app.png", resolved.appIconModelFor(isDark = true))
+
+        val dayState = ActiveThemePackState(resolved, ThemePackOverrides(), isDark = false)
+        val nightState = ActiveThemePackState(resolved, ThemePackOverrides(), isDark = true)
+        assertEquals("day_send.svg", dayState.effectiveIconModel(ThemePackIconSlot.SEND))
+        assertEquals("night_send.png", nightState.effectiveIconModel(ThemePackIconSlot.SEND))
+        assertEquals(ThemePackIconTintMode.AUTO, dayState.effectiveIconTintMode)
+        assertEquals(ThemePackIconTintMode.ORIGINAL, nightState.effectiveIconTintMode)
+    }
+
+    @Test
+    fun svgMonochromeDetectionAndTint_tintsMonochromeAndPreservesMultiColor() {
+        val currentColorSvg = """<svg viewBox="0 0 24 24" stroke="currentColor" fill="none"><path d="M4 12h16"/></svg>"""
+        assertTrue(isMonochromeIconSvg(currentColorSvg))
+        val tintedCurrent = applyTintToIconSvg(currentColorSvg, "#D14A38", forceAllFills = false)
+        assertTrue(tintedCurrent.contains("#D14A38"))
+        assertFalse(tintedCurrent.contains("currentColor"))
+
+        val blackMonoSvg = """<svg viewBox="0 0 24 24"><path fill="#000000" d="M4 4h16v16H4z"/></svg>"""
+        assertTrue(isMonochromeIconSvg(blackMonoSvg))
+        val tintedBlack = applyTintToIconSvg(blackMonoSvg, "#E8B954", forceAllFills = false)
+        assertTrue(tintedBlack.contains("#E8B954"))
+
+        val multiColorSvg = """<svg viewBox="0 0 24 24"><circle fill="#FF5566" r="8"/><rect fill="#38D9C0" width="8" height="8"/></svg>"""
+        assertFalse(isMonochromeIconSvg(multiColorSvg))
+        val keptMulti = applyTintToIconSvg(multiColorSvg, "#FFFFFF", forceAllFills = false)
+        assertTrue(keptMulti.contains("#FF5566"))
+        assertTrue(keptMulti.contains("#38D9C0"))
+
+        val forcedTint = applyTintToIconSvg(multiColorSvg, "#FFFFFF", forceAllFills = true)
+        assertFalse(forcedTint.contains("#FF5566"))
+        assertTrue(forcedTint.contains("#FFFFFF"))
+    }
+
+    @Test
+    fun parseSerializeAndMatchInteractiveEnvironment_supportsDualAtmosphereAndEasterEggs() {
+        val raw = """
+            {
+              "schemaVersion": 3,
+              "id": "interactive-dual-pack",
+              "name": "互动双模测试包",
+              "suggestedMode": "SYSTEM",
+              "environment": {
+                "atmosphere": "SAKURA",
+                "darkAtmosphere": "SPIRIT_ORBS",
+                "tint": "#EA869B",
+                "darkTint": "#76DEC2",
+                "parallaxDp": 12,
+                "companionQuotes": ["昼景台词1", "昼景台词2"],
+                "darkCompanionQuotes": ["夜景台词1"],
+                "comboQuote": "昼景五连彩蛋",
+                "darkComboQuote": "夜景五连彩蛋",
+                "easterEggs": [
+                  { "keywords": ["红豆", "团子"], "effect": "CELEBRATE", "quote": "主人的红豆团子到啦！" }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val manifest = parseThemePackManifestJson(raw, fallbackId = "fb")
+        assertEquals(ThemePackAtmosphereKind.SAKURA, manifest.environment.atmosphereFor(isDark = false))
+        assertEquals(ThemePackAtmosphereKind.SPIRIT_ORBS, manifest.environment.atmosphereFor(isDark = true))
+        assertEquals(12, manifest.environment.parallaxDp)
+        assertEquals(listOf("昼景台词1", "昼景台词2"), manifest.environment.quotesFor(isDark = false))
+        assertEquals(listOf("夜景台词1"), manifest.environment.quotesFor(isDark = true))
+        assertEquals("夜景五连彩蛋", manifest.environment.comboQuoteFor(isDark = true))
+
+        // Round-trip serialization preserves environment
+        val reparsed = parseThemePackManifestJson(serializeThemePackManifestJson(manifest), fallbackId = "fb2")
+        assertEquals(ThemePackAtmosphereKind.SAKURA, reparsed.environment.atmosphereFor(isDark = false))
+        assertEquals(ThemePackAtmosphereKind.SPIRIT_ORBS, reparsed.environment.atmosphereFor(isDark = true))
+        assertEquals(1, reparsed.environment.easterEggs.size)
+
+        // Custom pack easter egg takes priority over built-in rules
+        val packHit = matchThemePackEasterEgg("今天想吃红豆甜点", reparsed)
+        assertNotNull(packHit)
+        assertEquals("CELEBRATE", packHit!!.effect)
+        assertEquals("主人的红豆团子到啦！", packHit.quote)
+
+        // Built-in dev/daily easter egg matches cleanly
+        val releaseHit = matchThemePackEasterEgg("准备发版 v0.9.55", reparsed)
+        assertNotNull(releaseHit)
+        assertEquals("CELEBRATE", releaseHit!!.effect)
+        assertNull(matchThemePackEasterEgg("普通消息不包含触发词", reparsed))
+    }
+
+    @Test
+    fun `manifest path traversal is stripped and explicit NONE atmosphere is respected`() {
+        val raw = """
+            {
+              "schemaVersion": 3,
+              "id": "sec-test-pack",
+              "name": "安全与静默测试包",
+              "assets": {
+                "homeBg": "../../datastore/keycode_prefs.preferences_pb",
+                "chatBg": "assets/chat_bg.webp"
+              },
+              "icons": {
+                "menu": "../secret.xml",
+                "send": "icons/send.svg",
+                "appIcon": "../../evil.png"
+              },
+              "environment": {
+                "atmosphere": "NONE",
+                "darkAtmosphere": "NONE"
+              }
+            }
+        """.trimIndent()
+
+        val manifest = parseThemePackManifestJson(raw, fallbackId = "fb")
+        assertNull(manifest.assets.homeBg)
+        assertEquals("assets/chat_bg.webp", manifest.assets.chatBg)
+        assertNull(manifest.icons.pathFor(ThemePackIconSlot.MENU))
+        assertEquals("icons/send.svg", manifest.icons.pathFor(ThemePackIconSlot.SEND))
+        assertNull(manifest.icons.appIcon)
+
+        val resolved = ResolvedThemePack(manifest = manifest, isBuiltIn = false)
+        val activeLight = ActiveThemePackState(
+            pack = resolved,
+            isDark = false,
+            overrides = ThemePackOverrides(environmentLevel = "VIVID"),
+        )
+        val activeDark = ActiveThemePackState(
+            pack = resolved,
+            isDark = true,
+            overrides = ThemePackOverrides(environmentLevel = "VIVID"),
+        )
+        assertEquals(ThemePackAtmosphereKind.NONE, activeLight.effectiveAtmosphere)
+        assertEquals(ThemePackAtmosphereKind.NONE, activeDark.effectiveAtmosphere)
     }
 }

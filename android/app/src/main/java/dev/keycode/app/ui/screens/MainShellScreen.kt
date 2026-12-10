@@ -157,7 +157,10 @@ import dev.keycode.app.ui.components.rememberVoiceInputHandle
 import dev.keycode.app.voice.VoicePhase
 import dev.keycode.app.voice.VoiceTextMerger
 import dev.keycode.app.voice.toVoiceConfig
+import dev.keycode.app.ui.components.ThemePackIconOrFallback
+import dev.keycode.app.ui.components.themePackEnvironmentTouchPassThrough
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.ThemePackIconSlot
 import kotlinx.coroutines.launch
 
 @Composable
@@ -1398,12 +1401,19 @@ private fun GeminiFloatingDrawerContent(
                         )
                         DrawerDockActionTile(
                             icon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = "设置",
+                                ThemePackIconOrFallback(
+                                    slot = ThemePackIconSlot.SETTINGS,
+                                    size = 15.dp,
                                     tint = palette.secondaryText,
-                                    modifier = Modifier.size(15.dp),
-                                )
+                                    contentDescription = "设置",
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = "设置",
+                                        tint = palette.secondaryText,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
                             },
                             label = "设置",
                             modifier = Modifier.weight(1f),
@@ -1761,9 +1771,12 @@ private fun GeminiWelcomeCanvas(
         drawContent()
     }
 
+    val homeEnvController = dev.keycode.app.ui.components.LocalThemePackEnvironment.current
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .themePackEnvironmentTouchPassThrough(homeEnvController)
             .then(
                 if (hasHomePackWallpaper) {
                     Modifier.background(palette.canvas)

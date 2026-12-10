@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { terminateProcessTree } from "../processTree.ts";
 import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
 
 interface JsonRpcMessage {
@@ -36,10 +37,12 @@ export interface AgyAcpOptions {
 
 export class AgyAcpProcess {
   private readonly child: ChildProcessWithoutNullStreams;
+  private readonly detached: boolean;
   private readonly pending = new Map<number | string, PendingCall>();
   private nextId = 1;
   private buffer = "";
   private closed = false;
+  private treeReaped = false;
   private readonly options: AgyAcpOptions;
 
   constructor(options: AgyAcpOptions) {
@@ -54,10 +57,12 @@ export class AgyAcpProcess {
       env = { ...process.env };
     }
     const args = ["acp", ...(options.extraArgs ?? [])];
+    this.detached = process.platform !== "win32";
 
     this.child = spawn(options.bin, args, {
       cwd: options.cwd,
       env,
+      detached: this.detached,
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
 
@@ -67,6 +72,8 @@ export class AgyAcpProcess {
     this.child.stderr.on("data", () => {});
     this.child.on("error", (err) => this.fail(`agy acp 启动失败: ${err.message}`));
     this.child.on("exit", (code, signal) => {
+      // 主进程已由 libuv 回收：仅兜底清扫 detached 进程组内残留的子代理 / MCP / 子 shell 孤儿进程
+      this.reapChildTree(800, true);
       this.fail(`agy acp 已退出 (code=${code ?? "-"} signal=${signal ?? "-"})`);
     });
     this.child.stdin.on("error", () => {});
@@ -103,24 +110,23 @@ export class AgyAcpProcess {
   }
 
   kill(): void {
-    if (this.closed) return;
+    if (this.closed) {
+      this.reapChildTree(1500);
+      return;
+    }
     this.closed = true;
     this.rejectAll(new Error("agy acp 已关闭"));
-    try {
-      this.child.kill("SIGTERM");
-    } catch {
-      /* already gone */
-    }
-    const pid = this.child.pid;
-    if (pid) {
-      setTimeout(() => {
-        try {
-          this.child.kill("SIGKILL");
-        } catch {
-          /* already gone */
-        }
-      }, 1500).unref();
-    }
+    this.reapChildTree(1500);
+  }
+
+  private reapChildTree(graceMs: number, rootAlreadyExited = false): void {
+    if (this.treeReaped) return;
+    this.treeReaped = true;
+    terminateProcessTree(this.child.pid, {
+      detached: this.detached,
+      graceMs,
+      skipRootSignaling: rootAlreadyExited,
+    });
   }
 
   private write(message: JsonRpcMessage): void {

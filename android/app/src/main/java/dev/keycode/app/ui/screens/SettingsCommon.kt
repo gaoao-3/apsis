@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.ui.components.EditorialSegmentedControl
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -35,28 +37,53 @@ internal fun editorialListItemColors(): ListItemColors {
 }
 
 @Composable
-internal fun SectionCard(title: String, content: @Composable () -> Unit) {
+internal fun SectionCard(
+    title: String,
+    trailingLabel: String? = null,
+    content: @Composable () -> Unit,
+) {
     val palette = LocalKeyCodePalette.current
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        if (title.isNotBlank()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = palette.mutedText,
-                modifier = Modifier.padding(horizontal = 14.dp),
-            )
+        if (title.isNotBlank() || !trailingLabel.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!trailingLabel.isNullOrBlank()) {
+                    Text(
+                        text = trailingLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = palette.accent,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(palette.card),
+                .background(palette.card)
+                .border(0.6.dp, palette.border.copy(alpha = 0.55f), shape),
         ) {
             content()
         }

@@ -1,15 +1,12 @@
 package dev.keycode.app.ui.theme
 
 import android.app.Activity
-import android.os.Build
 import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -68,27 +65,14 @@ fun KeyCodeTheme(
         ThemeMode.SYSTEM -> systemDark
     }
     val context = LocalContext.current
-    val useDynamic = themePreset == ThemePreset.MATERIAL_YOU && dynamicColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val dynamicScheme = if (useDynamic) {
-        if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    } else {
-        null
-    }
-    val basePalette = if (dynamicScheme != null) {
-        dynamicPalette(dynamicScheme, isDark)
-    } else {
-        staticPalette(themePreset, isDark, customAccentArgb = themeOptions.customAccentArgb)
-    }
-    val packBlendedPalette = if (activeThemePack != null && activeThemePack.overrides.applyPalette) {
+    // 仅保留基础浅色与基础深色；若启用了子主题包并开启色板同步，则叠加子主题包昼夜色板。
+    val basePalette = staticPalette(ThemePreset.T3_CODE, isDark)
+    val palette = if (activeThemePack != null && activeThemePack.overrides.applyPalette) {
         applyThemePackPalette(basePalette, activeThemePack.pack.manifest, isDark)
     } else {
         basePalette
     }
-    val palette = applyThemeCustomization(packBlendedPalette, themeOptions, isDark)
-    val hasActivePackPalette = activeThemePack != null && activeThemePack.overrides.applyPalette
-    val scheme = if (dynamicScheme != null && !themeOptions.hasAdvancedOverrides && !hasActivePackPalette) {
-        dynamicScheme
-    } else if (isDark) {
+    val scheme = if (isDark) {
         darkColorScheme(
             primary = palette.accent,
             onPrimary = palette.onAccent,

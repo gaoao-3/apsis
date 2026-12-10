@@ -208,6 +208,8 @@ class MainActivity : ComponentActivity() {
                 state.preferences.themePackUseAltAvatar,
                 state.preferences.themePackApplyPalette,
                 state.preferences.themePackApplyTypography,
+                state.preferences.themePackEnvironmentLevel,
+                state.preferences.themePackParallaxEnabled,
             ) {
                 val id = state.preferences.activeThemePackId
                 val pack = if (id.isNotBlank()) installedThemePacks.firstOrNull { it.id == id } else null
@@ -226,6 +228,8 @@ class MainActivity : ComponentActivity() {
                             useAltAvatar = state.preferences.themePackUseAltAvatar,
                             applyPalette = state.preferences.themePackApplyPalette,
                             applyTypography = state.preferences.themePackApplyTypography,
+                            environmentLevel = state.preferences.themePackEnvironmentLevel,
+                            parallaxEnabled = state.preferences.themePackParallaxEnabled,
                         ),
                     )
                 }
@@ -263,7 +267,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            CompositionLocalProvider(LocalMotionScheduler provides KeyCodeMotionScheduler.Global) {
+            val themeEnvController = remember { dev.keycode.app.ui.components.ThemePackEnvironmentController() }
+            dev.keycode.app.ui.components.ThemePackGyroSensorHost(
+                controller = themeEnvController,
+                enabled = activeThemePack != null && state.preferences.themePackParallaxEnabled,
+            )
+
+            CompositionLocalProvider(
+                LocalMotionScheduler provides KeyCodeMotionScheduler.Global,
+                dev.keycode.app.ui.components.LocalThemePackEnvironment provides themeEnvController,
+            ) {
             KeyCodeTheme(
                 themeMode = state.preferences.themeMode,
                 themePreset = state.preferences.themePreset,

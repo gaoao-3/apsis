@@ -1,17 +1,39 @@
 package dev.keycode.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,11 +41,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -82,6 +112,9 @@ fun ThemePackWallpaperLayer(
         "BOTTOM" -> Alignment.BottomCenter
         else -> Alignment.TopCenter
     }
+    val env = LocalThemePackEnvironment.current
+    val parallaxPx = with(LocalDensity.current) { active.effectiveParallaxDp.dp.toPx() }
+    val useParallax = env != null && parallaxPx > 0f && (slot == ThemePackSlot.HOME_BG || slot == ThemePackSlot.CHAT_BG)
 
     Box(modifier = modifier.fillMaxSize()) {
         AsyncImage(
@@ -89,7 +122,20 @@ fun ThemePackWallpaperLayer(
             contentDescription = null,
             contentScale = ContentScale.Crop,
             alignment = align,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (useParallax) {
+                        Modifier.graphicsLayer {
+                            scaleX = 1.07f
+                            scaleY = 1.07f
+                            translationX = -env!!.gyroX * parallaxPx
+                            translationY = -env.gyroY * parallaxPx * 0.72f
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
 
         // 零实时模糊护眼遮罩：顶部保留清晰视窗，中下部平滑加深以保证标题、代码与对话可读性
@@ -133,6 +179,11 @@ fun ThemePackWallpaperLayer(
                 .fillMaxSize()
                 .background(scrimBrush),
         )
+
+        // 120Hz 原生 Canvas 昼夜互动氛围层（仅在主页与聊天页背景启用，置于文字卡片底层保证 100% 可读性）
+        if (slot == ThemePackSlot.HOME_BG || slot == ThemePackSlot.CHAT_BG) {
+            ThemePackEnvironmentOverlay(modifier = Modifier.fillMaxSize())
+        }
     }
 }
 
@@ -229,8 +280,8 @@ fun ThemePackComposerBackgroundLayer(
 }
 
 /**
- * 底栏上沿透明扒栏挂件（如探头角色立绘）：
- * 贴在输入框上沿右侧，不拦截点击事件，保持 120Hz 零开销。
+ * 底栏上沿互动扒栏挂件（支持轻戳 Q 弹跳动 + 主题专属随机台词气泡 + 5 连戳隐藏彩蛋 + AI 思考律动）：
+ * 即使当前包没有扒栏图，命中关键词彩蛋时也会在底栏右上方优雅浮现台词气泡。
  */
 @Composable
 fun ThemePackComposerPeekSticker(
@@ -238,27 +289,122 @@ fun ThemePackComposerPeekSticker(
     heightOverride: Dp? = null,
 ) {
     val active = LocalActiveThemePack.current ?: return
-    val model = active.effectiveComposerPeekModel ?: return
+    val env = LocalThemePackEnvironment.current
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val model = active.effectiveComposerPeekModel
+    val speech = env?.companionSpeech
+    if (model == null && speech.isNullOrBlank()) return
+
     val peekHeight = heightOverride ?: active.pack.manifest.composer.peekHeightDp.dp
+    val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180)
+    val hopAnim = remember { Animatable(0f) }
 
-    val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180) ?: return
+    LaunchedEffect(env?.companionHopSeq) {
+        if ((env?.companionHopSeq ?: 0L) > 0L) {
+            hopAnim.snapTo(0f)
+            hopAnim.animateTo(1f, animationSpec = tween(durationMillis = 110))
+            hopAnim.animateTo(0f, animationSpec = spring(dampingRatio = 0.42f, stiffness = 420f))
+        }
+    }
 
-    Box(
-        modifier = modifier
-            .zIndex(2f)
-            .offset(y = 6.dp)
-            .padding(end = 22.dp),
-        contentAlignment = Alignment.BottomEnd,
-    ) {
-        AsyncImage(
-            model = request,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            alignment = Alignment.BottomEnd,
-            modifier = Modifier
-                .height(peekHeight)
-                .wrapContentWidth(),
+    val isThinking = env?.isAiThinking == true
+    val swayDegState = if (isThinking) {
+        val swayTransition = rememberInfiniteTransition(label = "peek-sway")
+        swayTransition.animateFloat(
+            initialValue = -2.6f,
+            targetValue = 2.6f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "peek-sway-deg",
         )
+    } else {
+        null
+    }
+    val fgShiftPx = with(LocalDensity.current) { 3.5.dp.toPx() }
+
+    Column(
+        modifier = modifier
+            .zIndex(3f)
+            .offset(y = if (model != null) 6.dp else (-4).dp)
+            .padding(end = 18.dp),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        AnimatedVisibility(
+            visible = !speech.isNullOrBlank(),
+            enter = fadeIn(tween(160)) + scaleIn(
+                initialScale = 0.88f,
+                transformOrigin = TransformOrigin(0.9f, 1f),
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+            ),
+            exit = fadeOut(tween(180)) + scaleOut(
+                targetScale = 0.90f,
+                transformOrigin = TransformOrigin(0.9f, 1f),
+            ),
+        ) {
+            val bubbleShape = RoundedCornerShape(
+                topStart = 13.dp,
+                topEnd = 13.dp,
+                bottomStart = 13.dp,
+                bottomEnd = 4.dp,
+            )
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 228.dp)
+                    .clip(bubbleShape)
+                    .background(palette.card.copy(alpha = 0.95f))
+                    .border(0.9.dp, palette.accent.copy(alpha = 0.55f), bubbleShape)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = speech.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.5.sp,
+                    ),
+                    color = palette.foreground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (request != null) {
+            val interactionSource = remember { MutableInteractionSource() }
+            AsyncImage(
+                model = request,
+                contentDescription = "轻戳互动挂件",
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.BottomEnd,
+                modifier = Modifier
+                    .height(peekHeight)
+                    .wrapContentWidth()
+                    .graphicsLayer {
+                        val hop = hopAnim.value
+                        translationY = -hop * 14f * density
+                        translationX = if (env != null && active.effectiveParallaxDp > 0) env.gyroX * fgShiftPx else 0f
+                        scaleX = 1f + hop * 0.08f
+                        scaleY = 1f + hop * 0.08f
+                        rotationZ = (swayDegState?.value ?: 0f) - hop * 5f
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                    }
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                    ) {
+                        val isCombo = env?.pokeCompanion(
+                            quotes = active.effectiveCompanionQuotes,
+                            comboQuote = active.effectiveComboQuote,
+                        ) == true
+                        haptic.performHapticFeedback(
+                            if (isCombo) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                        )
+                    },
+            )
+        }
     }
 }
 

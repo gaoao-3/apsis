@@ -1,0 +1,778 @@
+package dev.keycode.app.ui.components
+
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.keycode.app.ui.theme.LocalActiveThemePack
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.ThemePackAtmosphereKind
+import dev.keycode.app.ui.theme.ThemePackEnvironmentLevel
+import dev.keycode.app.ui.theme.ThemePackManifest
+import dev.keycode.app.ui.theme.matchThemePackEasterEgg
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.random.Random
+
+/**
+ * 进程内共享的「子主题互动环境控制器」：
+ * - 汇总 2.5D 陀螺仪倾角（仅由 GPU graphicsLayer 与 Canvas 读取，零重组开销）
+ * - 承接触控风场 / 点击波纹、AI 思考态加速、发消息关键词彩蛋、以及扒栏挂件连戳互动。
+ */
+@Stable
+class ThemePackEnvironmentController {
+    var gyroX by mutableFloatStateOf(0f)
+        internal set
+    var gyroY by mutableFloatStateOf(0f)
+        internal set
+
+    var isAiThinking by mutableStateOf(false)
+        private set
+
+    var burstSeq by mutableLongStateOf(0L)
+        private set
+    var lastBurstEffect by mutableStateOf("BURST")
+        private set
+    var lastBurstOrigin by mutableStateOf<Offset?>(null)
+        private set
+
+    var companionSpeech by mutableStateOf<String?>(null)
+        private set
+    var companionSpeechSeq by mutableLongStateOf(0L)
+        private set
+    var companionHopSeq by mutableLongStateOf(0L)
+        private set
+
+    // 仅由 Canvas 渲染循环高频读写，避免触发任何 Compose 重组
+    internal var touchActive: Boolean = false
+    internal var touchPos: Offset = Offset.Zero
+    internal var touchVelX: Float = 0f
+    internal var touchVelY: Float = 0f
+    internal var pendingRipple: Offset? = null
+
+    private var quoteCursor = 0
+    private var comboCount = 0
+    private var lastPokeAtMs = 0L
+
+    fun updateAiThinking(thinking: Boolean) {
+        isAiThinking = thinking
+    }
+
+    fun triggerRipple(pos: Offset) {
+        pendingRipple = pos
+    }
+
+    fun triggerBurst(
+        effect: String = "BURST",
+        origin: Offset? = null,
+        speech: String? = null,
+    ) {
+        lastBurstEffect = effect
+        lastBurstOrigin = origin
+        burstSeq += 1L
+        if (!speech.isNullOrBlank()) {
+            showCompanionSpeech(speech)
+        }
+    }
+
+    fun showCompanionSpeech(text: String) {
+        companionSpeech = text
+        companionSpeechSeq += 1L
+    }
+
+    fun clearCompanionSpeech(expectedSeq: Long) {
+        if (companionSpeechSeq == expectedSeq) {
+            companionSpeech = null
+        }
+    }
+
+    /**
+     * 轻戳底栏扒栏挂件：单次弹出轮换台词并 Q 弹跳动；3.2 秒内连戳 5 次触发隐藏彩蛋爆发！
+     * 返回 true 表示触发了 5 连戳隐藏彩蛋。
+     */
+    fun pokeCompanion(
+        quotes: List<String>,
+        comboQuote: String,
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        comboCount = if (now - lastPokeAtMs <= 3200L) comboCount + 1 else 1
+        lastPokeAtMs = now
+        companionHopSeq += 1L
+
+        return if (comboCount >= 5) {
+            comboCount = 0
+            triggerBurst(effect = "COMBO", speech = comboQuote)
+            true
+        } else {
+            val pick = if (quotes.isNotEmpty()) quotes[quoteCursor++ % quotes.size] else "✨"
+            showCompanionSpeech(pick)
+            triggerBurst(effect = "POKE")
+            false
+        }
+    }
+
+    /**
+     * 用户发送消息时调用：命中主题包或内置关键词彩蛋时绽放彩蛋雨与台词，否则触发一次轻柔涟漪。
+     */
+    fun onUserMessageSent(text: String, manifest: ThemePackManifest?) {
+        val match = matchThemePackEasterEgg(text, manifest)
+        if (match != null) {
+            companionHopSeq += 1L
+            triggerBurst(
+                effect = match.effect,
+                speech = match.quote.ifBlank { null },
+            )
+        } else {
+            triggerBurst(effect = "SEND")
+        }
+    }
+
+    /**
+     * AI 回合完成时调用：挂件开心小跳并释放一次柔和光点。
+     */
+    fun onAiTurnFinished() {
+        companionHopSeq += 1L
+        triggerBurst(effect = "DONE")
+    }
+}
+
+val LocalThemePackEnvironment = compositionLocalOf<ThemePackEnvironmentController?> { null }
+
+/**
+ * 生命周期安全的 2.5D 陀螺仪视差宿主：
+ * 仅在应用处于前台 RESUMED 且用户启用了视差时注册重力传感器，退后台/息屏瞬间自动注销，零后台耗电。
+ */
+@Composable
+fun ThemePackGyroSensorHost(
+    controller: ThemePackEnvironmentController,
+    enabled: Boolean,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(context, controller, enabled, isResumed) {
+        if (!enabled || !isResumed) {
+            controller.gyroX = 0f
+            controller.gyroY = 0f
+            return@DisposableEffect onDispose {}
+        }
+        val sm = context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val sensor = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (sm == null || sensor == null) {
+            return@DisposableEffect onDispose {}
+        }
+
+        var smoothX = if (controller.gyroX.isFinite()) controller.gyroX else 0f
+        var smoothY = if (controller.gyroY.isFinite()) controller.gyroY else 0f
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val ax = event.values.getOrNull(0) ?: return
+                val ay = event.values.getOrNull(1) ?: return
+                if (!ax.isFinite() || !ay.isFinite()) return
+                // 正常竖屏握持倾角约 30~40°（ay ≈ 5.5 m/s²），以此为中心归一化至 [-1, 1]
+                val normX = (ax / 4.2f).coerceIn(-1f, 1f)
+                val normY = ((ay - 5.4f) / 4.2f).coerceIn(-1f, 1f)
+                smoothX += (normX - smoothX) * 0.14f
+                smoothY += (normY - smoothY) * 0.14f
+                controller.gyroX = smoothX
+                controller.gyroY = smoothY
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+        sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        onDispose {
+            sm.unregisterListener(listener)
+        }
+    }
+
+    // 挂件气泡 2.6 秒自动淡出
+    LaunchedEffect(controller.companionSpeechSeq) {
+        val seq = controller.companionSpeechSeq
+        if (seq > 0L && controller.companionSpeech != null) {
+            delay(2600L)
+            controller.clearCompanionSpeech(seq)
+        }
+    }
+}
+
+/**
+ * 透明透传触控风场修饰符：
+ * 在 PointerEventPass.Initial 窥探指尖位置与滑动速度，**绝不调用 consume()**，
+ * 确保列表滚动、消息选中、长按与按钮点击 100% 原生不受干扰。
+ */
+fun Modifier.themePackEnvironmentTouchPassThrough(
+    controller: ThemePackEnvironmentController?,
+): Modifier {
+    if (controller == null) return this
+    return this.pointerInput(controller) {
+        awaitPointerEventScope {
+            var activePointerId: PointerId? = null
+            var lastPos: Offset? = null
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val tracked = activePointerId?.let { id -> event.changes.firstOrNull { it.id == id && it.pressed } }
+                val change = tracked ?: event.changes.firstOrNull { it.pressed }
+                if (change == null) {
+                    controller.touchActive = false
+                    activePointerId = null
+                    lastPos = null
+                    continue
+                }
+                val pos = change.position
+                val prev = if (change.id == activePointerId) lastPos else null
+                activePointerId = change.id
+                if (prev == null) {
+                    controller.touchActive = true
+                    controller.touchPos = pos
+                    controller.touchVelX = 0f
+                    controller.touchVelY = 0f
+                    if (tracked == null) controller.triggerRipple(pos)
+                } else {
+                    controller.touchActive = true
+                    controller.touchPos = pos
+                    controller.touchVelX = ((pos.x - prev.x) * 0.35f).coerceIn(-24f, 24f)
+                    controller.touchVelY = ((pos.y - prev.y) * 0.35f).coerceIn(-24f, 24f)
+                }
+                lastPos = pos
+            }
+        }
+    }
+}
+
+private class EnvParticle(
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var vx: Float = 0f,
+    var vy: Float = 0f,
+    var size: Float = 4f,
+    var rot: Float = 0f,
+    var vrot: Float = 0f,
+    var phase: Float = 0f,
+    var alpha: Float = 0.6f,
+    var burstExtra: Boolean = false,
+)
+
+private class EnvRipple(
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var radius: Float = 0f,
+    var maxRadius: Float = 96f,
+    var alpha: Float = 0f,
+)
+
+private class EnvMeteor(
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var vx: Float = -12f,
+    var vy: Float = 6f,
+    var life: Float = 0f,
+)
+
+/**
+ * 120Hz 零模糊原生 Compose Canvas 互动环境粒子层：
+ * - 预分配固定对象池，帧循环内零 GC 分配；
+ * - 退后台自动停帧；
+ * - 联动当前主题包的昼/夜氛围类型、2.5D 陀螺仪视差、触控风场、AI 思考态加速与关键词彩蛋绽放。
+ */
+@Composable
+fun ThemePackEnvironmentOverlay(
+    modifier: Modifier = Modifier,
+) {
+    val active = LocalActiveThemePack.current ?: return
+    val controller = LocalThemePackEnvironment.current ?: return
+    val level = active.effectiveEnvironmentLevel
+    val kind = active.effectiveAtmosphere
+    if (level == ThemePackEnvironmentLevel.OFF || kind == ThemePackAtmosphereKind.NONE) return
+
+    val palette = LocalKeyCodePalette.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val baseParticleColor = remember(active, palette.accent) {
+        active.pack.manifest.environment.tintArgbFor(active.isDark)?.let(::Color) ?: when (kind) {
+            ThemePackAtmosphereKind.SAKURA -> Color(0xFFEA869B)
+            ThemePackAtmosphereKind.GOLD_DUST -> Color(0xFFD6AC63)
+            ThemePackAtmosphereKind.RAIN -> if (active.isDark) Color(0xFF90D8D6) else Color(0xFF6A94A8)
+            ThemePackAtmosphereKind.FIREFLIES -> Color(0xFFF6C667)
+            ThemePackAtmosphereKind.STARFIELD -> if (active.isDark) Color(0xFFEBC86C) else Color(0xFF8B7DF5)
+            ThemePackAtmosphereKind.SPIRIT_ORBS -> Color(0xFF76DEC2)
+            ThemePackAtmosphereKind.NONE -> palette.accent
+        }
+    }
+
+    val particles = remember { ArrayList<EnvParticle>(96) }
+    val ripples = remember { ArrayList<EnvRipple>(14) }
+    val meteors = remember { ArrayList<EnvMeteor>(6) }
+    val stageSize = remember { FloatArray(2) }
+    val starPath = remember { Path() }
+    val rippleStroke = remember { Stroke(width = 2.4f) }
+    var frameTick by remember { mutableIntStateOf(0) }
+    var handledBurstSeq by remember { mutableLongStateOf(controller.burstSeq) }
+
+    fun resetParticle(p: EnvParticle, w: Float, h: Float, randomY: Boolean, burst: Boolean = false) {
+        val sw = w.coerceAtLeast(360f)
+        val sh = h.coerceAtLeast(640f)
+        p.burstExtra = burst
+        p.phase = Random.nextFloat() * (PI.toFloat() * 2f)
+        when (kind) {
+            ThemePackAtmosphereKind.RAIN -> {
+                p.x = Random.nextFloat() * (sw + 140f) - 40f
+                p.y = if (randomY) Random.nextFloat() * sh else -Random.nextFloat() * 60f - 16f
+                p.vx = -2.2f
+                p.vy = 14f + Random.nextFloat() * 9f
+                p.size = 18f + Random.nextFloat() * 18f
+                p.alpha = 0.22f + Random.nextFloat() * 0.28f
+            }
+            ThemePackAtmosphereKind.FIREFLIES, ThemePackAtmosphereKind.SPIRIT_ORBS -> {
+                p.x = Random.nextFloat() * sw
+                p.y = if (randomY) Random.nextFloat() * sh else sh + Random.nextFloat() * 40f
+                p.vx = (Random.nextFloat() - 0.5f) * 0.9f
+                p.vy = -(0.55f + Random.nextFloat() * 1.05f)
+                p.size = 3.2f + Random.nextFloat() * 4.5f
+                p.alpha = 0.45f + Random.nextFloat() * 0.42f
+            }
+            ThemePackAtmosphereKind.STARFIELD -> {
+                p.x = Random.nextFloat() * sw
+                p.y = Random.nextFloat() * sh
+                p.vx = (Random.nextFloat() - 0.5f) * 0.24f
+                p.vy = (Random.nextFloat() - 0.5f) * 0.24f
+                p.size = 2.4f + Random.nextFloat() * 3.8f
+                p.alpha = 0.35f + Random.nextFloat() * 0.55f
+            }
+            ThemePackAtmosphereKind.SAKURA, ThemePackAtmosphereKind.GOLD_DUST, ThemePackAtmosphereKind.NONE -> {
+                p.x = Random.nextFloat() * (sw + 80f) - 40f
+                p.y = if (randomY) Random.nextFloat() * sh else -Random.nextFloat() * 60f - 18f
+                p.vx = 0.6f + Random.nextFloat() * 1.1f
+                p.vy = 1.0f + Random.nextFloat() * 1.5f
+                p.size = if (kind == ThemePackAtmosphereKind.SAKURA) 6.5f + Random.nextFloat() * 6.5f else 3.2f + Random.nextFloat() * 4.2f
+                p.rot = Random.nextFloat() * 360f
+                p.vrot = (Random.nextFloat() - 0.5f) * 2.4f
+                p.alpha = if (kind == ThemePackAtmosphereKind.SAKURA) 0.48f + Random.nextFloat() * 0.34f else 0.32f + Random.nextFloat() * 0.34f
+            }
+        }
+    }
+
+    fun ensurePool(w: Float, h: Float) {
+        val baseCount = when (kind) {
+            ThemePackAtmosphereKind.RAIN -> 36
+            ThemePackAtmosphereKind.STARFIELD -> 34
+            ThemePackAtmosphereKind.SAKURA -> 22
+            ThemePackAtmosphereKind.GOLD_DUST -> 22
+            ThemePackAtmosphereKind.FIREFLIES -> 20
+            ThemePackAtmosphereKind.SPIRIT_ORBS -> 22
+            ThemePackAtmosphereKind.NONE -> 0
+        }
+        val target = (baseCount * level.densityScale).toInt().coerceIn(8, 56)
+        val nonBurst = particles.count { !it.burstExtra }
+        if (nonBurst != target) {
+            particles.clear()
+            repeat(target) {
+                particles.add(EnvParticle().also { resetParticle(it, w, h, randomY = true) })
+            }
+        }
+    }
+
+    fun spawnRipple(pos: Offset, maxR: Float, alpha: Float) {
+        val reuse = ripples.firstOrNull { it.alpha <= 0.01f } ?: if (ripples.size < 14) {
+            EnvRipple().also { ripples.add(it) }
+        } else {
+            ripples.first()
+        }
+        reuse.x = pos.x
+        reuse.y = pos.y
+        reuse.radius = 8f
+        reuse.maxRadius = maxR
+        reuse.alpha = alpha
+    }
+
+    fun spawnMeteor(w: Float, h: Float) {
+        val reuse = meteors.firstOrNull { it.life <= 0f } ?: if (meteors.size < 6) {
+            EnvMeteor().also { meteors.add(it) }
+        } else {
+            meteors.first()
+        }
+        reuse.x = w * (0.35f + Random.nextFloat() * 0.65f)
+        reuse.y = h * (0.04f + Random.nextFloat() * 0.28f)
+        reuse.vx = -(15f + Random.nextFloat() * 9f)
+        reuse.vy = 8f + Random.nextFloat() * 5f
+        reuse.life = 1f
+    }
+
+    fun spawnBurstWave(effect: String, origin: Offset?, w: Float, h: Float) {
+        val cx = origin?.x ?: (w * 0.52f)
+        val cy = origin?.y ?: (h * 0.62f)
+        val isBig = effect == "COMBO" || effect == "CELEBRATE" || effect == "METEOR"
+        spawnRipple(Offset(cx, cy), maxR = if (isBig) 260f else 150f, alpha = if (isBig) 0.55f else 0.36f)
+        if (effect == "METEOR" || kind == ThemePackAtmosphereKind.STARFIELD) {
+            repeat(if (isBig) 3 else 1) { spawnMeteor(w, h) }
+        }
+        val burstCount = when (effect) {
+            "COMBO", "CELEBRATE" -> 22
+            "SEND", "DONE" -> 8
+            else -> 12
+        }
+        repeat(burstCount) { idx ->
+            if (particles.size < 88) {
+                val p = EnvParticle().also { resetParticle(it, w, h, randomY = false, burst = true) }
+                val angle = (2f * PI.toFloat() * idx / burstCount) + Random.nextFloat() * 0.45f
+                val speed = (if (isBig) 4.2f else 2.8f) + Random.nextFloat() * 3.4f
+                p.x = cx
+                p.y = cy
+                p.vx = cos(angle) * speed
+                p.vy = sin(angle) * speed - 2.0f
+                p.alpha = 0.85f
+                particles.add(p)
+            }
+        }
+    }
+
+    LaunchedEffect(kind, level, isResumed) {
+        if (!isResumed) return@LaunchedEffect
+        particles.clear()
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { now ->
+                val dtSec = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                lastNanos = now
+                val step = dtSec * 60f
+                val w = stageSize[0]
+                val h = stageSize[1]
+                if (w > 1f && h > 1f) {
+                    ensurePool(w, h)
+
+                    // 消费外部点击波纹
+                    controller.pendingRipple?.let { rp ->
+                        controller.pendingRipple = null
+                        spawnRipple(rp, maxR = 115f, alpha = 0.32f)
+                    }
+
+                    // 消费彩蛋/发送/连戳爆发信号
+                    if (controller.burstSeq != handledBurstSeq) {
+                        handledBurstSeq = controller.burstSeq
+                        spawnBurstWave(controller.lastBurstEffect, controller.lastBurstOrigin, w, h)
+                    }
+
+                    val speedMul = if (controller.isAiThinking) 1.75f else 1.0f
+                    val gx = controller.gyroX * 0.45f
+                    val gy = controller.gyroY * 0.25f
+
+                    val dragFirefly = 0.985.pow(step.toDouble()).toFloat()
+                    val dragPetal = 0.988.pow(step.toDouble()).toFloat()
+                    val dragRipple = 0.93.pow(step.toDouble()).toFloat()
+                    val dragTouch = 0.84.pow(step.toDouble()).toFloat()
+
+                    var i = particles.size - 1
+                    while (i >= 0) {
+                        val p = particles[i]
+                        // 指尖风场轻吹
+                        if (controller.touchActive) {
+                            val dx = p.x - controller.touchPos.x
+                            val dy = p.y - controller.touchPos.y
+                            val dist = hypot(dx, dy)
+                            if (dist in 2f..190f) {
+                                val force = (1f - dist / 190f) * 0.85f * step
+                                p.vx += (controller.touchVelX * 0.08f + (dx / dist) * 0.38f) * force
+                                p.vy += (controller.touchVelY * 0.08f + (dy / dist) * 0.38f) * force
+                            }
+                        }
+
+                        when (kind) {
+                            ThemePackAtmosphereKind.RAIN -> {
+                                p.x += (p.vx + gx * 1.4f) * speedMul * step
+                                p.y += p.vy * speedMul * step
+                                if (p.y > h + 24f) {
+                                    if (p.burstExtra) {
+                                        particles.removeAt(i)
+                                    } else {
+                                        if (Random.nextFloat() < 0.08f) {
+                                            spawnRipple(Offset(p.x, h - 24f - Random.nextFloat() * 48f), maxR = 38f, alpha = 0.22f)
+                                        }
+                                        resetParticle(p, w, h, randomY = false)
+                                    }
+                                }
+                            }
+                            ThemePackAtmosphereKind.FIREFLIES, ThemePackAtmosphereKind.SPIRIT_ORBS -> {
+                                p.phase += 0.045f * speedMul * step
+                                p.x += (p.vx + sin(p.phase) * 0.45f + gx) * speedMul * step
+                                p.y += (p.vy + gy * 0.5f) * speedMul * step
+                                p.vx *= dragFirefly
+                                if (p.burstExtra) {
+                                    p.alpha -= 0.012f * step
+                                    if (p.alpha <= 0.02f) particles.removeAt(i)
+                                } else if (p.y < -30f || p.x < -40f || p.x > w + 40f) {
+                                    resetParticle(p, w, h, randomY = false)
+                                }
+                            }
+                            ThemePackAtmosphereKind.STARFIELD -> {
+                                p.phase += 0.05f * speedMul * step
+                                p.x += (p.vx + gx * 0.4f) * speedMul * step
+                                p.y += (p.vy + gy * 0.4f) * speedMul * step
+                                if (p.burstExtra) {
+                                    p.alpha -= 0.014f * step
+                                    if (p.alpha <= 0.02f) particles.removeAt(i)
+                                } else {
+                                    if (p.x < -10f) p.x = w + 8f
+                                    if (p.x > w + 10f) p.x = -8f
+                                    if (p.y < -10f) p.y = h + 8f
+                                    if (p.y > h + 10f) p.y = -8f
+                                }
+                            }
+                            else -> {
+                                p.phase += 0.035f * speedMul * step
+                                p.rot += p.vrot * speedMul * step
+                                p.x += (p.vx + sin(p.phase) * 0.65f + gx * 1.1f) * speedMul * step
+                                p.y += (p.vy + gy * 0.4f) * speedMul * step
+                                p.vx = p.vx * dragPetal + 0.014f * step
+                                p.vy = p.vy * dragPetal + 0.022f * step
+                                if (p.burstExtra) {
+                                    p.alpha -= 0.011f * step
+                                    if (p.alpha <= 0.02f || p.y > h + 40f) particles.removeAt(i)
+                                } else if (p.y > h + 32f || p.x > w + 48f || p.x < -48f) {
+                                    resetParticle(p, w, h, randomY = false)
+                                }
+                            }
+                        }
+                        i--
+                    }
+
+                    // 星轨模式偶发流星
+                    if (kind == ThemePackAtmosphereKind.STARFIELD) {
+                        val chance = if (controller.isAiThinking) 0.024f else 0.006f
+                        if (Random.nextFloat() < chance * step) {
+                            spawnMeteor(w, h)
+                        }
+                    }
+                    for (m in meteors) {
+                        if (m.life > 0f) {
+                            m.x += m.vx * step
+                            m.y += m.vy * step
+                            m.life = (m.life - 0.028f * step).coerceAtLeast(0f)
+                        }
+                    }
+
+                    for (rp in ripples) {
+                        if (rp.alpha > 0.01f) {
+                            rp.radius += 4.6f * step
+                            rp.alpha *= dragRipple
+                            if (rp.radius >= rp.maxRadius) rp.alpha = 0f
+                        }
+                    }
+
+                    controller.touchVelX *= dragTouch
+                    controller.touchVelY *= dragTouch
+                    frameTick += 1
+                }
+            }
+        }
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { sz ->
+                stageSize[0] = sz.width.toFloat()
+                stageSize[1] = sz.height.toFloat()
+            },
+    ) {
+        // 读取 frameTick 触发每帧重绘（仅在 Canvas DrawScope 内，不触发外部重组）
+        val tick = frameTick
+        if (tick < 0) return@Canvas
+
+        val thinkingBoost = if (controller.isAiThinking) 1.22f else 1.0f
+
+        for (i in 0 until particles.size) {
+            val p = particles[i]
+            val a = (p.alpha * thinkingBoost).coerceIn(0f, 0.92f)
+            when (kind) {
+                ThemePackAtmosphereKind.RAIN -> {
+                    drawLine(
+                        color = baseParticleColor.copy(alpha = a),
+                        start = Offset(p.x, p.y),
+                        end = Offset(p.x + p.vx * 2.2f, p.y + p.size),
+                        strokeWidth = 2.0f,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                ThemePackAtmosphereKind.FIREFLIES, ThemePackAtmosphereKind.SPIRIT_ORBS -> {
+                    val pulse = 0.45f + 0.55f * (0.5f + 0.5f * sin(p.phase))
+                    val r = p.size * (if (controller.isAiThinking) 1.2f else 1f)
+                    drawCircle(
+                        color = baseParticleColor.copy(alpha = a * pulse * 0.28f),
+                        radius = r * 2.4f,
+                        center = Offset(p.x, p.y),
+                    )
+                    drawCircle(
+                        color = baseParticleColor.copy(alpha = (a * pulse).coerceIn(0f, 0.95f)),
+                        radius = r * 0.92f,
+                        center = Offset(p.x, p.y),
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = (a * pulse * 0.72f).coerceIn(0f, 0.9f)),
+                        radius = r * 0.36f,
+                        center = Offset(p.x, p.y),
+                    )
+                }
+                ThemePackAtmosphereKind.STARFIELD -> {
+                    val twinkle = 0.32f + 0.68f * (0.5f + 0.5f * sin(p.phase))
+                    val r = p.size * (0.85f + 0.3f * twinkle)
+                    drawFourPointStar(
+                        path = starPath,
+                        center = Offset(p.x, p.y),
+                        radius = r,
+                        color = baseParticleColor.copy(alpha = (a * twinkle).coerceIn(0f, 0.92f)),
+                    )
+                }
+                ThemePackAtmosphereKind.SAKURA -> {
+                    rotate(degrees = p.rot, pivot = Offset(p.x, p.y)) {
+                        drawOval(
+                            color = baseParticleColor.copy(alpha = a),
+                            topLeft = Offset(p.x - p.size, p.y - p.size * 0.56f),
+                            size = Size(p.size * 2f, p.size * 1.12f),
+                        )
+                        drawOval(
+                            color = Color.White.copy(alpha = a * 0.35f),
+                            topLeft = Offset(p.x - p.size * 0.55f, p.y - p.size * 0.28f),
+                            size = Size(p.size * 1.1f, p.size * 0.52f),
+                        )
+                    }
+                }
+                ThemePackAtmosphereKind.GOLD_DUST, ThemePackAtmosphereKind.NONE -> {
+                    val glimmer = 0.55f + 0.45f * (0.5f + 0.5f * sin(p.phase))
+                    rotate(degrees = p.rot, pivot = Offset(p.x, p.y)) {
+                        drawRect(
+                            color = baseParticleColor.copy(alpha = (a * glimmer).coerceIn(0f, 0.85f)),
+                            topLeft = Offset(p.x - p.size * 0.5f, p.y - p.size * 0.5f),
+                            size = Size(p.size, p.size),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 绘制流星拖尾
+        for (i in 0 until meteors.size) {
+            val m = meteors[i]
+            if (m.life <= 0.01f) continue
+            val tail = Offset(m.x - m.vx * 8f, m.y - m.vy * 8f)
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        baseParticleColor.copy(alpha = m.life * 0.92f),
+                        baseParticleColor.copy(alpha = 0f),
+                    ),
+                    start = Offset(m.x, m.y),
+                    end = tail,
+                ),
+                start = Offset(m.x, m.y),
+                end = tail,
+                strokeWidth = 3.2f,
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = m.life * 0.9f),
+                radius = 3.2f,
+                center = Offset(m.x, m.y),
+            )
+        }
+
+        // 绘制点击与彩蛋柔光涟漪
+        for (i in 0 until ripples.size) {
+            val rp = ripples[i]
+            if (rp.alpha <= 0.01f) continue
+            drawCircle(
+                color = baseParticleColor.copy(alpha = rp.alpha),
+                radius = rp.radius,
+                center = Offset(rp.x, rp.y),
+                style = rippleStroke,
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawFourPointStar(
+    path: Path,
+    center: Offset,
+    radius: Float,
+    color: Color,
+) {
+    val inner = radius * 0.28f
+    path.reset()
+    path.moveTo(center.x, center.y - radius)
+    path.lineTo(center.x + inner, center.y - inner)
+    path.lineTo(center.x + radius, center.y)
+    path.lineTo(center.x + inner, center.y + inner)
+    path.lineTo(center.x, center.y + radius)
+    path.lineTo(center.x - inner, center.y + inner)
+    path.lineTo(center.x - radius, center.y)
+    path.lineTo(center.x - inner, center.y - inner)
+    path.close()
+    drawPath(path = path, color = color)
+}

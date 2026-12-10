@@ -8,6 +8,9 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,10 +18,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
@@ -44,9 +52,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.BuildConfig
 import dev.keycode.app.R
@@ -59,7 +70,9 @@ import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.EditorialNavigationRow
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.components.ThemePackAvatarOrFallback
 import dev.keycode.app.ui.components.ambientCanvas
+import dev.keycode.app.ui.theme.LocalActiveThemePack
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.voice.VoiceEngineMode
 import kotlinx.coroutines.launch
@@ -140,20 +153,132 @@ fun SettingsRootScreen(
             val emeraldTint = if (dark) Color(0xFF4ADE80) else Color(0xFF0F9D58)
             val badgeAlpha = if (dark) 0.16f else 0.12f
 
+            val activePack = LocalActiveThemePack.current
+            val activePackLabel = activePack?.pack?.manifest?.name
+                ?.substringBefore(" (")
+                ?.substringBefore("（")
+                ?.trim()
+                ?.ifBlank { null }
+            val activeHostName = state.hostname.ifBlank {
+                prefs.credentials?.hostname?.ifBlank { null } ?: "开发主机"
+            }
+
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(scrollState)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                // 顶部状态概览条：一眼看到当前外观主题包 + 主机在线延迟，点击直达对应子页
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.card)
+                        .border(0.6.dp, palette.border.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenAppearance)
+                            .padding(vertical = 2.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ThemePackAvatarOrFallback(size = 38.dp) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accentSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KcIcon(
+                                    resId = R.drawable.ic_apsis_mark,
+                                    size = 20.dp,
+                                    tint = Color.Unspecified,
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activePackLabel ?: "基础${if (dark) "深色" else "浅色"}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    append(themeModeLabel)
+                                    if (activePack != null) {
+                                        val iconCnt = activePack.pack.customIconCountFor(isDark = dark)
+                                        if (iconCnt > 0) append(" · $iconCnt 图标")
+                                    } else {
+                                        append(" · 纯色外观")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .width(0.6.dp)
+                            .height(28.dp)
+                            .background(palette.separator),
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 148.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isConnected) palette.success.copy(alpha = 0.14f) else palette.cardAlt)
+                            .clickable(onClick = onOpenHost)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isConnected) palette.success else palette.mutedText),
+                        )
+                        Column {
+                            Text(
+                                text = activeHostName,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = hostTrailing,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isConnected) palette.success else palette.mutedText,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
                 // 组 1: 外观与体验
                 SectionCard("外观与体验") {
                     EditorialNavigationRow(
                         icon = Icons.Rounded.Palette,
                         title = "外观与主题",
-                        subtitle = "主题套装、界面材质、调色盘与高刷",
+                        subtitle = "基础深浅、子主题包、界面图标与刷新率",
                         trailingValue = themeModeLabel,
                         iconTint = violetTint,
                         iconContainer = violetTint.copy(alpha = badgeAlpha),

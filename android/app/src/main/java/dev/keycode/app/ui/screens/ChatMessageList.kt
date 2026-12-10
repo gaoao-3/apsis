@@ -62,6 +62,14 @@ import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.geometry.Offset
+import dev.keycode.app.ui.components.LivingAiAvatarBadge
+import dev.keycode.app.ui.components.LivingAiReplySurface
+import dev.keycode.app.ui.components.LivingStreamingDot
+import dev.keycode.app.ui.components.LocalThemePackEnvironment
+import dev.keycode.app.ui.components.livingUserBubble
+import dev.keycode.app.ui.theme.LocalActiveThemePack
 import dev.keycode.app.ui.components.AttachmentMediaKind
 import dev.keycode.app.ui.components.AttachmentPreviewSheet
 import dev.keycode.app.ui.components.attachmentMediaBadgeLabel
@@ -267,12 +275,19 @@ internal fun MessageItem(
         "user" -> {
             var showActions by remember { mutableStateOf(false) }
             var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
-            val activeBubblePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+            val activeBubblePack = LocalActiveThemePack.current
+            val envController = LocalThemePackEnvironment.current
+            val haptic = LocalHapticFeedback.current
+            val bubbleInteraction = remember { MutableInteractionSource() }
+            var tapTriggerSeq by remember(message.id) { mutableLongStateOf(0L) }
+            var bubbleCenter by remember { mutableStateOf<Offset?>(null) }
             val defaultBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
             val resolvedBubbleShape = dev.keycode.app.ui.components.resolveThemePackUserBubbleShape(activeBubblePack, defaultBubbleShape)
             val bubbleAlpha = activeBubblePack?.effectiveCardAlpha ?: 1f
+            val bubbleCornerDp = (activeBubblePack?.effectiveBubbleCornerDp ?: 18).dp
             val bubbleBorderColor = activeBubblePack?.pack?.manifest?.bubble?.borderArgb?.let(::Color)
             val isAtelierBubble = activeBubblePack?.effectiveLayout == dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL
+            val isDarkBubble = palette.canvas.luminance() < 0.18f
             Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 Surface(
                     color = palette.userBubble.copy(alpha = bubbleAlpha),
@@ -287,8 +302,25 @@ internal fun MessageItem(
                     },
                     modifier = Modifier
                         .widthIn(max = bubbleMaxWidth)
+                        .livingUserBubble(
+                            messageId = message.id,
+                            isFreshMessage = message.status == "sending",
+                            interactionSource = bubbleInteraction,
+                            tapTriggerSeq = tapTriggerSeq,
+                            accentColor = palette.accent,
+                            isDark = isDarkBubble,
+                            cornerRadiusDp = bubbleCornerDp,
+                            shape = resolvedBubbleShape,
+                            onCenterChanged = { bubbleCenter = it },
+                        )
                         .combinedClickable(
-                            onClick = {},
+                            interactionSource = bubbleInteraction,
+                            indication = null,
+                            onClick = {
+                                tapTriggerSeq += 1L
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                envController?.triggerBurst(effect = "POKE", origin = bubbleCenter)
+                            },
                             onLongClick = { showActions = true },
                         ),
                 ) {
@@ -449,14 +481,21 @@ internal fun MessageItem(
                     onOpenSubagent = onOpenSubagent,
                 )
 
+                val activeStandalonePack = LocalActiveThemePack.current
                 if (message.text.isNotBlank()) {
-                    MarkdownView(
-                        text = message.text,
-                        wrapCode = codeBlockWrap,
-                        fontSize = fontSize,
-                        onRunCode = onRunCode,
-                        selectable = selectableText,
-                    )
+                    LivingAiReplySurface(
+                        activePack = activeStandalonePack,
+                        isStreaming = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        MarkdownView(
+                            text = message.text,
+                            wrapCode = codeBlockWrap,
+                            fontSize = fontSize,
+                            onRunCode = onRunCode,
+                            selectable = selectableText,
+                        )
+                    }
                 }
 
                 Row(
@@ -659,6 +698,8 @@ internal fun AssistantTurnItem(
         extractTurnChangedFiles(turn.steps.flatMap { it.toolCalls }, workspaceRoot)
     }
 
+    val activeTurnPack = LocalActiveThemePack.current
+
     Column(
         modifier =
             modifier
@@ -674,13 +715,15 @@ internal fun AssistantTurnItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
-                ProviderBrandIcon(
-                    provider = null,
-                    modelId = modelName,
-                    engine = driver,
-                    size = 19.dp,
-                )
+            LivingAiAvatarBadge(isStreaming = turn.isStreaming, size = 24.dp) {
+                dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
+                    ProviderBrandIcon(
+                        provider = null,
+                        modelId = modelName,
+                        engine = driver,
+                        size = 19.dp,
+                    )
+                }
             }
             val turnTitle = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {
                 "agy" -> "Antigravity"
@@ -694,13 +737,7 @@ internal fun AssistantTurnItem(
                 color = palette.secondaryText,
             )
             if (turn.isStreaming) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent),
-                )
+                LivingStreamingDot(color = palette.accent)
             }
         }
 
@@ -714,28 +751,34 @@ internal fun AssistantTurnItem(
             )
         }
 
-        // 最终回复正文
+        // 最终回复正文（启用主题包时呈现灵动柔雾承载卡 + 陀螺仪微光描边 + 流式呼吸光晕）
         if (displayAnswerText.isNotBlank()) {
-            if (turn.isStreamingText) {
-                Row(verticalAlignment = Alignment.Bottom) {
+            LivingAiReplySurface(
+                activePack = activeTurnPack,
+                isStreaming = turn.isStreamingText,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (turn.isStreamingText) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        MarkdownView(
+                            text = displayAnswerText,
+                            wrapCode = codeBlockWrap,
+                            fontSize = fontSize,
+                            onRunCode = onRunCode,
+                            isStreaming = true,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        StreamingCursor()
+                    }
+                } else {
                     MarkdownView(
                         text = displayAnswerText,
                         wrapCode = codeBlockWrap,
                         fontSize = fontSize,
                         onRunCode = onRunCode,
-                        isStreaming = true,
-                        modifier = Modifier.weight(1f, fill = false),
+                        selectable = selectableText,
                     )
-                    StreamingCursor()
                 }
-            } else {
-                MarkdownView(
-                    text = displayAnswerText,
-                    wrapCode = codeBlockWrap,
-                    fontSize = fontSize,
-                    onRunCode = onRunCode,
-                    selectable = selectableText,
-                )
             }
         } else if (turn.isStreaming && !turn.hasExecutionTrace) {
             Row(

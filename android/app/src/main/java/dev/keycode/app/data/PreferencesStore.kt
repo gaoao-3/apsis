@@ -92,6 +92,10 @@ data class AppPreferences(
     val themePackApplyPalette: Boolean = true,
     /** 是否同步应用子主题包的字体预设或包内自定义字体。 */
     val themePackApplyTypography: Boolean = true,
+    /** 互动环境粒子强度（OFF / GENTLE / VIVID）。 */
+    val themePackEnvironmentLevel: String = "GENTLE",
+    /** 是否启用 2.5D 陀螺仪视差微动。 */
+    val themePackParallaxEnabled: Boolean = true,
     /** 收藏的子主题包 ID 集合（用于一键切换与冷启动随机轮换）。 */
     val favoriteThemePackIds: Set<String> = emptySet(),
     /** 每次冷启动自动从收藏的主题包中随机轮换一套（Kmeer 经典玩法）。 */
@@ -193,6 +197,8 @@ class PreferencesStore(
         val THEME_PACK_USE_ALT_AVATAR = booleanPreferencesKey("theme_pack_use_alt_avatar")
         val THEME_PACK_APPLY_PALETTE = booleanPreferencesKey("theme_pack_apply_palette")
         val THEME_PACK_APPLY_TYPOGRAPHY = booleanPreferencesKey("theme_pack_apply_typography")
+        val THEME_PACK_ENVIRONMENT_LEVEL = stringPreferencesKey("theme_pack_environment_level")
+        val THEME_PACK_PARALLAX_ENABLED = booleanPreferencesKey("theme_pack_parallax_enabled")
         val FAVORITE_THEME_PACK_IDS = stringSetPreferencesKey("favorite_theme_pack_ids")
         val THEME_PACK_AUTO_ROTATE = booleanPreferencesKey("theme_pack_auto_rotate")
         val UI_FONT_PRESET = stringPreferencesKey("ui_font_preset")
@@ -323,6 +329,8 @@ class PreferencesStore(
                 themePackUseAltAvatar = prefs[Keys.THEME_PACK_USE_ALT_AVATAR] ?: false,
                 themePackApplyPalette = prefs[Keys.THEME_PACK_APPLY_PALETTE] ?: true,
                 themePackApplyTypography = prefs[Keys.THEME_PACK_APPLY_TYPOGRAPHY] ?: true,
+                themePackEnvironmentLevel = prefs[Keys.THEME_PACK_ENVIRONMENT_LEVEL] ?: "GENTLE",
+                themePackParallaxEnabled = prefs[Keys.THEME_PACK_PARALLAX_ENABLED] ?: true,
                 favoriteThemePackIds = (prefs[Keys.FAVORITE_THEME_PACK_IDS] ?: emptySet())
                     .map { dev.keycode.app.ui.theme.migrateLegacyThemePackId(it) }
                     .filter { it.isNotBlank() }
@@ -740,18 +748,37 @@ class PreferencesStore(
         context.keyCodeDataStore.edit { it[Keys.THEME_PACK_APPLY_TYPOGRAPHY] = enabled }
     }
 
+    suspend fun setThemePackEnvironmentLevel(levelKey: String) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_ENVIRONMENT_LEVEL] = levelKey.trim() }
+    }
+
+    suspend fun setThemePackParallaxEnabled(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_PARALLAX_ENABLED] = enabled }
+    }
+
     suspend fun toggleFavoriteThemePack(packId: String) {
+        val target = dev.keycode.app.ui.theme.migrateLegacyThemePackId(packId)
+        if (target.isBlank()) return
         context.keyCodeDataStore.edit { prefs ->
-            val current = prefs[Keys.FAVORITE_THEME_PACK_IDS] ?: emptySet()
-            prefs[Keys.FAVORITE_THEME_PACK_IDS] = if (packId in current) current - packId else current + packId
+            val current = (prefs[Keys.FAVORITE_THEME_PACK_IDS] ?: emptySet())
+                .map { dev.keycode.app.ui.theme.migrateLegacyThemePackId(it) }
+                .filter { it.isNotBlank() }
+                .toSet()
+            prefs[Keys.FAVORITE_THEME_PACK_IDS] = if (target in current) current - target else current + target
         }
     }
 
     suspend fun removeFavoriteThemePack(packId: String) {
+        val target = dev.keycode.app.ui.theme.migrateLegacyThemePackId(packId)
+        if (target.isBlank()) return
         context.keyCodeDataStore.edit { prefs ->
-            val current = prefs[Keys.FAVORITE_THEME_PACK_IDS] ?: return@edit
-            if (packId in current) {
-                prefs[Keys.FAVORITE_THEME_PACK_IDS] = current - packId
+            val raw = prefs[Keys.FAVORITE_THEME_PACK_IDS] ?: return@edit
+            val current = raw
+                .map { dev.keycode.app.ui.theme.migrateLegacyThemePackId(it) }
+                .filter { it.isNotBlank() }
+                .toSet()
+            if (target in current || current != raw) {
+                prefs[Keys.FAVORITE_THEME_PACK_IDS] = current - target
             }
         }
     }

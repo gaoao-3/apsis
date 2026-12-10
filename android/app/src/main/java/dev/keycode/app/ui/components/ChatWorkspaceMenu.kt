@@ -55,6 +55,7 @@ import dev.keycode.app.R
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
+import dev.keycode.app.ui.theme.ThemePackIconSlot
 
 /**
  * 聊天页右上角 38dp 工作区拓展按钮（单行极简顶栏的对称右球）。
@@ -85,12 +86,28 @@ fun ChatTopRightExtensionOrb(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = if (expanded) Icons.Rounded.Close else Icons.Rounded.GridView,
-            contentDescription = if (expanded) "收起工作区拓展" else "打开工作区拓展",
-            tint = if (expanded) palette.accent else palette.foreground,
-            modifier = Modifier.size(17.dp),
-        )
+        if (expanded) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "收起工作区拓展",
+                tint = palette.accent,
+                modifier = Modifier.size(17.dp),
+            )
+        } else {
+            ThemePackIconOrFallback(
+                slot = ThemePackIconSlot.WORKSPACE,
+                size = 17.dp,
+                tint = palette.foreground,
+                contentDescription = "打开工作区拓展",
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GridView,
+                    contentDescription = "打开工作区拓展",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+        }
         if (showBadgeDot) {
             Box(
                 modifier = Modifier

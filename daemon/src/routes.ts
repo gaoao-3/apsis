@@ -1445,11 +1445,22 @@ export function createApiRouter(ctx: AppContext): Hono {
       archived?: boolean;
     };
     const now = new Date().toISOString();
+    const wasActive = existing.status === "running" || existing.status === "waiting";
     ctx.db.updateThread(id, {
       title: body.title?.trim() || undefined,
       pinnedAt: body.pinned === undefined ? undefined : body.pinned ? now : null,
       archivedAt: body.archived === undefined ? undefined : body.archived ? now : null,
+      ...(body.archived === true && wasActive
+        ? { status: "interrupted" as const, isCompacting: false }
+        : {}),
     });
+    if (body.archived === true) {
+      // 归档会话时清空挂起交互并同步回收其常驻代理与子代理进程树，避免状态卡死或后台占内存
+      if (wasActive) {
+        ctx.db.clearPendingRequestsForThread(id);
+      }
+      ctx.engines.disposeSession(id);
+    }
     const updated = ctx.db.getThreadSummary(id)!;
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
@@ -2691,6 +2702,24 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!ctx.doctor) return c.json({ error: "体检模块未启用" }, 503);
     const report = await ctx.doctor.runReport();
     return c.json(report);
+  });
+
+  // --- Agent & Subagent Process Tree Visibility & Recycling ---
+
+  app.get("/api/processes", (c) => {
+    return c.json(ctx.engines.getProcessReport());
+  });
+
+  app.post("/api/processes/recycle", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { threadId?: string };
+    const threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
+    if (threadId) {
+      const existing = ctx.db.getThreadSummary(threadId);
+      if (!existing) return c.json({ error: "会话不存在" }, 404);
+      ctx.engines.disposeSession(threadId);
+      return c.json({ recycledSessions: 1, threadId });
+    }
+    return c.json(ctx.engines.recycleAllIdleSessions());
   });
 
   // --- P3-1: GitHub PR & CI Loop (reusing host gh CLI) ---

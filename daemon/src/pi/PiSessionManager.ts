@@ -13,6 +13,7 @@ import type {
   ThreadMessage,
 } from "../types.ts";
 import { PiRpcProcess } from "./PiRpcProcess.ts";
+import { inspectProcessTree } from "../processTree.ts";
 import { PI_EVENT_HANDLERS } from "./handlers/index.ts";
 import type { DaemonEventBus, PiEventRuntime } from "./runtime.ts";
 import type { ManagedSession } from "./sessionState.ts";
@@ -27,6 +28,13 @@ import {
 import { ingestUsage } from "./usageTracker.ts";
 import { resolveContextWindow, resolveModelRef, suggestModels } from "./modelCatalog.ts";
 
+const MAX_IDLE_PI_SESSIONS = (() => {
+  const rawStr = process.env.KEYCODE_MAX_IDLE_PI_SESSIONS?.trim();
+  if (!rawStr) return 3;
+  const raw = Number(rawStr);
+  return Number.isFinite(raw) && raw >= 0 ? Math.min(16, Math.floor(raw)) : 3;
+})();
+
 
 export class PiSessionManager {
   private readonly config: DaemonConfig;
@@ -34,6 +42,7 @@ export class PiSessionManager {
   private readonly bus: DaemonEventBus;
   private readonly channels?: ChannelRegistry;
   private readonly sessions = new Map<string, ManagedSession>();
+  private readonly startingThreads = new Set<string>();
   private readonly runtime: PiEventRuntime;
   private cachedModels: ModelDescriptor[] = [];
   private cachedCommands: SlashCommandDescriptor[] = [];
@@ -68,22 +77,35 @@ export class PiSessionManager {
         this.emitSnapshotAndSettled(threadId, kind, body),
     };
 
-    // Reap idle Pi child processes after 20 minutes to keep host memory lean.
+    // Reap idle Pi child processes after 20 minutes and enforce LRU cap to keep host memory lean.
     this.reaperTimer = setInterval(() => {
       const cutoff = Date.now() - 20 * 60_000;
-      for (const [threadId, managed] of this.sessions) {
+      const idle: Array<{ readonly threadId: string; readonly lastActivityAt: number }> = [];
+      for (const [threadId, managed] of [...this.sessions.entries()]) {
+        if (this.startingThreads.has(threadId)) continue;
         const summary = this.db.getThreadSummary(threadId);
-        if (!summary || (summary.status !== "running" && summary.status !== "waiting")) {
+        if (!managed.activeTurn && (!summary || (summary.status !== "running" && summary.status !== "waiting"))) {
           if (managed.lastActivityAt < cutoff) {
             this.disposeSession(threadId);
+          } else {
+            idle.push({ threadId, lastActivityAt: managed.lastActivityAt });
           }
         }
       }
+      if (idle.length > MAX_IDLE_PI_SESSIONS) {
+        idle.sort((a, b) => a.lastActivityAt - b.lastActivityAt);
+        const excess = idle.length - MAX_IDLE_PI_SESSIONS;
+        for (const victim of idle.slice(0, excess)) {
+          this.disposeSession(victim.threadId);
+        }
+      }
     }, 60_000);
+    this.reaperTimer.unref();
 
     // 看门狗：provider 抛错时 pi 有时不会发 agent_end / agent_settled，
     // 线程就会一直卡在 running（连引擎都切不了）。这里定期确认 pi 是否真的在流式输出。
     this.stallTimer = setInterval(() => void this.reapStalledTurns(), 45_000);
+    this.stallTimer.unref();
   }
 
   /**
@@ -180,10 +202,48 @@ export class PiSessionManager {
     this.emitSnapshotAndSettled(threadId, "failed", message);
   }
 
+  getManagedProcesses(): Array<{
+    readonly threadId: string;
+    readonly engine: "pi";
+    readonly pid: number;
+    readonly busy: boolean;
+    readonly hasSubagentActivity: boolean;
+    readonly processCount: number;
+    readonly descendantCount: number;
+    readonly rssBytes: number;
+    readonly idleMs: number;
+  }> {
+    const now = Date.now();
+    const out = [];
+    for (const [threadId, managed] of this.sessions) {
+      const pid = managed.proc.pid;
+      if (!pid) continue;
+      const summary = this.db.getThreadSummary(threadId);
+      const busy =
+        managed.activeTurn !== null ||
+        summary?.status === "running" ||
+        summary?.status === "waiting";
+      const stats = inspectProcessTree(pid);
+      out.push({
+        threadId,
+        engine: "pi" as const,
+        pid,
+        busy,
+        hasSubagentActivity: false,
+        processCount: stats.processCount,
+        descendantCount: stats.descendantPids.length,
+        rssBytes: stats.totalRssBytes,
+        idleMs: busy ? 0 : Math.max(0, now - managed.lastActivityAt),
+      });
+    }
+    return out;
+  }
+
   /** 回收当前处于空闲态的常驻 pi RPC 子进程（例如 pi CLI 升级后，让后续会话自动拉起新版二进制）。 */
   recycleIdleSessions(): number {
     let recycled = 0;
     for (const [threadId, managed] of [...this.sessions.entries()]) {
+      if (this.startingThreads.has(threadId)) continue;
       const summary = this.db.getThreadSummary(threadId);
       if (managed.activeTurn || summary?.status === "running" || summary?.status === "waiting") {
         continue;
@@ -198,7 +258,7 @@ export class PiSessionManager {
     clearInterval(this.reaperTimer);
     clearInterval(this.stallTimer);
     for (const threadId of [...this.sessions.keys()]) {
-      this.disposeSession(threadId);
+      this.disposeSession(threadId, true);
     }
   }
 
@@ -439,6 +499,7 @@ export class PiSessionManager {
     if (contextSeed) this.db.clearContextSeed(threadId);
 
     this.sessions.set(threadId, managed);
+    this.startingThreads.add(threadId);
 
     try {
       const state = (await proc.call<Record<string, unknown>>("get_state", {}, 15_000)) ?? {};
@@ -479,17 +540,19 @@ export class PiSessionManager {
       }
     } catch (err) {
       console.warn(`[PiSessionManager] initial state sync warning for ${threadId}:`, err);
+    } finally {
+      this.startingThreads.delete(threadId);
     }
 
     return managed;
   }
 
-  disposeSession(threadId: string): void {
+  disposeSession(threadId: string, immediate = false): void {
     const managed = this.sessions.get(threadId);
     if (!managed) return;
     if (managed.streamFlushTimer) clearTimeout(managed.streamFlushTimer);
     this.sessions.delete(threadId);
-    managed.proc.stop();
+    managed.proc.stop(immediate);
   }
 
   async sendMessage(input: {

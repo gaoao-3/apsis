@@ -15,6 +15,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import com.caverock.androidsvg.SVG
 import dev.keycode.app.data.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,8 +23,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
@@ -53,6 +56,168 @@ enum class ThemePackSlot(val key: String, val label: String, val fileName: Strin
     COMPOSER_BG("composerBg", "底栏背景", "composer_bg.webp", optional = true),
     COMPOSER_PEEK("composerPeek", "扒栏挂件", "composer_peek.png", optional = true),
     AI_AVATAR("aiAvatar", "AI 头像", "ai_avatar.webp"),
+}
+
+/**
+ * 子主题包自定义 UI 图标槽位：覆盖顶栏、底栏输入区与侧滑栏的 12 个高频核心图标。
+ * 支持 SVG 矢量（自动适配深浅色/强调色）及 PNG / WebP 彩色或单色图标，并支持昼夜双模独立配置。
+ */
+enum class ThemePackIconSlot(
+    val key: String,
+    val label: String,
+    val shortLabel: String,
+    val fileBase: String,
+) {
+    MENU("menu", "菜单图标", "菜单", "menu"),
+    WORKSPACE("workspace", "工作区拓展", "工作区", "workspace"),
+    HOST("host", "开发主机", "主机", "host"),
+    PLUS("plus", "添加附件", "附件", "plus"),
+    SEND("send", "发送消息", "发送", "send"),
+    STOP("stop", "停止生成", "停止", "stop"),
+    MIC("mic", "语音输入", "语音", "mic"),
+    NEW_CHAT("newChat", "新建对话", "新对话", "new_chat"),
+    FOLDER("folder", "项目文件夹", "文件夹", "folder"),
+    SEARCH("search", "搜索会话", "搜索", "search"),
+    TERMINAL("terminal", "终端工具", "终端", "terminal"),
+    SETTINGS("settings", "设置入口", "设置", "settings"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): ThemePackIconSlot? {
+            val clean = raw?.trim() ?: return null
+            return entries.firstOrNull {
+                it.key.equals(clean, ignoreCase = true) || it.fileBase.equals(clean, ignoreCase = true)
+            }
+        }
+    }
+}
+
+/**
+ * 子主题包图标着色策略：
+ * - AUTO：SVG 单色/currentColor 自动跟随界面字色/强调色；多色 SVG 与 PNG/WebP 保留原彩
+ * - TINT：强制统一按当前界面字色/强调色着色（适合单色线条 PNG / SVG）
+ * - ORIGINAL：始终保留图标原始色彩（适合彩色贴纸 / Q 版图标）
+ */
+enum class ThemePackIconTintMode(val key: String, val label: String) {
+    AUTO("AUTO", "自动适配"),
+    TINT("TINT", "跟随配色"),
+    ORIGINAL("ORIGINAL", "保留原彩"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): ThemePackIconTintMode =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
+@Immutable
+data class ThemePackIconsSpec(
+    val tintMode: String = "AUTO",
+    val entries: Map<String, String> = emptyMap(),
+    val appIcon: String? = null,
+) {
+    val hasAnyIcon: Boolean
+        get() = entries.isNotEmpty() || !appIcon.isNullOrBlank()
+
+    fun pathFor(slot: ThemePackIconSlot): String? =
+        entries[slot.key] ?: entries[slot.fileBase]
+
+    fun allPaths(): List<String> = buildList {
+        entries.values.forEach { if (it.isNotBlank()) add(it) }
+        appIcon?.takeIf { it.isNotBlank() }?.let(::add)
+    }
+}
+
+/**
+ * 子主题包昼夜互动氛围类型（120Hz 原生 Compose Canvas 轻量粒子层，零模糊）。
+ */
+enum class ThemePackAtmosphereKind(val key: String, val label: String) {
+    NONE("NONE", "关闭"),
+    SAKURA("SAKURA", "樱瓣微风"),
+    GOLD_DUST("GOLD_DUST", "和纸浮金"),
+    RAIN("RAIN", "苔庭细雨"),
+    FIREFLIES("FIREFLIES", "林间萤火"),
+    STARFIELD("STARFIELD", "星轨流星"),
+    SPIRIT_ORBS("SPIRIT_ORBS", "灵刀青萤"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): ThemePackAtmosphereKind =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: NONE
+    }
+}
+
+/**
+ * 用户全局互动氛围强度档位。
+ */
+enum class ThemePackEnvironmentLevel(val key: String, val label: String, val densityScale: Float) {
+    OFF("OFF", "关闭", 0f),
+    GENTLE("GENTLE", "轻柔", 0.72f),
+    VIVID("VIVID", "生动", 1.15f),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): ThemePackEnvironmentLevel =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: GENTLE
+    }
+}
+
+@Immutable
+data class ThemePackEasterEggRule(
+    val keywords: List<String> = emptyList(),
+    val effect: String = "BURST",
+    val quote: String = "",
+)
+
+@Immutable
+data class ThemePackEasterEggMatch(
+    val keyword: String,
+    val effect: String,
+    val quote: String,
+)
+
+/**
+ * 子主题包互动环境配置（类 QQ 互动主题玩法）：
+ * - 昼夜独立氛围粒子（atmosphere / darkAtmosphere）
+ * - 2.5D 陀螺仪视差幅度（parallaxDp）
+ * - 扒栏挂件轻戳随机台词与 5 连戳隐藏彩蛋台词
+ * - 关键词彩蛋规则（发消息命中即绽放特效与台词）
+ */
+@Immutable
+data class ThemePackEnvironmentSpec(
+    val atmosphere: String = "",
+    val darkAtmosphere: String = "",
+    val tintArgb: Long? = null,
+    val darkTintArgb: Long? = null,
+    val parallaxDp: Int = 10,
+    val companionQuotes: List<String> = emptyList(),
+    val darkCompanionQuotes: List<String> = emptyList(),
+    val comboQuote: String = "",
+    val darkComboQuote: String = "",
+    val easterEggs: List<ThemePackEasterEggRule> = emptyList(),
+) {
+    val hasAnyConfig: Boolean
+        get() = atmosphere.isNotBlank() ||
+            darkAtmosphere.isNotBlank() ||
+            companionQuotes.isNotEmpty() ||
+            darkCompanionQuotes.isNotEmpty() ||
+            comboQuote.isNotBlank() ||
+            darkComboQuote.isNotBlank() ||
+            easterEggs.isNotEmpty()
+
+    fun atmosphereFor(isDark: Boolean): ThemePackAtmosphereKind {
+        val raw = if (isDark && darkAtmosphere.isNotBlank()) darkAtmosphere else atmosphere
+        return ThemePackAtmosphereKind.fromKey(raw)
+    }
+
+    fun tintArgbFor(isDark: Boolean): Long? =
+        if (isDark) darkTintArgb ?: tintArgb else tintArgb ?: darkTintArgb
+
+    fun quotesFor(isDark: Boolean): List<String> =
+        if (isDark && darkCompanionQuotes.isNotEmpty()) darkCompanionQuotes else companionQuotes
+
+    fun comboQuoteFor(isDark: Boolean): String =
+        if (isDark && darkComboQuote.isNotBlank()) darkComboQuote else comboQuote
 }
 
 /**
@@ -173,11 +338,26 @@ data class ThemePackManifest(
     val typography: ThemePackTypographySpec = ThemePackTypographySpec(),
     val assets: ThemePackAssetsSpec = ThemePackAssetsSpec(),
     val darkAssets: ThemePackAssetsSpec = ThemePackAssetsSpec(),
+    val icons: ThemePackIconsSpec = ThemePackIconsSpec(),
+    val darkIcons: ThemePackIconsSpec = ThemePackIconsSpec(),
+    val environment: ThemePackEnvironmentSpec = ThemePackEnvironmentSpec(),
 ) {
     val composerHint: String get() = composer.hintText
     val resolvedLayout: ThemePackLayoutArchetype get() = ThemePackLayoutArchetype.fromKey(layoutArchetype)
     val isDualMode: Boolean
-        get() = suggestedMode == ThemeMode.SYSTEM || darkPalette.hasAnyColor || darkAssets.hasAnyAsset
+        get() = suggestedMode == ThemeMode.SYSTEM ||
+            darkPalette.hasAnyColor ||
+            darkAssets.hasAnyAsset ||
+            darkIcons.hasAnyIcon
+
+    fun iconTintModeFor(isDark: Boolean): ThemePackIconTintMode {
+        val raw = if (isDark && darkIcons.hasAnyIcon && darkIcons.tintMode.isNotBlank()) {
+            darkIcons.tintMode
+        } else {
+            icons.tintMode
+        }
+        return ThemePackIconTintMode.fromKey(raw)
+    }
 
     fun paletteFor(isDark: Boolean): ThemePackPaletteSpec =
         if (isDark && darkPalette.hasAnyColor) darkPalette else palette
@@ -220,6 +400,10 @@ data class ResolvedThemePack(
     val darkAiAvatarAltModel: Any? = null,
     val uiFontFile: File? = null,
     val codeFontFile: File? = null,
+    val iconModels: Map<ThemePackIconSlot, Any> = emptyMap(),
+    val darkIconModels: Map<ThemePackIconSlot, Any> = emptyMap(),
+    val appIconModel: Any? = null,
+    val darkAppIconModel: Any? = null,
     val installedDir: File? = null,
 ) {
     val id: String get() = manifest.id
@@ -228,7 +412,24 @@ data class ResolvedThemePack(
         get() = manifest.isDualMode ||
             darkHomeBgModel != null ||
             darkChatBgModel != null ||
-            darkDrawerBgModel != null
+            darkDrawerBgModel != null ||
+            darkIconModels.isNotEmpty()
+
+    fun iconModelFor(slot: ThemePackIconSlot, isDark: Boolean = false): Any? =
+        if (isDark) darkIconModels[slot] ?: iconModels[slot] else iconModels[slot] ?: darkIconModels[slot]
+
+    fun appIconModelFor(isDark: Boolean = false): Any? =
+        if (isDark) {
+            darkAppIconModel ?: appIconModel ?: modelFor(ThemePackSlot.AI_AVATAR, isDark = true)
+        } else {
+            appIconModel ?: darkAppIconModel ?: modelFor(ThemePackSlot.AI_AVATAR, isDark = false)
+        }
+
+    fun hasExplicitAppIcon(isDark: Boolean = false): Boolean =
+        if (isDark) darkAppIconModel != null || appIconModel != null else appIconModel != null || darkAppIconModel != null
+
+    fun customIconCountFor(isDark: Boolean = false): Int =
+        ThemePackIconSlot.entries.count { iconModelFor(it, isDark = isDark) != null }
 
     fun modelFor(slot: ThemePackSlot, useAltAvatar: Boolean = false, isDark: Boolean = false): Any? {
         if (isDark) {
@@ -273,6 +474,8 @@ data class ThemePackOverrides(
     val useAltAvatar: Boolean = false,
     val applyPalette: Boolean = true,
     val applyTypography: Boolean = true,
+    val environmentLevel: String = ThemePackEnvironmentLevel.GENTLE.key,
+    val parallaxEnabled: Boolean = true,
 )
 
 @Immutable
@@ -295,6 +498,45 @@ data class ActiveThemePackState(
 
     val effectiveComposerPeekModel: Any?
         get() = if (overrides.showComposerPeek) pack.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = isDark) else null
+
+    fun effectiveIconModel(slot: ThemePackIconSlot): Any? =
+        pack.iconModelFor(slot, isDark = isDark)
+
+    val effectiveIconTintMode: ThemePackIconTintMode
+        get() = pack.manifest.iconTintModeFor(isDark)
+
+    val effectiveAppIconModel: Any?
+        get() = pack.appIconModelFor(isDark = isDark)
+
+    val effectiveEnvironmentLevel: ThemePackEnvironmentLevel
+        get() = ThemePackEnvironmentLevel.fromKey(overrides.environmentLevel)
+
+    val effectiveAtmosphere: ThemePackAtmosphereKind
+        get() {
+            if (effectiveEnvironmentLevel == ThemePackEnvironmentLevel.OFF) return ThemePackAtmosphereKind.NONE
+            val env = pack.manifest.environment
+            val rawExplicit = if (isDark && env.darkAtmosphere.isNotBlank()) env.darkAtmosphere else env.atmosphere
+            if (rawExplicit.isNotBlank()) return ThemePackAtmosphereKind.fromKey(rawExplicit)
+            // 未显式声明互动氛围的旧包默认赋予极克制的昼夜微光氛围，避免空荡
+            return if (isDark) ThemePackAtmosphereKind.FIREFLIES else ThemePackAtmosphereKind.GOLD_DUST
+        }
+
+    val effectiveParallaxDp: Int
+        get() = if (overrides.parallaxEnabled) pack.manifest.environment.parallaxDp.coerceIn(0, 18) else 0
+
+    val effectiveCompanionQuotes: List<String>
+        get() = pack.manifest.environment.quotesFor(isDark).ifEmpty {
+            if (isDark) {
+                listOf("夜深了，注意护眼哦～", "灵感正在运转中 ✨", "轻轻划动背景试试看！")
+            } else {
+                listOf("今天想一起构建些什么？", "点我一下，陪你写代码～", "试着倾斜手机看看景深变化！")
+            }
+        }
+
+    val effectiveComboQuote: String
+        get() = pack.manifest.environment.comboQuoteFor(isDark).ifBlank {
+            if (isDark) "隐藏彩蛋触发！夜幕星光全开 ✨" else "隐藏彩蛋触发！今日好运拉满 ✨"
+        }
 
     val effectiveComposerHint: String?
         get() = pack.manifest.composerHintFor(isDark).takeIf { it.isNotBlank() }
@@ -445,25 +687,83 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
         fontWeightOffset = (typoObj?.get("fontWeightOffset") as? JsonPrimitive)?.intOrNull?.coerceIn(-100, 300),
     )
 
+    fun safeAssetPath(raw: String?): String? = raw?.let(::sanitizeZipEntryRelativePath)
+
     fun parseAssets(assetsObj: JsonObject?): ThemePackAssetsSpec = if (assetsObj != null) {
         ThemePackAssetsSpec(
-            homeBg = assetsObj.str("homeBg", "homeBackground"),
-            chatBg = assetsObj.str("chatBg", "chatBackground"),
-            drawerBg = assetsObj.str("drawerBg", "drawerBackground"),
-            topbarBg = assetsObj.str("topbarBg", "topbarBackground"),
-            userBubbleBg = assetsObj.str("userBubbleBg", "bubbleBg"),
-            composerBg = assetsObj.str("composerBg", "composerBackground", "inputBg"),
-            composerPeek = assetsObj.str("composerPeek", "composerSticker", "inputPeek"),
-            aiAvatar = assetsObj.str("aiAvatar", "avatar"),
-            aiAvatarAlt = assetsObj.str("aiAvatarAlt", "avatarAlt"),
-            uiFont = assetsObj.str("uiFont", "font"),
-            codeFont = assetsObj.str("codeFont"),
+            homeBg = safeAssetPath(assetsObj.str("homeBg", "homeBackground")),
+            chatBg = safeAssetPath(assetsObj.str("chatBg", "chatBackground")),
+            drawerBg = safeAssetPath(assetsObj.str("drawerBg", "drawerBackground")),
+            topbarBg = safeAssetPath(assetsObj.str("topbarBg", "topbarBackground")),
+            userBubbleBg = safeAssetPath(assetsObj.str("userBubbleBg", "bubbleBg")),
+            composerBg = safeAssetPath(assetsObj.str("composerBg", "composerBackground", "inputBg")),
+            composerPeek = safeAssetPath(assetsObj.str("composerPeek", "composerSticker", "inputPeek")),
+            aiAvatar = safeAssetPath(assetsObj.str("aiAvatar", "avatar")),
+            aiAvatarAlt = safeAssetPath(assetsObj.str("aiAvatarAlt", "avatarAlt")),
+            uiFont = safeAssetPath(assetsObj.str("uiFont", "font")),
+            codeFont = safeAssetPath(assetsObj.str("codeFont")),
         )
     } else {
         ThemePackAssetsSpec()
     }
     val assets = parseAssets(root.obj("assets", "lightAssets"))
     val darkAssets = parseAssets(root.obj("darkAssets", "assetsDark"))
+
+    fun parseIcons(iconsObj: JsonObject?): ThemePackIconsSpec {
+        if (iconsObj == null) return ThemePackIconsSpec()
+        val tintMode = ThemePackIconTintMode.fromKey(iconsObj.str("tintMode", "colorMode")).key
+        val appIcon = safeAssetPath(iconsObj.str("appIcon", "launcherIcon"))
+        val map = linkedMapOf<String, String>()
+        for (slot in ThemePackIconSlot.entries) {
+            val rel = safeAssetPath(iconsObj.str(slot.key, slot.fileBase))
+            if (!rel.isNullOrBlank()) {
+                map[slot.key] = rel
+            }
+        }
+        return ThemePackIconsSpec(
+            tintMode = tintMode,
+            entries = map,
+            appIcon = appIcon,
+        )
+    }
+    val icons = parseIcons(root.obj("icons", "lightIcons"))
+    val darkIcons = parseIcons(root.obj("darkIcons", "iconsDark"))
+
+    val envObj = root.obj("environment", "interactive")
+    fun JsonObject.strList(vararg keys: String): List<String> {
+        for (k in keys) {
+            val arr = this[k] as? JsonArray ?: continue
+            val list = arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+            if (list.isNotEmpty()) return list
+        }
+        return emptyList()
+    }
+    val easterEggs = (envObj?.get("easterEggs") as? JsonArray)?.take(24)?.mapNotNull { el ->
+        val obj = el as? JsonObject ?: return@mapNotNull null
+        val kws = obj.strList("keywords", "words").take(12)
+        if (kws.isEmpty()) return@mapNotNull null
+        ThemePackEasterEggRule(
+            keywords = kws,
+            effect = obj.str("effect") ?: "BURST",
+            quote = obj.str("quote").orEmpty().take(120),
+        )
+    }.orEmpty()
+    val environment = if (envObj != null) {
+        ThemePackEnvironmentSpec(
+            atmosphere = envObj.str("atmosphere", "dayAtmosphere").orEmpty(),
+            darkAtmosphere = envObj.str("darkAtmosphere", "nightAtmosphere").orEmpty(),
+            tintArgb = envObj.str("tint", "particleTint")?.let(::parseHexColor),
+            darkTintArgb = envObj.str("darkTint", "darkParticleTint")?.let(::parseHexColor),
+            parallaxDp = ((envObj["parallaxDp"] as? JsonPrimitive)?.intOrNull ?: 10).coerceIn(0, 18),
+            companionQuotes = envObj.strList("companionQuotes", "quotes").take(16),
+            darkCompanionQuotes = envObj.strList("darkCompanionQuotes", "darkQuotes").take(16),
+            comboQuote = envObj.str("comboQuote").orEmpty().take(120),
+            darkComboQuote = envObj.str("darkComboQuote").orEmpty().take(120),
+            easterEggs = easterEggs,
+        )
+    } else {
+        ThemePackEnvironmentSpec()
+    }
 
     return ThemePackManifest(
         schemaVersion = schemaVersion,
@@ -490,6 +790,9 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
         typography = typography,
         assets = assets,
         darkAssets = darkAssets,
+        icons = icons,
+        darkIcons = darkIcons,
+        environment = environment,
     )
 }
 
@@ -595,8 +898,105 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
         if (manifest.darkAssets.hasAnyAsset) {
             put("darkAssets", buildAssetsJson(manifest.darkAssets))
         }
+        fun buildIconsJson(ic: ThemePackIconsSpec): JsonObject = buildJsonObject {
+            if (ic.tintMode.isNotBlank() && ic.tintMode != "AUTO") {
+                put("tintMode", ic.tintMode)
+            }
+            ic.appIcon?.takeIf { it.isNotBlank() }?.let { put("appIcon", it) }
+            ThemePackIconSlot.entries.forEach { slot ->
+                ic.pathFor(slot)?.takeIf { it.isNotBlank() }?.let { put(slot.key, it) }
+            }
+        }
+        if (manifest.icons.hasAnyIcon || manifest.icons.tintMode != "AUTO") {
+            put("icons", buildIconsJson(manifest.icons))
+        }
+        if (manifest.darkIcons.hasAnyIcon || (manifest.darkIcons.tintMode != "AUTO" && manifest.darkIcons.tintMode != manifest.icons.tintMode)) {
+            put("darkIcons", buildIconsJson(manifest.darkIcons))
+        }
+        val env = manifest.environment
+        if (env.hasAnyConfig) {
+            put(
+                "environment",
+                buildJsonObject {
+                    if (env.atmosphere.isNotBlank()) put("atmosphere", env.atmosphere)
+                    if (env.darkAtmosphere.isNotBlank()) put("darkAtmosphere", env.darkAtmosphere)
+                    env.tintArgb?.let { put("tint", formatHexColor(it)) }
+                    env.darkTintArgb?.let { put("darkTint", formatHexColor(it)) }
+                    put("parallaxDp", env.parallaxDp)
+                    if (env.companionQuotes.isNotEmpty()) {
+                        put("companionQuotes", buildJsonArray { env.companionQuotes.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    if (env.darkCompanionQuotes.isNotEmpty()) {
+                        put("darkCompanionQuotes", buildJsonArray { env.darkCompanionQuotes.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    if (env.comboQuote.isNotBlank()) put("comboQuote", env.comboQuote)
+                    if (env.darkComboQuote.isNotBlank()) put("darkComboQuote", env.darkComboQuote)
+                    if (env.easterEggs.isNotEmpty()) {
+                        put(
+                            "easterEggs",
+                            buildJsonArray {
+                                env.easterEggs.forEach { rule ->
+                                    add(
+                                        buildJsonObject {
+                                            put("keywords", buildJsonArray { rule.keywords.forEach { add(JsonPrimitive(it)) } })
+                                            put("effect", rule.effect)
+                                            if (rule.quote.isNotBlank()) put("quote", rule.quote)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+        }
     }
     return themePackJson.encodeToString(JsonObject.serializer(), obj)
+}
+
+private val BUILT_IN_EASTER_EGG_RULES: List<ThemePackEasterEggRule> = listOf(
+    ThemePackEasterEggRule(
+        keywords = listOf("发版", "发布", "release", "lgtm", "全绿", "上线"),
+        effect = "CELEBRATE",
+        quote = "发版顺利，全绿起飞 ✨",
+    ),
+    ThemePackEasterEggRule(
+        keywords = listOf("晚安", "睡觉", "早点睡", "good night"),
+        effect = "METEOR",
+        quote = "晚安，祝你好梦 🌙",
+    ),
+    ThemePackEasterEggRule(
+        keywords = listOf("早安", "早上好", "good morning"),
+        effect = "BURST",
+        quote = "早安！元气满满开始新的一天 ☀️",
+    ),
+)
+
+/**
+ * 匹配聊天发送内容中的关键词彩蛋（优先主题包自定义规则，其次内置通用彩蛋）。
+ */
+fun matchThemePackEasterEgg(
+    text: String,
+    manifest: ThemePackManifest?,
+): ThemePackEasterEggMatch? {
+    val clean = text.trim()
+    if (clean.isEmpty()) return null
+    val lower = clean.lowercase(Locale.US)
+    val packRules = manifest?.environment?.easterEggs.orEmpty()
+    for (rule in packRules + BUILT_IN_EASTER_EGG_RULES) {
+        val hit = rule.keywords.firstOrNull { kw ->
+            val k = kw.trim()
+            k.isNotEmpty() && lower.contains(k.lowercase(Locale.US))
+        }
+        if (hit != null) {
+            return ThemePackEasterEggMatch(
+                keyword = hit,
+                effect = rule.effect,
+                quote = rule.quote,
+            )
+        }
+    }
+    return null
 }
 
 /**
@@ -815,10 +1215,11 @@ fun migrateLegacyThemePackId(id: String): String = when (id.trim()) {
 object ThemePackRepository {
     private const val BUILT_IN_ASSET_ROOT = "theme-packs"
     private const val LOCAL_DIR_NAME = "theme_packs"
-    private const val MAX_ZIP_ENTRIES = 80
+    private const val MAX_ZIP_ENTRIES = 160
     private const val MAX_UNCOMPRESSED_BYTES = 48L * 1024L * 1024L
     private const val MAX_IMPORT_FILE_BYTES = 52L * 1024L * 1024L
     private const val MAX_SLOT_IMAGE_BYTES = 24L * 1024L * 1024L
+    private const val MAX_ICON_FILE_BYTES = 8L * 1024L * 1024L
     private const val MAX_FONT_FILE_BYTES = 24L * 1024L * 1024L
 
     private fun invalidatePackFontCaches(dir: File, extraRelPaths: List<String?> = emptyList()) {
@@ -878,7 +1279,15 @@ object ThemePackRepository {
                 val subAssetsEntries = am.list("$basePath/assets")?.toSet().orEmpty()
                 val darkEntries = am.list("$basePath/dark")?.toSet().orEmpty()
                 val subDarkEntries = am.list("$basePath/assets/dark")?.toSet().orEmpty()
+                val iconEntries = am.list("$basePath/icons")?.toSet().orEmpty()
+                val subIconEntries = am.list("$basePath/assets/icons")?.toSet().orEmpty()
+                val darkIconEntries = am.list("$basePath/dark/icons")?.toSet().orEmpty()
+                val subDarkIconEntries = am.list("$basePath/assets/dark/icons")?.toSet().orEmpty()
                 fun assetExists(relPath: String): Boolean = when {
+                    relPath.startsWith("assets/dark/icons/") -> relPath.removePrefix("assets/dark/icons/") in subDarkIconEntries
+                    relPath.startsWith("dark/icons/") -> relPath.removePrefix("dark/icons/") in darkIconEntries
+                    relPath.startsWith("assets/icons/") -> relPath.removePrefix("assets/icons/") in subIconEntries
+                    relPath.startsWith("icons/") -> relPath.removePrefix("icons/") in iconEntries
                     relPath.startsWith("assets/dark/") -> relPath.removePrefix("assets/dark/") in subDarkEntries
                     relPath.startsWith("dark/") -> relPath.removePrefix("dark/") in darkEntries
                     relPath.startsWith("assets/") -> relPath.removePrefix("assets/") in subAssetsEntries
@@ -910,6 +1319,42 @@ object ThemePackRepository {
                     val matched = candidates.firstOrNull(::assetExists) ?: return null
                     return "file:///android_asset/$basePath/$matched"
                 }
+                fun iconAssetUri(rel: String?, fileBase: String, darkVariant: Boolean): String? {
+                    val candidates = buildList {
+                        if (!rel.isNullOrBlank()) {
+                            val clean = rel.trimStart('/')
+                            add(clean)
+                            if (clean.startsWith("assets/")) add(clean.removePrefix("assets/"))
+                        }
+                        val prefixes = if (darkVariant) {
+                            listOf("dark/icons", "assets/dark/icons")
+                        } else {
+                            listOf("icons", "assets/icons")
+                        }
+                        val exts = listOf("svg", "png", "webp")
+                        for (p in prefixes) {
+                            for (ext in exts) {
+                                add("$p/$fileBase.$ext")
+                            }
+                        }
+                    }.distinct()
+                    val matched = candidates.firstOrNull(::assetExists) ?: return null
+                    return "file:///android_asset/$basePath/$matched"
+                }
+                val lightIconsMap = buildMap<ThemePackIconSlot, Any> {
+                    ThemePackIconSlot.entries.forEach { slot ->
+                        iconAssetUri(manifest.icons.pathFor(slot), slot.fileBase, darkVariant = false)?.let { put(slot, it) }
+                    }
+                }
+                val darkIconsMap = buildMap<ThemePackIconSlot, Any> {
+                    ThemePackIconSlot.entries.forEach { slot ->
+                        iconAssetUri(manifest.darkIcons.pathFor(slot), slot.fileBase, darkVariant = true)?.let { put(slot, it) }
+                    }
+                }
+                val builtInAppIcon = iconAssetUri(manifest.icons.appIcon, "app_icon", darkVariant = false)
+                    ?: manifest.icons.appIcon?.let { assetUri(it, "app_icon.png") }
+                val builtInDarkAppIcon = iconAssetUri(manifest.darkIcons.appIcon, "app_icon", darkVariant = true)
+                    ?: manifest.darkIcons.appIcon?.let { darkAssetUri(it, "app_icon.png") }
                 ResolvedThemePack(
                     manifest = manifest,
                     isBuiltIn = true,
@@ -938,6 +1383,10 @@ object ThemePackRepository {
                     darkAiAvatarModel = darkAssetUri(manifest.darkAssets.aiAvatar, "ai_avatar.webp"),
                     darkAiAvatarAltModel = manifest.darkAssets.aiAvatarAlt?.let { darkAssetUri(it, "ai_avatar_alt.webp") }
                         ?: darkAssetUri(null, "ai_avatar_alt.webp"),
+                    iconModels = lightIconsMap,
+                    darkIconModels = darkIconsMap,
+                    appIconModel = builtInAppIcon,
+                    darkAppIconModel = builtInDarkAppIcon,
                     installedDir = null,
                 )
             }.getOrNull()
@@ -958,15 +1407,45 @@ object ThemePackRepository {
             val manifest = parseThemePackManifestJson(raw, fallbackId = dir.name)
             fun resolveFile(rel: String?, vararg fallbacks: String): File? {
                 val candidates = buildList {
-                    if (!rel.isNullOrBlank()) add(rel.trimStart('/'))
+                    if (!rel.isNullOrBlank()) add(rel)
                     fallbacks.forEach { add(it) }
                 }
                 for (c in candidates) {
-                    val f = File(dir, c)
+                    val f = safeResolvePackFile(dir, c) ?: continue
                     if (f.isFile && f.length() > 0L) return f
                 }
                 return null
             }
+            fun resolveIconFile(rel: String?, fileBase: String, darkVariant: Boolean): File? {
+                val prefixes = if (darkVariant) {
+                    listOf("dark/icons", "assets/dark/icons")
+                } else {
+                    listOf("icons", "assets/icons")
+                }
+                val fallbacks = buildList {
+                    for (p in prefixes) {
+                        add("$p/$fileBase.svg")
+                        add("$p/$fileBase.png")
+                        add("$p/$fileBase.webp")
+                        add("$p/$fileBase.jpg")
+                    }
+                }
+                return resolveFile(rel, *fallbacks.toTypedArray())
+            }
+            val localIcons = buildMap<ThemePackIconSlot, Any> {
+                ThemePackIconSlot.entries.forEach { slot ->
+                    resolveIconFile(manifest.icons.pathFor(slot), slot.fileBase, darkVariant = false)?.let { put(slot, it) }
+                }
+            }
+            val localDarkIcons = buildMap<ThemePackIconSlot, Any> {
+                ThemePackIconSlot.entries.forEach { slot ->
+                    resolveIconFile(manifest.darkIcons.pathFor(slot), slot.fileBase, darkVariant = true)?.let { put(slot, it) }
+                }
+            }
+            val localAppIcon = resolveIconFile(manifest.icons.appIcon, "app_icon", darkVariant = false)
+                ?: resolveFile(manifest.icons.appIcon, "app_icon.png", "assets/app_icon.png", "app_icon.webp")
+            val localDarkAppIcon = resolveIconFile(manifest.darkIcons.appIcon, "app_icon", darkVariant = true)
+                ?: resolveFile(manifest.darkIcons.appIcon, "dark/app_icon.png", "assets/dark/app_icon.png", "dark/app_icon.webp")
             ResolvedThemePack(
                 manifest = manifest,
                 isBuiltIn = false,
@@ -990,6 +1469,10 @@ object ThemePackRepository {
                 darkAiAvatarAltModel = resolveFile(manifest.darkAssets.aiAvatarAlt, "dark/ai_avatar_alt.webp", "assets/dark/ai_avatar_alt.webp"),
                 uiFontFile = resolveFile(manifest.assets.uiFont, "assets/ui_font.ttf", "assets/ui_font.otf", "ui_font.ttf", "ui_font.otf"),
                 codeFontFile = resolveFile(manifest.assets.codeFont, "assets/code_font.ttf", "assets/code_font.otf", "code_font.ttf", "code_font.otf"),
+                iconModels = localIcons,
+                darkIconModels = localDarkIcons,
+                appIconModel = localAppIcon,
+                darkAppIconModel = localDarkAppIcon,
                 installedDir = dir,
             )
         }.getOrNull()
@@ -1005,7 +1488,7 @@ object ThemePackRepository {
         runCatching {
             val appCtx = context.applicationContext
             val rawBytes = appCtx.contentResolver.openInputStream(uri)?.use {
-                readBoundedBytes(it, MAX_IMPORT_FILE_BYTES, "所选文件超过 36 MB 导入上限")
+                readBoundedBytes(it, MAX_IMPORT_FILE_BYTES, "所选文件超过 52 MB 导入上限")
             } ?: error("无法读取所选文件")
             if (rawBytes.isEmpty()) error("所选文件为空")
 
@@ -1046,9 +1529,21 @@ object ThemePackRepository {
                             if (n <= 0) break
                             totalBytes += n
                             if (totalBytes > MAX_UNCOMPRESSED_BYTES) {
-                                error("主题包解压体积超过 32 MB 上限")
+                                error("主题包解压体积超过 48 MB 上限")
                             }
                             fos.write(buf, 0, n)
+                        }
+                    }
+                    if (outFile.name.endsWith(".svg", ignoreCase = true)) {
+                        if (outFile.length() > 512L * 1024L) {
+                            outFile.delete()
+                            error("SVG 图标文件体积超过 512 KB 上限: ${entry.name}")
+                        }
+                        val sanitized = sanitizeIconSvgXml(outFile.readText(Charsets.UTF_8))
+                        if (sanitized == null) {
+                            outFile.delete()
+                        } else {
+                            outFile.writeText(sanitized, Charsets.UTF_8)
                         }
                     }
                     zis.closeEntry()
@@ -1210,7 +1705,10 @@ object ThemePackRepository {
                     ThemePackSlot.AI_AVATAR -> targetAssets.copy(aiAvatar = relPath)
                 }
                 val updated = if (editDarkVariant) {
-                    editablePack.manifest.copy(schemaVersion = 3, darkAssets = newAssets)
+                    editablePack.manifest.copy(
+                        schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                        darkAssets = newAssets,
+                    )
                 } else {
                     editablePack.manifest.copy(assets = newAssets)
                 }
@@ -1237,39 +1735,297 @@ object ThemePackRepository {
             val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
             val dir = editablePack.installedDir ?: error("主题包目录无效")
             val editDarkVariant = forDark && editablePack.isDualMode
-            val targetAssets = if (editDarkVariant) editablePack.manifest.darkAssets else editablePack.manifest.assets
-            val targetRel = when (slot) {
-                ThemePackSlot.TOPBAR_BG -> targetAssets.topbarBg
-                ThemePackSlot.USER_BUBBLE_BG -> targetAssets.userBubbleBg
-                ThemePackSlot.COMPOSER_BG -> targetAssets.composerBg
-                ThemePackSlot.COMPOSER_PEEK -> targetAssets.composerPeek
+            fun pathForSlot(spec: ThemePackAssetsSpec): String? = when (slot) {
+                ThemePackSlot.TOPBAR_BG -> spec.topbarBg
+                ThemePackSlot.USER_BUBBLE_BG -> spec.userBubbleBg
+                ThemePackSlot.COMPOSER_BG -> spec.composerBg
+                ThemePackSlot.COMPOSER_PEEK -> spec.composerPeek
                 else -> null
             }
-            targetRel?.let { File(dir, it.trimStart('/')).delete() }
-            optionalSlotCandidateRelativePaths(slot).forEach { rel ->
-                if (editDarkVariant) {
-                    File(dir, "dark/${rel.removePrefix("assets/")}").delete()
-                    File(dir, "assets/dark/${rel.removePrefix("assets/")}").delete()
-                } else {
-                    File(dir, rel).delete()
+            fun clearPathInSpec(spec: ThemePackAssetsSpec): ThemePackAssetsSpec = when (slot) {
+                ThemePackSlot.TOPBAR_BG -> spec.copy(topbarBg = null)
+                ThemePackSlot.USER_BUBBLE_BG -> spec.copy(userBubbleBg = null)
+                ThemePackSlot.COMPOSER_BG -> spec.copy(composerBg = null)
+                ThemePackSlot.COMPOSER_PEEK -> spec.copy(composerPeek = null)
+                else -> spec
+            }
+            val darkHadValue = editDarkVariant && !pathForSlot(editablePack.manifest.darkAssets).isNullOrBlank()
+            // 深色模式下若 darkAssets 本身未单独覆写而是回退到共享 light assets，则一并清除共享槽位，避免“清除后纹丝不动”
+            val clearLightToo = !editDarkVariant || !darkHadValue
+            if (editDarkVariant) {
+                pathForSlot(editablePack.manifest.darkAssets)?.let { safeResolvePackFile(dir, it)?.delete() }
+                optionalSlotCandidateRelativePaths(slot).forEach { rel ->
+                    safeResolvePackFile(dir, "dark/${rel.removePrefix("assets/")}")?.delete()
+                    safeResolvePackFile(dir, "assets/dark/${rel.removePrefix("assets/")}")?.delete()
+                }
+            }
+            if (clearLightToo) {
+                pathForSlot(editablePack.manifest.assets)?.let { safeResolvePackFile(dir, it)?.delete() }
+                optionalSlotCandidateRelativePaths(slot).forEach { rel ->
+                    safeResolvePackFile(dir, rel)?.delete()
                 }
             }
 
-            val newAssets = when (slot) {
-                ThemePackSlot.TOPBAR_BG -> targetAssets.copy(topbarBg = null)
-                ThemePackSlot.USER_BUBBLE_BG -> targetAssets.copy(userBubbleBg = null)
-                ThemePackSlot.COMPOSER_BG -> targetAssets.copy(composerBg = null)
-                ThemePackSlot.COMPOSER_PEEK -> targetAssets.copy(composerPeek = null)
-                else -> targetAssets
-            }
-            val updated = if (editDarkVariant) {
-                editablePack.manifest.copy(darkAssets = newAssets)
-            } else {
-                editablePack.manifest.copy(assets = newAssets)
-            }
+            val updated = editablePack.manifest.copy(
+                assets = if (clearLightToo) clearPathInSpec(editablePack.manifest.assets) else editablePack.manifest.assets,
+                darkAssets = if (editDarkVariant) clearPathInSpec(editablePack.manifest.darkAssets) else editablePack.manifest.darkAssets,
+            )
             File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
             refreshSync(appCtx)
             resolveLocalDir(dir) ?: error("更新主题包失败")
+        }
+    }
+
+    /**
+     * 替换子主题包内某个 UI 图标槽位（支持 SVG 矢量及 PNG / WebP / JPG 透明图标）。
+     * - SVG 文件会进行安全清洗与 AndroidSVG 合法性校验，以原矢量形式保存；
+     * - 位图文件自动缩放至 256px 以内并保留完整 Alpha 透明通道保存为 PNG。
+     */
+    suspend fun replaceIconImage(
+        context: Context,
+        pack: ResolvedThemePack,
+        slot: ThemePackIconSlot,
+        iconUri: Uri,
+        forDark: Boolean = false,
+    ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appCtx = context.applicationContext
+            val rawBytes = appCtx.contentResolver.openInputStream(iconUri)?.use {
+                readBoundedBytes(it, MAX_ICON_FILE_BYTES, "所选图标文件超过 8 MB 上限")
+            } ?: error("无法读取所选图标")
+            if (rawBytes.isEmpty()) error("所选图标文件为空")
+
+            val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
+            val dir = editablePack.installedDir ?: error("主题包目录无效")
+            val editDarkVariant = forDark && editablePack.isDualMode
+            val iconsRelDir = if (editDarkVariant) "assets/dark/icons" else "assets/icons"
+            val iconsDir = File(dir, iconsRelDir).apply { mkdirs() }
+
+            // 清理该槽位旧扩展名文件，避免残影命中 fallback
+            deleteIconVariantFiles(dir, slot.fileBase, editDarkVariant)
+            val oldTargetIcons = if (editDarkVariant) editablePack.manifest.darkIcons else editablePack.manifest.icons
+            oldTargetIcons.pathFor(slot)?.let { safeResolvePackFile(dir, it)?.delete() }
+
+            val mime = appCtx.contentResolver.getType(iconUri).orEmpty().lowercase(Locale.US)
+            val looksSvg = mime.contains("svg") || looksLikeSvgBytes(rawBytes)
+            val outRelPath = if (looksSvg) {
+                val svgText = sanitizeIconSvgXml(rawBytes.toString(Charsets.UTF_8))
+                    ?: error("无法解析该 SVG 图标文件")
+                runCatching { SVG.getFromString(svgText) }.onFailure {
+                    error("SVG 图标格式无效或不受支持")
+                }
+                val fileName = "${slot.fileBase}.svg"
+                File(iconsDir, fileName).writeText(svgText, Charsets.UTF_8)
+                "$iconsRelDir/$fileName"
+            } else {
+                val bmp = decodeSampledBitmap(rawBytes, maxSide = 256)
+                    ?: error("不支持的图标格式（支持 SVG / PNG / WebP / JPG）")
+                try {
+                    val fileName = "${slot.fileBase}.png"
+                    FileOutputStream(File(iconsDir, fileName)).use { fos ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    }
+                    "$iconsRelDir/$fileName"
+                } finally {
+                    bmp.recycle()
+                }
+            }
+
+            val updatedEntries = oldTargetIcons.entries.toMutableMap().apply {
+                put(slot.key, outRelPath)
+            }
+            val newIconsSpec = oldTargetIcons.copy(entries = updatedEntries)
+            val updated = if (editDarkVariant) {
+                editablePack.manifest.copy(
+                    schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                    darkIcons = newIconsSpec,
+                )
+            } else {
+                editablePack.manifest.copy(
+                    schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                    icons = newIconsSpec,
+                )
+            }
+            File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
+            refreshSync(appCtx)
+            resolveLocalDir(dir) ?: error("更新主题包图标失败")
+        }
+    }
+
+    /**
+     * 恢复某个 UI 图标槽位为系统默认图标。
+     */
+    suspend fun clearIconImage(
+        context: Context,
+        pack: ResolvedThemePack,
+        slot: ThemePackIconSlot,
+        forDark: Boolean = false,
+    ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appCtx = context.applicationContext
+            val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
+            val dir = editablePack.installedDir ?: error("主题包目录无效")
+            val editDarkVariant = forDark && editablePack.isDualMode
+            val darkHadIcon = editDarkVariant && !editablePack.manifest.darkIcons.pathFor(slot).isNullOrBlank()
+            // 深色模式下若 darkIcons 未单独覆写而是回退到共享 icons，则同步清除共享槽位以真正恢复默认图标
+            val clearLightToo = !editDarkVariant || !darkHadIcon
+            if (editDarkVariant) {
+                editablePack.manifest.darkIcons.pathFor(slot)?.let { safeResolvePackFile(dir, it)?.delete() }
+                deleteIconVariantFiles(dir, slot.fileBase, darkVariant = true)
+            }
+            if (clearLightToo) {
+                editablePack.manifest.icons.pathFor(slot)?.let { safeResolvePackFile(dir, it)?.delete() }
+                deleteIconVariantFiles(dir, slot.fileBase, darkVariant = false)
+            }
+            fun stripSlot(spec: ThemePackIconsSpec): ThemePackIconsSpec = spec.copy(
+                entries = spec.entries.toMutableMap().apply {
+                    remove(slot.key)
+                    remove(slot.fileBase)
+                },
+            )
+            val updated = editablePack.manifest.copy(
+                icons = if (clearLightToo) stripSlot(editablePack.manifest.icons) else editablePack.manifest.icons,
+                darkIcons = if (editDarkVariant) stripSlot(editablePack.manifest.darkIcons) else editablePack.manifest.darkIcons,
+            )
+            File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
+            refreshSync(appCtx)
+            resolveLocalDir(dir) ?: error("清除主题包图标失败")
+        }
+    }
+
+    /**
+     * 替换主题包专属桌面快捷图标（512×512 PNG，居中裁切）。
+     */
+    suspend fun replaceAppIcon(
+        context: Context,
+        pack: ResolvedThemePack,
+        imageUri: Uri,
+        forDark: Boolean = false,
+    ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appCtx = context.applicationContext
+            val rawBytes = appCtx.contentResolver.openInputStream(imageUri)?.use {
+                readBoundedBytes(it, MAX_ICON_FILE_BYTES, "所选桌面图标超过 8 MB 上限")
+            } ?: error("无法读取所选图片")
+            val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
+            val dir = editablePack.installedDir ?: error("主题包目录无效")
+            val editDarkVariant = forDark && editablePack.isDualMode
+            val iconsRelDir = if (editDarkVariant) "assets/dark/icons" else "assets/icons"
+            val iconsDir = File(dir, iconsRelDir).apply { mkdirs() }
+            deleteIconVariantFiles(dir, "app_icon", editDarkVariant)
+            val oldAppIconRel = if (editDarkVariant) editablePack.manifest.darkIcons.appIcon else editablePack.manifest.icons.appIcon
+            oldAppIconRel?.let { safeResolvePackFile(dir, it)?.delete() }
+
+            val mime = appCtx.contentResolver.getType(imageUri).orEmpty().lowercase(Locale.US)
+            val looksSvg = mime.contains("svg") || looksLikeSvgBytes(rawBytes)
+            val relPath = if (looksSvg) {
+                val svgText = sanitizeIconSvgXml(rawBytes.toString(Charsets.UTF_8))
+                    ?: error("无法解析该 SVG 桌面图标")
+                runCatching { SVG.getFromString(svgText) }.onFailure {
+                    error("SVG 图标格式无效或不受支持")
+                }
+                File(iconsDir, "app_icon.svg").writeText(svgText, Charsets.UTF_8)
+                "$iconsRelDir/app_icon.svg"
+            } else {
+                val bmp = decodeSampledBitmap(rawBytes, maxSide = 768) ?: error("不支持的图片格式")
+                try {
+                    val side = minOf(bmp.width, bmp.height).coerceAtLeast(1)
+                    val crop = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
+                    val scaled = Bitmap.createScaledBitmap(crop, 512, 512, true)
+                    try {
+                        FileOutputStream(File(iconsDir, "app_icon.png")).use { fos ->
+                            scaled.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                        }
+                    } finally {
+                        if (scaled !== crop) scaled.recycle()
+                        crop.recycle()
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+                "$iconsRelDir/app_icon.png"
+            }
+            val updated = if (editDarkVariant) {
+                editablePack.manifest.copy(
+                    schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                    darkIcons = editablePack.manifest.darkIcons.copy(appIcon = relPath),
+                )
+            } else {
+                editablePack.manifest.copy(
+                    schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                    icons = editablePack.manifest.icons.copy(appIcon = relPath),
+                )
+            }
+            File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
+            refreshSync(appCtx)
+            resolveLocalDir(dir) ?: error("更新桌面图标失败")
+        }
+    }
+
+    /**
+     * 切换当前主题包的图标着色策略（AUTO / TINT / ORIGINAL）。
+     */
+    suspend fun updateIconTintMode(
+        context: Context,
+        pack: ResolvedThemePack,
+        tintMode: ThemePackIconTintMode,
+        forDark: Boolean = false,
+    ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appCtx = context.applicationContext
+            val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
+            val dir = editablePack.installedDir ?: error("主题包目录无效")
+            val editDarkVariant = forDark && editablePack.isDualMode && editablePack.manifest.darkIcons.hasAnyIcon
+            val updated = if (editDarkVariant) {
+                editablePack.manifest.copy(
+                    schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                    darkIcons = editablePack.manifest.darkIcons.copy(tintMode = tintMode.key),
+                )
+            } else {
+                editablePack.manifest.copy(
+                    schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                    icons = editablePack.manifest.icons.copy(tintMode = tintMode.key),
+                )
+            }
+            File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
+            refreshSync(appCtx)
+            resolveLocalDir(dir) ?: error("保存图标着色策略失败")
+        }
+    }
+
+    private fun deleteIconVariantFiles(dir: File, fileBase: String, darkVariant: Boolean) {
+        val prefixes = if (darkVariant) {
+            listOf("dark/icons", "assets/dark/icons")
+        } else {
+            listOf("icons", "assets/icons")
+        }
+        val exts = listOf("svg", "png", "webp", "jpg", "jpeg")
+        for (p in prefixes) {
+            for (ext in exts) {
+                File(dir, "$p/$fileBase.$ext").delete()
+            }
+        }
+    }
+
+    private fun looksLikeSvgBytes(bytes: ByteArray): Boolean {
+        val probeLen = minOf(bytes.size, 512)
+        val head = String(bytes, 0, probeLen, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        return head.contains("<svg", ignoreCase = true)
+    }
+
+    private fun sanitizeIconSvgXml(rawSvg: String): String? {
+        val cleaned = rawSvg.replace(Regex("<script\\b[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), "")
+        val start = cleaned.indexOf("<svg", ignoreCase = true)
+        val end = cleaned.lastIndexOf("</svg>", ignoreCase = true)
+        if (start < 0 || end < start) return null
+        val slice = cleaned.substring(start, end + 6).trim()
+        return if (slice.contains("xmlns=", ignoreCase = true)) {
+            slice
+        } else {
+            slice.replaceFirst(
+                Regex("<svg\\b", RegexOption.IGNORE_CASE),
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"",
+            )
         }
     }
 
@@ -1306,12 +2062,12 @@ object ThemePackRepository {
             val dir = editablePack.installedDir ?: error("主题包目录无效")
             val assetsDir = File(dir, "assets").apply { mkdirs() }
             invalidatePackFontCaches(dir, listOf(editablePack.manifest.assets.uiFont))
-            editablePack.manifest.assets.uiFont?.let { File(dir, it.trimStart('/')).delete() }
+            editablePack.manifest.assets.uiFont?.let { safeResolvePackFile(dir, it)?.delete() }
             File(assetsDir, "ui_font.ttf").delete()
             File(assetsDir, "ui_font.otf").delete()
             File(assetsDir, fileName).writeBytes(bytes)
             val updated = editablePack.manifest.copy(
-                schemaVersion = 2,
+                schemaVersion = maxOf(editablePack.manifest.schemaVersion, 2),
                 assets = editablePack.manifest.assets.copy(uiFont = "assets/$fileName"),
                 typography = editablePack.manifest.typography.copy(uiFontPreset = "custom"),
             )
@@ -1344,7 +2100,7 @@ object ThemePackRepository {
             val dir = editablePack.installedDir ?: error("主题包目录无效")
             if (clearBundledFont) {
                 invalidatePackFontCaches(dir, listOf(editablePack.manifest.assets.uiFont))
-                editablePack.manifest.assets.uiFont?.let { File(dir, it.trimStart('/')).delete() }
+                editablePack.manifest.assets.uiFont?.let { safeResolvePackFile(dir, it)?.delete() }
                 File(dir, "assets/ui_font.ttf").delete()
                 File(dir, "assets/ui_font.otf").delete()
                 File(dir, "ui_font.ttf").delete()
@@ -1352,7 +2108,7 @@ object ThemePackRepository {
             }
             val old = editablePack.manifest
             val updated = old.copy(
-                schemaVersion = 2,
+                schemaVersion = maxOf(old.schemaVersion, 2),
                 name = name.trim().ifEmpty { old.name },
                 layoutArchetype = layoutArchetype.key,
                 palette = if (accentArgb != null) old.palette.copy(accentArgb = accentArgb) else old.palette,
@@ -1378,9 +2134,14 @@ object ThemePackRepository {
         val assetsDir = File(destDir, "assets").apply { mkdirs() }
         val am = context.assets
         val baseAssetPath = "$BUILT_IN_ASSET_ROOT/${pack.id}"
-        (pack.manifest.assets.allPaths() + pack.manifest.darkAssets.allPaths()).distinct().forEach { rel ->
+        (
+            pack.manifest.assets.allPaths() +
+                pack.manifest.darkAssets.allPaths() +
+                pack.manifest.icons.allPaths() +
+                pack.manifest.darkIcons.allPaths()
+            ).distinct().forEach { rel ->
             val bytes = readAssetBytes(context, pack, rel) ?: return@forEach
-            val out = File(destDir, rel.trimStart('/'))
+            val out = safeResolvePackFile(destDir, rel) ?: return@forEach
             out.parentFile?.mkdirs()
             out.writeBytes(bytes)
         }
@@ -1445,7 +2206,12 @@ object ThemePackRepository {
             }
             putEntry("manifest.json", serializeThemePackManifestJson(pack.manifest).toByteArray(Charsets.UTF_8))
 
-            val assetPaths = (pack.manifest.assets.allPaths() + pack.manifest.darkAssets.allPaths())
+            val assetPaths = (
+                pack.manifest.assets.allPaths() +
+                    pack.manifest.darkAssets.allPaths() +
+                    pack.manifest.icons.allPaths() +
+                    pack.manifest.darkIcons.allPaths()
+                )
                 .map { it.trimStart('/') }
                 .distinct()
 
@@ -1457,15 +2223,25 @@ object ThemePackRepository {
         return baos.toByteArray()
     }
 
+    private fun safeResolvePackFile(dir: File, relativePath: String?): File? {
+        val safeRel = sanitizeZipEntryRelativePath(relativePath ?: return null) ?: return null
+        return runCatching {
+            val canonicalRoot = dir.canonicalPath + File.separator
+            val candidate = File(dir, safeRel)
+            if (candidate.canonicalPath.startsWith(canonicalRoot)) candidate else null
+        }.getOrNull()
+    }
+
     private fun readAssetBytes(context: Context, pack: ResolvedThemePack, rel: String): ByteArray? {
-        val clean = rel.trimStart('/')
+        val clean = sanitizeZipEntryRelativePath(rel) ?: return null
         val candidates = listOf(clean, clean.removePrefix("assets/"), "assets/${clean.removePrefix("assets/")}").distinct()
         for (cand in candidates) {
             val bytes = runCatching {
                 if (pack.isBuiltIn) {
                     context.assets.open("$BUILT_IN_ASSET_ROOT/${pack.id}/$cand").use { it.readBytes() }
                 } else {
-                    val f = File(pack.installedDir ?: return null, cand)
+                    val dir = pack.installedDir ?: return null
+                    val f = safeResolvePackFile(dir, cand) ?: return@runCatching null
                     if (f.isFile) f.readBytes() else null
                 }
             }.getOrNull()

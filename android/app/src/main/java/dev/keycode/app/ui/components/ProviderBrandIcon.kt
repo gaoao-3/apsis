@@ -183,10 +183,28 @@ fun KcIcon(
     size: Dp = 20.dp,
     tint: Color = LocalKeyCodePalette.current.foreground,
 ) {
-    Icon(
-        painter = painterResource(id = resId),
-        contentDescription = contentDescription,
-        tint = tint,
-        modifier = modifier.size(size),
-    )
+    val iconSlot = drawableResToThemePackIconSlot(resId)
+    if (iconSlot != null) {
+        ThemePackIconOrFallback(
+            slot = iconSlot,
+            size = size,
+            tint = tint,
+            contentDescription = contentDescription,
+            modifier = modifier,
+        ) {
+            Icon(
+                painter = painterResource(id = resId),
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = modifier.size(size),
+            )
+        }
+    } else {
+        Icon(
+            painter = painterResource(id = resId),
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = modifier.size(size),
+        )
+    }
 }

@@ -204,6 +204,7 @@ import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.BottomDockRoundedMask
 import dev.keycode.app.ui.components.ChatTopRightExtensionOrb
 import dev.keycode.app.ui.components.ChatWorkspaceExtensionOverlay
+import dev.keycode.app.ui.components.themePackEnvironmentTouchPassThrough
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.scrollToConversationBottom
@@ -772,10 +773,26 @@ fun ChatScreen(
     ) {
     val activeThemePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val hasChatPackWallpaper = activeThemePack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG) != null
+    val chatEnvController = dev.keycode.app.ui.components.LocalThemePackEnvironment.current
+    val chatActivePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val isChatRunningForEnv = thread?.status == "running" || thread?.status == "waiting"
+    var prevChatRunningForEnv by remember(threadId) { mutableStateOf(isChatRunningForEnv) }
+    LaunchedEffect(isChatRunningForEnv, chatEnvController) {
+        chatEnvController?.updateAiThinking(isChatRunningForEnv)
+        if (prevChatRunningForEnv && !isChatRunningForEnv) {
+            chatEnvController?.onAiTurnFinished()
+        }
+        prevChatRunningForEnv = isChatRunningForEnv
+    }
+    DisposableEffect(chatEnvController) {
+        onDispose { chatEnvController?.updateAiThinking(false) }
+    }
+
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
+                .themePackEnvironmentTouchPassThrough(chatEnvController)
                 .background(palette.canvas),
     ) {
         // 底层内容区：被 chatBackdrop 捕获，供顶栏与底部输入框实时模糊折射。
@@ -1702,6 +1719,7 @@ fun ChatScreen(
                         pendingAttachments.clear()
                         if (outgoing.isNotBlank() && !outgoing.startsWith("/")) {
                             sentHistory = PromptStashStore.recordHistory(context, outgoing)
+                            chatEnvController?.onUserMessageSent(outgoing, chatActivePack?.pack?.manifest)
                         }
                         val shouldQueueLocally =
                             (thread?.status == "running" || thread?.status == "waiting") &&

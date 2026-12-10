@@ -76,5 +76,59 @@
     "topbarBg": "dark/topbar_bg.webp",
     "composerBg": "dark/composer_bg.webp",
     "aiAvatar": "dark/ai_avatar.webp"
+  },
+  "icons": {
+    "tintMode": "AUTO",
+    "menu": "icons/menu.svg",
+    "workspace": "icons/workspace.svg",
+    "host": "icons/host.svg",
+    "plus": "icons/plus.svg",
+    "send": "icons/send.svg",
+    "stop": "icons/stop.svg",
+    "mic": "icons/mic.svg",
+    "newChat": "icons/new_chat.svg",
+    "folder": "icons/folder.svg",
+    "search": "icons/search.svg",
+    "terminal": "icons/terminal.svg",
+    "settings": "icons/settings.svg"
+  },
+  "environment": {
+    "atmosphere": "GOLD_DUST",
+    "darkAtmosphere": "RAIN",
+    "tint": "#D4B475",
+    "darkTint": "#8FD8D4",
+    "parallaxDp": 10,
+    "companionQuotes": [
+      "展卷落墨，微尘浮金 ✨",
+      "轻划背景，纸间碎金会随风起舞",
+      "泡一壶清茶，慢慢打磨代码吧"
+    ],
+    "darkCompanionQuotes": [
+      "苔庭听雨，静心写代码 🌧️",
+      "雨丝斜落时，最适合排查疑难杂症",
+      "倾斜手机试试看雨幕景深微动～"
+    ],
+    "comboQuote": "朱印盖章！书斋彩蛋触发 ✨",
+    "darkComboQuote": "夜雨初霁，石灯笼为你点亮 🏮",
+    "easterEggs": [
+      {
+        "keywords": [
+          "喝茶",
+          "泡茶",
+          "歇会儿"
+        ],
+        "effect": "BURST",
+        "quote": "茶香氤氲，小憩片刻再出发 🍵"
+      },
+      {
+        "keywords": [
+          "下雨",
+          "夜雨",
+          "听雨"
+        ],
+        "effect": "CELEBRATE",
+        "quote": "苔庭夜雨声正好 🌧️"
+      }
+    ]
   }
 }

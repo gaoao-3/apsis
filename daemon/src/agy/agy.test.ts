@@ -1629,3 +1629,95 @@ test("autoReview 升级会阻止 accept-edits 自动放行，并持久化与广�
     cleanup();
   }
 });
+
+test("reapIdle 加速回收含子代理历史的空闲会话，并按上限优先驱逐子代理会话且不误杀忙碌会话", () => {
+  const { manager, db, cleanup } = makeTestManager();
+  try {
+    const internals = manager as unknown as {
+      sessions: Map<string, Record<string, unknown>>;
+      reapIdle(): void;
+    };
+
+    const makeIdleSession = (
+      title: string,
+      lastActivityAt: number,
+      hasSubagentActivity: boolean,
+      activeTurn: Record<string, unknown> | null = null,
+    ) => {
+      const thread = db.createThread({
+        projectId: null,
+        title,
+        cwd: "/tmp/keycode",
+        engine: "agy",
+      });
+      let killed = 0;
+      const session: Record<string, unknown> = {
+        threadId: thread.id,
+        channelId: "agy",
+        proc: {
+          pid: null,
+          isClosed: false,
+          notify() {},
+          kill() {
+            killed += 1;
+          },
+        },
+        sessionId: `s-${thread.id}`,
+        cwd: "/tmp/keycode",
+        accountId: null,
+        modelId: null,
+        lastActivityAt,
+        activeTurn,
+        models: [],
+        configOptions: [],
+        availableModes: [],
+        currentModeId: null,
+        permission: "follow",
+        settledExternally: false,
+        streamFlushTimer: null,
+        hasSubagentActivity,
+        queue: [],
+        pendingPermissions: new Map(),
+        pendingElicitations: new Map(),
+      };
+      internals.sessions.set(thread.id, session);
+      return { threadId: thread.id, getKilled: () => killed };
+    };
+
+    const now = Date.now();
+    // 1) 4 分钟前空闲：含子代理历史的应被 3 分钟 TTL 回收，普通会话保留
+    const agedSubagent = makeIdleSession("子代理过期", now - 4 * 60_000, true);
+    const agedNormal = makeIdleSession("普通未过期", now - 4 * 60_000, false);
+    internals.reapIdle();
+
+    assert.equal(internals.sessions.has(agedSubagent.threadId), false, "含子代理的空闲会话超 3 分钟应回收");
+    assert.equal(agedSubagent.getKilled(), 1, "回收时应调用 proc.kill()");
+    assert.equal(internals.sessions.has(agedNormal.threadId), true, "普通空闲会话 4 分钟内应保留");
+
+    // 2) 空闲会话数量超过上限（默认 2）：优先驱逐含子代理历史会话，绝不驱逐运行中会话
+    const recentSubagent = makeIdleSession("近期子代理", now - 5_000, true);
+    const recentNormal = makeIdleSession("近期普通", now - 10_000, false);
+    const busySession = makeIdleSession("忙碌会话", now - 20_000, true, {
+      messageId: "m-busy",
+      text: "",
+      thinking: "",
+      toolCalls: new Map(),
+      toolStartedAt: new Map(),
+      startedAt: now - 20_000,
+      usage: null,
+      contextUsed: 0,
+      contextWindow: 1_048_576,
+    });
+
+    internals.reapIdle();
+
+    assert.equal(internals.sessions.has(recentSubagent.threadId), false, "超上限时应优先驱逐含子代理历史的空闲会话");
+    assert.equal(recentSubagent.getKilled(), 1);
+    assert.equal(internals.sessions.has(agedNormal.threadId), true, "剩余普通空闲会话保留");
+    assert.equal(internals.sessions.has(recentNormal.threadId), true, "最新普通空闲会话保留");
+    assert.equal(internals.sessions.has(busySession.threadId), true, "忙碌会话绝不被驱逐");
+    assert.equal(busySession.getKilled(), 0);
+  } finally {
+    cleanup();
+  }
+});

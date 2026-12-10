@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { terminateProcessTree } from "../processTree.ts";
 
 export interface PiRpcStartOptions {
   readonly piBin: string;
@@ -29,10 +30,13 @@ interface PendingRpcCall {
  */
 export class PiRpcProcess extends EventEmitter {
   private child: ChildProcessWithoutNullStreams | null = null;
+  private detached = false;
   private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   private seq = 0;
   private pending = new Map<string, PendingRpcCall>();
   private closed = false;
+  private treeReaped = false;
+  private stopTimer: NodeJS.Timeout | null = null;
 
   start(opts: PiRpcStartOptions): void {
     if (this.child) return;
@@ -60,8 +64,11 @@ export class PiRpcProcess extends EventEmitter {
       args.push(...opts.extraArgs);
     }
 
+    this.detached = process.platform !== "win32";
+    this.treeReaped = false;
     const child = spawn(opts.piBin, args, {
       cwd: opts.cwd,
+      detached: this.detached,
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, ...(opts.env ?? {}) },
     });
@@ -83,8 +90,21 @@ export class PiRpcProcess extends EventEmitter {
     });
 
     child.on("exit", (code, signal) => {
+      const exitedPid = child.pid;
+      if (this.stopTimer) {
+        clearTimeout(this.stopTimer);
+        this.stopTimer = null;
+      }
       this.closed = true;
       this.child = null;
+      if (exitedPid && !this.treeReaped) {
+        this.treeReaped = true;
+        terminateProcessTree(exitedPid, {
+          detached: this.detached,
+          graceMs: 800,
+          skipRootSignaling: true,
+        });
+      }
       this.rejectAllPending(new Error(`pi exited (code=${code ?? "null"}, signal=${signal ?? "none"})`));
       this.emit("exit", { code, signal });
     });
@@ -163,20 +183,38 @@ export class PiRpcProcess extends EventEmitter {
     });
   }
 
-  stop(): void {
-    if (!this.child || this.closed) return;
+  stop(immediate = false): void {
+    const proc = this.child;
+    if (!proc || this.closed) return;
     this.closed = true;
+    const pid = proc.pid;
     try {
-      this.child.stdin.end();
+      proc.stdin.end();
     } catch {
       // ignore
     }
-    const proc = this.child;
-    setTimeout(() => {
-      if (!proc.killed) {
-        proc.kill("SIGTERM");
+    if (immediate) {
+      if (this.stopTimer) {
+        clearTimeout(this.stopTimer);
+        this.stopTimer = null;
       }
-    }, 1500);
+      if (!this.treeReaped) {
+        this.treeReaped = true;
+        terminateProcessTree(pid, { detached: this.detached, graceMs: 1200 });
+      }
+      return;
+    }
+    this.stopTimer = setTimeout(() => {
+      this.stopTimer = null;
+      if (this.treeReaped) return;
+      this.treeReaped = true;
+      terminateProcessTree(pid, { detached: this.detached, graceMs: 1500 });
+    }, 1000);
+    this.stopTimer.unref();
+  }
+
+  get pid(): number | undefined {
+    return this.child?.pid;
   }
 
   get isAlive(): boolean {

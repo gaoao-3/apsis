@@ -509,6 +509,69 @@ export class EngineRouter {
     return 0;
   }
 
+  /** 汇总当前托管的所有代理与子代理进程树（含子进程数与 RSS 内存占用）。 */
+  getProcessReport(): {
+    readonly sessions: ReadonlyArray<{
+      readonly threadId: string;
+      readonly engine: ThreadEngine;
+      readonly pid: number;
+      readonly busy: boolean;
+      readonly hasSubagentActivity: boolean;
+      readonly processCount: number;
+      readonly descendantCount: number;
+      readonly rssBytes: number;
+      readonly idleMs: number;
+    }>;
+    readonly totalSessions: number;
+    readonly idleSessions: number;
+    readonly totalProcesses: number;
+    readonly totalRssBytes: number;
+  } {
+    const sessions = [
+      ...this.agy.getManagedProcesses(),
+      ...this.pi.getManagedProcesses(),
+      ...this.harness.getManagedProcesses(),
+    ];
+    let idleSessions = 0;
+    let totalProcesses = 0;
+    let totalRssBytes = 0;
+    for (const s of sessions) {
+      if (!s.busy) idleSessions += 1;
+      totalProcesses += s.processCount;
+      totalRssBytes += s.rssBytes;
+    }
+    return {
+      sessions,
+      totalSessions: sessions.length,
+      idleSessions,
+      totalProcesses,
+      totalRssBytes,
+    };
+  }
+
+  /** 一键回收所有引擎的空闲代理/子代理进程树，返回本次释放的会话数、进程数与 RSS 字节数。 */
+  recycleAllIdleSessions(): {
+    readonly recycledSessions: number;
+    readonly reclaimedProcesses: number;
+    readonly reclaimedRssBytes: number;
+  } {
+    const before = this.getProcessReport();
+    let reclaimedProcesses = 0;
+    let reclaimedRssBytes = 0;
+    for (const s of before.sessions) {
+      if (!s.busy) {
+        reclaimedProcesses += s.processCount;
+        reclaimedRssBytes += s.rssBytes;
+      }
+    }
+    const recycledSessions = this.agy.recycleIdleSessions() + this.pi.recycleIdleSessions();
+    return {
+      recycledSessions,
+      reclaimedProcesses: recycledSessions > 0 ? reclaimedProcesses : 0,
+      reclaimedRssBytes: recycledSessions > 0 ? reclaimedRssBytes : 0,
+    };
+  }
+
   shutdown(): void {
     this.harness.shutdown();
     this.agy.shutdown();

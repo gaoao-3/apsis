@@ -76,5 +76,59 @@
     "topbarBg": "dark/topbar_bg.webp",
     "composerBg": "dark/composer_bg.webp",
     "aiAvatar": "dark/ai_avatar.webp"
+  },
+  "icons": {
+    "tintMode": "AUTO",
+    "menu": "icons/menu.svg",
+    "workspace": "icons/workspace.svg",
+    "host": "icons/host.svg",
+    "plus": "icons/plus.svg",
+    "send": "icons/send.svg",
+    "stop": "icons/stop.svg",
+    "mic": "icons/mic.svg",
+    "newChat": "icons/new_chat.svg",
+    "folder": "icons/folder.svg",
+    "search": "icons/search.svg",
+    "terminal": "icons/terminal.svg",
+    "settings": "icons/settings.svg"
+  },
+  "environment": {
+    "atmosphere": "STARFIELD",
+    "darkAtmosphere": "STARFIELD",
+    "tint": "#7C6DF2",
+    "darkTint": "#E8B954",
+    "parallaxDp": 12,
+    "companionQuotes": [
+      "星穹画板就绪，一起捕捉灵感 ✦",
+      "点一下背景可以唤出星尘涟漪哦",
+      "倾斜机身感受星轨立体视差！"
+    ],
+    "darkCompanionQuotes": [
+      "PERIGEE · 星轨指挥舱在线 ✦",
+      "流星随时划过，祝本轮构建一次通过",
+      "AI 思考时星海会加速闪烁 ✨"
+    ],
+    "comboQuote": "星阵共鸣！全屏星辉爆发 ✦",
+    "darkComboQuote": "流星雨模式已触发！许个愿吧 🌠",
+    "easterEggs": [
+      {
+        "keywords": [
+          "流星",
+          "星空",
+          "许愿"
+        ],
+        "effect": "METEOR",
+        "quote": "为你划过一片金色流星雨 🌠"
+      },
+      {
+        "keywords": [
+          "上线",
+          "部署",
+          "发射"
+        ],
+        "effect": "CELEBRATE",
+        "quote": "星舰点火，全链路升空 🚀"
+      }
+    ]
   }
 }

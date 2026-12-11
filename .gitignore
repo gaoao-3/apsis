@@ -41,11 +41,6 @@ android/.kotlin/
 *.jks
 keystore.properties
 
-# Desktop (Electron)
-desktop/node_modules/
-desktop/dist/
-desktop/release/
-
 # IDE & Editor
 .vscode/
 .idea/

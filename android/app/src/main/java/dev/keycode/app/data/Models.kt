@@ -437,6 +437,52 @@ data class AgySubagentListResponse(
 
 @Immutable
 @Serializable
+data class ManagedProcessItem(
+    val threadId: String = "",
+    val engine: String = "",
+    val pid: Int = 0,
+    val busy: Boolean = false,
+    val hasSubagentActivity: Boolean = false,
+    val processCount: Int = 0,
+    val descendantCount: Int = 0,
+    val rssBytes: Long = 0L,
+    val idleMs: Long = 0L,
+)
+
+@Immutable
+@Serializable
+data class AutoRecycleStatsDto(
+    val enabled: Boolean = true,
+    val subagentIdleReapMs: Long = 180_000L,
+    val normalIdleReapMs: Long = 600_000L,
+    val maxIdleAgySessions: Int = 2,
+    val autoRecycledSessions: Int = 0,
+    val autoReclaimedRssBytes: Long = 0L,
+    val lastAutoRecycledAt: String? = null,
+)
+
+@Immutable
+@Serializable
+data class ProcessReportResponse(
+    val sessions: List<ManagedProcessItem> = emptyList(),
+    val totalSessions: Int = 0,
+    val idleSessions: Int = 0,
+    val totalProcesses: Int = 0,
+    val totalRssBytes: Long = 0L,
+    val autoRecycle: AutoRecycleStatsDto? = null,
+)
+
+@Immutable
+@Serializable
+data class ProcessRecycleResponse(
+    val recycledSessions: Int = 0,
+    val reclaimedProcesses: Int = 0,
+    val reclaimedRssBytes: Long = 0L,
+    val threadId: String? = null,
+)
+
+@Immutable
+@Serializable
 data class AgySubagentTranscript(
     val childId: String = "",
     val parentId: String = "",

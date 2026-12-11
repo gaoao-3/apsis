@@ -1717,6 +1717,13 @@ test("reapIdle 加速回收含子代理历史的空闲会话，并按上限优�
     assert.equal(internals.sessions.has(recentNormal.threadId), true, "最新普通空闲会话保留");
     assert.equal(internals.sessions.has(busySession.threadId), true, "忙碌会话绝不被驱逐");
     assert.equal(busySession.getKilled(), 0);
+
+    const autoStats = manager.getAutoRecycleStats();
+    assert.equal(autoStats.enabled, true);
+    assert.equal(autoStats.autoRecycledSessions, 2, "自动回收计数应累计两次主动驱逐");
+    assert.ok(autoStats.lastAutoRecycledAt, "应记录最近自动回收时间戳");
+    assert.ok(autoStats.subagentIdleReapMs > 0);
+    assert.ok(autoStats.maxIdleAgySessions >= 1);
   } finally {
     cleanup();
   }

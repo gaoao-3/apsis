@@ -105,6 +105,7 @@ const AGY_LONG_COMMAND_INSTRUCTIONS = `执行构建、测试、安装依赖等�
 1. run_command 必须设置 WaitMsBeforeAsync=1800000、RunPersistent=false，不得使用 &、nohup 或主动转后台。
 2. 若工具仍将命令转为后台，必须持续读取输出并等待进程退出；未获得最终退出码和成功/失败结果前，不得结束回合，也不得仅回复“仍在运行”。
 3. 在 KeyCode 仓库验证 daemon 时，统一执行 daemon/scripts/test.sh，不要依赖沙盒默认的 node/npx 版本。
+4. 通过 invoke_subagent 派发的子代理在任务完成且结果已汇总、改动已合并后，若无需继续追问，应及时调用 manage_subagents(action="kill") 主动回收闲置子代理并释放其工作区与内存。
 
 ${APSIS_CLIENT_RENDER_INSTRUCTIONS}`;
 
@@ -1038,6 +1039,9 @@ export class AgySessionManager {
   private readonly sessions = new Map<string, ManagedAgySession>();
   private readonly ensureInFlight = new Map<string, Promise<ManagedAgySession>>();
   private readonly sessionEpochs = new Map<string, number>();
+  private autoRecycledSessions = 0;
+  private autoReclaimedRssBytes = 0;
+  private lastAutoRecycledAt: string | null = null;
   private readonly reaper: NodeJS.Timeout;
   private readonly health: AgyAccountHealthStore;
   private readonly meta: AgyAccountMetaStore;
@@ -2439,10 +2443,39 @@ export class AgySessionManager {
     const toEvict = idleCandidates.length - MAX_IDLE_AGY_SESSIONS;
     let evicted = 0;
     for (const victim of idleCandidates.slice(0, toEvict)) {
-      this.disposeSession(victim.threadId);
+      this.autoDisposeSession(victim);
       evicted += 1;
     }
     return evicted;
+  }
+
+  private autoDisposeSession(managed: ManagedAgySession): void {
+    const pid = managed.proc.pid;
+    const rss = pid ? inspectProcessTree(pid).totalRssBytes : 0;
+    this.disposeSession(managed.threadId);
+    this.autoRecycledSessions += 1;
+    this.autoReclaimedRssBytes += rss;
+    this.lastAutoRecycledAt = new Date().toISOString();
+  }
+
+  getAutoRecycleStats(): {
+    readonly enabled: boolean;
+    readonly subagentIdleReapMs: number;
+    readonly normalIdleReapMs: number;
+    readonly maxIdleAgySessions: number;
+    readonly autoRecycledSessions: number;
+    readonly autoReclaimedRssBytes: number;
+    readonly lastAutoRecycledAt: string | null;
+  } {
+    return {
+      enabled: true,
+      subagentIdleReapMs: SUBAGENT_IDLE_REAP_MS,
+      normalIdleReapMs: IDLE_REAP_MS,
+      maxIdleAgySessions: MAX_IDLE_AGY_SESSIONS,
+      autoRecycledSessions: this.autoRecycledSessions,
+      autoReclaimedRssBytes: this.autoReclaimedRssBytes,
+      lastAutoRecycledAt: this.lastAutoRecycledAt,
+    };
   }
 
   getManagedProcesses(): Array<{
@@ -2517,7 +2550,7 @@ export class AgySessionManager {
         }
         const effectiveCutoff = managed.hasSubagentActivity ? subagentCutoff : cutoff;
         if (managed.lastActivityAt < effectiveCutoff) {
-          this.disposeSession(threadId);
+          this.autoDisposeSession(managed);
         }
         continue;
       }
@@ -3000,6 +3033,11 @@ export class AgySessionManager {
       type: "stream.delta",
       payload: { threadId: managed.threadId, liveStream: null },
     });
+
+    // 若本回合涉及子代理活动且当前已无运行中子代理，立刻按 LRU 上限清扫其余空闲进程，无需苦等 60 秒轮询
+    if (managed.hasSubagentActivity && !this.hasLiveSubagents(managed)) {
+      this.enforceIdleSessionCap(managed.threadId);
+    }
   }
 
   /**

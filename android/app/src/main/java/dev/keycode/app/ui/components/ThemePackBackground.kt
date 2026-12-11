@@ -490,16 +490,42 @@ fun resolveThemePackUserBubbleShape(
     fallback: Shape,
 ): Shape {
     if (active == null) return fallback
-    val baseCorner = active.effectiveBubbleCornerDp
-    val tail = if (active.pack.manifest.bubble.asymmetricTail) (baseCorner / 3).coerceIn(4, 8) else baseCorner
-    return when (active.effectiveLayout) {
-        ThemePackLayoutArchetype.ORBIT_FLOAT ->
-            RoundedCornerShape(topStart = (baseCorner + 4).coerceAtMost(28).dp, topEnd = (baseCorner + 4).coerceAtMost(28).dp, bottomStart = (baseCorner + 4).coerceAtMost(28).dp, bottomEnd = tail.dp)
-        ThemePackLayoutArchetype.ATELIER_RAIL ->
-            RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 4.dp)
-        ThemePackLayoutArchetype.ZEN_SCROLL ->
-            RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomStart = 12.dp, bottomEnd = 12.dp)
-        ThemePackLayoutArchetype.FOLIO_STAGE ->
-            RoundedCornerShape(topStart = baseCorner.dp, topEnd = baseCorner.dp, bottomStart = baseCorner.dp, bottomEnd = tail.dp)
+    val tokens = active.layoutTokens
+    val resolvedCorner = (
+        tokens.userBubbleCornerOverrideDp
+            ?: (active.effectiveBubbleCornerDp + tokens.userBubbleCornerOffsetDp)
+        ).coerceIn(6, 28)
+    val tail = if (tokens.userBubbleSymmetrical || !active.pack.manifest.bubble.asymmetricTail) {
+        resolvedCorner
+    } else {
+        (resolvedCorner / 3).coerceIn(4, 8)
     }
+    return RoundedCornerShape(
+        topStart = resolvedCorner.dp,
+        topEnd = resolvedCorner.dp,
+        bottomStart = resolvedCorner.dp,
+        bottomEnd = tail.dp,
+    )
+}
+
+/**
+ * 根据当前布局骨架生成顶栏中央胶囊形态（>= 50dp 视为全圆胶囊）。
+ */
+fun resolveThemePackTopBarCapsuleShape(
+    active: ActiveThemePackState?,
+    fallback: Shape,
+): Shape {
+    val corner = active?.layoutTokens?.topBarCapsuleCornerDp ?: return fallback
+    return if (corner >= 50) CircleShape else RoundedCornerShape(corner.dp)
+}
+
+/**
+ * 根据当前布局骨架生成顶栏左右功能球形态（>= 50dp 视为全圆球）。
+ */
+fun resolveThemePackTopBarOrbShape(
+    active: ActiveThemePackState?,
+    fallback: Shape,
+): Shape {
+    val corner = active?.layoutTokens?.topBarOrbCornerDp ?: return fallback
+    return if (corner >= 50) CircleShape else RoundedCornerShape(corner.dp)
 }

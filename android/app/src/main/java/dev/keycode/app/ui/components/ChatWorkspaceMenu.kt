@@ -69,6 +69,7 @@ fun ChatTopRightExtensionOrb(
     isMiniPipActive: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    shape: androidx.compose.ui.graphics.Shape = CircleShape,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -79,7 +80,7 @@ fun ChatTopRightExtensionOrb(
         modifier = modifier
             .size(38.dp)
             .springPress(0.90f)
-            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+            .liquidGlassPill(shape = shape, dark = dark, baseColor = palette.card)
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onToggle()

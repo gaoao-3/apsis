@@ -221,14 +221,241 @@ data class ThemePackEnvironmentSpec(
 }
 
 /**
- * Apsis 原创布局骨架：控制聊天与主界面的空间密度、气泡形态与卡片呼吸感。
+ * AI 回复承载面视觉骨架风格。
+ */
+enum class ThemePackAiCardChrome {
+    /** 画卷折纸卡：柔雾承托 + 顶部书签强调细线 */
+    FOLIO_CARD,
+    /** 沉浸浮岛：大圆角通透胶囊 + 立体高光边缘 */
+    FLOATING_ISLAND,
+    /** 画室工作台：利落建筑方角 + 左侧 3dp 强调边轨 */
+    ATELIER_RAIL,
+    /** 禅意文档流：无框阅读 + 左侧极细呼吸边线 */
+    ZEN_FRAMELESS,
+}
+
+enum class ThemePackHomeHeroAlignment {
+    START,
+    CENTER,
+}
+
+/**
+ * 统一的布局骨架视觉 Token，由 [ThemePackLayoutArchetype] 派生，
+ * 贯穿聊天页（顶栏 / 消息列表 / AI 卡片 / 用户气泡 / 底栏输入框）、主界面与侧边栏。
+ */
+@Immutable
+data class ThemePackLayoutTokens(
+    val archetype: ThemePackLayoutArchetype,
+    val shortTrait: String,
+    // 聊天列表空间节奏
+    val chatHorizontalPaddingDp: Int,
+    val chatItemSpacingDp: Int,
+    val topSafeMultiplier: Float,
+    // 顶栏几何与边距
+    val topBarHorizontalPaddingDp: Int,
+    val topBarCapsuleCornerDp: Int,
+    val topBarOrbCornerDp: Int,
+    val topBarAccentHairline: Boolean,
+    // AI 回复承载面
+    val aiCardChrome: ThemePackAiCardChrome,
+    val aiCardCornerDp: Int,
+    val aiCardTopStartCornerDp: Int,
+    val aiCardAlphaMultiplier: Float,
+    val aiCardHorizontalPaddingDp: Int,
+    val aiCardVerticalPaddingDp: Int,
+    // 用户气泡
+    val userBubbleCornerOffsetDp: Int,
+    val userBubbleCornerOverrideDp: Int?,
+    val userBubbleSymmetrical: Boolean,
+    val userBubbleBorderWidthDp: Float,
+    val userBubbleAccentBorder: Boolean,
+    val userBubbleAlphaMultiplier: Float,
+    // 底栏输入框
+    val composerCornerDp: Int,
+    val composerHorizontalMarginDp: Int,
+    val composerBottomMarginDp: Int,
+    val composerTopAccentHairline: Boolean,
+    val composerLeftAccentRail: Boolean,
+    // 主界面骨架排版
+    val homeHeroAlignment: ThemePackHomeHeroAlignment,
+    val homeHorizontalPaddingDp: Int,
+    val homeSectionSpacingDp: Int,
+    val homeCardCornerDp: Int,
+    val homeCardAlphaMultiplier: Float,
+    val homeShowLeftAccentRail: Boolean,
+    val homeCompactGlanceStrip: Boolean,
+    // 侧边抽屉卡片圆角
+    val drawerCardCornerDp: Int,
+    // Kmeer 风格核心结构形态开关
+    val useFolioStageSheet: Boolean = false,
+    val useSplitOrbitDrawer: Boolean = false,
+    val useRightThumbRail: Boolean = false,
+    val useZenManuscript: Boolean = false,
+)
+
+/**
+ * Apsis 原创布局骨架：控制聊天与主界面的空间结构、顶栏/底栏几何、气泡形态与卡片呼吸感。
  */
 enum class ThemePackLayoutArchetype(val key: String, val label: String, val subtitle: String) {
-    FOLIO_STAGE("FOLIO_STAGE", "画卷承托", "顶部安全窗 + 温润折纸卡片"),
-    ORBIT_FLOAT("ORBIT_FLOAT", "沉浸浮岛", "通透悬浮胶囊 + 宽阔顶窗"),
-    ATELIER_RAIL("ATELIER_RAIL", "画室工作台", "紧凑高信息密度 + 强调边线"),
-    ZEN_SCROLL("ZEN_SCROLL", "禅意文档流", "宽行距留白 + 极简无框阅读"),
+    FOLIO_STAGE("FOLIO_STAGE", "画卷承托", "顶部画卷露头 + 整块承托大卡"),
+    ORBIT_FLOAT("ORBIT_FLOAT", "沉浸浮岛", "去底板浮岛 + 三拼侧滑抽屉"),
+    ATELIER_RAIL("ATELIER_RAIL", "右侧竖栏", "极简顶栏 + 右缘可折叠拇指竖条"),
+    ZEN_SCROLL("ZEN_SCROLL", "禅意文档流", "无框手稿流 + 目录索引首页"),
     ;
+
+    fun layoutTokens(): ThemePackLayoutTokens = when (this) {
+        FOLIO_STAGE -> ThemePackLayoutTokens(
+            archetype = FOLIO_STAGE,
+            shortTrait = "露头画卷 · 承托大卡",
+            chatHorizontalPaddingDp = 14,
+            chatItemSpacingDp = 12,
+            topSafeMultiplier = 1.00f,
+            topBarHorizontalPaddingDp = 12,
+            topBarCapsuleCornerDp = 16,
+            topBarOrbCornerDp = 14,
+            topBarAccentHairline = true,
+            aiCardChrome = ThemePackAiCardChrome.FOLIO_CARD,
+            aiCardCornerDp = 16,
+            aiCardTopStartCornerDp = 5,
+            aiCardAlphaMultiplier = 0.88f,
+            aiCardHorizontalPaddingDp = 14,
+            aiCardVerticalPaddingDp = 11,
+            userBubbleCornerOffsetDp = 0,
+            userBubbleCornerOverrideDp = null,
+            userBubbleSymmetrical = false,
+            userBubbleBorderWidthDp = 0.8f,
+            userBubbleAccentBorder = false,
+            userBubbleAlphaMultiplier = 1.0f,
+            composerCornerDp = 22,
+            composerHorizontalMarginDp = 10,
+            composerBottomMarginDp = 10,
+            composerTopAccentHairline = true,
+            composerLeftAccentRail = false,
+            homeHeroAlignment = ThemePackHomeHeroAlignment.START,
+            homeHorizontalPaddingDp = 20,
+            homeSectionSpacingDp = 18,
+            homeCardCornerDp = 18,
+            homeCardAlphaMultiplier = 1.0f,
+            homeShowLeftAccentRail = false,
+            homeCompactGlanceStrip = false,
+            drawerCardCornerDp = 16,
+            useFolioStageSheet = true,
+        )
+
+        ORBIT_FLOAT -> ThemePackLayoutTokens(
+            archetype = ORBIT_FLOAT,
+            shortTrait = "独立浮岛 · 三拼抽屉",
+            chatHorizontalPaddingDp = 16,
+            chatItemSpacingDp = 16,
+            topSafeMultiplier = 1.24f,
+            topBarHorizontalPaddingDp = 16,
+            topBarCapsuleCornerDp = 999,
+            topBarOrbCornerDp = 999,
+            topBarAccentHairline = false,
+            aiCardChrome = ThemePackAiCardChrome.FLOATING_ISLAND,
+            aiCardCornerDp = 24,
+            aiCardTopStartCornerDp = 12,
+            aiCardAlphaMultiplier = 0.80f,
+            aiCardHorizontalPaddingDp = 15,
+            aiCardVerticalPaddingDp = 12,
+            userBubbleCornerOffsetDp = 6,
+            userBubbleCornerOverrideDp = null,
+            userBubbleSymmetrical = false,
+            userBubbleBorderWidthDp = 0.9f,
+            userBubbleAccentBorder = false,
+            userBubbleAlphaMultiplier = 0.96f,
+            composerCornerDp = 28,
+            composerHorizontalMarginDp = 16,
+            composerBottomMarginDp = 12,
+            composerTopAccentHairline = false,
+            composerLeftAccentRail = false,
+            homeHeroAlignment = ThemePackHomeHeroAlignment.CENTER,
+            homeHorizontalPaddingDp = 22,
+            homeSectionSpacingDp = 20,
+            homeCardCornerDp = 24,
+            homeCardAlphaMultiplier = 0.86f,
+            homeShowLeftAccentRail = false,
+            homeCompactGlanceStrip = false,
+            drawerCardCornerDp = 22,
+            useSplitOrbitDrawer = true,
+        )
+
+        ATELIER_RAIL -> ThemePackLayoutTokens(
+            archetype = ATELIER_RAIL,
+            shortTrait = "右缘竖栏 · 拇指直达",
+            chatHorizontalPaddingDp = 10,
+            chatItemSpacingDp = 8,
+            topSafeMultiplier = 0.72f,
+            topBarHorizontalPaddingDp = 10,
+            topBarCapsuleCornerDp = 10,
+            topBarOrbCornerDp = 10,
+            topBarAccentHairline = true,
+            aiCardChrome = ThemePackAiCardChrome.ATELIER_RAIL,
+            aiCardCornerDp = 10,
+            aiCardTopStartCornerDp = 4,
+            aiCardAlphaMultiplier = 0.94f,
+            aiCardHorizontalPaddingDp = 12,
+            aiCardVerticalPaddingDp = 9,
+            userBubbleCornerOffsetDp = 0,
+            userBubbleCornerOverrideDp = 10,
+            userBubbleSymmetrical = false,
+            userBubbleBorderWidthDp = 1.25f,
+            userBubbleAccentBorder = true,
+            userBubbleAlphaMultiplier = 1.0f,
+            composerCornerDp = 14,
+            composerHorizontalMarginDp = 8,
+            composerBottomMarginDp = 8,
+            composerTopAccentHairline = false,
+            composerLeftAccentRail = true,
+            homeHeroAlignment = ThemePackHomeHeroAlignment.START,
+            homeHorizontalPaddingDp = 14,
+            homeSectionSpacingDp = 12,
+            homeCardCornerDp = 12,
+            homeCardAlphaMultiplier = 1.0f,
+            homeShowLeftAccentRail = true,
+            homeCompactGlanceStrip = false,
+            drawerCardCornerDp = 10,
+            useRightThumbRail = true,
+        )
+
+        ZEN_SCROLL -> ThemePackLayoutTokens(
+            archetype = ZEN_SCROLL,
+            shortTrait = "无框手稿 · 目录索引",
+            chatHorizontalPaddingDp = 18,
+            chatItemSpacingDp = 18,
+            topSafeMultiplier = 0.92f,
+            topBarHorizontalPaddingDp = 14,
+            topBarCapsuleCornerDp = 18,
+            topBarOrbCornerDp = 18,
+            topBarAccentHairline = false,
+            aiCardChrome = ThemePackAiCardChrome.ZEN_FRAMELESS,
+            aiCardCornerDp = 12,
+            aiCardTopStartCornerDp = 12,
+            aiCardAlphaMultiplier = 0f,
+            aiCardHorizontalPaddingDp = 10,
+            aiCardVerticalPaddingDp = 4,
+            userBubbleCornerOffsetDp = 0,
+            userBubbleCornerOverrideDp = 12,
+            userBubbleSymmetrical = true,
+            userBubbleBorderWidthDp = 0.75f,
+            userBubbleAccentBorder = false,
+            userBubbleAlphaMultiplier = 0.88f,
+            composerCornerDp = 18,
+            composerHorizontalMarginDp = 14,
+            composerBottomMarginDp = 10,
+            composerTopAccentHairline = false,
+            composerLeftAccentRail = false,
+            homeHeroAlignment = ThemePackHomeHeroAlignment.CENTER,
+            homeHorizontalPaddingDp = 24,
+            homeSectionSpacingDp = 20,
+            homeCardCornerDp = 16,
+            homeCardAlphaMultiplier = 0.78f,
+            homeShowLeftAccentRail = false,
+            homeCompactGlanceStrip = true,
+            drawerCardCornerDp = 14,
+            useZenManuscript = true,
+        )
+    }
 
     companion object {
         fun fromKey(raw: String?): ThemePackLayoutArchetype =
@@ -557,6 +784,9 @@ data class ActiveThemePackState(
             pack.manifest.resolvedLayout
         }
 
+    val layoutTokens: ThemePackLayoutTokens
+        get() = effectiveLayout.layoutTokens()
+
     val effectiveBubbleCornerDp: Int
         get() = overrides.bubbleCornerDp.coerceIn(6, 28)
 
@@ -568,6 +798,10 @@ data class ActiveThemePackState(
 
     val effectiveTopSafeDp: Int
         get() = overrides.topSafeDp.coerceIn(0, 220)
+
+    /** 经过当前布局骨架缩放比例校正后的顶部安全窗高度。 */
+    val effectiveScaledTopSafeDp: Int
+        get() = (effectiveTopSafeDp * layoutTokens.topSafeMultiplier).toInt().coerceIn(0, 260)
 
     val effectiveCardAlpha: Float
         get() = overrides.cardAlpha.coerceIn(0.62f, 1.0f)

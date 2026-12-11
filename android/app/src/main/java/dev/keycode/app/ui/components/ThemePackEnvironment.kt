@@ -646,11 +646,19 @@ fun ThemePackEnvironmentOverlay(
         val tick = frameTick
         if (tick < 0) return@Canvas
 
-        val thinkingBoost = if (controller.isAiThinking) 1.22f else 1.0f
+        val thinkingBoost = if (controller.isAiThinking) 1.18f else 1.0f
+        val levelSoftener = if (level == ThemePackEnvironmentLevel.GENTLE) 0.72f else 0.90f
+        val cw = size.width.coerceAtLeast(1f)
+        val ch = size.height.coerceAtLeast(1f)
 
         for (i in 0 until particles.size) {
             val p = particles[i]
-            val a = (p.alpha * thinkingBoost).coerceIn(0f, 0.92f)
+            // 中央正文阅读区柔化粒子透明度，边缘与彩蛋爆发保持灵动，避免亮斑干扰无底卡文字阅读
+            val inReadingBand = !p.burstExtra &&
+                p.x in (cw * 0.10f)..(cw * 0.90f) &&
+                p.y in (ch * 0.15f)..(ch * 0.82f)
+            val readingAttenuation = if (inReadingBand) 0.48f else 1.0f
+            val a = (p.alpha * thinkingBoost * levelSoftener * readingAttenuation).coerceIn(0f, 0.82f)
             when (kind) {
                 ThemePackAtmosphereKind.RAIN -> {
                     drawLine(

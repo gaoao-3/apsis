@@ -56,6 +56,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -74,6 +75,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
@@ -97,6 +99,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -111,6 +114,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -143,6 +147,7 @@ import dev.keycode.app.ui.components.formatCleanModelName
 import dev.keycode.app.ui.components.liquidGlassComposer
 import dev.keycode.app.ui.components.liquidGlassDrawer
 import dev.keycode.app.ui.components.liquidGlassPill
+import dev.keycode.app.ui.components.liquidGlassPopover
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material.icons.rounded.Schedule
@@ -662,6 +667,15 @@ private fun GeminiFloatingDrawerContent(
     val drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)
     val activeDrawerPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val hasDrawerPackWallpaper = activeDrawerPack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.DRAWER_BG) != null
+    val drawerTokens = activeDrawerPack?.layoutTokens
+    val isFolioDrawer = hasDrawerPackWallpaper && drawerTokens?.useFolioStageSheet == true
+    val isSplitOrbitDrawer = drawerTokens?.useSplitOrbitDrawer == true
+    val isRailDrawer = drawerTokens?.useRightThumbRail == true
+    val isZenDrawer = drawerTokens?.useZenManuscript == true
+    val drawerCardCorner = (drawerTokens?.drawerCardCornerDp ?: 14).dp
+    val drawerCardShape = RoundedCornerShape(drawerCardCorner)
+    val drawerIslandShape = RoundedCornerShape(22.dp)
+    val drawerIslandAlpha = ((activeDrawerPack?.effectiveCardAlpha ?: 0.90f) * 0.94f).coerceIn(0.76f, 0.96f)
     val drawerSurface = if (dark) palette.card else palette.canvas
 
     Surface(
@@ -677,6 +691,21 @@ private fun GeminiFloatingDrawerContent(
             if (hasDrawerPackWallpaper) {
                 dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                     slot = dev.keycode.app.ui.theme.ThemePackSlot.DRAWER_BG,
+                )
+            }
+            if (isZenDrawer && hasDrawerPackWallpaper) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0f to palette.canvas.copy(alpha = 0.65f),
+                                    0.25f to palette.canvas.copy(alpha = 0.88f),
+                                    1f to palette.canvas.copy(alpha = 0.94f),
+                                ),
+                            ),
+                        ),
                 )
             }
         Column(
@@ -695,12 +724,56 @@ private fun GeminiFloatingDrawerContent(
                 }
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = if (isFolioDrawer) 10.dp else 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isSplitOrbitDrawer) 10.dp else 10.dp),
         ) {
+            if (isFolioDrawer) {
+                Spacer(Modifier.height(64.dp))
+            } else if (isSplitOrbitDrawer && hasDrawerPackWallpaper) {
+                Spacer(Modifier.height(34.dp))
+            } else if (isRailDrawer && hasDrawerPackWallpaper) {
+                Spacer(Modifier.height(48.dp))
+            }
+            Column(
+                modifier = if (isFolioDrawer) {
+                    val stageShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 18.dp, bottomEnd = 22.dp)
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(stageShape)
+                        .background(palette.card.copy(alpha = drawerIslandAlpha))
+                        .border(0.85.dp, palette.border.copy(alpha = 0.78f), stageShape)
+                        .padding(12.dp)
+                } else {
+                    Modifier.weight(1f).fillMaxWidth()
+                },
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (isFolioDrawer) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .width(34.dp)
+                            .height(3.5.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent.copy(alpha = 0.45f)),
+                    )
+                }
                 // Header: Apsis 品牌标 + 添加项目 + 轻盈液态玻璃态「新对话」按钮
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isSplitOrbitDrawer) {
+                                Modifier
+                                    .clip(drawerIslandShape)
+                                    .background(palette.card.copy(alpha = drawerIslandAlpha))
+                                    .border(0.8.dp, palette.border, drawerIslandShape)
+                                    .padding(horizontal = 11.dp, vertical = 9.dp)
+                            } else {
+                                Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -787,13 +860,31 @@ private fun GeminiFloatingDrawerContent(
                     }
                 }
 
+                // 中段主区：在三拼浮岛骨架下聚合成独立会话卡片（搜索 + 待审批 + 会话树）
+                Column(
+                    modifier = if (isSplitOrbitDrawer) {
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(drawerIslandShape)
+                            .background(palette.card.copy(alpha = drawerIslandAlpha))
+                            .border(0.8.dp, palette.border, drawerIslandShape)
+                            .padding(10.dp)
+                    } else {
+                        Modifier.weight(1f).fillMaxWidth()
+                    },
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                if (isZenDrawer) {
+                    EditorialHairline()
+                }
                 // 搜索框：带聚焦高亮描边与一键清除按钮
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(drawerCardShape)
                         .background(palette.cardAlt.copy(alpha = if (dark) 0.58f else 0.85f))
-                        .border(0.75.dp, searchBorderColor, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, searchBorderColor, drawerCardShape)
                         .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -852,9 +943,9 @@ private fun GeminiFloatingDrawerContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .springPress(0.97f)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(drawerCardShape)
                             .background(palette.warning.copy(alpha = if (dark) 0.15f else 0.12f))
-                            .border(0.75.dp, palette.warning.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                            .border(0.75.dp, palette.warning.copy(alpha = 0.30f), drawerCardShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 waitingThread?.let { onSelectThread(it.id) }
@@ -1210,8 +1301,9 @@ private fun GeminiFloatingDrawerContent(
                         }
                     }
                 }
+                }
 
-                // 统一内凹托盘式底部工具坞：主机状态行 + 3 等分功能栏
+                // 统一内凹托盘式底部工具坞：主机状态行 + 功能栏（三拼模式下呈独立底岛）
                 val connColor = when (connectionState) {
                     ConnectionState.CONNECTED -> palette.success
                     ConnectionState.CONNECTING -> palette.warning
@@ -1220,9 +1312,19 @@ private fun GeminiFloatingDrawerContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f))
-                        .border(0.75.dp, palette.border, RoundedCornerShape(18.dp)),
+                        .clip(if (isSplitOrbitDrawer) drawerIslandShape else RoundedCornerShape(18.dp))
+                        .background(
+                            if (isSplitOrbitDrawer) {
+                                palette.card.copy(alpha = drawerIslandAlpha)
+                            } else {
+                                palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f)
+                            },
+                        )
+                        .border(
+                            0.75.dp,
+                            palette.border,
+                            if (isSplitOrbitDrawer) drawerIslandShape else RoundedCornerShape(18.dp),
+                        ),
                 ) {
                     Row(
                         modifier = Modifier
@@ -1424,6 +1526,7 @@ private fun GeminiFloatingDrawerContent(
                         )
                     }
                 }
+            }
             }
         }
         }
@@ -1802,6 +1905,37 @@ private fun GeminiWelcomeCanvas(
             )
         }
         // Scrollable Hero Content underneath Floating Glass Bars
+        val homeTokens = activeHomePack?.layoutTokens
+        val homeHorizontalPad = (homeTokens?.homeHorizontalPaddingDp ?: 20).dp
+        val homeSectionGap = (homeTokens?.homeSectionSpacingDp ?: 18).dp
+        val homeCardCorner = (homeTokens?.homeCardCornerDp ?: 18).dp
+        val homeCardShape = RoundedCornerShape(homeCardCorner)
+        val homeScaledTopSafe = activeHomePack?.effectiveScaledTopSafeDp ?: 0
+        val isCenteredHomeHero = homeTokens?.homeHeroAlignment == dev.keycode.app.ui.theme.ThemePackHomeHeroAlignment.CENTER
+        val showHomeLeftRail = homeTokens?.homeShowLeftAccentRail == true
+        val isFolioHome = hasHomePackWallpaper && homeTokens?.useFolioStageSheet == true
+        val isRailHome = homeTokens?.useRightThumbRail == true
+        val isZenHome = homeTokens?.useZenManuscript == true
+        var homeRailCollapsed by rememberSaveable { mutableStateOf(false) }
+        val effectiveHomeStartPad = if (isFolioHome) 14.dp else homeHorizontalPad
+        val effectiveHomeEndPad = if (isFolioHome) 14.dp else homeHorizontalPad + if (isRailHome && !homeRailCollapsed) 48.dp else 0.dp
+
+        if (isZenHome && hasHomePackWallpaper) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0f to Color.Transparent,
+                                0.24f to palette.canvas.copy(alpha = 0.84f),
+                                1f to palette.canvas.copy(alpha = 0.94f),
+                            ),
+                        ),
+                    ),
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1809,21 +1943,27 @@ private fun GeminiWelcomeCanvas(
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                .padding(top = 74.dp + (if (hasHomePackWallpaper) (activeHomePack.effectiveTopSafeDp / 2).dp else 0.dp), bottom = 148.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(top = 74.dp + (if (hasHomePackWallpaper) (homeScaledTopSafe / 2).dp else 0.dp), bottom = 148.dp),
+            verticalArrangement = Arrangement.spacedBy(homeSectionGap),
         ) {
             Spacer(Modifier.height(10.dp))
 
-            // 主界面欢迎区：启用子主题包时移除旧像素标与异角色看板娘，让顶部插画安全窗与主题包圆徽自然呈现
+            // 主界面欢迎区：启用子主题包时移除旧像素标与异角色看板娘，按布局骨架呈现左对齐画卷 / 居中广角浮岛 / 画室边轨
             if (hasHomePackWallpaper) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = homeHorizontalPad),
+                    horizontalAlignment = if (isCenteredHomeHero) Alignment.CenterHorizontally else Alignment.Start,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Spacer(Modifier.height((activeHomePack.effectiveTopSafeDp * 0.45f).dp))
+                    Spacer(Modifier.height((homeScaledTopSafe * 0.45f).dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            10.dp,
+                            if (isCenteredHomeHero) Alignment.CenterHorizontally else Alignment.Start,
+                        ),
                     ) {
                         dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 40.dp) {
                             KcIcon(
@@ -1833,9 +1973,9 @@ private fun GeminiWelcomeCanvas(
                             )
                         }
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = if (showHomeLeftRail) RoundedCornerShape(8.dp) else RoundedCornerShape(999.dp),
                             color = palette.card.copy(alpha = 0.78f),
-                            border = androidx.compose.foundation.BorderStroke(0.75.dp, palette.border),
+                            border = androidx.compose.foundation.BorderStroke(0.75.dp, if (showHomeLeftRail) palette.accent.copy(alpha = 0.45f) else palette.border),
                         ) {
                             Text(
                                 text = activeHomePack.pack.manifest.name,
@@ -1850,15 +1990,30 @@ private fun GeminiWelcomeCanvas(
                         offset = Offset(0f, 1.5f),
                         blurRadius = 12f,
                     )
-                    Text(
-                        text = activeHomePack.effectiveHomeGreeting ?: "今天想构建什么？",
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.5).sp,
-                            shadow = haloShadow,
-                        ),
-                        color = palette.foreground,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (showHomeLeftRail && !isCenteredHomeHero) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(26.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(palette.accent),
+                            )
+                        }
+                        Text(
+                            text = activeHomePack.effectiveHomeGreeting ?: "今天想构建什么？",
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.5).sp,
+                                shadow = haloShadow,
+                            ),
+                            color = palette.foreground,
+                            textAlign = if (isCenteredHomeHero) TextAlign.Center else TextAlign.Start,
+                        )
+                    }
                     Text(
                         text = activeHomePack.effectiveHomeSubtitle ?: if (selectedProject != null) {
                             "当前工作区：${selectedProject.name} · 直接键入即可发起会话"
@@ -1867,6 +2022,7 @@ private fun GeminiWelcomeCanvas(
                         },
                         style = MaterialTheme.typography.bodyMedium.copy(shadow = haloShadow),
                         color = palette.secondaryText,
+                        textAlign = if (isCenteredHomeHero) TextAlign.Center else TextAlign.Start,
                     )
                 }
             } else {
@@ -1944,7 +2100,38 @@ private fun GeminiWelcomeCanvas(
                 }
             }
 
-            val homeCardAlpha = if (hasHomePackWallpaper) activeHomePack.effectiveCardAlpha else 1f
+            val homeCardAlpha = if (hasHomePackWallpaper) {
+                (activeHomePack.effectiveCardAlpha * (homeTokens?.homeCardAlphaMultiplier ?: 1f)).coerceIn(0.56f, 0.98f)
+            } else {
+                1f
+            }
+
+            // 画卷承托（FOLIO_STAGE）：在顶部画窗与欢迎语之下，用整块 26dp 承托大卡收拢会话与状态卡片
+            val folioStageHomeShape = RoundedCornerShape(26.dp)
+            Column(
+                modifier = if (isFolioHome) {
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp)
+                        .clip(folioStageHomeShape)
+                        .background(palette.card.copy(alpha = (homeCardAlpha * 1.04f).coerceIn(0.80f, 0.96f)))
+                        .border(0.9.dp, palette.border.copy(alpha = 0.74f), folioStageHomeShape)
+                        .padding(top = 10.dp, bottom = 14.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+                verticalArrangement = Arrangement.spacedBy(homeSectionGap),
+            ) {
+                if (isFolioHome) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .width(36.dp)
+                            .height(3.5.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent.copy(alpha = 0.45f)),
+                    )
+                }
 
             // Quick Resume Card for the chat the user just navigated back from
             if (lastVisitedThread != null) {
@@ -1952,14 +2139,17 @@ private fun GeminiWelcomeCanvas(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
+                        .padding(start = effectiveHomeStartPad, end = effectiveHomeEndPad)
                         .springPress(0.97f)
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(homeCardShape)
                         .background(
-                            if (hasHomePackWallpaper) palette.card.copy(alpha = homeCardAlpha)
-                            else palette.accent.copy(alpha = if (dark) 0.13f else 0.08f),
+                            when {
+                                isFolioHome -> palette.cardAlt.copy(alpha = if (dark) 0.58f else 0.86f)
+                                hasHomePackWallpaper -> palette.card.copy(alpha = homeCardAlpha)
+                                else -> palette.accent.copy(alpha = if (dark) 0.13f else 0.08f)
+                            },
                         )
-                        .border(0.85.dp, palette.accent.copy(alpha = if (dark) 0.38f else 0.28f), RoundedCornerShape(20.dp))
+                        .border(0.85.dp, palette.accent.copy(alpha = if (dark) 0.38f else 0.28f), homeCardShape)
                         .clickable { onOpenExistingThread(lastVisitedThread.id) }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2022,24 +2212,82 @@ private fun GeminiWelcomeCanvas(
                 }
             }
 
-            // Recent Active Threads Quick-Resume Card
+            // Recent Active Threads Quick-Resume Card（禅意文档流渲染为编号索引目录行）
             if (recentThreads.isNotEmpty()) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 20.dp),
+                    modifier = Modifier.padding(start = effectiveHomeStartPad, end = effectiveHomeEndPad),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "继续最近会话",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        text = if (isZenHome) "INDEX // 最近手稿" else "继续最近会话",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = if (isZenHome) dev.keycode.app.ui.theme.LocalCodeFontFamily.current else MaterialTheme.typography.labelMedium.fontFamily,
+                        ),
                         color = palette.mutedText,
                         modifier = Modifier.padding(start = 4.dp),
                     )
+                    if (isZenHome) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            recentThreads.forEachIndexed { idx, thread ->
+                                if (idx > 0) EditorialHairline()
+                                val relTime = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenExistingThread(thread.id) }
+                                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = String.format(java.util.Locale.US, "%02d", idx + 1),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = palette.accent,
+                                    )
+                                    Text(
+                                        text = thread.title.ifBlank { "未命名会话" },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = relTime.ifBlank { "最近" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedText,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(palette.card.copy(alpha = homeCardAlpha))
-                            .border(0.75.dp, palette.border, RoundedCornerShape(20.dp)),
+                            .clip(homeCardShape)
+                            .background(
+                                if (isFolioHome) palette.cardAlt.copy(alpha = if (dark) 0.56f else 0.82f)
+                                else palette.card.copy(alpha = homeCardAlpha),
+                            )
+                            .then(
+                                if (showHomeLeftRail) {
+                                    Modifier.drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            color = palette.accent.copy(alpha = 0.80f),
+                                            topLeft = Offset.Zero,
+                                            size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .border(0.75.dp, palette.border, homeCardShape),
                     ) {
                         recentThreads.forEachIndexed { idx, thread ->
                             if (idx > 0) EditorialHairline(startIndent = 54.dp)
@@ -2104,6 +2352,7 @@ private fun GeminiWelcomeCanvas(
                             }
                         }
                     }
+                    }
                 }
             }
 
@@ -2142,10 +2391,100 @@ private fun GeminiWelcomeCanvas(
                 if (connectionState == ConnectionState.CONNECTED) palette.success else palette.warning,
             )
             val hostOnline = connectionState == ConnectionState.CONNECTED
+            val usageHeadline = if (usageCost30d > 0.0) {
+                if (usageCost30d >= 1.0) String.format(java.util.Locale.US, "$%.2f", usageCost30d)
+                else String.format(java.util.Locale.US, "$%.4f", usageCost30d)
+            } else if (minQuotaPct != null) {
+                "${minQuotaPct}%"
+            } else {
+                "查看详情"
+            }
+
+            if (homeTokens?.homeCompactGlanceStrip == true) {
+                // 禅意文档流：轻盈单行状态条，将双列信息折叠进一条通透横栏以保留大面积画幅呼吸感
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = effectiveHomeStartPad, end = effectiveHomeEndPad)
+                        .clip(homeCardShape)
+                        .background(palette.card.copy(alpha = homeCardAlpha))
+                        .border(0.75.dp, palette.border.copy(alpha = 0.72f), homeCardShape)
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = onOpenUsage),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "额度",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                        )
+                        Text(
+                            text = usageHeadline,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                            ),
+                            color = palette.foreground,
+                            maxLines = 1,
+                        )
+                        if (minQuotaPct != null && usageCost30d > 0.0) {
+                            Text(
+                                text = "${minQuotaPct}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (minQuotaPct < 25) palette.warning else palette.mutedText,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(0.8.dp)
+                            .height(16.dp)
+                            .background(palette.separator),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = onOpenHost),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (hostOnline) hostBadgeColor else palette.warning),
+                        )
+                        Text(
+                            text = hostLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = latencyMs?.let { "${it}ms" } ?: "${projects.size}项",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                            ),
+                            color = palette.mutedText,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
+                    .padding(start = effectiveHomeStartPad, end = effectiveHomeEndPad)
                     .height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2155,11 +2494,28 @@ private fun GeminiWelcomeCanvas(
                         .weight(1f)
                         .fillMaxHeight()
                         .springPress(0.97f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(palette.card.copy(alpha = homeCardAlpha))
-                        .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
+                        .clip(homeCardShape)
+                        .background(
+                            if (isFolioHome) palette.cardAlt.copy(alpha = if (dark) 0.56f else 0.82f)
+                            else palette.card.copy(alpha = homeCardAlpha),
+                        )
+                        .then(
+                            if (showHomeLeftRail) {
+                                Modifier.drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        color = palette.accent.copy(alpha = 0.78f),
+                                        topLeft = Offset.Zero,
+                                        size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .border(0.75.dp, palette.border, homeCardShape)
                         .clickable(onClick = onOpenUsage)
-                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                        .padding(start = if (showHomeLeftRail) 15.dp else 13.dp, end = 13.dp, top = 11.dp, bottom = 11.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
@@ -2181,14 +2537,7 @@ private fun GeminiWelcomeCanvas(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = if (usageCost30d > 0.0) {
-                            if (usageCost30d >= 1.0) String.format(java.util.Locale.US, "$%.2f", usageCost30d)
-                            else String.format(java.util.Locale.US, "$%.4f", usageCost30d)
-                        } else if (minQuotaPct != null) {
-                            "${minQuotaPct}%"
-                        } else {
-                            "查看详情"
-                        },
+                        text = usageHeadline,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
@@ -2218,11 +2567,28 @@ private fun GeminiWelcomeCanvas(
                         .weight(1f)
                         .fillMaxHeight()
                         .springPress(0.97f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(palette.card.copy(alpha = homeCardAlpha))
-                        .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
+                        .clip(homeCardShape)
+                        .background(
+                            if (isFolioHome) palette.cardAlt.copy(alpha = if (dark) 0.56f else 0.82f)
+                            else palette.card.copy(alpha = homeCardAlpha),
+                        )
+                        .then(
+                            if (showHomeLeftRail) {
+                                Modifier.drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        color = hostBadgeColor.copy(alpha = 0.78f),
+                                        topLeft = Offset.Zero,
+                                        size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .border(0.75.dp, palette.border, homeCardShape)
                         .clickable(onClick = onOpenHost)
-                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                        .padding(start = if (showHomeLeftRail) 15.dp else 13.dp, end = 13.dp, top = 11.dp, bottom = 11.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
@@ -2277,6 +2643,8 @@ private fun GeminiWelcomeCanvas(
                     )
                 }
             }
+            }
+            }
         }
 
         if (showHostFleetSheet) {
@@ -2290,13 +2658,15 @@ private fun GeminiWelcomeCanvas(
 
         // Top Floating Liquid Glass Chrome + Edge & Bottom Dock Masks
         CompositionLocalProvider(LocalLiquidBackdrop provides welcomeBackdrop) {
-            TopChromeEdgeMask(
-                height = 104.dp,
-                color = palette.canvas,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
+            if (!hasHomePackWallpaper) {
+                TopChromeEdgeMask(
+                    height = 104.dp,
+                    color = palette.canvas,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            }
             BottomDockRoundedMask(
-                height = 164.dp,
+                height = if (hasHomePackWallpaper) 114.dp else 164.dp,
                 color = palette.canvas,
                 dark = dark,
                 modifier =
@@ -2305,12 +2675,16 @@ private fun GeminiWelcomeCanvas(
                         .windowInsetsPadding(WindowInsets.ime),
             )
 
+            val homeTopBarOrbShape = dev.keycode.app.ui.components.resolveThemePackTopBarOrbShape(activeHomePack, CircleShape)
+            val homeTopBarCapsuleShape = dev.keycode.app.ui.components.resolveThemePackTopBarCapsuleShape(activeHomePack, CircleShape)
+            val homeTopBarHorizontalPad = (homeTokens?.topBarHorizontalPaddingDp ?: 12).dp
+
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = homeTopBarHorizontalPad, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
@@ -2323,7 +2697,7 @@ private fun GeminiWelcomeCanvas(
                         modifier = Modifier
                             .size(44.dp)
                             .springPress(0.90f)
-                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .liquidGlassPill(shape = homeTopBarOrbShape, dark = dark, baseColor = palette.card)
                             .clickable(onClick = onOpenDrawer),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2353,12 +2727,37 @@ private fun GeminiWelcomeCanvas(
                             .weight(1f)
                             .height(44.dp)
                             .springPress(0.97f)
-                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                            .liquidGlassPill(shape = homeTopBarCapsuleShape, dark = dark, baseColor = palette.card)
+                            .then(
+                                if (homeTokens?.topBarAccentHairline == true) {
+                                    Modifier.drawWithContent {
+                                        drawContent()
+                                        val h = 1.6.dp.toPx()
+                                        val inset = (size.width * 0.16f).coerceAtMost(36.dp.toPx())
+                                        drawLine(
+                                            brush = Brush.horizontalGradient(
+                                                colorStops = arrayOf(
+                                                    0f to Color.Transparent,
+                                                    0.5f to palette.accent.copy(alpha = 0.65f),
+                                                    1f to Color.Transparent,
+                                                ),
+                                                startX = inset,
+                                                endX = size.width - inset,
+                                            ),
+                                            start = Offset(inset, size.height - h * 0.6f),
+                                            end = Offset(size.width - inset, size.height - h * 0.6f),
+                                            strokeWidth = h,
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clickable { onOpenNewThreadSheet(selectedProject?.id) },
                         contentAlignment = Alignment.Center,
                     ) {
                         dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
-                            shape = CircleShape,
+                            shape = homeTopBarCapsuleShape,
                             modifier = Modifier.matchParentSize(),
                         )
                     Row(
@@ -2414,29 +2813,31 @@ private fun GeminiWelcomeCanvas(
                     }
                     }
 
-                    // Right 44dp Host Status Glass Orb
-                    val hostDotColor = when (connectionState) {
-                        ConnectionState.CONNECTED -> palette.success
-                        ConnectionState.CONNECTING -> palette.warning
-                        else -> palette.danger
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .springPress(0.90f)
-                            .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
-                            .clickable(onClick = onOpenHost),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        KcIcon(resId = R.drawable.ic_kc_host, size = 18.dp, tint = palette.foreground)
+                    // Right 44dp Host Status Glass Orb（右侧竖栏模式隐藏顶栏右球，收拢至右缘拇指竖条）
+                    if (!isRailHome) {
+                        val hostDotColor = when (connectionState) {
+                            ConnectionState.CONNECTED -> palette.success
+                            ConnectionState.CONNECTING -> palette.warning
+                            else -> palette.danger
+                        }
                         Box(
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(9.dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(hostDotColor),
-                        )
+                                .size(44.dp)
+                                .springPress(0.90f)
+                                .liquidGlassPill(shape = homeTopBarOrbShape, dark = dark, baseColor = palette.card)
+                                .clickable(onClick = onOpenHost),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            KcIcon(resId = R.drawable.ic_kc_host, size = 18.dp, tint = palette.foreground)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(9.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(hostDotColor),
+                            )
+                        }
                     }
                 }
 
@@ -2445,6 +2846,115 @@ private fun GeminiWelcomeCanvas(
                     connectionError = connectionError,
                     onRetry = { scope.launch { store.refreshBootstrap() } },
                 )
+            }
+
+            // 主界面右侧竖栏（ATELIER_RAIL）：右缘拇指区快捷工具条
+            if (isRailHome) {
+                val haptic = LocalHapticFeedback.current
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .padding(
+                            end = if (homeRailCollapsed) 0.dp else 10.dp,
+                            bottom = 132.dp,
+                        ),
+                ) {
+                    if (homeRailCollapsed) {
+                        val pillShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+                        Box(
+                            modifier = Modifier
+                                .liquidGlassPill(shape = pillShape, dark = dark, baseColor = palette.card)
+                                .border(0.75.dp, palette.border, pillShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    homeRailCollapsed = false
+                                }
+                                .padding(horizontal = 4.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronLeft,
+                                contentDescription = "展开右侧竖栏",
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        val railShape = RoundedCornerShape(18.dp)
+                        Column(
+                            modifier = Modifier
+                                .liquidGlassPopover(shape = railShape, dark = dark, baseColor = palette.card)
+                                .border(0.8.dp, palette.border, railShape)
+                                .padding(5.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .springPress(0.90f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(palette.accentSoft)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenNewThreadSheet(selectedProject?.id)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KcIcon(resId = R.drawable.ic_kc_new_chat, size = 16.dp, tint = palette.accent)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .springPress(0.90f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenUsage()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KcIcon(resId = R.drawable.ic_kc_usage, size = 16.dp, tint = palette.foreground)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .springPress(0.90f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenHost()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                KcIcon(resId = R.drawable.ic_kc_host, size = 16.dp, tint = palette.foreground)
+                            }
+                            HorizontalDivider(
+                                color = palette.separator.copy(alpha = 0.55f),
+                                thickness = 0.6.dp,
+                                modifier = Modifier.width(22.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        homeRailCollapsed = true
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "收起右侧竖栏",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Bottom Floating 28dp Liquid Glass Hero Composer
@@ -2461,12 +2971,14 @@ private fun GeminiWelcomeCanvas(
             )
             val heroVoiceState by heroVoiceHandle.state
 
+            val heroComposerHorizontalPad = (homeTokens?.composerHorizontalMarginDp ?: 12).dp
+            val heroComposerBottomPad = (homeTokens?.composerBottomMarginDp ?: 12).dp
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(start = heroComposerHorizontalPad, end = heroComposerHorizontalPad, top = 8.dp, bottom = heroComposerBottomPad),
             ) {
                 VoiceFloatingPreviewIsland(
                     voiceState = heroVoiceState,
@@ -2481,7 +2993,7 @@ private fun GeminiWelcomeCanvas(
                     )
                 }
 
-                val heroComposerShape = RoundedCornerShape(28.dp)
+                val heroComposerShape = RoundedCornerShape((homeTokens?.composerCornerDp ?: 28).dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2490,6 +3002,49 @@ private fun GeminiWelcomeCanvas(
                             focused = heroFocused || heroVoiceState.isActive,
                             dark = dark,
                             baseColor = palette.composer,
+                        )
+                        .then(
+                            if (homeTokens?.composerLeftAccentRail == true || homeTokens?.composerTopAccentHairline == true) {
+                                Modifier.drawWithContent {
+                                    drawContent()
+                                    if (homeTokens.composerLeftAccentRail) {
+                                        val railW = 3.dp.toPx()
+                                        val insetY = 8.dp.toPx().coerceAtMost(size.height * 0.25f)
+                                        drawLine(
+                                            brush = Brush.verticalGradient(
+                                                listOf(
+                                                    palette.accent.copy(alpha = 0.90f),
+                                                    palette.accent.copy(alpha = 0.40f),
+                                                ),
+                                            ),
+                                            start = Offset(railW * 0.5f, insetY),
+                                            end = Offset(railW * 0.5f, size.height - insetY),
+                                            strokeWidth = railW,
+                                            cap = StrokeCap.Round,
+                                        )
+                                    } else if (homeTokens.composerTopAccentHairline) {
+                                        val stripeH = 1.8.dp.toPx()
+                                        val insetX = (size.width * 0.14f).coerceAtMost(42.dp.toPx())
+                                        drawLine(
+                                            brush = Brush.horizontalGradient(
+                                                colorStops = arrayOf(
+                                                    0f to Color.Transparent,
+                                                    0.5f to palette.accent.copy(alpha = 0.55f),
+                                                    1f to Color.Transparent,
+                                                ),
+                                                startX = insetX,
+                                                endX = size.width - insetX,
+                                            ),
+                                            start = Offset(insetX, stripeH * 0.6f),
+                                            end = Offset(size.width - insetX, stripeH * 0.6f),
+                                            strokeWidth = stripeH,
+                                            cap = StrokeCap.Round,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
                         )
                         .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
                 ) {

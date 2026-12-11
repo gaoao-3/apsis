@@ -64,10 +64,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Difference
 import androidx.compose.material.icons.rounded.Error
@@ -114,10 +118,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -139,6 +148,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.keycode.app.R
@@ -148,6 +158,7 @@ import dev.keycode.app.data.AttachmentRef
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ModelDescriptor
 import dev.keycode.app.data.PendingUiRequest
+import dev.keycode.app.data.ProcessReportResponse
 import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
@@ -207,6 +218,7 @@ import dev.keycode.app.ui.components.ChatWorkspaceExtensionOverlay
 import dev.keycode.app.ui.components.themePackEnvironmentTouchPassThrough
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.liquidGlassPill
+import dev.keycode.app.ui.components.liquidGlassPopover
 import dev.keycode.app.ui.components.scrollToConversationBottom
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -773,6 +785,22 @@ fun ChatScreen(
     ) {
     val activeThemePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val hasChatPackWallpaper = activeThemePack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG) != null
+    val chatLayoutTokens = activeThemePack?.layoutTokens
+    val isFolioStage = hasChatPackWallpaper && chatLayoutTokens?.useFolioStageSheet == true
+    val isRightThumbRail = chatLayoutTokens?.useRightThumbRail == true
+    val isZenManuscript = hasChatPackWallpaper && chatLayoutTokens?.useZenManuscript == true
+    var rightRailCollapsed by rememberSaveable(threadId) { mutableStateOf(false) }
+    val animatedFolioTopSafe by animateDpAsState(
+        targetValue = if (!isFolioStage) {
+            0.dp
+        } else if (imeBottom > 0) {
+            10.dp
+        } else {
+            activeThemePack.effectiveScaledTopSafeDp.dp
+        },
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+        label = "folio-top-safe",
+    )
     val chatEnvController = dev.keycode.app.ui.components.LocalThemePackEnvironment.current
     val chatActivePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val isChatRunningForEnv = thread?.status == "running" || thread?.status == "waiting"
@@ -809,6 +837,35 @@ fun ChatScreen(
                     slot = dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG,
                 )
             }
+            if (isZenManuscript) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0f to Color.Transparent,
+                                    0.22f to palette.canvas.copy(alpha = 0.86f),
+                                    1f to palette.canvas.copy(alpha = 0.94f),
+                                ),
+                            ),
+                        ),
+                )
+            }
+            val folioStageShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+            val folioStageAlpha = ((activeThemePack?.effectiveCardAlpha ?: 0.90f) * 0.94f).coerceIn(0.76f, 0.96f)
+            Box(
+                modifier = if (isFolioStage) {
+                    Modifier
+                        .fillMaxSize()
+                        .padding(top = topBarHeightDp + animatedFolioTopSafe, start = 8.dp, end = 8.dp)
+                        .clip(folioStageShape)
+                        .background(palette.card.copy(alpha = folioStageAlpha))
+                        .border(0.9.dp, palette.border.copy(alpha = 0.72f), folioStageShape)
+                } else {
+                    Modifier.fillMaxSize()
+                },
+            ) {
             if (isPreloading) {
                 // 预加载占位由下方覆盖层绘制，这里保持空白，避免闪出「开始新的对话」。
             } else if (loadingError != null && detail == null) {
@@ -816,7 +873,7 @@ fun ChatScreen(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
+                            .padding(top = if (isFolioStage) 18.dp else topBarHeightDp, bottom = bottomBarHeightDp)
                             .graphicsLayer { alpha = contentRevealState.value }
                             .padding(horizontal = 28.dp),
                     contentAlignment = Alignment.Center,
@@ -848,7 +905,7 @@ fun ChatScreen(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .padding(top = topBarHeightDp, bottom = bottomBarHeightDp)
+                            .padding(top = if (isFolioStage) 18.dp else topBarHeightDp, bottom = bottomBarHeightDp)
                             .graphicsLayer { alpha = contentRevealState.value }
                             .padding(32.dp),
                     contentAlignment = Alignment.Center,
@@ -898,6 +955,37 @@ fun ChatScreen(
                                 val r = contentRevealState.value
                                 alpha = r
                                 translationY = (1f - r) * 6.dp.toPx()
+                                compositingStrategy = CompositingStrategy.Offscreen
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                // 顶部渐隐遮罩：画卷承托在卡顶淡出，其余骨架在悬浮顶栏下方淡出
+                                val fadeEndPx = if (isFolioStage) {
+                                    20.dp.toPx()
+                                } else {
+                                    (topBarHeightDp + 14.dp).toPx().coerceAtMost(size.height * 0.34f)
+                                }
+                                val fadeStartPx = if (isFolioStage) {
+                                    4.dp.toPx()
+                                } else {
+                                    (topBarHeightDp * 0.56f).toPx().coerceAtMost(fadeEndPx * 0.72f)
+                                }
+                                if (fadeEndPx > 1f) {
+                                    val stop = (fadeStartPx / fadeEndPx).coerceIn(0f, 0.85f)
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0f to Color.Transparent,
+                                                stop to Color.Transparent,
+                                                1f to Color.Black,
+                                            ),
+                                            startY = 0f,
+                                            endY = fadeEndPx,
+                                        ),
+                                        size = Size(size.width, fadeEndPx),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
                             }
                             .overscroll(rememberOverscrollEffect())
                             .pointerInput(Unit) {
@@ -916,31 +1004,21 @@ fun ChatScreen(
                             },
                     contentPadding =
                         PaddingValues(
-                            start = when (activeThemePack?.effectiveLayout) {
-                                dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ZEN_SCROLL -> 18.dp
-                                dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL -> 10.dp
-                                else -> 14.dp
-                            },
-                            top = topBarHeightDp + 10.dp,
-                            end = when (activeThemePack?.effectiveLayout) {
-                                dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ZEN_SCROLL -> 18.dp
-                                dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL -> 10.dp
-                                else -> 14.dp
-                            },
+                            start = (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14).dp,
+                            top = if (isFolioStage) 18.dp else topBarHeightDp + 10.dp,
+                            end = (
+                                (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14) +
+                                    if (isRightThumbRail && !rightRailCollapsed && !isFolioStage) 52 else 0
+                                ).dp,
                             bottom = bottomBarHeightDp + 10.dp,
                         ),
                     verticalArrangement = Arrangement.spacedBy(
-                        when (activeThemePack?.effectiveLayout) {
-                            dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ZEN_SCROLL -> 16.dp
-                            dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ORBIT_FLOAT -> 15.dp
-                            dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL -> 9.dp
-                            else -> 12.dp
-                        },
+                        (chatLayoutTokens?.chatItemSpacingDp ?: 12).dp,
                     ),
                 ) {
-                    if (hasChatPackWallpaper && activeThemePack.effectiveTopSafeDp > 0) {
+                    if (!isFolioStage && hasChatPackWallpaper && activeThemePack.effectiveScaledTopSafeDp > 0) {
                         item(key = "theme-pack-top-safe-window") {
-                            Spacer(Modifier.height(activeThemePack.effectiveTopSafeDp.dp))
+                            Spacer(Modifier.height(activeThemePack.effectiveScaledTopSafeDp.dp))
                         }
                     }
                     if (hasMoreHistory) {
@@ -1087,6 +1165,18 @@ fun ChatScreen(
                     }
                 }
             }
+            if (isFolioStage) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 7.dp)
+                        .width(36.dp)
+                        .height(3.5.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent.copy(alpha = 0.45f)),
+                )
+            }
+            }
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = isPreloading,
@@ -1114,17 +1204,23 @@ fun ChatScreen(
             val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
             val dockMaskBottomInset = if (imeBottom > 0) 0.dp else navBarBottomDp
 
-            // 顶部状态栏 + 单行悬浮顶栏柔和遮罩（已将工作区拓展收纳入右上角，不再占用额外纵向高度）
-            TopChromeEdgeMask(
-                height = topBarHeightDp + 16.dp,
-                color = palette.canvas,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
+            // 顶部状态栏 + 单行悬浮顶栏柔和遮罩（主题包壁纸激活时让顶部立绘完整高清露出，由列表 DstIn 渐隐防透字）
+            if (!hasChatPackWallpaper) {
+                TopChromeEdgeMask(
+                    height = topBarHeightDp + 16.dp,
+                    color = palette.canvas,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            }
 
-            // 底部单层柔和 S 曲线羽化遮罩（封住底角缝隙与底部手势栏，同时保留玻璃本体折射）
+            // 底部单层柔和 S 曲线羽化遮罩（画卷承托使用承托卡同色并收窄高度，避免洗白底部边缘）
             BottomDockRoundedMask(
-                height = bottomBarHeightDp + dockMaskBottomInset + 28.dp,
-                color = palette.canvas,
+                height = when {
+                    isFolioStage -> bottomBarHeightDp + dockMaskBottomInset + 8.dp
+                    hasChatPackWallpaper -> bottomBarHeightDp * 0.72f + dockMaskBottomInset + 12.dp
+                    else -> bottomBarHeightDp + dockMaskBottomInset + 28.dp
+                },
+                color = if (isFolioStage) palette.card else palette.canvas,
                 dark = chromeDark,
                 modifier =
                     Modifier
@@ -1142,7 +1238,10 @@ fun ChatScreen(
                     Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
+                        .padding(
+                            top = if (isFolioStage) topBarHeightDp + animatedFolioTopSafe else topBarHeightDp,
+                            bottom = bottomBarHeightDp,
+                        ),
             )
 
             Column(
@@ -1197,6 +1296,10 @@ fun ChatScreen(
                 }.ifBlank { null }
 
                 // 主顶栏（测量给 topBarHeightPx，避免下方轻工具条收起时引发列表跳动）
+                val topBarTokens = activeThemePack?.layoutTokens
+                val topBarOrbShape = dev.keycode.app.ui.components.resolveThemePackTopBarOrbShape(activeThemePack, CircleShape)
+                val topBarCapsuleShape = dev.keycode.app.ui.components.resolveThemePackTopBarCapsuleShape(activeThemePack, CircleShape)
+                val topBarHorizontalPad = (topBarTokens?.topBarHorizontalPaddingDp ?: 12).dp
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1206,7 +1309,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 5.dp),
+                            .padding(start = topBarHorizontalPad, end = topBarHorizontalPad, top = 4.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1215,7 +1318,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .springPress(0.90f)
-                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                                .liquidGlassPill(shape = topBarOrbShape, dark = dark, baseColor = palette.card)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (isDrawerRoot && onOpenDrawer != null) onOpenDrawer() else onBack()
@@ -1250,7 +1353,32 @@ fun ChatScreen(
                                 .weight(1f)
                                 .height(38.dp)
                                 .springPress(0.97f)
-                                .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
+                                .liquidGlassPill(shape = topBarCapsuleShape, dark = dark, baseColor = palette.card)
+                                .then(
+                                    if (topBarTokens?.topBarAccentHairline == true) {
+                                        Modifier.drawWithContent {
+                                            drawContent()
+                                            val h = 1.6.dp.toPx()
+                                            val inset = (size.width * 0.16f).coerceAtMost(36.dp.toPx())
+                                            drawLine(
+                                                brush = Brush.horizontalGradient(
+                                                    colorStops = arrayOf(
+                                                        0f to Color.Transparent,
+                                                        0.5f to palette.accent.copy(alpha = 0.65f),
+                                                        1f to Color.Transparent,
+                                                    ),
+                                                    startX = inset,
+                                                    endX = size.width - inset,
+                                                ),
+                                                start = androidx.compose.ui.geometry.Offset(inset, size.height - h * 0.6f),
+                                                end = androidx.compose.ui.geometry.Offset(size.width - inset, size.height - h * 0.6f),
+                                                strokeWidth = h,
+                                            )
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showModelPicker = true
@@ -1258,7 +1386,7 @@ fun ChatScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
-                                shape = CircleShape,
+                                shape = topBarCapsuleShape,
                                 modifier = Modifier.matchParentSize(),
                             )
                         Row(
@@ -1316,14 +1444,17 @@ fun ChatScreen(
                         }
                         }
 
-                        // Right 38dp Workspace Extensions Orb（单行极简对称右球，点击展开工作区拓展与返回主页）
-                        ChatTopRightExtensionOrb(
-                            expanded = showWorkspaceMenu,
-                            dark = dark,
-                            hasArtifacts = workspaceArtifacts.isNotEmpty(),
-                            isMiniPipActive = browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP,
-                            onToggle = { showWorkspaceMenu = !showWorkspaceMenu },
-                        )
+                        // Right 38dp Workspace Extensions Orb（右侧竖栏模式隐藏顶栏右球，将工具收拢到右缘拇指区）
+                        if (!isRightThumbRail) {
+                            ChatTopRightExtensionOrb(
+                                expanded = showWorkspaceMenu,
+                                dark = dark,
+                                hasArtifacts = workspaceArtifacts.isNotEmpty(),
+                                isMiniPipActive = browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP,
+                                onToggle = { showWorkspaceMenu = !showWorkspaceMenu },
+                                shape = topBarOrbShape,
+                            )
+                        }
                     }
 
                     ReconnectionBanner(
@@ -1379,7 +1510,19 @@ fun ChatScreen(
                 }
             }
 
-            if (expandedCapsuleDrawer != ExpandedCapsuleDrawer.NONE) {
+            val hasVisibleCapsuleDrawer = when (expandedCapsuleDrawer) {
+                ExpandedCapsuleDrawer.TODO -> todos.isNotEmpty()
+                ExpandedCapsuleDrawer.SUBAGENTS -> subagentEntries.isNotEmpty()
+                ExpandedCapsuleDrawer.QUEUE -> queuedForThread.isNotEmpty()
+                ExpandedCapsuleDrawer.QUOTA -> agyAccountInfo != null
+                ExpandedCapsuleDrawer.NONE -> false
+            }
+            LaunchedEffect(expandedCapsuleDrawer, hasVisibleCapsuleDrawer) {
+                if (expandedCapsuleDrawer != ExpandedCapsuleDrawer.NONE && !hasVisibleCapsuleDrawer) {
+                    expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
+                }
+            }
+            if (hasVisibleCapsuleDrawer) {
                 Box(
                     modifier =
                         Modifier
@@ -1390,6 +1533,189 @@ fun ChatScreen(
                                 )
                             },
                 )
+            }
+
+            var hostProcessReport by remember { mutableStateOf<ProcessReportResponse?>(null) }
+            var recyclingProcesses by remember { mutableStateOf(false) }
+            val refreshHostProcesses: () -> Unit = {
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    runCatching { store.api.fetchProcessReport(creds) }
+                        .onSuccess { hostProcessReport = it }
+                }
+            }
+            val recycleIdleHostProcesses: () -> Unit = {
+                if (!recyclingProcesses) {
+                    scope.launch {
+                        val creds = store.currentCreds() ?: return@launch
+                        recyclingProcesses = true
+                        runCatching { store.api.recycleProcesses(creds) }
+                            .onSuccess { res ->
+                                val mb = res.reclaimedRssBytes / (1024.0 * 1024.0)
+                                val msg = if (res.recycledSessions > 0) {
+                                    String.format(
+                                        java.util.Locale.US,
+                                        "已回收 %d 个空闲会话（释放约 %.0f MB）",
+                                        res.recycledSessions,
+                                        mb,
+                                    )
+                                } else {
+                                    "当前无空闲常驻进程需要回收"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                runCatching { store.api.fetchProcessReport(creds) }
+                                    .onSuccess { hostProcessReport = it }
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "回收宿主机进程失败", Toast.LENGTH_SHORT).show()
+                            }
+                        recyclingProcesses = false
+                    }
+                }
+            }
+            LaunchedEffect(expandedCapsuleDrawer) {
+                if (expandedCapsuleDrawer == ExpandedCapsuleDrawer.SUBAGENTS) {
+                    val creds = store.currentCreds() ?: return@LaunchedEffect
+                    runCatching { store.api.fetchProcessReport(creds) }
+                        .onSuccess { hostProcessReport = it }
+                }
+            }
+
+            // 右侧边缘统一弹出式侧边栏（待办 Todo + 子代理 & 宿主机进程回收）：
+            // 支持上下自由拖动停靠记忆、滚动/闲置自动缩成极细贴边条、全完成彻底隐藏开关与双页签切换
+            if (todos.isNotEmpty() || subagentEntries.isNotEmpty()) {
+                dev.keycode.app.ui.components.SideTodoPopoutOverlay(
+                    todos = todos,
+                    subagents = subagentEntries,
+                    expandedTab = expandedCapsuleDrawer,
+                    onSelectTab = { expandedCapsuleDrawer = it },
+                    isScrollingChat = listState.isScrollInProgress,
+                    savedVerticalBias = state.preferences.sideTodoVerticalBias,
+                    onSaveVerticalBias = { bias ->
+                        scope.launch { store.prefs.setSideTodoVerticalBias(bias) }
+                    },
+                    hideWhenAllDone = state.preferences.hideCompletedSideTodo,
+                    onToggleHideWhenAllDone = { enabled ->
+                        scope.launch { store.prefs.setHideCompletedSideTodo(enabled) }
+                    },
+                    hideSubagentsWhenAllDone = state.preferences.hideCompletedSideSubagents,
+                    onToggleHideSubagentsWhenAllDone = { enabled ->
+                        scope.launch { store.prefs.setHideCompletedSideSubagents(enabled) }
+                    },
+                    processReport = hostProcessReport,
+                    recyclingProcesses = recyclingProcesses,
+                    onRefreshProcesses = refreshHostProcesses,
+                    onRecycleIdleProcesses = recycleIdleHostProcesses,
+                    onOpenSubagent = openSubagentSheet,
+                    onCollapse = {
+                        if (expandedCapsuleDrawer == ExpandedCapsuleDrawer.TODO ||
+                            expandedCapsuleDrawer == ExpandedCapsuleDrawer.SUBAGENTS
+                        ) {
+                            expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(4f)
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .padding(top = topBarHeightDp, bottom = bottomBarHeightDp),
+                )
+            }
+
+            // 右侧竖栏骨架（ATELIER_RAIL）：右缘拇指黄金区可折叠竖排快捷条
+            if (isRightThumbRail) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .zIndex(3f)
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .padding(
+                            end = if (rightRailCollapsed) 0.dp else 8.dp,
+                            bottom = bottomBarHeightDp + 12.dp,
+                        ),
+                ) {
+                    if (rightRailCollapsed) {
+                        val pillShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+                        Box(
+                            modifier = Modifier
+                                .liquidGlassPill(shape = pillShape, dark = chromeDark, baseColor = palette.card)
+                                .border(0.75.dp, palette.border, pillShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    rightRailCollapsed = false
+                                }
+                                .padding(horizontal = 4.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronLeft,
+                                contentDescription = "展开右侧竖栏",
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        val railShape = RoundedCornerShape(18.dp)
+                        Column(
+                            modifier = Modifier
+                                .liquidGlassPopover(shape = railShape, dark = chromeDark, baseColor = palette.card)
+                                .border(0.8.dp, palette.border, railShape)
+                                .padding(5.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            val items = listOf(
+                                Triple(Icons.Rounded.Apps, "工作区工具") { showWorkspaceMenu = !showWorkspaceMenu },
+                                Triple(Icons.Rounded.FolderOpen, "文件") { onOpenFiles(threadId) },
+                                Triple(Icons.Rounded.AccountTree, "Git") { onOpenGit(threadId) },
+                                Triple(Icons.Rounded.Terminal, "终端") { showBashSheet = true },
+                            )
+                            items.forEachIndexed { idx, (icon, desc, action) ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .springPress(0.90f)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(if (idx == 0) palette.accentSoft else Color.Transparent)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            action()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = desc,
+                                        tint = if (idx == 0) palette.accent else palette.foreground,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+                            HorizontalDivider(
+                                color = palette.separator.copy(alpha = 0.55f),
+                                thickness = 0.6.dp,
+                                modifier = Modifier.width(22.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        rightRailCollapsed = true
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "收起右侧竖栏",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Column(
@@ -1445,23 +1771,42 @@ fun ChatScreen(
                         expandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE
                         showAgyQuotaSheet = true
                     },
+                    processReport = hostProcessReport,
+                    recyclingProcesses = recyclingProcesses,
+                    onRefreshProcesses = refreshHostProcesses,
+                    onRecycleIdleProcesses = recycleIdleHostProcesses,
                 )
 
-                // 常驻底部 Dock（胶囊行 + 待审批条 + 输入框）：仅此区域决定对话列表底部留白
+                // 常驻底部 Dock（胶囊行 + 扒栏挂件同层并排 + 待审批条 + 输入框）：消除挂件把胶囊顶高的空白带
                 Column(
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .onSizeChanged { bottomBarHeightPx = it.height },
                 ) {
-                    ComposerFloatingCapsulesRow(
-                        expandedDrawer = expandedCapsuleDrawer,
-                        onChangeDrawer = { expandedCapsuleDrawer = it },
-                        todos = todos,
-                        subagents = subagentEntries,
-                        queuedMessages = queuedForThread,
-                        onOpenSubagent = openSubagentSheet,
-                    )
+                    val hasComposerPeek = activeThemePack?.effectiveComposerPeekModel != null
+                    val hasFloatingCapsules = queuedForThread.isNotEmpty()
+                    if (hasFloatingCapsules || hasComposerPeek) {
+                        Box(modifier = Modifier.fillMaxWidth().zIndex(2f)) {
+                            if (hasFloatingCapsules) {
+                                ComposerFloatingCapsulesRow(
+                                    expandedDrawer = expandedCapsuleDrawer,
+                                    onChangeDrawer = { expandedCapsuleDrawer = it },
+                                    todos = todos,
+                                    subagents = subagentEntries,
+                                    queuedMessages = queuedForThread,
+                                    onOpenSubagent = openSubagentSheet,
+                                    endReservedDp = if (hasComposerPeek) 92.dp else 0.dp,
+                                    modifier = Modifier.align(Alignment.BottomStart),
+                                )
+                            }
+                            if (hasComposerPeek) {
+                                dev.keycode.app.ui.components.ThemePackComposerPeekSticker(
+                                    modifier = Modifier.align(Alignment.BottomEnd),
+                                )
+                            }
+                        }
+                    }
 
                     thread?.pendingRequest?.let { pending ->
                         PendingRequestBanner(
@@ -1543,6 +1888,7 @@ fun ChatScreen(
                     )
 
                     ThreeTierComposer(
+                    showPeekSticker = false,
                     textState = inputText,
                     onTextChange = { inputText.value = it },
                     isRunning = thread?.status == "running" || thread?.status == "waiting",

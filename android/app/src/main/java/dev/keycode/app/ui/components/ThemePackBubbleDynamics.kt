@@ -300,10 +300,11 @@ fun LivingStreamingDot(
 }
 
 /**
- * 主题包激活时的灵动 AI 回复柔雾承载卡：
- * - 在插画壁纸上提供温润高可读的毛玻璃托底与柔和微光描边；
- * - 流式生成中描边随节奏柔和呼吸发光；
- * - `ZEN_SCROLL` 布局保持无框禅意文档流以区分骨架风格。
+ * 主题包激活时的灵动 AI 回复承载面（严格遵循 4 套布局骨架的视觉语言）：
+ * - `FOLIO_CARD`（画卷承托）：温润折纸毛玻璃卡 + 顶部书签强调色带；
+ * - `FLOATING_ISLAND`（沉浸浮岛）：大圆角通透悬浮胶囊 + 陀螺仪高光边缘；
+ * - `ATELIER_RAIL`（画室工作台）：利落建筑方角 + 左侧 3dp 强调边轨；
+ * - `ZEN_FRAMELESS`（禅意文档流）：无框长文阅读 + 左侧极细呼吸导引线。
  */
 @Composable
 fun LivingAiReplySurface(
@@ -312,26 +313,19 @@ fun LivingAiReplySurface(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    if (activePack == null || activePack.effectiveLayout == ThemePackLayoutArchetype.ZEN_SCROLL) {
+    if (activePack == null) {
         Box(modifier = modifier) { content() }
         return
     }
     val palette = LocalKeyCodePalette.current
-    val corner = activePack.effectiveBubbleCornerDp.coerceIn(12, 24)
-    val shape = RoundedCornerShape(
-        topStart = 6.dp,
-        topEnd = corner.dp,
-        bottomStart = corner.dp,
-        bottomEnd = corner.dp,
-    )
-    val cardAlpha = (activePack.effectiveCardAlpha * if (activePack.isDark) 0.84f else 0.88f).coerceIn(0.62f, 0.94f)
+    val tokens = activePack.layoutTokens
     val env = LocalThemePackEnvironment.current
 
     val streamGlowState = if (isStreaming) {
         val inf = rememberInfiniteTransition(label = "ai-card-stream-glow")
         inf.animateFloat(
             initialValue = 0.28f,
-            targetValue = 0.68f,
+            targetValue = 0.78f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse,
@@ -342,10 +336,74 @@ fun LivingAiReplySurface(
         null
     }
 
+    // 禅意文档流：保持零卡片底框，用极细左侧呼吸导引线与留白建立清雅阅读节奏
+    if (tokens.aiCardChrome == dev.keycode.app.ui.theme.ThemePackAiCardChrome.ZEN_FRAMELESS) {
+        Box(
+            modifier = modifier
+                .drawWithContent {
+                    val h = size.height
+                    if (h > 4f) {
+                        val lineW = 1.6.dp.toPx()
+                        val glow = streamGlowState?.value ?: 0f
+                        val topColor = if (isStreaming) {
+                            palette.accent.copy(alpha = (0.35f + glow * 0.55f).coerceAtMost(0.95f))
+                        } else {
+                            palette.accent.copy(alpha = if (activePack.isDark) 0.36f else 0.42f)
+                        }
+                        val bottomColor = palette.border.copy(alpha = if (activePack.isDark) 0.14f else 0.22f)
+                        drawLine(
+                            brush = Brush.verticalGradient(listOf(topColor, bottomColor)),
+                            start = Offset(lineW * 0.5f, 4.dp.toPx()),
+                            end = Offset(lineW * 0.5f, (h - 4.dp.toPx()).coerceAtLeast(6.dp.toPx())),
+                            strokeWidth = lineW,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        )
+                    }
+                    drawContent()
+                }
+                .padding(
+                    start = tokens.aiCardHorizontalPaddingDp.dp,
+                    top = tokens.aiCardVerticalPaddingDp.dp,
+                    bottom = tokens.aiCardVerticalPaddingDp.dp,
+                ),
+        ) {
+            content()
+        }
+        return
+    }
+
+    val corner = when (tokens.aiCardChrome) {
+        dev.keycode.app.ui.theme.ThemePackAiCardChrome.ATELIER_RAIL -> tokens.aiCardCornerDp
+        dev.keycode.app.ui.theme.ThemePackAiCardChrome.FLOATING_ISLAND ->
+            maxOf(tokens.aiCardCornerDp, activePack.effectiveBubbleCornerDp + 4).coerceAtMost(26)
+        else -> ((tokens.aiCardCornerDp + activePack.effectiveBubbleCornerDp) / 2).coerceIn(12, 20)
+    }
+    val shape = RoundedCornerShape(
+        topStart = tokens.aiCardTopStartCornerDp.dp,
+        topEnd = corner.dp,
+        bottomStart = corner.dp,
+        bottomEnd = corner.dp,
+    )
+    val darkFactor = if (activePack.isDark) 0.94f else 1.0f
+    val cardAlpha = (activePack.effectiveCardAlpha * tokens.aiCardAlphaMultiplier * darkFactor).coerceIn(0.58f, 0.96f)
+    val startPad = if (tokens.aiCardChrome == dev.keycode.app.ui.theme.ThemePackAiCardChrome.ATELIER_RAIL) {
+        (tokens.aiCardHorizontalPaddingDp + 3).dp
+    } else {
+        tokens.aiCardHorizontalPaddingDp.dp
+    }
+
+    val baseCardSurface = if (tokens.useFolioStageSheet &&
+        activePack.pack.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG) != null
+    ) {
+        palette.cardAlt
+    } else {
+        palette.card
+    }
+
     Box(
         modifier = modifier
             .clip(shape)
-            .background(palette.card.copy(alpha = cardAlpha))
+            .background(baseCardSurface.copy(alpha = cardAlpha))
             .drawWithContent {
                 drawContent()
                 val w = size.width
@@ -354,34 +412,120 @@ fun LivingAiReplySurface(
                 val outline = shape.createOutline(size, layoutDirection, this)
                 val gyroShift = (env?.gyroX ?: 0f) * w * 0.22f
                 val streamGlow = streamGlowState?.value ?: 0f
-                val borderBrush = if (isStreaming) {
-                    Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to palette.accent.copy(alpha = streamGlow * 0.55f),
-                            0.45f to palette.accent.copy(alpha = streamGlow),
-                            1.0f to palette.border.copy(alpha = 0.40f),
-                        ),
-                        startX = gyroShift,
-                        endX = w + gyroShift,
-                    )
-                } else {
-                    Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.White.copy(alpha = if (activePack.isDark) 0.16f else 0.62f),
-                            0.55f to palette.border.copy(alpha = 0.45f),
-                            1.0f to palette.accent.copy(alpha = 0.20f),
-                        ),
-                        startX = -w * 0.1f + gyroShift,
-                        endX = w * 1.1f + gyroShift,
-                    )
+
+                when (tokens.aiCardChrome) {
+                    dev.keycode.app.ui.theme.ThemePackAiCardChrome.ATELIER_RAIL -> {
+                        // 画室工作台：左侧 3dp 实体强调边轨 + 利落细框
+                        val railW = 3.dp.toPx()
+                        val railAlpha = if (isStreaming) (0.55f + streamGlow * 0.45f).coerceAtMost(1f) else 0.85f
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    palette.accent.copy(alpha = railAlpha),
+                                    palette.accent.copy(alpha = railAlpha * 0.55f),
+                                ),
+                            ),
+                            topLeft = Offset.Zero,
+                            size = androidx.compose.ui.geometry.Size(railW, h),
+                        )
+                        drawOutline(
+                            outline = outline,
+                            color = if (isStreaming) {
+                                palette.accent.copy(alpha = streamGlow * 0.65f)
+                            } else {
+                                palette.border.copy(alpha = if (activePack.isDark) 0.55f else 0.65f)
+                            },
+                            style = Stroke(width = if (isStreaming) 1.2.dp.toPx() else 0.85.dp.toPx()),
+                        )
+                    }
+
+                    dev.keycode.app.ui.theme.ThemePackAiCardChrome.FOLIO_CARD -> {
+                        // 画卷承托：顶部淡墨书签细色带 + 温润柔边
+                        val stripeEnd = (w * 0.34f).coerceIn(48.dp.toPx(), 112.dp.toPx())
+                        val stripeH = 2.dp.toPx()
+                        val stripeAlpha = if (isStreaming) (0.48f + streamGlow * 0.48f).coerceAtMost(1f) else 0.62f
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to palette.accent.copy(alpha = stripeAlpha),
+                                    0.65f to palette.accent.copy(alpha = stripeAlpha * 0.35f),
+                                    1.0f to Color.Transparent,
+                                ),
+                                startX = 10.dp.toPx(),
+                                endX = 10.dp.toPx() + stripeEnd,
+                            ),
+                            start = Offset(10.dp.toPx(), stripeH * 0.5f),
+                            end = Offset(10.dp.toPx() + stripeEnd, stripeH * 0.5f),
+                            strokeWidth = stripeH,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        )
+                        val borderBrush = if (isStreaming) {
+                            Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to palette.accent.copy(alpha = streamGlow * 0.55f),
+                                    0.45f to palette.accent.copy(alpha = streamGlow),
+                                    1.0f to palette.border.copy(alpha = 0.40f),
+                                ),
+                                startX = gyroShift,
+                                endX = w + gyroShift,
+                            )
+                        } else {
+                            Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.White.copy(alpha = if (activePack.isDark) 0.14f else 0.58f),
+                                    0.55f to palette.border.copy(alpha = 0.48f),
+                                    1.0f to palette.accent.copy(alpha = 0.18f),
+                                ),
+                                startX = -w * 0.1f + gyroShift,
+                                endX = w * 1.1f + gyroShift,
+                            )
+                        }
+                        drawOutline(
+                            outline = outline,
+                            brush = borderBrush,
+                            style = Stroke(width = if (isStreaming) 1.25.dp.toPx() else 0.85.dp.toPx()),
+                        )
+                    }
+
+                    dev.keycode.app.ui.theme.ThemePackAiCardChrome.FLOATING_ISLAND -> {
+                        // 沉浸浮岛：更通透的双层高光镜面描边，随陀螺仪折射流动
+                        val borderBrush = if (isStreaming) {
+                            Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.White.copy(alpha = if (activePack.isDark) 0.32f else 0.82f),
+                                    0.45f to palette.accent.copy(alpha = streamGlow),
+                                    1.0f to palette.accent.copy(alpha = streamGlow * 0.38f),
+                                ),
+                                start = Offset(gyroShift, 0f),
+                                end = Offset(w + gyroShift, h),
+                            )
+                        } else {
+                            Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.White.copy(alpha = if (activePack.isDark) 0.28f else 0.84f),
+                                    0.45f to palette.border.copy(alpha = 0.32f),
+                                    1.0f to palette.accent.copy(alpha = if (activePack.isDark) 0.34f else 0.28f),
+                                ),
+                                start = Offset(-w * 0.1f + gyroShift, 0f),
+                                end = Offset(w * 1.1f + gyroShift, h),
+                            )
+                        }
+                        drawOutline(
+                            outline = outline,
+                            brush = borderBrush,
+                            style = Stroke(width = if (isStreaming) 1.4.dp.toPx() else 1.05.dp.toPx()),
+                        )
+                    }
+
+                    dev.keycode.app.ui.theme.ThemePackAiCardChrome.ZEN_FRAMELESS -> Unit
                 }
-                drawOutline(
-                    outline = outline,
-                    brush = borderBrush,
-                    style = Stroke(width = if (isStreaming) 1.25.dp.toPx() else 0.85.dp.toPx()),
-                )
             }
-            .padding(horizontal = 13.dp, vertical = 10.dp),
+            .padding(
+                start = startPad,
+                end = tokens.aiCardHorizontalPaddingDp.dp,
+                top = tokens.aiCardVerticalPaddingDp.dp,
+                bottom = tokens.aiCardVerticalPaddingDp.dp,
+            ),
     ) {
         content()
     }

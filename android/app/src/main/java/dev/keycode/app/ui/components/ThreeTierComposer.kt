@@ -47,6 +47,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -210,6 +211,7 @@ fun ThreeTierComposer(
     stashedDraftCount: Int = 0,
     onStashCurrentDraft: (() -> Unit)? = null,
     onOpenStashSheet: (() -> Unit)? = null,
+    showPeekSticker: Boolean = true,
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
     val text by textState
@@ -362,7 +364,11 @@ fun ThreeTierComposer(
 
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val composerShape = RoundedCornerShape(28.dp)
+    val activeComposerPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val composerTokens = activeComposerPack?.layoutTokens
+    val composerShape = RoundedCornerShape((composerTokens?.composerCornerDp ?: 28).dp)
+    val composerHorizontalMargin = (composerTokens?.composerHorizontalMarginDp ?: 10).dp
+    val composerBottomMargin = (composerTokens?.composerBottomMarginDp ?: 10).dp
     val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
     val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
 
@@ -370,10 +376,10 @@ fun ThreeTierComposer(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                start = 10.dp,
+                start = composerHorizontalMargin,
                 top = 0.dp,
-                end = 10.dp,
-                bottom = 10.dp,
+                end = composerHorizontalMargin,
+                bottom = composerBottomMargin,
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -422,13 +428,12 @@ fun ThreeTierComposer(
             onDismiss = { voiceHandle.cancel() },
         )
 
-        // THE 28dp LIQUID GLASS PILL COMPOSER (V1 Integrated Telemetry Header + Input + Action Rail)
-        val activeComposerPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+        // THE LIQUID GLASS COMPOSER (V1 Integrated Telemetry Header + Input + Action Rail, skeleton-aware)
         val showTopTelemetryHeader =
             !voiceState.isActive &&
                 (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0)
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (!voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
+            if (showPeekSticker && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
                 ThemePackComposerPeekSticker(
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -441,6 +446,49 @@ fun ThreeTierComposer(
                     focused = isInputFocused || voiceState.isActive,
                     dark = dark,
                     baseColor = palette.composer,
+                )
+                .then(
+                    if (composerTokens?.composerLeftAccentRail == true || composerTokens?.composerTopAccentHairline == true) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            if (composerTokens.composerLeftAccentRail) {
+                                val railW = 3.dp.toPx()
+                                val insetY = 8.dp.toPx().coerceAtMost(size.height * 0.25f)
+                                drawLine(
+                                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        listOf(
+                                            palette.accent.copy(alpha = 0.90f),
+                                            palette.accent.copy(alpha = 0.40f),
+                                        ),
+                                    ),
+                                    start = androidx.compose.ui.geometry.Offset(railW * 0.5f, insetY),
+                                    end = androidx.compose.ui.geometry.Offset(railW * 0.5f, size.height - insetY),
+                                    strokeWidth = railW,
+                                    cap = StrokeCap.Round,
+                                )
+                            } else if (composerTokens.composerTopAccentHairline) {
+                                val stripeH = 1.8.dp.toPx()
+                                val insetX = (size.width * 0.14f).coerceAtMost(42.dp.toPx())
+                                drawLine(
+                                    brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        colorStops = arrayOf(
+                                            0f to Color.Transparent,
+                                            0.5f to palette.accent.copy(alpha = 0.55f),
+                                            1f to Color.Transparent,
+                                        ),
+                                        startX = insetX,
+                                        endX = size.width - insetX,
+                                    ),
+                                    start = androidx.compose.ui.geometry.Offset(insetX, stripeH * 0.6f),
+                                    end = androidx.compose.ui.geometry.Offset(size.width - insetX, stripeH * 0.6f),
+                                    strokeWidth = stripeH,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
                 )
                 .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
         ) {

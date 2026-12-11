@@ -27,11 +27,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,15 +41,18 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Queue
 import androidx.compose.material.icons.rounded.Refresh
 import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.AgyQuotaGroup
+import dev.keycode.app.data.ProcessReportResponse
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -210,6 +215,12 @@ fun ComposerExpandedDrawerHost(
     agyQuotaRefreshing: Boolean = false,
     onRefreshAgyQuota: (() -> Unit)? = null,
     onOpenFullQuotaSheet: (() -> Unit)? = null,
+    processReport: ProcessReportResponse? = null,
+    recyclingProcesses: Boolean = false,
+    onRefreshProcesses: (() -> Unit)? = null,
+    onRecycleIdleProcesses: (() -> Unit)? = null,
+    showBottomTodoDrawer: Boolean = false,
+    showBottomSubagentDrawer: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val motionScheduler = LocalMotionScheduler.current
@@ -247,7 +258,7 @@ fun ComposerExpandedDrawerHost(
                 .padding(horizontal = 10.dp, vertical = 3.dp),
     ) {
         AnimatedVisibility(
-            visible = expandedDrawer == ExpandedCapsuleDrawer.TODO && todos.isNotEmpty(),
+            visible = showBottomTodoDrawer && expandedDrawer == ExpandedCapsuleDrawer.TODO && todos.isNotEmpty(),
             enter = enterAnim,
             exit = exitAnim,
         ) {
@@ -259,12 +270,16 @@ fun ComposerExpandedDrawerHost(
         }
 
         AnimatedVisibility(
-            visible = expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS && subagents.isNotEmpty(),
+            visible = showBottomSubagentDrawer && expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS && subagents.isNotEmpty(),
             enter = enterAnim,
             exit = exitAnim,
         ) {
             SubagentCapsuleDrawer(
                 subagents = subagents,
+                processReport = processReport,
+                recyclingProcesses = recyclingProcesses,
+                onRefreshProcesses = onRefreshProcesses,
+                onRecycleIdleProcesses = onRecycleIdleProcesses,
                 onSelect = { entry ->
                     onCollapse()
                     onOpenSubagent(entry.childId)
@@ -320,9 +335,14 @@ fun ComposerFloatingCapsulesRow(
     subagents: List<SubagentCapsuleEntry>,
     queuedMessages: List<QueuedMessageItem>,
     onOpenSubagent: (String) -> Unit,
+    showTodoPill: Boolean = false,
+    showSubagentPill: Boolean = false,
+    endReservedDp: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
-    if (todos.isEmpty() && subagents.isEmpty() && queuedMessages.isEmpty()) return
+    val showTodos = showTodoPill && todos.isNotEmpty()
+    val showSubagents = showSubagentPill && subagents.isNotEmpty()
+    if (!showTodos && !showSubagents && queuedMessages.isEmpty()) return
 
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -341,12 +361,12 @@ fun ComposerFloatingCapsulesRow(
         modifier =
             modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 3.dp)
+                .padding(start = 10.dp, end = 10.dp + endReservedDp, top = 3.dp, bottom = 3.dp)
                 .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (todos.isNotEmpty()) {
+        if (showTodos) {
             val done = todos.count { it.status == "completed" }
             val allDone = done >= todos.size
             val active = todos.firstOrNull { it.status == "in_progress" }
@@ -389,18 +409,18 @@ fun ComposerFloatingCapsulesRow(
             )
         }
 
-        if (subagents.isNotEmpty()) {
+        if (showSubagents) {
             val runningCount = subagents.count { it.isRunning }
             val label =
                 when {
                     runningCount > 0 && subagents.size == 1 -> "子代理运行中 · ${subagents.first().label}"
-                    runningCount > 0 -> "子代理 ${runningCount}/${subagents.size} 运行中"
-                    subagents.size == 1 -> "子代理 · ${subagents.first().label}"
-                    else -> "子代理 (${subagents.size})"
+                    runningCount > 0 -> "子代理 $runningCount 运行中"
+                    subagents.size == 1 -> "历史子代理 · ${subagents.first().label}"
+                    else -> "历史子代理 (${subagents.size})"
                 }
             FloatingCapsulePill(
                 text = label,
-                accent = if (runningCount > 0) palette.accent else palette.secondaryText,
+                accent = if (runningCount > 0) palette.accent else palette.mutedText,
                 selected = expandedDrawer == ExpandedCapsuleDrawer.SUBAGENTS,
                 leading = {
                     if (runningCount > 0) {
@@ -413,7 +433,7 @@ fun ComposerFloatingCapsulesRow(
                         KcIcon(
                             resId = R.drawable.ic_tree_subagent,
                             size = 14.5.dp,
-                            tint = palette.accent,
+                            tint = palette.mutedText,
                         )
                     }
                 },
@@ -559,94 +579,254 @@ private fun FloatingCapsulePill(
 }
 
 @Composable
-private fun SubagentCapsuleDrawer(
+internal fun SubagentCapsuleDrawer(
     subagents: List<SubagentCapsuleEntry>,
+    processReport: ProcessReportResponse?,
+    recyclingProcesses: Boolean,
+    onRefreshProcesses: (() -> Unit)?,
+    onRecycleIdleProcesses: (() -> Unit)?,
     onSelect: (SubagentCapsuleEntry) -> Unit,
+    embedded: Boolean = false,
+    footer: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val shape = RoundedCornerShape(22.dp)
+    val runningCount = subagents.count { it.isRunning }
+    val doneCount = subagents.size - runningCount
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassPopover(
-                shape = shape,
-                dark = dark,
-                baseColor = palette.card,
-            )
-            .padding(vertical = 8.dp),
+            .then(
+                if (embedded) {
+                    Modifier.padding(top = 2.dp, bottom = 4.dp)
+                } else {
+                    Modifier
+                        .liquidGlassPopover(
+                            shape = shape,
+                            dark = dark,
+                            baseColor = palette.card,
+                        )
+                        .padding(vertical = 8.dp)
+                },
+            ),
     ) {
-        Text(
-            text = "子代理会话 (${subagents.size})",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = palette.mutedText,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-        )
-        subagents.forEachIndexed { idx, entry ->
-            if (idx > 0) HorizontalDivider(color = palette.separator.copy(alpha = 0.45f), thickness = 0.5.dp)
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (runningCount > 0) {
+                    "子代理 · $runningCount 运行中 · $doneCount 已完成"
+                } else {
+                    "历史子代理记录 ($doneCount 已完成 · 无活跃进程)"
+                },
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = if (runningCount > 0) palette.accent else palette.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onRefreshProcesses != null) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "刷新宿主机进程状态",
+                    tint = palette.mutedText,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onRefreshProcesses),
+                )
+            }
+        }
+
+        // 宿主机代理与子代理进程树实时状态、自动回收策略与一键回收条
+        if (processReport != null) {
+            val rssMb = processReport.totalRssBytes / (1024.0 * 1024.0)
+            val rssLabel = if (rssMb >= 1024.0) {
+                String.format(java.util.Locale.US, "%.2f GB", rssMb / 1024.0)
+            } else {
+                String.format(java.util.Locale.US, "%.0f MB", rssMb)
+            }
+            val autoPolicy = processReport.autoRecycle
+            val autoSubtitle = autoPolicy?.let { p ->
+                val subMin = (p.subagentIdleReapMs / 60_000L).coerceAtLeast(1L)
+                val base = "自动回收：空闲 ${subMin}m 释放 · 温热上限 ${p.maxIdleAgySessions}"
+                if (p.autoRecycledSessions > 0) {
+                    val savedMb = p.autoReclaimedRssBytes / (1024.0 * 1024.0)
+                    "$base · 已回收 ${p.autoRecycledSessions} 次（约 ${String.format(java.util.Locale.US, "%.0f", savedMb)} MB）"
+                } else {
+                    base
+                }
+            }
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onSelect(entry) }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.cardAlt.copy(alpha = 0.72f))
+                    .border(0.6.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                when {
-                    entry.isRunning -> CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    entry.isError -> Icon(
-                        Icons.Rounded.ErrorOutline,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Memory,
                         contentDescription = null,
-                        tint = palette.danger,
-                        modifier = Modifier.size(16.dp),
+                        tint = if (processReport.idleSessions > 0) palette.accent else palette.mutedText,
+                        modifier = Modifier.size(14.dp),
                     )
-                    else -> Icon(
-                        Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = palette.success,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                if (entry.depth > 1) {
                     Text(
-                        text = "L${entry.depth}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = palette.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.accentSoft)
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                        text = "宿主机进程 ${processReport.totalProcesses} 个 · $rssLabel（${processReport.idleSessions} 空闲）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onRecycleIdleProcesses != null) {
+                        val canRecycle = processReport.idleSessions > 0 && !recyclingProcesses
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (canRecycle) palette.accentSoft else palette.card.copy(alpha = 0.6f),
+                                )
+                                .border(
+                                    0.6.dp,
+                                    if (canRecycle) palette.accent.copy(alpha = 0.45f) else palette.border.copy(alpha = 0.4f),
+                                    RoundedCornerShape(999.dp),
+                                )
+                                .clickable(enabled = canRecycle, onClick = onRecycleIdleProcesses)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (recyclingProcesses) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.5.dp,
+                                    color = palette.accent,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.CleaningServices,
+                                    contentDescription = null,
+                                    tint = if (canRecycle) palette.accent else palette.mutedText,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                            Text(
+                                text = if (processReport.idleSessions > 0) "回收空闲" else "已精简",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = if (canRecycle) palette.accent else palette.mutedText,
+                            )
+                        }
+                    }
+                }
+                if (autoSubtitle != null) {
+                    Text(
+                        text = autoSubtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                        color = palette.mutedText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = entry.label,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = palette.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = when {
-                        entry.isRunning -> if (entry.stepCount > 0) "运行中 · ${entry.stepCount}步" else "运行中"
-                        entry.isKilled -> "已终止"
-                        entry.isError -> "出错"
-                        !entry.hasTranscript -> "初始化"
-                        entry.stepCount > 0 -> "${entry.stepCount}步 · 查看"
-                        else -> "查看记录"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = when {
-                        entry.isRunning -> palette.accent
-                        entry.isKilled -> palette.warning
-                        entry.isError -> palette.danger
-                        else -> palette.mutedText
-                    },
-                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 260.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            subagents.forEachIndexed { idx, entry ->
+                if (idx > 0) HorizontalDivider(color = palette.separator.copy(alpha = 0.45f), thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(entry) }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when {
+                        entry.isRunning -> CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        entry.isError -> Icon(
+                            Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = palette.danger,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        else -> Icon(
+                            Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = palette.success,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    if (entry.depth > 1) {
+                        Text(
+                            text = "L${entry.depth}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.accentSoft)
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                    Text(
+                        text = entry.label,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = when {
+                            entry.isRunning -> if (entry.stepCount > 0) "运行中 · ${entry.stepCount}步" else "运行中"
+                            entry.isKilled -> "已终止"
+                            entry.isError -> "出错"
+                            !entry.hasTranscript -> "初始化"
+                            entry.stepCount > 0 -> "${entry.stepCount}步 · 查看"
+                            else -> "查看记录"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                            entry.isRunning -> palette.accent
+                            entry.isKilled -> palette.warning
+                            entry.isError -> palette.danger
+                            else -> palette.mutedText
+                        },
+                    )
+                }
+            }
+        }
+
+        if (footer != null) {
+            HorizontalDivider(
+                color = palette.separator.copy(alpha = 0.45f),
+                thickness = 0.6.dp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                footer()
             }
         }
     }

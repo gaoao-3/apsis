@@ -8,6 +8,7 @@ import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.ConversationScrollbar
 import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.scrollToConversationBottom
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
 import androidx.compose.ui.graphics.Color
@@ -283,25 +284,57 @@ internal fun MessageItem(
             var bubbleCenter by remember { mutableStateOf<Offset?>(null) }
             val defaultBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
             val resolvedBubbleShape = dev.keycode.app.ui.components.resolveThemePackUserBubbleShape(activeBubblePack, defaultBubbleShape)
-            val bubbleAlpha = activeBubblePack?.effectiveCardAlpha ?: 1f
-            val bubbleCornerDp = (activeBubblePack?.effectiveBubbleCornerDp ?: 18).dp
+            val bubbleTokens = activeBubblePack?.layoutTokens
+            val bubbleAlpha = ((activeBubblePack?.effectiveCardAlpha ?: 1f) * (bubbleTokens?.userBubbleAlphaMultiplier ?: 1f)).coerceIn(0.60f, 1f)
+            val bubbleCornerDp = (
+                bubbleTokens?.userBubbleCornerOverrideDp
+                    ?: ((activeBubblePack?.effectiveBubbleCornerDp ?: 18) + (bubbleTokens?.userBubbleCornerOffsetDp ?: 0)).coerceIn(6, 28)
+                ).dp
             val bubbleBorderColor = activeBubblePack?.pack?.manifest?.bubble?.borderArgb?.let(::Color)
-            val isAtelierBubble = activeBubblePack?.effectiveLayout == dev.keycode.app.ui.theme.ThemePackLayoutArchetype.ATELIER_RAIL
+            val isAtelierBubble = bubbleTokens?.userBubbleAccentBorder == true
+            val isZenBubble = bubbleTokens?.useZenManuscript == true
             val isDarkBubble = palette.canvas.luminance() < 0.18f
-            Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            val effectiveUserShape = if (isZenBubble) {
+                RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 10.dp, bottomEnd = 10.dp)
+            } else {
+                resolvedBubbleShape
+            }
+            Box(
+                modifier = modifier.fillMaxWidth(),
+                contentAlignment = if (isZenBubble) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
                 Surface(
-                    color = palette.userBubble.copy(alpha = bubbleAlpha),
-                    shape = resolvedBubbleShape,
-                    border = if (bubbleBorderColor != null || isAtelierBubble) {
-                        BorderStroke(
-                            width = if (isAtelierBubble) 1.25.dp else 0.8.dp,
-                            color = (bubbleBorderColor ?: palette.accent).copy(alpha = if (isAtelierBubble) 0.55f else 0.36f),
-                        )
+                    color = if (isZenBubble) {
+                        palette.accentSoft.copy(alpha = if (isDarkBubble) 0.34f else 0.28f)
                     } else {
-                        null
+                        palette.userBubble.copy(alpha = bubbleAlpha)
+                    },
+                    shape = effectiveUserShape,
+                    border = when {
+                        isZenBubble -> null
+                        bubbleBorderColor != null || isAtelierBubble -> BorderStroke(
+                            width = (bubbleTokens?.userBubbleBorderWidthDp ?: 0.8f).dp,
+                            color = (bubbleBorderColor ?: palette.accent).copy(alpha = if (isAtelierBubble) 0.62f else 0.36f),
+                        )
+                        else -> null
                     },
                     modifier = Modifier
-                        .widthIn(max = bubbleMaxWidth)
+                        .then(if (isZenBubble) Modifier.fillMaxWidth() else Modifier.widthIn(max = bubbleMaxWidth))
+                        .then(
+                            if (isZenBubble) {
+                                Modifier.drawWithContent {
+                                    drawContent()
+                                    val barW = 3.dp.toPx()
+                                    drawRect(
+                                        color = palette.accent,
+                                        topLeft = Offset.Zero,
+                                        size = androidx.compose.ui.geometry.Size(barW, size.height),
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
                         .livingUserBubble(
                             messageId = message.id,
                             isFreshMessage = message.status == "sending",
@@ -309,8 +342,8 @@ internal fun MessageItem(
                             tapTriggerSeq = tapTriggerSeq,
                             accentColor = palette.accent,
                             isDark = isDarkBubble,
-                            cornerRadiusDp = bubbleCornerDp,
-                            shape = resolvedBubbleShape,
+                            cornerRadiusDp = if (isZenBubble) 8.dp else bubbleCornerDp,
+                            shape = effectiveUserShape,
                             onCenterChanged = { bubbleCenter = it },
                         )
                         .combinedClickable(
@@ -325,12 +358,19 @@ internal fun MessageItem(
                         ),
                 ) {
                     Box {
-                        dev.keycode.app.ui.components.ThemePackUserBubbleBackgroundLayer(
-                            shape = resolvedBubbleShape,
-                            modifier = Modifier.matchParentSize(),
-                        )
+                        if (!isZenBubble) {
+                            dev.keycode.app.ui.components.ThemePackUserBubbleBackgroundLayer(
+                                shape = effectiveUserShape,
+                                modifier = Modifier.matchParentSize(),
+                            )
+                        }
                     Column(
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(
+                            start = if (isZenBubble) 14.dp else 15.dp,
+                            end = 15.dp,
+                            top = if (isZenBubble) 8.dp else 10.dp,
+                            bottom = if (isZenBubble) 8.dp else 10.dp,
+                        ),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (message.attachments.isNotEmpty()) {
@@ -393,8 +433,9 @@ internal fun MessageItem(
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontSize = fontSize,
                                     lineHeight = (fontSize.value * 1.45f).sp,
+                                    fontWeight = if (isZenBubble) FontWeight.Medium else FontWeight.Normal,
                                 ),
-                                color = palette.userBubbleText,
+                                color = if (isZenBubble) palette.foreground else palette.userBubbleText,
                             )
                         }
                         if (message.status != null) {
@@ -710,19 +751,29 @@ internal fun AssistantTurnItem(
                 ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 回合唯一模型品牌头（不再每个工具步骤重复）
+        // 回合唯一模型品牌头（禅意手稿流隐藏头像缩进以拉满阅读幅宽）
+        val isZenTurn = activeTurnPack?.layoutTokens?.useZenManuscript == true
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            LivingAiAvatarBadge(isStreaming = turn.isStreaming, size = 24.dp) {
-                dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
-                    ProviderBrandIcon(
-                        provider = null,
-                        modelId = modelName,
-                        engine = driver,
-                        size = 19.dp,
-                    )
+            if (isZenTurn) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent),
+                )
+            } else {
+                LivingAiAvatarBadge(isStreaming = turn.isStreaming, size = 24.dp) {
+                    dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
+                        ProviderBrandIcon(
+                            provider = null,
+                            modelId = modelName,
+                            engine = driver,
+                            size = 19.dp,
+                        )
+                    }
                 }
             }
             val turnTitle = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {

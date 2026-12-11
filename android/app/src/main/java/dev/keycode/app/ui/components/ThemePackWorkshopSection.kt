@@ -4,6 +4,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,8 +63,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -759,41 +765,86 @@ fun ThemePackWorkshopSection(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    // 布局骨架切换
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val effectiveLayout = if (prefs.themePackLayoutOverride.isNotBlank()) {
-                            ThemePackLayoutArchetype.fromKey(prefs.themePackLayoutOverride)
+                    // 布局骨架切换（2×2 可视化微型线框预览卡 + 跟随包快捷恢复）
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val isFollowingPack = prefs.themePackLayoutOverride.isBlank()
+                        val packDefaultLayout = activePack.manifest.resolvedLayout
+                        val effectiveLayout = if (isFollowingPack) {
+                            packDefaultLayout
                         } else {
-                            activePack.manifest.resolvedLayout
+                            ThemePackLayoutArchetype.fromKey(prefs.themePackLayoutOverride)
                         }
-                        Text(
-                            text = "布局骨架 · ${effectiveLayout.subtitle}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.mutedText,
-                        )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            FilterChip(
-                                selected = prefs.themePackLayoutOverride.isBlank(),
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch { store.prefs.setThemePackLayoutOverride("") }
-                                },
-                                label = { Text("跟随包") },
-                            )
-                            ThemePackLayoutArchetype.entries.forEach { arch ->
-                                FilterChip(
-                                    selected = prefs.themePackLayoutOverride.equals(arch.key, ignoreCase = true),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scope.launch { store.prefs.setThemePackLayoutOverride(arch.key) }
-                                    },
-                                    label = { Text(arch.label) },
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "布局骨架",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.foreground,
                                 )
+                                Text(
+                                    text = effectiveLayout.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (isFollowingPack) palette.accentSoft else palette.cardAlt.copy(alpha = 0.72f),
+                                    )
+                                    .border(
+                                        0.75.dp,
+                                        if (isFollowingPack) palette.accent.copy(alpha = 0.55f) else palette.border,
+                                        RoundedCornerShape(999.dp),
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        scope.launch { store.prefs.setThemePackLayoutOverride("") }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = if (isFollowingPack) "已跟随包" else "恢复跟随包",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = if (isFollowingPack) palette.accent else palette.secondaryText,
+                                )
+                            }
+                        }
+
+                        val rows = remember { ThemePackLayoutArchetype.entries.chunked(2) }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rows.forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    pair.forEach { arch ->
+                                        val isActiveArch = effectiveLayout == arch
+                                        val isPackDefault = packDefaultLayout == arch
+                                        ThemePackLayoutWireframeCard(
+                                            archetype = arch,
+                                            selected = isActiveArch,
+                                            isPackDefault = isPackDefault,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                scope.launch {
+                                                    val nextOverride = if (arch == packDefaultLayout) "" else arch.key
+                                                    store.prefs.setThemePackLayoutOverride(nextOverride)
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1458,5 +1509,370 @@ private fun ThemePackIconSlotTile(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+/**
+ * 可视化布局骨架微缩线框预览卡：
+ * 用实时主题色板绘制每种骨架的顶栏、安全窗、用户气泡、AI 承载面与底栏差异，一眼看懂排版结构。
+ */
+@Composable
+private fun ThemePackLayoutWireframeCard(
+    archetype: ThemePackLayoutArchetype,
+    selected: Boolean,
+    isPackDefault: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val tokens = remember(archetype) { archetype.layoutTokens() }
+    val shape = RoundedCornerShape(14.dp)
+    val borderColor = if (selected) palette.accent else palette.border.copy(alpha = 0.72f)
+    val bgColor = if (selected) palette.accentSoft.copy(alpha = 0.42f) else palette.cardAlt.copy(alpha = 0.56f)
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(bgColor)
+            .border(if (selected) 1.4.dp else 0.75.dp, borderColor, shape)
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        // 微缩手机视口示意画布
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(78.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.canvas)
+                .border(0.6.dp, palette.border.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val padX = when (archetype) {
+                    ThemePackLayoutArchetype.ATELIER_RAIL -> 6.dp.toPx()
+                    ThemePackLayoutArchetype.ORBIT_FLOAT -> 8.dp.toPx()
+                    ThemePackLayoutArchetype.ZEN_SCROLL -> 9.dp.toPx()
+                    ThemePackLayoutArchetype.FOLIO_STAGE -> 8.dp.toPx()
+                }
+                val topSafeH = when (archetype) {
+                    ThemePackLayoutArchetype.ORBIT_FLOAT -> h * 0.22f
+                    ThemePackLayoutArchetype.ATELIER_RAIL -> h * 0.16f
+                    ThemePackLayoutArchetype.ZEN_SCROLL -> h * 0.20f
+                    ThemePackLayoutArchetype.FOLIO_STAGE -> h * 0.26f
+                }
+
+                // 顶部壁纸安全窗柔光示意
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            palette.accent.copy(alpha = if (selected) 0.24f else 0.15f),
+                            Color.Transparent,
+                        ),
+                        startY = 0f,
+                        endY = topSafeH + 10.dp.toPx(),
+                    ),
+                    size = Size(w, topSafeH + 10.dp.toPx()),
+                )
+
+                // 1. 顶栏（右侧竖栏骨架隐藏顶栏右段，显得更短更轻）
+                val topBarY = 5.dp.toPx()
+                val topBarH = 6.5.dp.toPx()
+                val topBarCorner = when (archetype) {
+                    ThemePackLayoutArchetype.ORBIT_FLOAT -> topBarH / 2f
+                    ThemePackLayoutArchetype.ATELIER_RAIL -> 2.dp.toPx()
+                    ThemePackLayoutArchetype.ZEN_SCROLL -> 3.5.dp.toPx()
+                    ThemePackLayoutArchetype.FOLIO_STAGE -> 3.5.dp.toPx()
+                }
+                val topBarInset = if (archetype == ThemePackLayoutArchetype.ORBIT_FLOAT) padX + 4.dp.toPx() else padX
+                val topBarEndInset = if (archetype == ThemePackLayoutArchetype.ATELIER_RAIL) 18.dp.toPx() else topBarInset
+                drawRoundRect(
+                    color = palette.card.copy(alpha = 0.92f),
+                    topLeft = Offset(topBarInset, topBarY),
+                    size = Size((w - topBarInset - topBarEndInset).coerceAtLeast(16f), topBarH),
+                    cornerRadius = CornerRadius(topBarCorner, topBarCorner),
+                )
+                drawRoundRect(
+                    color = palette.border.copy(alpha = 0.55f),
+                    topLeft = Offset(topBarInset, topBarY),
+                    size = Size((w - topBarInset - topBarEndInset).coerceAtLeast(16f), topBarH),
+                    cornerRadius = CornerRadius(topBarCorner, topBarCorner),
+                    style = Stroke(width = 0.7.dp.toPx()),
+                )
+
+                // 画卷承托（FOLIO_STAGE）：在顶部露头之下画一整块圆角承托大卡片
+                val stagePad = 5.dp.toPx()
+                if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) {
+                    val stageTop = topSafeH
+                    val stageH = (h - stageTop - 2.dp.toPx()).coerceAtLeast(24f)
+                    drawRoundRect(
+                        color = palette.card.copy(alpha = 0.95f),
+                        topLeft = Offset(stagePad, stageTop),
+                        size = Size(w - stagePad * 2f, stageH),
+                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                    )
+                    drawRoundRect(
+                        color = if (selected) palette.accent.copy(alpha = 0.75f) else palette.border.copy(alpha = 0.75f),
+                        topLeft = Offset(stagePad, stageTop),
+                        size = Size(w - stagePad * 2f, stageH),
+                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                        style = Stroke(width = 0.9.dp.toPx()),
+                    )
+                    // 承托卡顶部小把手
+                    drawLine(
+                        color = palette.border,
+                        start = Offset(w * 0.5f - 7.dp.toPx(), stageTop + 2.4.dp.toPx()),
+                        end = Offset(w * 0.5f + 7.dp.toPx(), stageTop + 2.4.dp.toPx()),
+                        strokeWidth = 1.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                // 右侧竖栏（ATELIER_RAIL）：右缘悬浮拇指胶囊工具条
+                val railReserve = if (archetype == ThemePackLayoutArchetype.ATELIER_RAIL) 13.dp.toPx() else 0f
+                if (archetype == ThemePackLayoutArchetype.ATELIER_RAIL) {
+                    val railW = 9.dp.toPx()
+                    val railX = w - 4.dp.toPx() - railW
+                    val railY = topSafeH + 1.dp.toPx()
+                    val railH = (h - railY - 16.dp.toPx()).coerceAtLeast(22f)
+                    drawRoundRect(
+                        color = palette.card.copy(alpha = 0.96f),
+                        topLeft = Offset(railX, railY),
+                        size = Size(railW, railH),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    )
+                    drawRoundRect(
+                        color = palette.accent.copy(alpha = 0.78f),
+                        topLeft = Offset(railX, railY),
+                        size = Size(railW, railH),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                        style = Stroke(width = 0.85.dp.toPx()),
+                    )
+                    for (k in 0 until 4) {
+                        val dotY = railY + 4.dp.toPx() + k * ((railH - 8.dp.toPx()) / 3.2f)
+                        drawRoundRect(
+                            color = if (k == 0) palette.accent else palette.mutedText.copy(alpha = 0.65f),
+                            topLeft = Offset(railX + 2.4.dp.toPx(), dotY),
+                            size = Size(4.2.dp.toPx(), 4.2.dp.toPx()),
+                            cornerRadius = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx()),
+                        )
+                    }
+                }
+
+                // 2. 用户消息（ZEN_SCROLL 呈左竖线引文，其余为右侧气泡）
+                val contentPadStart = if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) stagePad + 5.dp.toPx() else padX
+                val contentPadEnd = if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) stagePad + 5.dp.toPx() else padX + railReserve
+                val userY = topSafeH + if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) 6.dp.toPx() else 3.dp.toPx()
+                val userH = 7.5.dp.toPx()
+                if (archetype == ThemePackLayoutArchetype.ZEN_SCROLL) {
+                    drawLine(
+                        color = palette.accent,
+                        start = Offset(contentPadStart + 1.dp.toPx(), userY),
+                        end = Offset(contentPadStart + 1.dp.toPx(), userY + userH),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = palette.foreground.copy(alpha = 0.45f),
+                        start = Offset(contentPadStart + 6.dp.toPx(), userY + userH * 0.5f),
+                        end = Offset(contentPadStart + w * 0.48f, userY + userH * 0.5f),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                } else {
+                    val userW = (w - contentPadStart - contentPadEnd) * 0.48f
+                    val userR = when (archetype) {
+                        ThemePackLayoutArchetype.ORBIT_FLOAT -> userH / 2f
+                        ThemePackLayoutArchetype.ATELIER_RAIL -> 2.dp.toPx()
+                        else -> 3.5.dp.toPx()
+                    }
+                    val userX = w - contentPadEnd - userW
+                    drawRoundRect(
+                        color = palette.accent.copy(alpha = 0.48f),
+                        topLeft = Offset(userX, userY),
+                        size = Size(userW, userH),
+                        cornerRadius = CornerRadius(userR, userR),
+                    )
+                    if (archetype == ThemePackLayoutArchetype.ATELIER_RAIL) {
+                        drawRoundRect(
+                            color = palette.accent,
+                            topLeft = Offset(userX, userY),
+                            size = Size(userW, userH),
+                            cornerRadius = CornerRadius(userR, userR),
+                            style = Stroke(width = 0.85.dp.toPx()),
+                        )
+                    }
+                }
+
+                // 3. AI 回复承载面
+                val aiY = userY + userH + 4.dp.toPx()
+                val availW = (w - contentPadStart - contentPadEnd).coerceAtLeast(24f)
+                val aiW = if (archetype == ThemePackLayoutArchetype.ZEN_SCROLL) availW else availW * 0.86f
+                val aiH = if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) 18.dp.toPx() else 21.dp.toPx()
+                val aiR = when (archetype) {
+                    ThemePackLayoutArchetype.ORBIT_FLOAT -> 7.dp.toPx()
+                    ThemePackLayoutArchetype.ATELIER_RAIL -> 2.5.dp.toPx()
+                    ThemePackLayoutArchetype.FOLIO_STAGE -> 4.dp.toPx()
+                    ThemePackLayoutArchetype.ZEN_SCROLL -> 0f
+                }
+
+                if (archetype == ThemePackLayoutArchetype.ZEN_SCROLL) {
+                    drawLine(
+                        color = palette.border.copy(alpha = 0.85f),
+                        start = Offset(contentPadStart + 1.dp.toPx(), aiY + 1.dp.toPx()),
+                        end = Offset(contentPadStart + 1.dp.toPx(), aiY + aiH),
+                        strokeWidth = 1.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    // 宽幅代码条示意
+                    drawRoundRect(
+                        color = palette.cardAlt,
+                        topLeft = Offset(contentPadStart + 5.dp.toPx(), aiY + 11.dp.toPx()),
+                        size = Size(aiW - 6.dp.toPx(), 8.5.dp.toPx()),
+                        cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+                    )
+                } else {
+                    drawRoundRect(
+                        color = if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) {
+                            palette.cardAlt.copy(alpha = 0.92f)
+                        } else {
+                            palette.card.copy(alpha = if (archetype == ThemePackLayoutArchetype.ORBIT_FLOAT) 0.84f else 0.94f)
+                        },
+                        topLeft = Offset(contentPadStart, aiY),
+                        size = Size(aiW, aiH),
+                        cornerRadius = CornerRadius(aiR, aiR),
+                    )
+                    drawRoundRect(
+                        color = if (archetype == ThemePackLayoutArchetype.ORBIT_FLOAT) {
+                            palette.accent.copy(alpha = 0.48f)
+                        } else {
+                            palette.border.copy(alpha = 0.60f)
+                        },
+                        topLeft = Offset(contentPadStart, aiY),
+                        size = Size(aiW, aiH),
+                        cornerRadius = CornerRadius(aiR, aiR),
+                        style = Stroke(width = 0.75.dp.toPx()),
+                    )
+                    if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) {
+                        drawLine(
+                            color = palette.accent.copy(alpha = 0.85f),
+                            start = Offset(contentPadStart + 4.dp.toPx(), aiY + 1.2.dp.toPx()),
+                            end = Offset(contentPadStart + aiW * 0.44f, aiY + 1.2.dp.toPx()),
+                            strokeWidth = 1.3.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    } else if (archetype == ThemePackLayoutArchetype.ATELIER_RAIL) {
+                        drawRect(
+                            color = palette.accent,
+                            topLeft = Offset(contentPadStart, aiY + 1.dp.toPx()),
+                            size = Size(2.2.dp.toPx(), aiH - 2.dp.toPx()),
+                        )
+                    } else if (archetype == ThemePackLayoutArchetype.ORBIT_FLOAT) {
+                        // 右侧微型 3-拼图标提示（呼应三拼浮岛抽屉）
+                        for (m in 0 until 3) {
+                            val mx = w - contentPadEnd - 9.dp.toPx()
+                            val my = aiY + m * 6.5.dp.toPx()
+                            drawRoundRect(
+                                color = if (m != 1) palette.accent.copy(alpha = 0.55f) else palette.card,
+                                topLeft = Offset(mx, my),
+                                size = Size(8.dp.toPx(), 4.5.dp.toPx()),
+                                cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                            )
+                        }
+                    }
+                }
+
+                // AI 文本微缩线
+                val textStart = contentPadStart + if (archetype == ThemePackLayoutArchetype.ZEN_SCROLL) 5.5.dp.toPx() else 5.5.dp.toPx()
+                val lineColor = palette.foreground.copy(alpha = 0.34f)
+                val lineCount = 2
+                for (i in 0 until lineCount) {
+                    val ly = aiY + 5.dp.toPx() + i * 5.dp.toPx()
+                    val lw = aiW * (if (i == 1) 0.56f else 0.74f)
+                    drawLine(
+                        color = lineColor,
+                        start = Offset(textStart, ly),
+                        end = Offset(textStart + lw, ly),
+                        strokeWidth = 1.5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                // 4. 底栏输入框
+                val compH = 8.5.dp.toPx()
+                val compBottomPad = if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) 5.dp.toPx() else 4.dp.toPx()
+                val compInset = when (archetype) {
+                    ThemePackLayoutArchetype.ORBIT_FLOAT -> padX + 3.dp.toPx()
+                    ThemePackLayoutArchetype.FOLIO_STAGE -> stagePad + 4.dp.toPx()
+                    ThemePackLayoutArchetype.ATELIER_RAIL -> 4.dp.toPx()
+                    else -> padX
+                }
+                val compY = h - compBottomPad - compH
+                val compR = when (archetype) {
+                    ThemePackLayoutArchetype.ORBIT_FLOAT -> compH / 2f
+                    ThemePackLayoutArchetype.ATELIER_RAIL -> 2.5.dp.toPx()
+                    ThemePackLayoutArchetype.ZEN_SCROLL -> 4.dp.toPx()
+                    ThemePackLayoutArchetype.FOLIO_STAGE -> 4.dp.toPx()
+                }
+                drawRoundRect(
+                    color = if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) palette.cardAlt else palette.card.copy(alpha = 0.94f),
+                    topLeft = Offset(compInset, compY),
+                    size = Size(w - compInset * 2f, compH),
+                    cornerRadius = CornerRadius(compR, compR),
+                )
+                drawRoundRect(
+                    color = if (selected) palette.accent.copy(alpha = 0.65f) else palette.border.copy(alpha = 0.65f),
+                    topLeft = Offset(compInset, compY),
+                    size = Size(w - compInset * 2f, compH),
+                    cornerRadius = CornerRadius(compR, compR),
+                    style = Stroke(width = 0.75.dp.toPx()),
+                )
+            }
+        }
+
+        // 标题与特性说明
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = archetype.label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                ),
+                color = if (selected) palette.accent else palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "已选中",
+                    tint = palette.accent,
+                    modifier = Modifier.size(14.dp),
+                )
+            } else if (isPackDefault) {
+                Text(
+                    text = "包默认",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    color = palette.mutedText,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(palette.card.copy(alpha = 0.75f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+        }
+        Text(
+            text = tokens.shortTrait,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            color = palette.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

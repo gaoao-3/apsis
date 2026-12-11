@@ -155,6 +155,12 @@ data class AppPreferences(
     val voiceWhisperModel: String = "whisper-large-v3-turbo",
     /** Whisper 编程热词提示词，提升中英代码混排识别率。 */
     val voiceWhisperPrompt: String = "中英文编程对话：Git, Worktree, Kotlin, Compose, TypeScript, API, Daemon, Bug, PR",
+    /** 聊天页右侧弹出式 Todo 标签的垂直停靠位置（-0.62 靠上 ~ 0.56 靠下）。 */
+    val sideTodoVerticalBias: Float = 0.22f,
+    /** 待办全部完成后彻底隐藏右侧边缘标签（false 则保留 6dp 极细绿条）。 */
+    val hideCompletedSideTodo: Boolean = false,
+    /** 子代理全部完成后彻底隐藏右侧边缘子代理标签（false 则保留历史入口）。 */
+    val hideCompletedSideSubagents: Boolean = false,
 )
 
 class PreferencesStore(
@@ -237,6 +243,9 @@ class PreferencesStore(
         val VOICE_WHISPER_API_KEY = stringPreferencesKey("voice_whisper_api_key")
         val VOICE_WHISPER_MODEL = stringPreferencesKey("voice_whisper_model")
         val VOICE_WHISPER_PROMPT = stringPreferencesKey("voice_whisper_prompt")
+        val SIDE_TODO_VERTICAL_BIAS = floatPreferencesKey("side_todo_vertical_bias")
+        val HIDE_COMPLETED_SIDE_TODO = booleanPreferencesKey("hide_completed_side_todo")
+        val HIDE_COMPLETED_SIDE_SUBAGENTS = booleanPreferencesKey("hide_completed_side_subagents")
     }
 
     val flow: Flow<AppPreferences> =
@@ -378,6 +387,9 @@ class PreferencesStore(
                 voiceWhisperModel = prefs[Keys.VOICE_WHISPER_MODEL] ?: "whisper-large-v3-turbo",
                 voiceWhisperPrompt = prefs[Keys.VOICE_WHISPER_PROMPT]
                     ?: "中英文编程对话：Git, Worktree, Kotlin, Compose, TypeScript, API, Daemon, Bug, PR",
+                sideTodoVerticalBias = (prefs[Keys.SIDE_TODO_VERTICAL_BIAS] ?: 0.22f).coerceIn(-0.62f, 0.56f),
+                hideCompletedSideTodo = prefs[Keys.HIDE_COMPLETED_SIDE_TODO] ?: false,
+                hideCompletedSideSubagents = prefs[Keys.HIDE_COMPLETED_SIDE_SUBAGENTS] ?: false,
             )
         }
 
@@ -393,6 +405,18 @@ class PreferencesStore(
 
     suspend fun setTsnetEnabled(enabled: Boolean) {
         context.keyCodeDataStore.edit { it[Keys.TSNET_ENABLED] = enabled }
+    }
+
+    suspend fun setSideTodoVerticalBias(bias: Float) {
+        context.keyCodeDataStore.edit { it[Keys.SIDE_TODO_VERTICAL_BIAS] = bias.coerceIn(-0.62f, 0.56f) }
+    }
+
+    suspend fun setHideCompletedSideTodo(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.HIDE_COMPLETED_SIDE_TODO] = enabled }
+    }
+
+    suspend fun setHideCompletedSideSubagents(enabled: Boolean) {
+        context.keyCodeDataStore.edit { it[Keys.HIDE_COMPLETED_SIDE_SUBAGENTS] = enabled }
     }
 
     suspend fun setTsnetAuthKey(key: String) {

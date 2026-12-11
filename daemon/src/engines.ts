@@ -526,6 +526,15 @@ export class EngineRouter {
     readonly idleSessions: number;
     readonly totalProcesses: number;
     readonly totalRssBytes: number;
+    readonly autoRecycle: {
+      readonly enabled: boolean;
+      readonly subagentIdleReapMs: number;
+      readonly normalIdleReapMs: number;
+      readonly maxIdleAgySessions: number;
+      readonly autoRecycledSessions: number;
+      readonly autoReclaimedRssBytes: number;
+      readonly lastAutoRecycledAt: string | null;
+    };
   } {
     const sessions = [
       ...this.agy.getManagedProcesses(),
@@ -546,6 +555,7 @@ export class EngineRouter {
       idleSessions,
       totalProcesses,
       totalRssBytes,
+      autoRecycle: this.agy.getAutoRecycleStats(),
     };
   }
 

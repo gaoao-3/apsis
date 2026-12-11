@@ -149,6 +149,30 @@ internal fun ChatTab(
                     )
                 },
             )
+
+            ListItem(
+                colors = listItemColors,
+                headlineContent = { Text("待办全完成后彻底隐藏侧边标签") },
+                supportingContent = { Text("开启后全部完成自动隐去；关闭则保留右侧极细绿条") },
+                trailingContent = {
+                    Switch(
+                        checked = prefs.hideCompletedSideTodo,
+                        onCheckedChange = { scope.launch { store.prefs.setHideCompletedSideTodo(it) } },
+                    )
+                },
+            )
+
+            ListItem(
+                colors = listItemColors,
+                headlineContent = { Text("子代理全完成后隐藏侧边标签") },
+                supportingContent = { Text("开启后无运行中子代理时自动隐去；宿主机仍按 3 分钟空闲自动回收进程") },
+                trailingContent = {
+                    Switch(
+                        checked = prefs.hideCompletedSideSubagents,
+                        onCheckedChange = { scope.launch { store.prefs.setHideCompletedSideSubagents(it) } },
+                    )
+                },
+            )
         }
 
         SectionCard("代码与差异") {

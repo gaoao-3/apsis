@@ -123,7 +123,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
             color: "var(--text-muted)",
           }}
         >
-          Apsis Desktop {appInfo ? `v${appInfo.version} · ${appInfo.platform}/${appInfo.arch} · Electron ${appInfo.electron}` : "v0.9.55"}
+          Apsis Desktop {appInfo ? `v${appInfo.version} · ${appInfo.platform}/${appInfo.arch} · Electron ${appInfo.electron}` : "v0.9.56"}
         </div>
       </div>
     </div>

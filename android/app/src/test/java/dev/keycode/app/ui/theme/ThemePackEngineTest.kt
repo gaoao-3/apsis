@@ -605,4 +605,69 @@ class ThemePackEngineTest {
         assertEquals(ThemePackAtmosphereKind.NONE, activeLight.effectiveAtmosphere)
         assertEquals(ThemePackAtmosphereKind.NONE, activeDark.effectiveAtmosphere)
     }
+
+    @Test
+    fun `layout archetypes expose distinct visual tokens and top safe scaling`() {
+        val folio = ThemePackLayoutArchetype.FOLIO_STAGE.layoutTokens()
+        val orbit = ThemePackLayoutArchetype.ORBIT_FLOAT.layoutTokens()
+        val atelier = ThemePackLayoutArchetype.ATELIER_RAIL.layoutTokens()
+        val zen = ThemePackLayoutArchetype.ZEN_SCROLL.layoutTokens()
+
+        // 4 种 AI 承载面必须互不相同
+        val chromes = setOf(folio.aiCardChrome, orbit.aiCardChrome, atelier.aiCardChrome, zen.aiCardChrome)
+        assertEquals(4, chromes.size)
+
+        // 几何与空间密度分化校验
+        assertTrue(orbit.topSafeMultiplier > folio.topSafeMultiplier)
+        assertTrue(folio.topSafeMultiplier > atelier.topSafeMultiplier)
+        assertTrue(orbit.composerCornerDp > folio.composerCornerDp)
+        assertTrue(folio.composerCornerDp > atelier.composerCornerDp)
+        assertTrue(orbit.composerHorizontalMarginDp > atelier.composerHorizontalMarginDp)
+        assertTrue(zen.chatHorizontalPaddingDp > atelier.chatHorizontalPaddingDp)
+        assertTrue(zen.chatItemSpacingDp > atelier.chatItemSpacingDp)
+
+        // 骨架专属结构特征校验
+        assertTrue(folio.composerTopAccentHairline)
+        assertTrue(atelier.composerLeftAccentRail)
+        assertTrue(atelier.homeShowLeftAccentRail)
+        assertTrue(atelier.userBubbleAccentBorder)
+        assertEquals(ThemePackHomeHeroAlignment.CENTER, orbit.homeHeroAlignment)
+        assertEquals(ThemePackHomeHeroAlignment.CENTER, zen.homeHeroAlignment)
+        assertEquals(ThemePackHomeHeroAlignment.START, folio.homeHeroAlignment)
+        assertTrue(zen.homeCompactGlanceStrip)
+        assertFalse(folio.homeCompactGlanceStrip)
+        assertEquals(0f, zen.aiCardAlphaMultiplier, 0.001f)
+
+        // Kmeer 真结构差异开关互斥校验
+        assertTrue(folio.useFolioStageSheet)
+        assertFalse(folio.useSplitOrbitDrawer)
+        assertTrue(orbit.useSplitOrbitDrawer)
+        assertFalse(orbit.useFolioStageSheet)
+        assertTrue(atelier.useRightThumbRail)
+        assertFalse(atelier.useZenManuscript)
+        assertTrue(zen.useZenManuscript)
+        assertFalse(zen.useRightThumbRail)
+
+        // ActiveThemePackState 覆盖切换与安全窗比例缩放
+        val resolved = ResolvedThemePack(
+            manifest = ThemePackManifest(id = "layout-test", name = "Layout", layoutArchetype = "FOLIO_STAGE"),
+            isBuiltIn = false,
+        )
+        val defaultState = ActiveThemePackState(
+            pack = resolved,
+            overrides = ThemePackOverrides(topSafeDp = 120, layoutOverride = ""),
+        )
+        val orbitState = defaultState.copy(
+            overrides = defaultState.overrides.copy(layoutOverride = "ORBIT_FLOAT"),
+        )
+        val atelierState = defaultState.copy(
+            overrides = defaultState.overrides.copy(layoutOverride = "ATELIER_RAIL"),
+        )
+        assertEquals(ThemePackLayoutArchetype.FOLIO_STAGE, defaultState.effectiveLayout)
+        assertEquals(120, defaultState.effectiveScaledTopSafeDp)
+        assertEquals(ThemePackLayoutArchetype.ORBIT_FLOAT, orbitState.effectiveLayout)
+        assertTrue(orbitState.effectiveScaledTopSafeDp > 140)
+        assertEquals(ThemePackLayoutArchetype.ATELIER_RAIL, atelierState.effectiveLayout)
+        assertTrue(atelierState.effectiveScaledTopSafeDp < 95)
+    }
 }

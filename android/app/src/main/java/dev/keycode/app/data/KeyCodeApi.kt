@@ -474,6 +474,28 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AgySubagentListResponse.serializer(), raw)
     }
 
+    /** 查询宿主机当前托管的所有代理与子代理进程树（存活数与 RSS 内存）。 */
+    suspend fun fetchProcessReport(
+        creds: ConnectionCredentials,
+    ): ProcessReportResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/processes")
+        return KeyCodeJson.instance.decodeFromString(ProcessReportResponse.serializer(), raw)
+    }
+
+    /** 一键回收宿主机空闲代理/子代理进程树，或指定 threadId 回收单线程进程。 */
+    suspend fun recycleProcesses(
+        creds: ConnectionCredentials,
+        threadId: String? = null,
+    ): ProcessRecycleResponse {
+        val body = if (!threadId.isNullOrBlank()) {
+            buildJsonObject { put("threadId", JsonPrimitive(threadId)) }.toString()
+        } else {
+            "{}"
+        }
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/processes/recycle", body)
+        return KeyCodeJson.instance.decodeFromString(ProcessRecycleResponse.serializer(), raw)
+    }
+
     /** 读取子代理的完整原生对话；404 表示 agy 还没写出记录，full=true 时优先读 transcript_full.jsonl。 */
     suspend fun fetchAgySubagentTranscript(
         creds: ConnectionCredentials,

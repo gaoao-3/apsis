@@ -866,6 +866,19 @@ fun HomeScreen(
                     runCatching { store.api.restoreArtifactVersion(creds, id, version) }
                 },
                 onOpenArtifact = { nextId -> previewArtifactId = nextId },
+                onActivateThemePack = { pack ->
+                    scope.launch {
+                        store.prefs.activateThemePack(
+                            packId = pack.id,
+                            suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
+                            topSafeDp = pack.manifest.stage.topSafeDp,
+                            cardAlpha = pack.manifest.stage.cardAlpha,
+                            scrimAlpha = pack.manifest.stage.scrimAlpha,
+                            composerBgAlpha = pack.manifest.composer.bgAlpha,
+                            bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                        )
+                    }
+                },
                 onDismiss = { previewArtifactId = null },
             )
         }

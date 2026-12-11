@@ -775,6 +775,49 @@ class KeyCodeApi {
         relPath: String,
     ): FilePreviewResponse = request(creds.baseUrl, creds.accessToken, "GET", "/api/threads/$threadId/files/content?path=${enc(relPath)}")
 
+    suspend fun downloadWorkspaceFileBytes(
+        creds: ConnectionCredentials,
+        threadId: String,
+        relPath: String,
+        maxBytes: Long = 64L * 1024L * 1024L,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val url = "${creds.baseUrl.trimEnd('/')}/api/threads/$threadId/files/raw?path=${enc(relPath)}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${creds.accessToken}")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errMsg = runCatching {
+                    val raw = resp.body?.string().orEmpty()
+                    KeyCodeJson.instance.parseToJsonElement(raw).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                throw IOException(errMsg?.takeIf { it.isNotBlank() } ?: "下载文件失败 (${resp.code})")
+            }
+            val body = resp.body ?: throw IOException("下载响应体为空")
+            val contentLength = body.contentLength()
+            if (contentLength > maxBytes) {
+                throw IOException("文件体积超过 ${maxBytes / (1024 * 1024)} MB 下载上限")
+            }
+            val out = java.io.ByteArrayOutputStream()
+            body.byteStream().use { input ->
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) {
+                        throw IOException("文件体积超过 ${maxBytes / (1024 * 1024)} MB 下载上限")
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            out.toByteArray()
+        }
+    }
+
     suspend fun writeWorkspaceFile(
         creds: ConnectionCredentials,
         threadId: String,

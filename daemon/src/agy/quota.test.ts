@@ -223,3 +223,23 @@ test("AgyQuotaService 支持默认 30 分钟与自由设置刷新间隔、落盘
     tmp.cleanup();
   }
 });
+
+test("AgyQuotaService 识别 Verify your account / Eligibility check failed 为受限错误", async () => {
+  const tmp = makeTempDir();
+  try {
+    const account = makeAccount(tmp.dir, "acct-verify", "verify@example.com");
+    const service = new AgyQuotaService({
+      dataDir: tmp.dir,
+      resolveRuntime: () => ({ binPath: "agy", env: {} }),
+      runUsageImpl: async () => {
+        throw new Error(
+          "Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.",
+        );
+      },
+    });
+    const res = await service.queryAccount(account, true);
+    assert.equal(res.error, "账号需要验证或暂不可用（Verify your account to continue）");
+  } finally {
+    tmp.cleanup();
+  }
+});

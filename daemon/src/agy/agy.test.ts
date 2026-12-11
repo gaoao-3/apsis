@@ -5,7 +5,12 @@ import path from "node:path";
 import test from "node:test";
 
 import { AgyAcpProcess } from "./AgyAcpProcess.ts";
-import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.ts";
+import {
+  AgyAccountHealthStore,
+  isAccountDisabledError,
+  isQuotaBlockedError,
+  isStandaloneDisabledReplyText,
+} from "./accountHealth.ts";
 import { findAgyAccount, listAgyAccounts } from "./accounts.ts";
 import {
   buildAgyPromptPayload,
@@ -1726,5 +1731,192 @@ test("reapIdle 加速回收含子代理历史的空闲会话，并按上限优�
     assert.ok(autoStats.maxIdleAgySessions >= 1);
   } finally {
     cleanup();
+  }
+});
+
+test("isStandaloneDisabledReplyText 与 isQuotaBlockedError 精确识别独立封号回复而不误伤长文", () => {
+  assert.equal(
+    isStandaloneDisabledReplyText(
+      "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.",
+      0,
+    ),
+    true,
+  );
+  assert.equal(
+    isStandaloneDisabledReplyText(
+      "Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.",
+      0,
+    ),
+    true,
+  );
+  // 若带工具调用或长篇分析中提及该文案，绝不能误判为封号
+  assert.equal(
+    isStandaloneDisabledReplyText(
+      "⚠ This service has been disabled in this account for violation of Terms of Service.",
+      1,
+    ),
+    false,
+  );
+  assert.equal(
+    isStandaloneDisabledReplyText(
+      "排查了日志发现你昨晚遇到了 This service has been disabled in this account 错误，原因是……",
+      0,
+    ),
+    false,
+  );
+  assert.equal(isQuotaBlockedError("账号需要验证或暂不可用（Verify your account to continue）"), true);
+  assert.equal(isQuotaBlockedError("查询额度超时"), false);
+});
+
+test("startTurn 遇到独立 ToS 封号文本回复时标记 disabled，resolveDefaultAccountId 自动跳过受限号", async () => {
+  const { dir, cleanup: cleanScriptDir } = makeAccountsDir();
+  const fakeAgyScript = path.join(dir, "fake-agy-tos.mjs");
+  fs.writeFileSync(
+    fakeAgyScript,
+    `#!${process.execPath}
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-tos-1" } }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "sess-tos-1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: "⚠ This service has been disabled in this account for violation of Terms of Service.",
+          },
+        },
+      },
+    }) + "\\n");
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  const testCtx = makeTestManager({ agyBin: fakeAgyScript });
+  try {
+    const accountsRoot = path.join(testCtx.dir, "accounts");
+    writeToken(path.join(accountsRoot, "acct-alpha"), "alpha@example.com");
+    writeToken(path.join(accountsRoot, "acct-beta"), "beta@example.com");
+
+    // 未显式指定默认账号时初始选字母序第一位的 acct-alpha
+    assert.equal(testCtx.manager.getDefaultAccountId(), "acct-alpha");
+
+    const ws = path.join(testCtx.dir, "ws");
+    fs.mkdirSync(ws, { recursive: true });
+    const thread = testCtx.db.createThread({
+      projectId: null,
+      title: "tos text reply",
+      cwd: ws,
+      engine: "agy",
+      agyAccount: "acct-alpha",
+    });
+
+    await testCtx.manager.sendMessage({
+      threadId: thread.id,
+      text: "hello",
+      mode: "auto",
+    });
+
+    const deadline = Date.now() + 5000;
+    while (testCtx.db.getThreadSummary(thread.id)?.status === "running" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    const alpha = testCtx.manager.listAccounts().find((a) => a.id === "acct-alpha");
+    assert.equal(alpha?.health.status, "disabled");
+    assert.match(alpha?.health.error ?? "", /disabled in this account/i);
+    // 默认账号自动避开已被标记 disabled 的 acct-alpha，回退到 acct-beta
+    assert.equal(testCtx.manager.getDefaultAccountId(), "acct-beta");
+  } finally {
+    testCtx.cleanup();
+    cleanScriptDir();
+  }
+});
+
+test("listModels 跳过受限账号、具备 singleflight 并发去重，且后台刷新跳过 403 账号", async () => {
+  const { dir, cleanup: cleanScriptDir } = makeAccountsDir();
+  const callsLog = path.join(dir, "models-calls.jsonl");
+  const fakeAgyScript = path.join(dir, "fake-agy-models.mjs");
+  fs.writeFileSync(
+    fakeAgyScript,
+    `#!${process.execPath}
+import fs from "node:fs";
+import path from "node:path";
+const args = process.argv.slice(2);
+const home = process.env.HOME || "";
+fs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({ args, acct: path.basename(home) }) + "\\n");
+if (args[0] === "models") {
+  setTimeout(() => {
+    process.stdout.write("gemini-4-hydrogen-high\\tGemini 4 Hydrogen (High)\\n");
+    process.exit(0);
+  }, 80);
+}
+`,
+    { mode: 0o755 },
+  );
+
+  const testCtx = makeTestManager({ agyBin: fakeAgyScript });
+  try {
+    const accountsRoot = path.join(testCtx.dir, "accounts");
+    writeToken(path.join(accountsRoot, "acct-banned"), "a-banned@example.com");
+    writeToken(path.join(accountsRoot, "acct-good"), "z-good@example.com");
+
+    const internals = testCtx.manager as unknown as {
+      health: AgyAccountHealthStore;
+      quota: {
+        queryAccount: (acc: unknown, force?: boolean) => Promise<unknown>;
+      };
+      runAutoQuotaRefresh: () => Promise<void>;
+    };
+    internals.health.mark("acct-banned", "disabled", "PERMISSION_DENIED (code 403)");
+
+    // 并发两次强制刷新：singleflight 仅触发 1 次子进程，且跳过 acct-banned 选择 acct-good
+    const [m1, m2] = await Promise.all([
+      testCtx.manager.listModels(true),
+      testCtx.manager.listModels(true),
+    ]);
+    assert.equal(m1.length, 1);
+    assert.equal(m1[0]?.modelId, "gemini-4-hydrogen");
+    assert.equal(m2[0]?.modelId, "gemini-4-hydrogen");
+
+    const calls = fs
+      .readFileSync(callsLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { args: string[]; acct: string });
+    assert.equal(calls.length, 1, "并发调用 listModels 应去重为单次执行");
+    assert.equal(calls[0]?.acct, "acct-good", "应跳过 disabled 的 acct-banned");
+
+    // 把 acct-good 也标成 disabled 后再调用 listModels(true)，不再触发 CLI 调用，安全返回缓存
+    internals.health.mark("acct-good", "disabled", "Verify your account to continue");
+    const cachedFallback = await testCtx.manager.listModels(true);
+    assert.equal(cachedFallback.length, 1);
+    const callsAfter = fs.readFileSync(callsLog, "utf8").trim().split("\n");
+    assert.equal(callsAfter.length, 1, "全部账号受限时不得继续调用 agy models");
+
+    // 后台 runAutoQuotaRefresh 同样跳过所有受限账号
+    await internals.runAutoQuotaRefresh();
+    const callsAfterQuota = fs.readFileSync(callsLog, "utf8").trim().split("\n");
+    assert.equal(callsAfterQuota.length, 1, "后台自动刷新应跳过受限账号");
+  } finally {
+    testCtx.cleanup();
+    cleanScriptDir();
   }
 });

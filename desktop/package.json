@@ -1,6 +1,6 @@
 {
   "name": "apsis-desktop",
-  "version": "0.9.56",
+  "version": "0.9.57",
   "description": "Apsis Desktop — Remote Windows workspace client for Apsis/KeyCode AI coding agents",
   "private": true,
   "author": "Apsis",

@@ -17,6 +17,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -40,7 +42,9 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -84,8 +88,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import dev.keycode.app.data.AttachmentRef
+import dev.keycode.app.data.DeviceDownloadManager
+import dev.keycode.app.data.PreferencesStore
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.ResolvedThemePack
+import dev.keycode.app.ui.theme.ThemePackRepository
+import dev.keycode.app.ui.theme.isThemePackArchiveName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -217,7 +226,7 @@ internal fun formatMediaDurationMs(ms: Int): String {
 /**
  * 附件预览弹窗：支持图片、音频、视频、PDF、小文本的站内原生预览，并提供系统应用打开与路径复制。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AttachmentPreviewSheet(
     attachment: AttachmentRef,
@@ -225,6 +234,7 @@ fun AttachmentPreviewSheet(
     initialBytes: ByteArray? = null,
     onLoadBytes: (suspend (AttachmentRef) -> ByteArray?)? = null,
     onCopyPath: (() -> Unit)? = null,
+    onActivateThemePack: ((ResolvedThemePack) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val reveal = rememberSheetReveal(sheetState)
@@ -245,6 +255,8 @@ fun AttachmentPreviewSheet(
     var cachedFile by remember(attachment.id) { mutableStateOf<File?>(null) }
     var loading by remember(attachment.id) { mutableStateOf(false) }
     var openingExternal by remember(attachment.id) { mutableStateOf(false) }
+    var savingToDownloads by remember(attachment.id) { mutableStateOf(false) }
+    var importingTheme by remember(attachment.id) { mutableStateOf(false) }
     var loadError by remember(attachment.id) { mutableStateOf<String?>(null) }
     var reloadNonce by remember(attachment.id) { mutableIntStateOf(0) }
 
@@ -435,15 +447,112 @@ fun AttachmentPreviewSheet(
                 )
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 val canOpenExternally = cachedFile != null || initialBytes != null || onLoadBytes != null
+                val actionBusy = openingExternal || savingToDownloads || importingTheme || loading
+                if (canOpenExternally && isThemePackArchiveName(attachment.name)) {
+                    TextButton(
+                        enabled = !actionBusy,
+                        onClick = {
+                            scope.launch {
+                                importingTheme = true
+                                runCatching {
+                                    val file = cachedFile ?: ensureCachedFile()?.also { cachedFile = it }
+                                        ?: error("未能读取附件内容")
+                                    val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                                    val pack = ThemePackRepository.importFromBytes(context, bytes).getOrThrow()
+                                    if (onActivateThemePack != null) {
+                                        onActivateThemePack(pack)
+                                    } else {
+                                        PreferencesStore(context.applicationContext).activateThemePack(
+                                            packId = pack.id,
+                                            suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
+                                            topSafeDp = pack.manifest.stage.topSafeDp,
+                                            cardAlpha = pack.manifest.stage.cardAlpha,
+                                            scrimAlpha = pack.manifest.stage.scrimAlpha,
+                                            composerBgAlpha = pack.manifest.composer.bgAlpha,
+                                            bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                                        )
+                                    }
+                                    pack
+                                }.onSuccess { pack ->
+                                    Toast.makeText(context, "已导入并启用：${pack.manifest.name}", Toast.LENGTH_SHORT).show()
+                                    onDismiss()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "导入主题包失败", Toast.LENGTH_SHORT).show()
+                                }
+                                importingTheme = false
+                            }
+                        },
+                    ) {
+                        if (importingTheme) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.8.dp,
+                                color = palette.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Palette,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Text(
+                            if (importingTheme) "导入中…" else "导入主题包",
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                }
                 if (canOpenExternally) {
                     TextButton(
-                        enabled = !openingExternal && !loading,
+                        enabled = !actionBusy,
+                        onClick = {
+                            scope.launch {
+                                savingToDownloads = true
+                                runCatching {
+                                    val file = cachedFile ?: ensureCachedFile()?.also { cachedFile = it }
+                                        ?: error("未能读取附件内容")
+                                    val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                                    DeviceDownloadManager.saveToDownloads(
+                                        context = context,
+                                        filename = attachment.name,
+                                        bytes = bytes,
+                                        mimeType = resolvedMime,
+                                    ).getOrThrow()
+                                }.onSuccess { saved ->
+                                    Toast.makeText(context, "已保存到 ${saved.displayLocation}", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "保存失败", Toast.LENGTH_SHORT).show()
+                                }
+                                savingToDownloads = false
+                            }
+                        },
+                    ) {
+                        if (savingToDownloads) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.8.dp,
+                                color = palette.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Text(
+                            if (savingToDownloads) "保存中…" else "保存到下载",
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                    TextButton(
+                        enabled = !actionBusy,
                         onClick = {
                             val existing = cachedFile
                             if (existing != null) {

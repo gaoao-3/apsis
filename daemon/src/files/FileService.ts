@@ -54,8 +54,127 @@ export interface FileWriteError {
 const IGNORED_DIRS = new Set([".git", "node_modules", ".gradle", "build", "dist", ".next"]);
 
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
+export const MAX_RAW_DOWNLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_REGEX_QUERY_LEN = 200;
 const NODE_SEARCH_BUDGET_MS = 3_000;
+
+export type WorkspaceRawFileResult =
+  | {
+      readonly ok: true;
+      readonly absPath: string;
+      readonly relativePath: string;
+      readonly name: string;
+      readonly sizeBytes: number;
+      readonly mimeType: string;
+    }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 404 | 413;
+      readonly error: string;
+    };
+
+export function inferMimeTypeFromFileName(fileName: string): string {
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith(".apsis-theme.zip") || lower.endsWith(".zip")) {
+    return "application/zip";
+  }
+  if (lower.endsWith(".apsis-theme.png") || lower.endsWith(".cmo.png") || lower.endsWith(".png")) {
+    return "image/png";
+  }
+  const dot = lower.lastIndexOf(".");
+  const ext = dot >= 0 ? lower.slice(dot) : "";
+  switch (ext) {
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    case ".gif":
+      return "image/gif";
+    case ".svg":
+      return "image/svg+xml";
+    case ".pdf":
+      return "application/pdf";
+    case ".apk":
+      return "application/vnd.android.package-archive";
+    case ".json":
+      return "application/json; charset=utf-8";
+    case ".csv":
+      return "text/csv; charset=utf-8";
+    case ".html":
+    case ".htm":
+      return "text/html; charset=utf-8";
+    case ".md":
+    case ".markdown":
+      return "text/markdown; charset=utf-8";
+    case ".txt":
+    case ".log":
+    case ".kt":
+    case ".java":
+    case ".ts":
+    case ".tsx":
+    case ".js":
+    case ".jsx":
+    case ".py":
+    case ".sh":
+    case ".yml":
+    case ".yaml":
+    case ".xml":
+    case ".toml":
+    case ".ini":
+    case ".env":
+      return "text/plain; charset=utf-8";
+    case ".mp3":
+      return "audio/mpeg";
+    case ".wav":
+      return "audio/wav";
+    case ".ogg":
+      return "audio/ogg";
+    case ".m4a":
+      return "audio/mp4";
+    case ".mp4":
+      return "video/mp4";
+    case ".webm":
+      return "video/webm";
+    default:
+      return "application/octet-stream";
+  }
+}
+
+export function resolveWorkspaceRawFile(
+  root: string,
+  relPath: string,
+  maxBytes = MAX_RAW_DOWNLOAD_BYTES,
+): WorkspaceRawFileResult {
+  const cleanRel = relPath.replace(/\\/g, "/").trim().replace(/^\/+/, "");
+  if (!cleanRel) {
+    return { ok: false, status: 400, error: "缺少 path 参数" };
+  }
+  const segments = cleanRel.split("/").filter(Boolean);
+  if (segments.includes("..") || segments.includes(".git")) {
+    return { ok: false, status: 404, error: "文件不存在或禁止下载" };
+  }
+  const target = resolveInsideRoot(root, cleanRel);
+  if (!target || !fs.existsSync(target)) {
+    return { ok: false, status: 404, error: "文件不存在" };
+  }
+  const stat = fs.statSync(target);
+  if (!stat.isFile()) {
+    return { ok: false, status: 404, error: "目标路径不是普通文件" };
+  }
+  if (stat.size > maxBytes) {
+    return { ok: false, status: 413, error: "文件体积超过下载上限" };
+  }
+  const name = path.basename(target);
+  return {
+    ok: true,
+    absPath: target,
+    relativePath: path.relative(path.resolve(root), target).replace(/\\/g, "/"),
+    name,
+    sizeBytes: stat.size,
+    mimeType: inferMimeTypeFromFileName(name),
+  };
+}
 
 export function resolveInsideRoot(root: string, relPath = ""): string | null {
   const resolvedRoot = path.resolve(root);

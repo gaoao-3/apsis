@@ -1263,6 +1263,16 @@ fun findZipPayloadOffset(bytes: ByteArray): Int {
     return -1
 }
 
+fun isThemePackArchiveName(filename: String): Boolean {
+    val lower = filename.trim().lowercase(Locale.ROOT)
+    return lower.endsWith(".apsis-theme.zip") ||
+        lower.endsWith(".apsis-theme.png") ||
+        lower.endsWith(".cmo.png")
+}
+
+fun isThemePackArchive(filename: String, bytes: ByteArray): Boolean =
+    isThemePackArchiveName(filename) && findZipPayloadOffset(bytes) >= 0
+
 fun sanitizeThemePackId(raw: String): String {
     val cleaned = raw.trim().lowercase(Locale.US)
         .replace(Regex("[^a-z0-9_-]"), "-")
@@ -1732,6 +1742,23 @@ object ThemePackRepository {
             } else {
                 importSingleGalleryImage(appCtx, rawBytes, uri)
             }
+            refreshSync(appCtx)
+            pack
+        }
+    }
+
+    suspend fun importFromBytes(context: Context, rawBytes: ByteArray): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appCtx = context.applicationContext
+            if (rawBytes.isEmpty()) error("主题包内容为空")
+            if (rawBytes.size.toLong() > MAX_IMPORT_FILE_BYTES) {
+                error("主题包超过 52 MB 导入上限")
+            }
+            val zipOffset = findZipPayloadOffset(rawBytes)
+            if (zipOffset < 0) {
+                error("不是有效的 Apsis 主题包文件（未检测到主题压缩包数据）")
+            }
+            val pack = importZipBytes(appCtx, rawBytes, zipOffset)
             refreshSync(appCtx)
             pack
         }

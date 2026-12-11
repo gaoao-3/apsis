@@ -2462,6 +2462,19 @@ fun ChatScreen(
                 }
             },
             onOpenArtifact = { targetId -> openArtifactId = targetId },
+            onActivateThemePack = { pack ->
+                scope.launch {
+                    store.prefs.activateThemePack(
+                        packId = pack.id,
+                        suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
+                        topSafeDp = pack.manifest.stage.topSafeDp,
+                        cardAlpha = pack.manifest.stage.cardAlpha,
+                        scrimAlpha = pack.manifest.stage.scrimAlpha,
+                        composerBgAlpha = pack.manifest.composer.bgAlpha,
+                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                    )
+                }
+            },
             onDismiss = { openArtifactId = null },
         )
     }
@@ -2500,6 +2513,23 @@ fun ChatScreen(
             },
             onQuoteCodeToAgent = { snippet ->
                 inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
+            },
+            onDownloadRawBytes = { relPath ->
+                val creds = store.currentCreds() ?: error("尚未连接主机")
+                store.api.downloadWorkspaceFileBytes(creds, threadId, relPath)
+            },
+            onActivateThemePack = { pack ->
+                scope.launch {
+                    store.prefs.activateThemePack(
+                        packId = pack.id,
+                        suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
+                        topSafeDp = pack.manifest.stage.topSafeDp,
+                        cardAlpha = pack.manifest.stage.cardAlpha,
+                        scrimAlpha = pack.manifest.stage.scrimAlpha,
+                        composerBgAlpha = pack.manifest.composer.bgAlpha,
+                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                    )
+                }
             },
             onDismiss = { quickPreviewFile = null },
         )
@@ -2624,6 +2654,19 @@ fun ChatScreen(
             },
             onCopyPath = {
                 Toast.makeText(context, "已复制路径", Toast.LENGTH_SHORT).show()
+            },
+            onActivateThemePack = { pack ->
+                scope.launch {
+                    store.prefs.activateThemePack(
+                        packId = pack.id,
+                        suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
+                        topSafeDp = pack.manifest.stage.topSafeDp,
+                        cardAlpha = pack.manifest.stage.cardAlpha,
+                        scrimAlpha = pack.manifest.stage.scrimAlpha,
+                        composerBgAlpha = pack.manifest.composer.bgAlpha,
+                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                    )
+                }
             },
             onDismiss = { previewingAttachment = null },
         )

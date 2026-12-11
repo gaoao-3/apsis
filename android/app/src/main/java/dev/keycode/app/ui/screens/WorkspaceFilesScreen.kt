@@ -30,15 +30,22 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,14 +72,18 @@ import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
 import dev.keycode.app.data.CodeSearchMatch
 import dev.keycode.app.data.CodeSearchResponse
+import dev.keycode.app.data.DeviceDownloadManager
 import dev.keycode.app.data.FileEntry
 import dev.keycode.app.data.FilePreviewResponse
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.formatDownloadSize
 import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.ThemePackRepository
+import dev.keycode.app.ui.theme.isThemePackArchiveName
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -100,6 +111,7 @@ fun WorkspaceFilesScreen(
     var previewHighlightLine by remember { mutableStateOf<Int?>(null) }
     var editingPreviewFile by remember { mutableStateOf<FilePreviewResponse?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var downloadingFile by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     // 目录筛选 & 全局搜文件 / 搜代码状态
@@ -154,6 +166,77 @@ fun WorkspaceFilesScreen(
                 }
                 .onFailure { Toast.makeText(context, it.message ?: "无法读取文件", Toast.LENGTH_SHORT).show() }
             loading = false
+        }
+    }
+
+    fun savePreviewFileToDownloads(file: FilePreviewResponse) {
+        if (downloadingFile) return
+        val creds = store.currentCreds()
+        if (creds == null) {
+            Toast.makeText(context, "未连接主机", Toast.LENGTH_SHORT).show()
+            return
+        }
+        downloadingFile = true
+        scope.launch {
+            runCatching {
+                val bytes = store.api.downloadWorkspaceFileBytes(creds, threadId, file.relativePath)
+                DeviceDownloadManager.saveToDownloads(context, file.name, bytes, "").getOrThrow()
+            }.onSuccess { saved ->
+                Toast.makeText(context, "已保存到 ${saved.displayLocation}", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "下载失败", Toast.LENGTH_SHORT).show()
+            }
+            downloadingFile = false
+        }
+    }
+
+    fun sharePreviewFile(file: FilePreviewResponse) {
+        if (downloadingFile) return
+        val creds = store.currentCreds()
+        if (creds == null) {
+            Toast.makeText(context, "未连接主机", Toast.LENGTH_SHORT).show()
+            return
+        }
+        downloadingFile = true
+        scope.launch {
+            runCatching {
+                val bytes = store.api.downloadWorkspaceFileBytes(creds, threadId, file.relativePath)
+                DeviceDownloadManager.shareFile(context, file.name, bytes, "")
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "分享失败", Toast.LENGTH_SHORT).show()
+            }
+            downloadingFile = false
+        }
+    }
+
+    fun importPreviewThemePack(file: FilePreviewResponse) {
+        if (downloadingFile) return
+        val creds = store.currentCreds()
+        if (creds == null) {
+            Toast.makeText(context, "未连接主机", Toast.LENGTH_SHORT).show()
+            return
+        }
+        downloadingFile = true
+        scope.launch {
+            runCatching {
+                val bytes = store.api.downloadWorkspaceFileBytes(creds, threadId, file.relativePath)
+                val pack = ThemePackRepository.importFromBytes(context, bytes).getOrThrow()
+                store.prefs.activateThemePack(
+                    packId = pack.id,
+                    suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
+                    topSafeDp = pack.manifest.stage.topSafeDp,
+                    cardAlpha = pack.manifest.stage.cardAlpha,
+                    scrimAlpha = pack.manifest.stage.scrimAlpha,
+                    composerBgAlpha = pack.manifest.composer.bgAlpha,
+                    bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                )
+                pack
+            }.onSuccess { pack ->
+                Toast.makeText(context, "已导入并启用：${pack.manifest.name}", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "导入主题包失败", Toast.LENGTH_SHORT).show()
+            }
+            downloadingFile = false
         }
     }
 
@@ -246,20 +329,37 @@ fun WorkspaceFilesScreen(
                     }
                 },
                 actions = {
-                    if (preview != null && !preview!!.isBinary && preview!!.content != null) {
-                        if (!preview!!.truncated) {
-                            IconButton(onClick = { editingPreviewFile = preview }) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "编辑文件", tint = palette.foreground)
+                    if (preview != null) {
+                        val curPreview = preview!!
+                        IconButton(
+                            enabled = !downloadingFile,
+                            onClick = { savePreviewFileToDownloads(curPreview) },
+                        ) {
+                            if (downloadingFile) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = palette.accent,
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Download, contentDescription = "保存到下载", tint = palette.foreground)
                             }
                         }
-                        if (!preview!!.content.isNullOrEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(preview!!.content!!))
-                                    Toast.makeText(context, "文件内容已复制", Toast.LENGTH_SHORT).show()
-                                },
-                            ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = "复制文件内容", tint = palette.foreground)
+                        if (!curPreview.isBinary && curPreview.content != null) {
+                            if (!curPreview.truncated) {
+                                IconButton(onClick = { editingPreviewFile = curPreview }) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "编辑文件", tint = palette.foreground)
+                                }
+                            }
+                            if (!curPreview.content.isNullOrEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(curPreview.content))
+                                        Toast.makeText(context, "文件内容已复制", Toast.LENGTH_SHORT).show()
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "复制文件内容", tint = palette.foreground)
+                                }
                             }
                         }
                     } else if (mode == WorkspaceFilesMode.BROWSE) {
@@ -293,9 +393,18 @@ fun WorkspaceFilesScreen(
                     )
                 }
                 preview != null -> {
+                    val curPreview = preview!!
                     FileCodePreviewPane(
-                        file = preview!!,
+                        file = curPreview,
                         highlightLine = previewHighlightLine,
+                        downloading = downloadingFile,
+                        onDownload = { savePreviewFileToDownloads(curPreview) },
+                        onShare = { sharePreviewFile(curPreview) },
+                        onImportThemePack = if (isThemePackArchiveName(curPreview.name)) {
+                            { importPreviewThemePack(curPreview) }
+                        } else {
+                            null
+                        },
                     )
                 }
                 else -> {
@@ -871,16 +980,80 @@ private fun GrepFileResultCard(
 private fun FileCodePreviewPane(
     file: FilePreviewResponse,
     highlightLine: Int?,
+    downloading: Boolean,
+    onDownload: () -> Unit,
+    onShare: () -> Unit,
+    onImportThemePack: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val codeFont = LocalCodeFontFamily.current
 
     if (file.isBinary || file.content == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = "二进制文件（${formatBytes(file.sizeBytes)}），暂不支持纯文本预览。",
-                modifier = Modifier.padding(24.dp),
-            )
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.card)
+                    .border(0.75.dp, palette.border, RoundedCornerShape(16.dp))
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = codeFont,
+                    ),
+                    color = palette.foreground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${formatDownloadSize(file.sizeBytes)} · 二进制文件，暂不支持纯文本预览",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                if (onImportThemePack != null) {
+                    Button(
+                        enabled = !downloading,
+                        onClick = onImportThemePack,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accent,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (downloading) "处理中…" else "一键导入并启用主题包", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        enabled = !downloading,
+                        onClick = onDownload,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (downloading) "下载中…" else "保存到下载", color = palette.foreground)
+                    }
+                    TextButton(
+                        enabled = !downloading,
+                        onClick = onShare,
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("系统分享", color = palette.accent)
+                    }
+                }
+            }
         }
         return
     }

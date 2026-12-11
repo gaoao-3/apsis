@@ -3,7 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { searchWorkspaceContent, searchWorkspaceFiles } from "./FileService.ts";
+import {
+  inferMimeTypeFromFileName,
+  resolveWorkspaceRawFile,
+  searchWorkspaceContent,
+  searchWorkspaceFiles,
+} from "./FileService.ts";
 
 function makeTempWorkspace(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-files-test-"));
@@ -87,5 +92,64 @@ test("searchWorkspaceContent 支持默认检索、大小写区分、正则检索
     assert.equal(limited.truncated, true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inferMimeTypeFromFileName 与 resolveWorkspaceRawFile 支持二进制下载并拦截越界/受保护路径", () => {
+  assert.equal(inferMimeTypeFromFileName("murasame.apsis-theme.zip"), "application/zip");
+  assert.equal(inferMimeTypeFromFileName("murasame.apsis-theme.png"), "image/png");
+  assert.equal(inferMimeTypeFromFileName("murasame.cmo.png"), "image/png");
+  assert.equal(inferMimeTypeFromFileName("apsis-release.apk"), "application/vnd.android.package-archive");
+  assert.equal(inferMimeTypeFromFileName("unknown.custombin"), "application/octet-stream");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-raw-dl-"));
+  const outsideFile = path.join(tmpDir, "outside.txt");
+  const root = path.join(tmpDir, "workspace");
+  fs.mkdirSync(path.join(root, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(root, "themes"), { recursive: true });
+  fs.writeFileSync(outsideFile, "top-secret");
+  fs.writeFileSync(path.join(root, ".git/config"), "[core]\n");
+  const themeBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01, 0x02]);
+  fs.writeFileSync(path.join(root, "themes/丛雨.apsis-theme.zip"), themeBytes);
+  fs.symlinkSync(outsideFile, path.join(root, "escape.txt"));
+
+  try {
+    const okRes = resolveWorkspaceRawFile(root, "themes/丛雨.apsis-theme.zip");
+    assert.equal(okRes.ok, true);
+    if (okRes.ok) {
+      assert.equal(okRes.name, "丛雨.apsis-theme.zip");
+      assert.equal(okRes.sizeBytes, themeBytes.length);
+      assert.equal(okRes.mimeType, "application/zip");
+      assert.equal(okRes.relativePath, "themes/丛雨.apsis-theme.zip");
+    }
+
+    const emptyRes = resolveWorkspaceRawFile(root, "   ");
+    assert.deepEqual(emptyRes, { ok: false, status: 400, error: "缺少 path 参数" });
+
+    const traversalRes = resolveWorkspaceRawFile(root, "../outside.txt");
+    assert.equal(traversalRes.ok, false);
+    if (!traversalRes.ok) assert.equal(traversalRes.status, 404);
+
+    const gitRes = resolveWorkspaceRawFile(root, ".git/config");
+    assert.equal(gitRes.ok, false);
+    if (!gitRes.ok) assert.equal(gitRes.status, 404);
+
+    const symlinkRes = resolveWorkspaceRawFile(root, "escape.txt");
+    assert.equal(symlinkRes.ok, false);
+    if (!symlinkRes.ok) assert.equal(symlinkRes.status, 404);
+
+    const dirRes = resolveWorkspaceRawFile(root, "themes");
+    assert.equal(dirRes.ok, false);
+    if (!dirRes.ok) assert.equal(dirRes.status, 404);
+
+    const missingRes = resolveWorkspaceRawFile(root, "themes/missing.zip");
+    assert.equal(missingRes.ok, false);
+    if (!missingRes.ok) assert.equal(missingRes.status, 404);
+
+    const tooLargeRes = resolveWorkspaceRawFile(root, "themes/丛雨.apsis-theme.zip", 4);
+    assert.equal(tooLargeRes.ok, false);
+    if (!tooLargeRes.ok) assert.equal(tooLargeRes.status, 413);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

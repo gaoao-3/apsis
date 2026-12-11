@@ -110,6 +110,8 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Web
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -120,6 +122,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -174,11 +177,22 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.keycode.app.data.ArtifactDetail
 import dev.keycode.app.data.ArtifactSummary
+import dev.keycode.app.data.DeviceDownloadManager
+import dev.keycode.app.data.PreferencesStore
+import dev.keycode.app.data.SavedDeviceFile
+import dev.keycode.app.data.formatDownloadSize
+import dev.keycode.app.data.resolveDownloadMimeType
+import dev.keycode.app.data.sanitizeDownloadFileName
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
+import dev.keycode.app.ui.theme.ResolvedThemePack
+import dev.keycode.app.ui.theme.ThemePackRepository
+import dev.keycode.app.ui.theme.isThemePackArchive
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLDecoder
@@ -385,6 +399,12 @@ internal data class ArtifactConsoleEntry(
     val line: Int = 0,
 )
 
+private data class PendingThemePackDownload(
+    val fileName: String,
+    val bytes: ByteArray,
+    val mimeType: String,
+)
+
 /** 全屏交互式页面产物查看器：支持多版本切换、版本恢复、手机/桌面视口切换、JS 控制台诊断、源码查看、导出分享与改稿直发。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -394,6 +414,7 @@ fun ArtifactViewerDialog(
     onRestoreVersion: suspend (id: String, version: Int) -> Result<ArtifactDetail>,
     onSendFeedback: ((String) -> Unit)? = null,
     onOpenArtifact: ((String) -> Unit)? = null,
+    onActivateThemePack: ((ResolvedThemePack) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -468,6 +489,38 @@ fun ArtifactViewerDialog(
     var reloadNonce by remember(currentArtifactId) { mutableIntStateOf(0) }
     var webReloadNonce by remember(currentArtifactId) { mutableIntStateOf(0) }
     var webCanGoBack by remember(currentArtifactId) { mutableStateOf(false) }
+    var pendingThemePackDownload by remember { mutableStateOf<PendingThemePackDownload?>(null) }
+    var themePackBusy by remember { mutableStateOf(false) }
+    var completedDownload by remember { mutableStateOf<SavedDeviceFile?>(null) }
+
+    fun handleArtifactDownload(filename: String, content: String, mimeType: String) {
+        scope.launch {
+            val decodedRes = runCatching {
+                withContext(Dispatchers.IO) {
+                    val (bytes, resolvedMimeRaw) = decodeDownloadPayload(content, mimeType)
+                    val finalName = sanitizeDownloadFileName(filename, resolvedMimeRaw)
+                    val resolvedMime = resolveDownloadMimeType(finalName, resolvedMimeRaw)
+                    Triple(finalName, bytes, resolvedMime)
+                }
+            }
+            val (finalName, bytes, resolvedMime) = decodedRes.getOrElse { err ->
+                Toast.makeText(context, "保存失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (isThemePackArchive(finalName, bytes)) {
+                pendingThemePackDownload = PendingThemePackDownload(finalName, bytes, resolvedMime)
+            } else {
+                DeviceDownloadManager.saveToDownloads(context, finalName, bytes, resolvedMime)
+                    .onSuccess { saved ->
+                        completedDownload = saved
+                        Toast.makeText(context, "已保存到 ${saved.displayLocation}", Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { err ->
+                        Toast.makeText(context, "保存失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                    }
+            }
+        }
+    }
     var webGoBackTrigger by remember(currentArtifactId) { mutableStateOf<(() -> Unit)?>(null) }
     var webScreenshotTrigger by remember(currentArtifactId) { mutableStateOf<(() -> Unit)?>(null) }
     val consoleLogs = remember(currentArtifactId) { mutableStateListOf<ArtifactConsoleEntry>() }
@@ -974,6 +1027,7 @@ fun ArtifactViewerDialog(
                                 onBindScreenshotAction = { fn ->
                                     webScreenshotTrigger = fn
                                 },
+                                onRequestDownload = ::handleArtifactDownload,
                             )
                         }
                         ArtifactTelemetryBar(
@@ -1433,6 +1487,182 @@ fun ArtifactViewerDialog(
             }
         }
     }
+
+    pendingThemePackDownload?.let { item ->
+        AlertDialog(
+            onDismissRequest = { if (!themePackBusy) pendingThemePackDownload = null },
+            containerColor = palette.card,
+            title = {
+                Text(
+                    text = "检测到 Apsis 主题包",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.foreground,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = item.fileName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = "大小：${formatDownloadSize(item.bytes.size.toLong())}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedText,
+                    )
+                    Text(
+                        text = "可直接导入并应用此主题包，或保存到手机下载目录。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.foreground.copy(alpha = 0.85f),
+                    )
+                    if (themePackBusy) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            color = palette.accent,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Button(
+                        enabled = !themePackBusy,
+                        onClick = {
+                            themePackBusy = true
+                            scope.launch {
+                                val res = ThemePackRepository.importFromBytes(context, item.bytes)
+                                res.onSuccess { pack ->
+                                    if (onActivateThemePack != null) {
+                                        onActivateThemePack(pack)
+                                    } else {
+                                        PreferencesStore(context.applicationContext).activateThemePack(
+                                            packId = pack.id,
+                                            suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
+                                            topSafeDp = pack.manifest.stage.topSafeDp,
+                                            cardAlpha = pack.manifest.stage.cardAlpha,
+                                            scrimAlpha = pack.manifest.stage.scrimAlpha,
+                                            composerBgAlpha = pack.manifest.composer.bgAlpha,
+                                            bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                                        )
+                                    }
+                                    themePackBusy = false
+                                    pendingThemePackDownload = null
+                                    Toast.makeText(context, "已导入并启用：${pack.manifest.name}", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    themePackBusy = false
+                                    Toast.makeText(context, "导入失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accent,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("一键导入并启用", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        enabled = !themePackBusy,
+                        onClick = {
+                            themePackBusy = true
+                            scope.launch {
+                                DeviceDownloadManager.saveToDownloads(context, item.fileName, item.bytes, item.mimeType)
+                                    .onSuccess { saved ->
+                                        themePackBusy = false
+                                        pendingThemePackDownload = null
+                                        Toast.makeText(context, "已保存到 ${saved.displayLocation}", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { err ->
+                                        themePackBusy = false
+                                        Toast.makeText(context, "保存失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("保存到下载目录", color = palette.foreground)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TextButton(
+                            enabled = !themePackBusy,
+                            onClick = {
+                                DeviceDownloadManager.shareFile(context, item.fileName, item.bytes, item.mimeType)
+                                pendingThemePackDownload = null
+                            },
+                        ) {
+                            Text("系统分享", color = palette.accent)
+                        }
+                        TextButton(
+                            enabled = !themePackBusy,
+                            onClick = { pendingThemePackDownload = null },
+                        ) {
+                            Text("取消", color = palette.mutedText)
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    completedDownload?.let { saved ->
+        AlertDialog(
+            onDismissRequest = { completedDownload = null },
+            containerColor = palette.card,
+            title = {
+                Text(
+                    text = "文件已保存",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.foreground,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = saved.fileName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = "保存位置：${saved.displayLocation}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.foreground.copy(alpha = 0.85f),
+                    )
+                    Text(
+                        text = "大小：${formatDownloadSize(saved.sizeBytes.toLong())}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedText,
+                    )
+                }
+            },
+            dismissButton = if (saved.shareFile != null) {
+                {
+                    TextButton(
+                        onClick = {
+                            DeviceDownloadManager.shareExistingFile(context, saved.shareFile, saved.mimeType)
+                            completedDownload = null
+                        },
+                    ) {
+                        Text("系统分享", color = palette.accent)
+                    }
+                }
+            } else {
+                null
+            },
+            confirmButton = {
+                TextButton(onClick = { completedDownload = null }) {
+                    Text("完成", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1808,7 +2038,7 @@ private class ApsisArtifactJsBridge(
     fun downloadFile(filename: String?, content: String?, mimeType: String?): Boolean {
         val name = filename?.trim().orEmpty().ifEmpty { "export.txt" }
         val payload = content ?: return false
-        if (payload.length > 8 * 1024 * 1024) return false
+        if (payload.length > 12 * 1024 * 1024) return false
         val mime = mimeType?.trim().orEmpty().ifEmpty { "application/octet-stream" }
         mainHandler.post { onDownloadFile(name, payload, mime) }
         return true
@@ -1860,6 +2090,7 @@ private fun ArtifactHtmlWebView(
     onClearConsole: () -> Unit,
     onCanGoBackChanged: (Boolean, (() -> Unit)?) -> Unit,
     onBindScreenshotAction: ((() -> Unit)?) -> Unit,
+    onRequestDownload: (String, String, String) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val styleName = "glass"
@@ -1875,6 +2106,7 @@ private fun ArtifactHtmlWebView(
     val latestClearConsole by rememberUpdatedState(onClearConsole)
     val latestCanGoBackChanged by rememberUpdatedState(onCanGoBackChanged)
     val latestBindScreenshot by rememberUpdatedState(onBindScreenshotAction)
+    val latestRequestDownload by rememberUpdatedState(onRequestDownload)
     val latestTitle by rememberUpdatedState(title)
     val latestVersion by rememberUpdatedState(version)
 
@@ -1941,6 +2173,9 @@ private fun ArtifactHtmlWebView(
         onOpenArtifact = { latestOpenArtifact(it) },
         onRuntimeError = { msg, line ->
             latestConsoleEntry(ArtifactConsoleEntry(ArtifactConsoleLevel.ERROR, msg, line))
+        },
+        onDownloadFile = { filename, content, mimeType ->
+            latestRequestDownload(filename, content, mimeType)
         },
     )
 
@@ -2036,11 +2271,10 @@ private fun ArtifactHtmlWebView(
                         }.getOrNull().orEmpty().ifEmpty { "artifact_export" }
                         when {
                             rawUrl.startsWith("data:", ignoreCase = true) -> {
-                                exportArtifactDownload(
-                                    context = context,
-                                    filename = guessedName,
-                                    content = rawUrl,
-                                    mimeType = mimeType.orEmpty(),
+                                latestRequestDownload(
+                                    guessedName,
+                                    rawUrl,
+                                    mimeType.orEmpty(),
                                 )
                             }
 
@@ -2449,6 +2683,7 @@ private fun SideEffectBridgeBinder(
     onAction: (String) -> Unit,
     onOpenArtifact: (String) -> Unit,
     onRuntimeError: (String, Int) -> Unit,
+    onDownloadFile: (String, String, String) -> Unit,
 ) {
     SideEffect {
         bridge.onAction = onAction
@@ -2475,7 +2710,8 @@ private fun SideEffectBridgeBinder(
             wv?.performHapticFeedback(constant)
         }
         bridge.onDownloadFile = { filename, content, mimeType ->
-            exportArtifactDownload(context, filename, content, mimeType)
+            onDownloadFile(filename, content, mimeType)
+            true
         }
     }
 }
@@ -2825,6 +3061,8 @@ internal fun injectApsisArtifactShim(
 }
 
 private fun inferExtensionForMime(mime: String): String = when (mime.lowercase(Locale.ROOT).substringBefore(';').trim()) {
+    "application/zip", "application/x-zip-compressed" -> "zip"
+    "application/vnd.android.package-archive" -> "apk"
     "text/csv" -> "csv"
     "application/json" -> "json"
     "image/png" -> "png"
@@ -2859,46 +3097,6 @@ internal fun decodeDownloadPayload(
     val mime = fallbackMime.ifEmpty { "text/plain" }
     return content.toByteArray(Charsets.UTF_8) to mime
 }
-
-private fun exportArtifactDownload(
-    context: Context,
-    filename: String,
-    content: String,
-    mimeType: String,
-): Boolean = runCatching {
-    val (bytes, resolvedMime) = decodeDownloadPayload(content, mimeType)
-    val sanitizedBase = filename
-        .substringAfterLast('/')
-        .substringAfterLast('\\')
-        .replace(Regex("""[^\w.\u4e00-\u9fa5-]+"""), "_")
-        .trim('.', '_')
-        .ifEmpty { "artifact_export" }
-        .take(64)
-    val finalName = if (sanitizedBase.contains('.')) {
-        sanitizedBase
-    } else {
-        "$sanitizedBase.${inferExtensionForMime(resolvedMime)}"
-    }
-    val dir = File(context.cacheDir, "shared_artifacts").apply { mkdirs() }
-    val file = File(dir, finalName)
-    file.writeBytes(bytes)
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-        type = resolvedMime
-        putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, finalName)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    context.startActivity(
-        Intent.createChooser(shareIntent, "导出文件：$finalName").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        },
-    )
-    true
-}.onFailure { err ->
-    Toast.makeText(context, "导出失败: ${err.message}", Toast.LENGTH_SHORT).show()
-}.getOrDefault(false)
 
 private fun openArtifactInBrowser(context: Context, detail: ArtifactDetail) {
     runCatching {

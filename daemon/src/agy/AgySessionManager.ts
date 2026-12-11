@@ -22,7 +22,12 @@ import type {
   ToolCallRecord,
 } from "../types.ts";
 import { AgyAcpProcess } from "./AgyAcpProcess.ts";
-import { AgyAccountHealthStore, isAccountDisabledError } from "./accountHealth.ts";
+import {
+  AgyAccountHealthStore,
+  isAccountDisabledError,
+  isQuotaBlockedError,
+  isStandaloneDisabledReplyText,
+} from "./accountHealth.ts";
 import {
   AgyAccountError,
   AgyAccountMetaStore,
@@ -1051,6 +1056,7 @@ export class AgySessionManager {
   private quotaAutoRefreshStarted = false;
   private quotaAutoRefreshRunning = false;
   private modelCache: { at: number; models: readonly AgyModel[] } | null = null;
+  private modelListInFlight: Promise<readonly AgyModel[]> | null = null;
   private readonly modelThinkingCache = new Map<string, readonly ThinkingLevel[]>();
   private cachedCommands: readonly SlashCommandDescriptor[] = DEFAULT_AGY_SLASH_COMMANDS;
   private readonly config: DaemonConfig;
@@ -1078,6 +1084,19 @@ export class AgySessionManager {
     this.reaper.unref();
   }
 
+  private isAccountBlocked(accountId: string): boolean {
+    if (this.health.get(accountId).status === "disabled") return true;
+    return isQuotaBlockedError(this.quota.getCached(accountId)?.error);
+  }
+
+  private syncHealthFromQuotas(quotas: readonly AgyAccountQuota[]): void {
+    for (const q of quotas) {
+      if (q.error && isQuotaBlockedError(q.error)) {
+        this.health.mark(q.accountId, "disabled", q.error);
+      }
+    }
+  }
+
   private resolveDefaultAccountId(enabledAccounts: readonly AgyAccountState[]): string | null {
     if (enabledAccounts.length === 0) return null;
     const agyChannel = this.channels?.resolveChannel(null, "agy");
@@ -1088,6 +1107,12 @@ export class AgySessionManager {
     if (explicit && enabledAccounts.some((account) => account.id === explicit)) {
       return explicit;
     }
+    const healthyOk = enabledAccounts.find(
+      (account) => this.health.get(account.id).status === "ok" && !this.isAccountBlocked(account.id),
+    );
+    if (healthyOk) return healthyOk.id;
+    const nonBlocked = enabledAccounts.find((account) => !this.isAccountBlocked(account.id));
+    if (nonBlocked) return nonBlocked.id;
     return enabledAccounts[0]?.id ?? null;
   }
 
@@ -1284,12 +1309,16 @@ export class AgySessionManager {
   async queryAccountQuota(accountId: string, force = false): Promise<AgyAccountQuota | null> {
     const account = findAgyAccount(this.config.agyAccountsDir, accountId);
     if (!account) return null;
-    return this.quota.queryAccount(account, force);
+    const result = await this.quota.queryAccount(account, force);
+    this.syncHealthFromQuotas([result]);
+    return result;
   }
 
   async queryAllQuotas(force = false): Promise<readonly AgyAccountQuota[]> {
     const accounts = listAgyAccounts(this.config.agyAccountsDir);
-    return this.quota.queryAll(accounts, force);
+    const results = await this.quota.queryAll(accounts, force);
+    this.syncHealthFromQuotas(results);
+    return results;
   }
 
   getQuotaRefreshIntervalMinutes(): number {
@@ -1350,13 +1379,14 @@ export class AgySessionManager {
   private async runAutoQuotaRefresh(): Promise<void> {
     if (this.quotaAutoRefreshRunning) return;
     if (this.quota.getRefreshIntervalMinutes() <= 0) return;
-    const eligible = this.listAccounts().filter((acc) => acc.health?.status !== "disabled");
+    const eligible = this.listAccounts().filter((acc) => !this.isAccountBlocked(acc.id));
     if (eligible.length === 0) return;
 
     this.quotaAutoRefreshRunning = true;
     try {
       const prevChecked = new Map(eligible.map((acc) => [acc.id, acc.quota?.checkedAt ?? ""]));
       const updated = await this.quota.queryAll(eligible, false);
+      this.syncHealthFromQuotas(updated);
       const changed = updated.some((q) => (prevChecked.get(q.accountId) ?? "") !== q.checkedAt);
       if (changed) {
         const inventory = this.listAccountInventory();
@@ -1570,24 +1600,50 @@ export class AgySessionManager {
     const homePath = this.resolveSubagentHomePath(accountId);
     return readAgySubagentAsset({ homePath, parentId, childId, assetPath });
   }
-  /** 模型目录：优先用会话里 ACP 返回的，其次问一次 `agy models`（10 分钟缓存）。 */
+  private pickAccountForModelListing(
+    inventory: ReturnType<AgySessionManager["listAccountInventory"]>,
+  ): ManagedAgyAccount | null | undefined {
+    if (inventory.enabled.length === 0) return undefined;
+    const candidates = inventory.enabled.filter((item) => !this.isAccountBlocked(item.id));
+    if (candidates.length === 0) return null;
+    const preferredDefault = candidates.find((item) => item.id === inventory.defaultAccountId);
+    if (preferredDefault) return preferredDefault;
+    return candidates.find((item) => item.health.status === "ok") ?? candidates[0];
+  }
+
+  /** 模型目录：优先用会话里 ACP 返回的，其次问一次 `agy models`（10 分钟缓存 + singleflight 去重）。 */
   async listModels(force = false): Promise<readonly AgyModel[]> {
     const cached = this.modelCache;
     if (!force && cached && Date.now() - cached.at < 10 * 60_000) return cached.models;
     const live = this.getCachedModels();
     if (live.length > 0 && !force) return live;
 
+    if (this.modelListInFlight) {
+      return this.modelListInFlight;
+    }
+
+    const pending = this.fetchModelsFromCli().finally(() => {
+      if (this.modelListInFlight === pending) {
+        this.modelListInFlight = null;
+      }
+    });
+    this.modelListInFlight = pending;
+    return pending;
+  }
+
+  private async fetchModelsFromCli(): Promise<readonly AgyModel[]> {
     const inventory = this.listAccountInventory();
-    const account =
-      inventory.enabled.find((item) => item.id === inventory.defaultAccountId) ??
-      inventory.enabled[0];
+    const account = this.pickAccountForModelListing(inventory);
+    if (account === null) {
+      return this.modelCache?.models ?? this.getCachedModels();
+    }
     const agyChannel = this.channels?.resolveChannel(null, "agy");
     const runtime =
       agyChannel && this.channels
         ? this.channels.resolveRuntime(agyChannel)
         : { binPath: this.config.agyBin, extraArgs: [], env: {} };
     const { execFile } = await import("node:child_process");
-    const models = await new Promise<readonly AgyModel[]>((resolve) => {
+    const models = await new Promise<readonly AgyModel[] | null>((resolve) => {
       if (account) {
         prepareShadowHome(account.homePath, { extraEnv: runtime.env });
       }
@@ -1601,9 +1657,17 @@ export class AgySessionManager {
           env,
           timeout: 60_000,
         },
-        (err, stdout) => {
-          if (err) return resolve(this.getCachedModels());
-          const rawParsed = String(stdout)
+        (err, stdout, stderr) => {
+          const outText = String(stdout ?? "");
+          const errText = String(stderr ?? "");
+          if (err) {
+            const detail = (errText || outText || err.message || "").trim();
+            if (account && isAccountDisabledError(detail)) {
+              this.health.mark(account.id, "disabled", detail.slice(0, 300));
+            }
+            return resolve(null);
+          }
+          const rawParsed = outText
             .split("\n")
             .map((line) => {
               const lastSegment = line.includes("\r") ? (line.split("\r").pop() ?? "") : line;
@@ -1617,6 +1681,11 @@ export class AgySessionManager {
               return { modelId, name };
             })
             .filter((model) => model.modelId.length > 0 && !model.modelId.startsWith("Error:"));
+          if (rawParsed.length === 0 && account && isAccountDisabledError(`${outText}\n${errText}`)) {
+            const detail = (errText || outText).trim().slice(0, 300);
+            this.health.mark(account.id, "disabled", detail);
+            return resolve(null);
+          }
           const normalized = normalizeAgyCliModels(rawParsed);
           for (const [modelId, levels] of normalized.thinkingLevelsByModel) {
             this.modelThinkingCache.set(modelId, levels);
@@ -1633,12 +1702,12 @@ export class AgySessionManager {
             ? m.contextWindow
             : resolveEffectiveContextWindow({ engine: "agy", modelId: m.modelId }).contextWindow,
       }));
-    if (models.length > 0) {
+    if (models && models.length > 0) {
       const enriched = withWindow(models);
       this.modelCache = { at: Date.now(), models: enriched };
       return enriched;
     }
-    return withWindow(models);
+    return this.modelCache?.models ?? this.getCachedModels();
   }
 
   getCachedModels(): readonly AgyModel[] {
@@ -1887,6 +1956,10 @@ export class AgySessionManager {
       this.enforceIdleSessionCap(threadId);
       return managed;
     } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error ?? "");
+      if (isAccountDisabledError(msg)) {
+        this.health.mark(managed.accountId, "disabled", msg.slice(0, 300));
+      }
       this.killSessionResources(managed);
       throw error;
     }
@@ -2173,7 +2246,11 @@ export class AgySessionManager {
       .then((result) => {
         // 用 turn 引用身份判定归属：即使外部中断/收尾后立刻起了下一轮，旧回合迟到的回包也不能误伤新回合。
         if (managed.activeTurn !== turn || managed.settledExternally) return;
-        this.health.mark(managed.accountId, "ok");
+        if (isStandaloneDisabledReplyText(turn.text, turn.toolCalls.size)) {
+          this.health.mark(managed.accountId, "disabled", turn.text.trim().slice(0, 300));
+        } else {
+          this.health.mark(managed.accountId, "ok");
+        }
         // agy 可能先让 prompt 返回、把长命令留作后台任务。只要还有 running 工具，
         // 就不能提交回合或触发 drainQueue，否则 Android 端会提前看到“仍在运行”的假完成。
         turn.promptCompleted = true;

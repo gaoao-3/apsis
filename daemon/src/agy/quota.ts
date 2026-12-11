@@ -473,6 +473,9 @@ function formatQuotaError(err: unknown): string {
   if (/not logged in|please sign in|auth_required|401/i.test(raw)) {
     return "登录态已过期，请重新登录该账号";
   }
+  if (/verify your account|not eligible for antigravity|eligibility check failed/i.test(raw)) {
+    return "账号需要验证或暂不可用（Verify your account to continue）";
+  }
   if (/403|permission_denied|suspended|disabled/i.test(raw)) {
     return "无权访问额度接口（账号可能受限或被停用）";
   }

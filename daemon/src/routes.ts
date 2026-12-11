@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { MAX_ARTIFACT_BYTES, normalizeArtifactKind } from "./artifacts.ts";
 import { exchangePairingCode, mintPairingToken, sha256 } from "./auth.ts";
 import { applyDaemonUpdate, checkDaemonUpdate } from "./update.ts";
@@ -14,6 +15,7 @@ import {
   browseHostFolders,
   listWorkspaceDirectory,
   readWorkspaceFilePreview,
+  resolveWorkspaceRawFile,
   saveUploadedAttachment,
   searchWorkspaceContent,
   searchWorkspaceFiles,
@@ -2238,6 +2240,27 @@ export function createApiRouter(ctx: AppContext): Hono {
     const preview = readWorkspaceFilePreview(root, relPath);
     if (!preview) return c.json({ error: "文件不存在" }, 404);
     return c.json(preview);
+  });
+
+  app.get("/api/threads/:id/files/raw", (c) => {
+    const thread = ctx.db.getThreadSummary(c.req.param("id"));
+    if (!thread) return c.json({ error: "会话不存在" }, 404);
+    const root = thread.worktreePath || thread.cwd;
+    const relPath = c.req.query("path") ?? "";
+    const res = resolveWorkspaceRawFile(root, relPath);
+    if (!res.ok) return c.json({ error: res.error }, res.status);
+    const asciiName = res.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\;\r\n]/g, "_") || "download";
+    const encodedName = encodeURIComponent(res.name);
+    const stream = Readable.toWeb(fs.createReadStream(res.absPath)) as unknown as BodyInit;
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": res.mimeType,
+        "Content-Length": String(res.sizeBytes),
+        "Content-Disposition": `attachment; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+        "Cache-Control": "private, no-store",
+      },
+    });
   });
 
   // --- P4-1: Safe Workspace File Quick-Edit ---

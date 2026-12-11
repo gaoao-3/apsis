@@ -39,16 +39,21 @@ import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Difference
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,11 +83,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.keycode.app.R
+import dev.keycode.app.data.DeviceDownloadManager
 import dev.keycode.app.data.FilePreviewResponse
+import dev.keycode.app.data.PreferencesStore
 import dev.keycode.app.data.ToolCallRecord
+import dev.keycode.app.data.formatDownloadSize
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
+import dev.keycode.app.ui.theme.ResolvedThemePack
+import dev.keycode.app.ui.theme.ThemePackRepository
+import dev.keycode.app.ui.theme.isThemePackArchiveName
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -500,6 +513,8 @@ internal fun WorkspaceFileQuickPreviewDialog(
     target: HostFileLinkTarget,
     onReadFile: suspend (String) -> FilePreviewResponse,
     onQuoteCodeToAgent: (String) -> Unit,
+    onDownloadRawBytes: (suspend (String) -> ByteArray)? = null,
+    onActivateThemePack: ((ResolvedThemePack) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -507,11 +522,65 @@ internal fun WorkspaceFileQuickPreviewDialog(
     val isDark = palette.canvas.luminance() < 0.18f
     val monoFont = LocalCodeFontFamily.current
     val highlightColors = rememberHighlightColors(palette)
+    val scope = rememberCoroutineScope()
 
     var loading by remember(target.relativePath) { mutableStateOf(true) }
     var preview by remember(target.relativePath) { mutableStateOf<FilePreviewResponse?>(null) }
     var errorText by remember(target.relativePath) { mutableStateOf<String?>(null) }
+    var downloadingRaw by remember(target.relativePath) { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    val leafName = remember(target.relativePath, preview?.name) {
+        preview?.name?.takeIf { it.isNotBlank() } ?: target.relativePath.substringAfterLast('/')
+    }
+
+    fun saveQuickFileToDownloads() {
+        val fetcher = onDownloadRawBytes ?: return
+        if (downloadingRaw) return
+        downloadingRaw = true
+        scope.launch {
+            runCatching {
+                val bytes = fetcher(target.relativePath)
+                DeviceDownloadManager.saveToDownloads(context, leafName, bytes, "").getOrThrow()
+            }.onSuccess { saved ->
+                Toast.makeText(context, "已保存到 ${saved.displayLocation}", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "下载失败", Toast.LENGTH_SHORT).show()
+            }
+            downloadingRaw = false
+        }
+    }
+
+    fun importQuickThemePack() {
+        val fetcher = onDownloadRawBytes ?: return
+        if (downloadingRaw) return
+        downloadingRaw = true
+        scope.launch {
+            runCatching {
+                val bytes = fetcher(target.relativePath)
+                val pack = ThemePackRepository.importFromBytes(context, bytes).getOrThrow()
+                if (onActivateThemePack != null) {
+                    onActivateThemePack(pack)
+                } else {
+                    PreferencesStore(context.applicationContext).activateThemePack(
+                        packId = pack.id,
+                        suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
+                        topSafeDp = pack.manifest.stage.topSafeDp,
+                        cardAlpha = pack.manifest.stage.cardAlpha,
+                        scrimAlpha = pack.manifest.stage.scrimAlpha,
+                        composerBgAlpha = pack.manifest.composer.bgAlpha,
+                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                    )
+                }
+                pack
+            }.onSuccess { pack ->
+                Toast.makeText(context, "已导入并启用：${pack.manifest.name}", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "导入主题包失败", Toast.LENGTH_SHORT).show()
+            }
+            downloadingRaw = false
+        }
+    }
 
     LaunchedEffect(target.relativePath) {
         loading = true
@@ -600,6 +669,41 @@ internal fun WorkspaceFileQuickPreviewDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (onDownloadRawBytes != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(palette.cardAlt)
+                                .border(0.6.dp, palette.border, RoundedCornerShape(99.dp))
+                                .clickable(enabled = !downloadingRaw) { saveQuickFileToDownloads() }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (downloadingRaw) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = palette.accent,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "下载",
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            Text(
+                                text = if (downloadingRaw) "下载中" else "下载",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = monoFont,
+                                ),
+                                color = palette.foreground,
+                            )
+                        }
+                    }
                     if (lines.isNotEmpty()) {
                         Box(
                             modifier = Modifier
@@ -661,7 +765,59 @@ internal fun WorkspaceFileQuickPreviewDialog(
                 }
                 preview?.isBinary == true -> {
                     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text("二进制文件不支持文本预览", color = palette.mutedText, style = MaterialTheme.typography.bodyMedium)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.card)
+                                .border(0.75.dp, palette.border, RoundedCornerShape(16.dp))
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = leafName,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = monoFont,
+                                ),
+                                color = palette.foreground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${formatDownloadSize(preview?.sizeBytes ?: 0L)} · 二进制文件不支持文本预览",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                            )
+                            if (onDownloadRawBytes != null) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                if (isThemePackArchiveName(target.relativePath)) {
+                                    Button(
+                                        enabled = !downloadingRaw,
+                                        onClick = { importQuickThemePack() },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.accent,
+                                            contentColor = Color.White,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (downloadingRaw) "处理中…" else "一键导入主题包", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                OutlinedButton(
+                                    enabled = !downloadingRaw,
+                                    onClick = { saveQuickFileToDownloads() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (downloadingRaw) "下载中…" else "保存到下载", color = palette.foreground)
+                                }
+                            }
+                        }
                     }
                 }
                 else -> {

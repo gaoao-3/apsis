@@ -5,9 +5,18 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/home/hina/数据盘/projects/keycode/daemon
-Environment=PATH=/home/hina/.nvm/versions/node/v26.10.0/bin:/home/hina/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/home/hina/.pi/agent/bin:/home/hina/.nvm/versions/node/v26.13.1/bin:/home/hina/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=HOME=/home/hina
-ExecStart=/home/hina/.nvm/versions/node/v26.10.0/bin/node src/index.ts serve
+# pi 二进制必须钉死绝对路径：PATH 里 ~/.nvm/.../bin/pi 是 npm 全局装的旧版 0.73.1，
+# 加载扩展直接 exit 1，会让 warmCatalog 静默失败、模型目录永远为空。
+Environment=KEYCODE_PI_BIN=/home/hina/.pi/agent/bin/pi
+Environment=HTTP_PROXY=http://127.0.0.1:7890
+Environment=HTTPS_PROXY=http://127.0.0.1:7890
+Environment=http_proxy=http://127.0.0.1:7890
+Environment=https_proxy=http://127.0.0.1:7890
+Environment=NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
+Environment=no_proxy=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
+ExecStart=/home/hina/.nvm/versions/node/v26.13.1/bin/node src/index.ts serve
 Restart=always
 RestartSec=2
 StandardOutput=append:/home/hina/.keycode/daemon.log

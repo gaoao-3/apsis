@@ -161,7 +161,11 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           cd tsnetbridge
           gomobile init
+          # 16 KB 页对齐：Android 15+ 要求 .so 的 LOAD 段按 16 KB 对齐，
+          # 否则会弹兼容性警告。见 tsnetbridge/build-android.sh。
+          LDFLAGS="-extldflags=-Wl,-z,max-page-size=16384"
           gomobile bind -target=android/arm64 -androidapi 26 \
+            -ldflags="$LDFLAGS" \
             -o ../android/app/libs/tsnetbridge.aar keycode/tsnetbridge
           ls -lh ../android/app/libs/tsnetbridge.aar
 

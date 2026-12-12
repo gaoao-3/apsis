@@ -32,6 +32,19 @@ KeyCode App (Kotlin)
 结论：**状态 `running` ≠ 路径就绪**。App 侧必须做「首次探测成功才算连上」的重试逻辑，
 不能拿 `status()` 当就绪信号。
 
+## 构建（本地 / CI 同一条命令）
+
+```bash
+./build-android.sh      # 等价于下面这条，并校验 AAR 里的 libgojni.so 段对齐
+gomobile bind -target=android/arm64 -androidapi 26 \
+  -ldflags="-extldflags=-Wl,-z,max-page-size=16384" \
+  -o ../android/app/libs/tsnetbridge.aar keycode/tsnetbridge
+```
+
+`-Wl,-z,max-page-size=16384` 不能省：Android 15+ / 16 KB 页设备（如 Android 16 的 Pixel）
+要求 .so 的 LOAD 段 16 KB 对齐，gomobile 默认按 4 KB 链接，装上后会弹「应用兼容性」
+警告，未来只支持 16 KB 的设备会直接拒绝加载。
+
 ## 用法（Kotlin）
 
 ```kotlin

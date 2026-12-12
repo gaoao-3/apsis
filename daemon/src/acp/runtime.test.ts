@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { AcpSessionRuntime, hasAntigravityMeta, type AcpTransport } from "./runtime.ts";
+
+interface Recorded {
+  readonly kind: "request" | "notify";
+  readonly method: string;
+  readonly params: unknown;
+}
+
+function makeTransport(handlers: {
+  readonly request?: (method: string, params: unknown) => unknown;
+  readonly notify?: (method: string, params: unknown) => void;
+}): { readonly transport: AcpTransport; readonly calls: Recorded[]; closed: boolean } {
+  const calls: Recorded[] = [];
+  const state = { closed: false };
+  const transport: AcpTransport = {
+    get isClosed() {
+      return state.closed;
+    },
+    request: async <T,>(method: string, params: unknown) => {
+      calls.push({ kind: "request", method, params });
+      if (handlers.request) return (await handlers.request(method, params)) as T;
+      return {} as T;
+    },
+    notify: (method: string, params: unknown) => {
+      calls.push({ kind: "notify", method, params });
+      handlers.notify?.(method, params);
+    },
+  };
+  return { transport, calls, get closed() { return state.closed; } } as never;
+}
+
+const PROFILE = {
+  clientInfo: { name: "keycode", version: "0.9.16" },
+  clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+  sessionMeta: ({ contextSeed }: { contextSeed: string | null }) =>
+    contextSeed ? { antigravity: { systemPrompt: { append: contextSeed } } } : undefined,
+};
+
+test("AcpSessionRuntime: initialize 幂等、解析能力、失败可重试", async () => {
+  let attempts = 0;
+  const { transport, calls } = makeTransport({
+    request: (method) => {
+      if (method !== "initialize") return {};
+      attempts += 1;
+      if (attempts === 1) throw new Error("pty 未就绪");
+      return {
+        protocolVersion: 1,
+        agentCapabilities: { promptCapabilities: { image: true, audio: true, embedded_context: true } },
+        agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+      };
+    },
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+
+  await assert.rejects(() => runtime.initialize(), /pty 未就绪/);
+  // 失败不缓存 → 第二次真的再请求一次
+  const result = await runtime.initialize();
+  assert.equal(result.agentInfo?.version, "1.5.29");
+  assert.deepEqual(runtime.capabilities, { image: true, audio: true, embeddedContext: true });
+  // 成功后共享同一 promise
+  await runtime.initialize();
+  assert.equal(calls.filter((call) => call.method === "initialize").length, 2);
+  assert.equal((calls[0]!.params as { protocolVersion: number }).protocolVersion, 1);
+  assert.equal((calls[0]!.params as { clientInfo: { name: string } }).clientInfo.name, "keycode");
+});
+
+test("AcpSessionRuntime: createSession 带上 mcpServers / additionalDirectories / _meta", async () => {
+  const { transport, calls } = makeTransport({
+    request: () => ({ sessionId: "sess-1", configOptions: [] }),
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  const opened = await runtime.createSession({
+    cwd: "/work/repo",
+    mcpServers: [{ type: "http", name: "keycode" }],
+    additionalDirectories: ["/work/repo"],
+    contextSeed: "历史摘要",
+  });
+  assert.equal(opened.method, "session/new");
+  assert.equal(opened.sessionId, "sess-1");
+  const params = calls[0]!.params as Record<string, unknown>;
+  assert.equal(params.cwd, "/work/repo");
+  assert.deepEqual(params.additionalDirectories, ["/work/repo"]);
+  assert.deepEqual(params.mcpServers, [{ type: "http", name: "keycode" }]);
+  assert.deepEqual(params._meta, { antigravity: { systemPrompt: { append: "历史摘要" } } });
+
+  // 没有 sessionId 视为失败
+  const failing = makeTransport({ request: () => ({}) });
+  const runtime2 = new AcpSessionRuntime(failing.transport, PROFILE);
+  await assert.rejects(() => runtime2.createSession({ cwd: "/tmp" }), /未返回有效会话 ID/);
+});
+
+test("AcpSessionRuntime: resume 优先、失败回落 load，两者都失败才抛错", async () => {
+  const seen: string[] = [];
+  const { transport } = makeTransport({
+    request: (method) => {
+      seen.push(method);
+      if (method === "session/resume") throw new Error("unknown method");
+      if (method === "session/load") return { sessionId: "sess-load" };
+      return {};
+    },
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  const opened = await runtime.resumeSession({ sessionId: "sess-old", cwd: "/tmp" });
+  assert.equal(opened.method, "session/load");
+  assert.equal(opened.sessionId, "sess-load");
+  assert.deepEqual(seen, ["session/resume", "session/load"]);
+
+  const broken = makeTransport({
+    request: () => {
+      throw new Error("both failed");
+    },
+  });
+  const runtime2 = new AcpSessionRuntime(broken.transport, PROFILE);
+  await assert.rejects(() => runtime2.resumeSession({ sessionId: "x", cwd: "/tmp" }), /both failed/);
+});
+
+test("AcpSessionRuntime: openSession 恢复失败后自动新建", async () => {
+  const { transport, calls } = makeTransport({
+    request: (method) => {
+      if (method === "session/resume" || method === "session/load") throw new Error("gone");
+      if (method === "session/new") return { sessionId: "fresh" };
+      return {};
+    },
+  });
+  const warnings: string[] = [];
+  const runtime = new AcpSessionRuntime(transport, { ...PROFILE, onWarn: (m) => warnings.push(m) });
+  const opened = await runtime.openSession({ cwd: "/tmp", resumeId: "old" });
+  assert.equal(opened.method, "session/new");
+  assert.equal(opened.sessionId, "fresh");
+  assert.equal(calls.map((c) => c.method).join(","), "session/resume,session/load,session/new");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /改为新建会话/);
+});
+
+test("AcpSessionRuntime: prompt 只放非空文本并带上媒体块", async () => {
+  const { transport, calls } = makeTransport({ request: () => ({ stopReason: "end_turn" }) });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  await runtime.prompt({ sessionId: "s", text: "  ", media: [{ type: "image", data: "x" }] });
+  const params = calls[0]!.params as { prompt: Array<Record<string, unknown>> };
+  assert.deepEqual(params.prompt, [{ type: "image", data: "x" }]);
+  await runtime.prompt({ sessionId: "s", text: "你好" });
+  const second = calls[1]!.params as { prompt: Array<Record<string, unknown>> };
+  assert.deepEqual(second.prompt, [{ type: "text", text: "你好" }]);
+});
+
+test("AcpSessionRuntime: setConfigOption 失败时 model 回落 set_model，其它配置直接抛错", async () => {
+  const { transport, calls } = makeTransport({
+    request: (method) => {
+      if (method === "session/set_config_option") throw new Error("unsupported");
+      if (method === "session/set_model") return {};
+      return {};
+    },
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  await runtime.setConfigOption("s", "model", "gemini-3.8-flash");
+  assert.deepEqual(calls.map((c) => c.method), ["session/set_config_option", "session/set_model"]);
+  assert.deepEqual(calls[1]!.params, { sessionId: "s", modelId: "gemini-3.8-flash" });
+
+  await assert.rejects(() => runtime.setConfigOption("s", "thought_level", "high"), /unsupported/);
+});
+
+test("AcpSessionRuntime: close 成功返回 true，老版本不认该方法时静默，其它错误留痕", async () => {
+  const ok = makeTransport({ request: () => ({}) });
+  assert.equal(await new AcpSessionRuntime(ok.transport, PROFILE).close("s"), true);
+
+  const notFound = makeTransport({
+    request: () => {
+      throw new Error("Method not found: session/close");
+    },
+  });
+  const warnings: string[] = [];
+  assert.equal(
+    await new AcpSessionRuntime(notFound.transport, { ...PROFILE, onWarn: (m) => warnings.push(m) }).close("s"),
+    false,
+  );
+  assert.deepEqual(warnings, []);
+
+  const broken = makeTransport({
+    request: () => {
+      throw new Error("boom");
+    },
+  });
+  const warnings2: string[] = [];
+  await new AcpSessionRuntime(broken.transport, { ...PROFILE, onWarn: (m) => warnings2.push(m) }).close("s");
+  assert.match(warnings2[0] ?? "", /session\/close 失败/);
+});
+
+test("AcpSessionRuntime: cancel 用 notify，空 sessionId 不发", () => {
+  const { transport, calls } = makeTransport({});
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  runtime.cancel("");
+  assert.equal(calls.length, 0);
+  runtime.cancel("sess");
+  assert.deepEqual(calls[0], { kind: "notify", method: "session/cancel", params: { sessionId: "sess" } });
+});
+
+test("hasAntigravityMeta 识别 agy 的 _meta.antigravity 扩展", () => {
+  assert.equal(
+    hasAntigravityMeta({ agentCapabilities: { _meta: { antigravity: { tier: true } } } }),
+    true,
+  );
+  assert.equal(hasAntigravityMeta({ agentCapabilities: { _meta: {} } }), false);
+  assert.equal(hasAntigravityMeta(null), false);
+});

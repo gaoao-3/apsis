@@ -42,6 +42,7 @@ import {
   setAgyAccountEnabled,
   updateAgyAccountLabel,
 } from "./accounts.ts";
+import { AcpSessionRuntime } from "../acp/runtime.ts";
 import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./quota.ts";
 import type { AgyToolBridge } from "./toolBridge.ts";
 import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome } from "./shadowHome.ts";
@@ -1033,6 +1034,8 @@ interface ManagedAgySession {
   readonly threadId: string;
   readonly channelId: string;
   readonly proc: AgyAcpProcess;
+  /** ACP 协议层运行时（initialize / 会话恢复 / 配置项 / 收尾都在这一层）。 */
+  readonly runtime?: AcpSessionRuntime;
   sessionId: string | null;
   cwd: string;
   accountId: string | null;
@@ -1887,16 +1890,20 @@ export class AgySessionManager {
       killNow();
       return;
     }
-    proc
-      .request("session/close", { sessionId }, SESSION_CLOSE_TIMEOUT_MS)
-      .catch((err: unknown) => {
-        // 老版本 agy 不认 session/close 属正常回落，只有其它失败值得留痕。
-        const detail = err instanceof Error ? err.message : String(err);
-        if (!/method not found|-32601/i.test(detail)) {
-          console.warn(`[AgySessionManager] session/close 失败 thread=${managed.threadId}: ${detail}`);
-        }
-      })
-      .finally(killNow);
+    const closing = managed.runtime
+      ? managed.runtime.close(sessionId)
+      : proc
+          .request("session/close", { sessionId }, SESSION_CLOSE_TIMEOUT_MS)
+          .then(() => true)
+          .catch((err: unknown) => {
+            // 老版本 agy 不认 session/close 属正常回落，只有其它失败值得留痕。
+            const detail = err instanceof Error ? err.message : String(err);
+            if (!/method not found|-32601/i.test(detail)) {
+              console.warn(`[AgySessionManager] session/close 失败 thread=${managed.threadId}: ${detail}`);
+            }
+            return false;
+          });
+    void closing.finally(killNow);
   }
 
   /** agy 版本只影响 `initialize` 的 clientInfo，按二进制路径缓存一次即可。 */
@@ -2000,10 +2007,26 @@ export class AgySessionManager {
       onRequest: (method, params) => this.onAgentRequest(managed, method, params),
       onExit: (reason) => this.onProcessExit(managed, reason),
     });
+    // 协议细节交给 AcpSessionRuntime（对齐 T3 的分层：runtime 只认协议，provider 差异在 profile 里）。
+    const acpRuntime = new AcpSessionRuntime(proc, {
+      clientInfo: buildAgyClientInfo(await this.resolveAgyVersion(runtime.binPath, procEnv)),
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        elicitation: { form: {} },
+      },
+      sessionMeta: ({ contextSeed }) => ({
+        antigravity: { systemPrompt: { append: buildAgySystemPromptAppend(contextSeed) } },
+      }),
+      promptTimeoutMs: PROMPT_TIMEOUT_MS,
+      onWarn: (message) => console.warn(`[AgySessionManager] ${message}`),
+    });
+
     managed = {
       threadId,
       channelId,
       proc,
+      runtime: acpRuntime,
       sessionId: null,
       cwd,
       accountId,
@@ -2027,77 +2050,25 @@ export class AgySessionManager {
     this.sessions.set(threadId, managed);
 
     try {
-      const initResult = await proc.request(
-        "initialize",
-        {
-          protocolVersion: 1,
-          clientCapabilities: {
-            fs: { readTextFile: false, writeTextFile: false },
-            terminal: false,
-            elicitation: { form: {} },
-          },
-          clientInfo: buildAgyClientInfo(await this.resolveAgyVersion(runtime.binPath, procEnv)),
-        },
-        60_000,
-      );
+      await acpRuntime.initialize();
       assertCurrentEpoch();
-      managed.promptCapabilities = parseAcpPromptCapabilities(initResult);
+      managed.promptCapabilities = acpRuntime.capabilities;
 
-      const resumeId = summary.agySessionId;
-      if (resumeId) {
-        // agy 1.5.x 支持 session/resume（保留配置项）；更老或对端不认时退回 session/load。
-        for (const method of ["session/resume", "session/load"]) {
-          try {
-            const resumed = await proc.request<SessionSetupResult>(
-              method,
-              {
-                sessionId: resumeId,
-                cwd,
-                mcpServers: await this.buildAgyMcpServers(threadId),
-                ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
-              },
-              60_000,
-            );
-            assertCurrentEpoch();
-            managed.sessionId = resumed.sessionId ?? resumeId;
-            this.applySessionSetup(managed, resumed);
-            break;
-          } catch (resumeErr) {
-            assertCurrentEpoch();
-            managed.sessionId = null;
-            void resumeErr;
-          }
-        }
-      }
-
-      if (!managed.sessionId) {
-        // 固定注入长命令等待规则；跨引擎切换时再拼上历史摘要。
-        const contextSeed = this.db.getContextSeed(threadId);
-        const created = await proc.request<SessionSetupResult>(
-          "session/new",
-          {
-            cwd,
-            mcpServers: await this.buildAgyMcpServers(threadId),
-            ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
-            _meta: {
-              antigravity: {
-                systemPrompt: { append: buildAgySystemPromptAppend(contextSeed) },
-              },
-            },
-          },
-          120_000,
-        );
-        assertCurrentEpoch();
+      // 恢复优先（resume → load 回落），两者都失败时 runtime 会新建会话。
+      const contextSeed = this.db.getContextSeed(threadId);
+      const opened = await acpRuntime.openSession<AgyModel>({
+        cwd,
+        mcpServers: await this.buildAgyMcpServers(threadId),
+        additionalDirectories,
+        contextSeed,
+        resumeId: summary.agySessionId,
+      });
+      assertCurrentEpoch();
+      managed.sessionId = opened.sessionId;
+      this.applySessionSetup(managed, opened.result);
+      if (opened.method === "session/new") {
         if (contextSeed) this.db.clearContextSeed(threadId);
-        managed.sessionId = created.sessionId ?? null;
-        this.applySessionSetup(managed, created);
-        if (managed.sessionId) {
-          this.db.updateThread(threadId, { agySessionId: managed.sessionId });
-        }
-      }
-
-      if (!managed.sessionId) {
-        throw new Error("Antigravity 未返回有效会话 ID");
+        this.db.updateThread(threadId, { agySessionId: opened.sessionId });
       }
 
       // 一行会话摘要：排查「额外工作区根 / 工具桥 / 进程隔离」是否真的生效时看这里。
@@ -2192,33 +2163,38 @@ export class AgySessionManager {
   /** 优先用 ACP 的 select 配置项，老版本退回 `session/set_model`。 */
   private async setConfigOption(managed: ManagedAgySession, configId: string, value: string): Promise<void> {
     if (!managed.sessionId) throw new Error("会话尚未建立");
+    const sessionId = managed.sessionId;
     try {
-      const res = await managed.proc.request<{ configOptions?: readonly AcpConfigOption[] }>(
-        "session/set_config_option",
-        { sessionId: managed.sessionId, configId, value },
-        30_000,
-      );
-      if (res?.configOptions) managed.configOptions = res.configOptions;
+      const configOptions = managed.runtime
+        ? await managed.runtime.setConfigOption(sessionId, configId, value)
+        : await managed.proc
+            .request<{ configOptions?: readonly AcpConfigOption[] }>(
+              "session/set_config_option",
+              { sessionId, configId, value },
+              30_000,
+            )
+            .then((res) => res?.configOptions);
+      if (configOptions) managed.configOptions = configOptions;
       if (configId === "model") {
-        const currentModel = res?.configOptions?.find((option) => option.category === "model")?.currentValue;
+        const currentModel = configOptions?.find((option) => option.category === "model")?.currentValue;
         managed.modelId = currentModel || value;
       }
       this.cacheModelThinkingLevels(managed.modelId, managed.configOptions);
       return;
     } catch (error) {
       if (configId !== "model") throw error;
-      await managed.proc.request(
-        "session/set_model",
-        { sessionId: managed.sessionId, modelId: value },
-        30_000,
-      );
+      await managed.proc.request("session/set_model", { sessionId, modelId: value }, 30_000);
       managed.modelId = value;
     }
   }
 
   private async setSessionMode(managed: ManagedAgySession, modeId: string): Promise<void> {
     if (!managed.sessionId) throw new Error("会话尚未建立");
-    await managed.proc.request("session/set_mode", { sessionId: managed.sessionId, modeId }, 30_000);
+    if (managed.runtime) {
+      await managed.runtime.setMode(managed.sessionId, modeId);
+    } else {
+      await managed.proc.request("session/set_mode", { sessionId: managed.sessionId, modeId }, 30_000);
+    }
     managed.currentModeId = modeId;
   }
 
@@ -2472,7 +2448,8 @@ export class AgySessionManager {
     });
     managed.queue.length = 0;
     if (managed.sessionId) {
-      managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
+      if (managed.runtime) managed.runtime.cancel(managed.sessionId);
+      else managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
     }
     this.finishTurn(managed, null, "已中断");
     this.db.updateThread(threadId, { status: "interrupted" });
@@ -2806,7 +2783,8 @@ export class AgySessionManager {
     managed.settledExternally = true;
     this.clearPendingPermissions(managed);
     if (managed.sessionId) {
-      managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
+      if (managed.runtime) managed.runtime.cancel(managed.sessionId);
+      else managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
     }
     this.finishTurn(managed, null, message);
     this.db.clearPendingRequestsForThread(threadId);

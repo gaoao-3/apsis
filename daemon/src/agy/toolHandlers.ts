@@ -126,5 +126,36 @@ export function buildAgyToolHandlers(deps: AgyToolHandlerDeps): AgyToolBridgeHan
       }
       return { delivered: true, messageId: appended?.id ?? null };
     },
+
+    updateArtifact: async (threadId, input) => {
+      const id = (input.id ?? "").trim();
+      if (!/^art_[0-9a-z]{8,}$/i.test(id)) throw new Error("id 必须是 art_ 开头的产物 id");
+      const existing = deps.db.getArtifact(id);
+      if (!existing) throw new Error(`产物不存在: ${id}`);
+      // 只允许改本会话创建的产物，避免跨会话互相覆盖。
+      if (existing.threadId && existing.threadId !== threadId) {
+        throw new Error("只能修改当前会话创建的页面产物");
+      }
+      const html = input.html;
+      if (html !== undefined) {
+        if (html.trim() === "") throw new Error("html 不能为空");
+        const sizeBytes = Buffer.byteLength(html, "utf8");
+        if (sizeBytes > MAX_ARTIFACT_BYTES) {
+          throw new Error(`页面产物过大（${sizeBytes} 字节，上限 ${MAX_ARTIFACT_BYTES}）`);
+        }
+      }
+      const detail = deps.db.updateArtifact(id, {
+        content: html,
+        title: input.title,
+        note: input.note ?? null,
+        baseVersion: input.baseVersion,
+      });
+      return {
+        id: detail.id,
+        title: detail.title,
+        version: detail.currentVersion,
+        link: `apsis://artifact/${detail.id}`,
+      };
+    },
   };
 }

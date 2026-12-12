@@ -186,3 +186,53 @@ test("keycode_send_to_user 写进会话并推送通知，空文本与超长被�
     /text 过长/,
   );
 });
+
+test("keycode_update_artifact 递增版本、拒绝跨会话与版本冲突", async () => {
+  const { db, handlers, cleanup } = makeDeps();
+  try {
+    for (const id of ["thread-1", "thread-2"]) {
+      db.createThread({ id, projectId: null, title: id, cwd: "/tmp", engine: "agy" });
+    }
+    const created = (await handlers.createArtifact("thread-1", {
+      title: "报告",
+      html: "<p>v1</p>",
+    })) as { id: string; link: string };
+
+    const updated = (await handlers.updateArtifact("thread-1", {
+      id: created.id,
+      html: "<p>v2</p>",
+      note: "补充结论",
+      baseVersion: 1,
+    })) as { id: string; version: number; link: string };
+    assert.equal(updated.id, created.id);
+    assert.equal(updated.version, 2);
+    assert.equal(updated.link, `apsis://artifact/${created.id}`);
+
+    // 版本冲突：基于旧版本提交要报 CONFLICT
+    await assert.rejects(
+      () => handlers.updateArtifact("thread-1", { id: created.id, html: "<p>v3</p>", baseVersion: 1 }),
+      /CONFLICT/,
+    );
+    // 跨会话不允许改
+    await assert.rejects(
+      () => handlers.updateArtifact("thread-2", { id: created.id, html: "<p>x</p>" }),
+      /只能修改当前会话/,
+    );
+    // 非法 id / 不存在的产物
+    await assert.rejects(() => handlers.updateArtifact("thread-1", { id: "nope" }), /art_ 开头/);
+    await assert.rejects(
+      () => handlers.updateArtifact("thread-1", { id: "art_00000000" }),
+      /产物不存在/,
+    );
+
+    // 只改标题时版本不变
+    const renamed = (await handlers.updateArtifact("thread-1", {
+      id: created.id,
+      title: "新报告",
+    })) as { title: string; version: number };
+    assert.equal(renamed.title, "新报告");
+    assert.equal(renamed.version, 2);
+  } finally {
+    cleanup();
+  }
+});

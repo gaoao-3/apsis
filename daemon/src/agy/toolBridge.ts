@@ -22,6 +22,17 @@ export interface AgyToolBridgeHandlers {
     threadId: string,
     input: { readonly text: string; readonly title?: string | null },
   ) => Promise<unknown>;
+  /** 迭代已有的页面产物（同一 id 递增版本，而不是再造一个）。 */
+  readonly updateArtifact: (
+    threadId: string,
+    input: {
+      readonly id: string;
+      readonly html?: string;
+      readonly title?: string;
+      readonly note?: string | null;
+      readonly baseVersion?: number;
+    },
+  ) => Promise<unknown>;
 }
 
 interface ToolDefinition {
@@ -316,6 +327,32 @@ function buildTools(handlers: AgyToolBridgeHandlers): readonly ToolDefinition[] 
         handlers.sendToUser(threadId, {
           text: String(args.text ?? ""),
           title: args.title === undefined || args.title === null ? null : String(args.title),
+        }),
+    },
+    {
+      name: "keycode_update_artifact",
+      title: "更新页面产物",
+      description:
+        "就地迭代一个已存在的页面产物：同一个 id 递增版本（保留历史版本），而不是再造一个新产物。改 HTML 时建议带上 baseVersion，版本对不上会报冲突，避免覆盖别人的修改。",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "产物 id（art_ 开头）" },
+          html: { type: "string", description: "新的完整单文件 HTML（可选）" },
+          title: { type: "string", description: "新标题（可选）" },
+          note: { type: "string", description: "版本说明（可选）" },
+          baseVersion: { type: "number", description: "基于哪个版本修改（可选，冲突检测）" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      run: (threadId, args) =>
+        handlers.updateArtifact(threadId, {
+          id: String(args.id ?? ""),
+          html: args.html === undefined ? undefined : String(args.html),
+          title: args.title === undefined ? undefined : String(args.title),
+          note: args.note === undefined || args.note === null ? null : String(args.note),
+          baseVersion: typeof args.baseVersion === "number" ? args.baseVersion : undefined,
         }),
     },
   ];

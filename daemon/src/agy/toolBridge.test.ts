@@ -26,6 +26,10 @@ function makeBridge(): {
       calls.push(`list:${threadId}`);
       return [];
     },
+    sendToUser: async (threadId, input) => {
+      calls.push(`user:${threadId}:${input.text}`);
+      return { delivered: true, messageId: "msg_test" };
+    },
   });
   return { bridge, calls, cleanup: () => bridge.stop() };
 }
@@ -143,6 +147,7 @@ test("工具桥：鉴权、initialize、tools/list 与 tools/call 全链路", as
       "keycode_host_info",
       "keycode_create_artifact",
       "keycode_list_artifacts",
+      "keycode_send_to_user",
     ]);
 
     // 调用会把线程 ID 传进 handler
@@ -191,6 +196,7 @@ test("工具桥：handler 抛错时返回 isError 的 content，不泄漏成 500
     hostInfo: async () => ({}),
     createArtifact: async () => ({}),
     listArtifacts: async () => [],
+    sendToUser: async () => ({ delivered: true }),
   });
   try {
     const port = await bridge.start();

@@ -9,6 +9,13 @@ export interface AgyToolHandlerDeps {
   readonly listAccounts: () => readonly { readonly id: string; readonly email: string }[];
   readonly listDisabledAccounts: () => readonly { readonly id: string; readonly email: string }[];
   readonly defaultAccountId: () => string | null;
+  /** 写一条用户可见的 assistant 消息并广播（真实 daemon 传 db + bus 实现）。 */
+  readonly appendUserFacingMessage?: (
+    threadId: string,
+    text: string,
+  ) => Promise<{ readonly id: string }> | { readonly id: string };
+  /** 推送通知到手机；实现方应按「设备离线才推」处理。 */
+  readonly pushNotification?: (threadId: string, title: string, body: string) => Promise<void>;
   readonly cachedQuotas: () => readonly {
     readonly accountId: string;
     readonly checkedAt: string;
@@ -19,6 +26,8 @@ export interface AgyToolHandlerDeps {
 
 /** 页面产物大小上限：与 /api/artifacts 的上限保持一致的保守值。 */
 const MAX_ARTIFACT_BYTES = 4 * 1024 * 1024;
+/** 主动消息长度上限：够写几段进度汇报，又不会被用来灌整篇文档。 */
+const MAX_USER_MESSAGE_CHARS = 2_000;
 
 /**
  * 反向工具通道的四个 handler。
@@ -99,5 +108,23 @@ export function buildAgyToolHandlers(deps: AgyToolHandlerDeps): AgyToolBridgeHan
         kind: item.kind,
         updatedAt: item.updatedAt,
       })),
+
+    sendToUser: async (threadId, input) => {
+      const text = (input.text ?? "").trim();
+      if (!text) throw new Error("text 不能为空");
+      if (text.length > MAX_USER_MESSAGE_CHARS) {
+        throw new Error(`text 过长（上限 ${MAX_USER_MESSAGE_CHARS} 字）`);
+      }
+      const appended = deps.appendUserFacingMessage
+        ? await deps.appendUserFacingMessage(threadId, text)
+        : null;
+      const thread = deps.db.getThreadSummary(threadId);
+      const title = input.title?.trim() || `KeyCode · ${thread?.title ?? "会话"}`;
+      if (deps.pushNotification) {
+        // 推送失败不该让工具调用失败：消息已经落库，用户回到 App 仍能看到。
+        await deps.pushNotification(threadId, title, text.slice(0, 180)).catch(() => {});
+      }
+      return { delivered: true, messageId: appended?.id ?? null };
+    },
   };
 }

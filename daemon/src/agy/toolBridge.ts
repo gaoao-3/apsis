@@ -17,6 +17,11 @@ export interface AgyToolBridgeHandlers {
   ) => Promise<unknown>;
   /** 列出本线程最近的页面产物。 */
   readonly listArtifacts: (threadId: string) => Promise<unknown>;
+  /** 主动给用户发一条消息（写进会话 + 推送通知）。 */
+  readonly sendToUser: (
+    threadId: string,
+    input: { readonly text: string; readonly title?: string | null },
+  ) => Promise<unknown>;
 }
 
 interface ToolDefinition {
@@ -292,6 +297,26 @@ function buildTools(handlers: AgyToolBridgeHandlers): readonly ToolDefinition[] 
       description: "列出当前会话最近创建的页面产物（id / 标题 / 类型 / 更新时间）。",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       run: (threadId) => handlers.listArtifacts(threadId),
+    },
+    {
+      name: "keycode_send_to_user",
+      title: "给用户发消息",
+      description:
+        "主动给用户发一条消息：写进当前会话并推送通知到手机。适合长任务中途汇报进度、需要用户回来确认、或任务完成时提醒。不要在正常回复里重复调用。",
+      inputSchema: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "要发给用户的内容（纯文本，建议 1~3 句）" },
+          title: { type: "string", description: "通知标题（可选，默认用会话标题）" },
+        },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      run: (threadId, args) =>
+        handlers.sendToUser(threadId, {
+          text: String(args.text ?? ""),
+          title: args.title === undefined || args.title === null ? null : String(args.title),
+        }),
     },
   ];
 }

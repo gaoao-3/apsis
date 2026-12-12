@@ -121,6 +121,33 @@ function main(): void {
       listDisabledAccounts: () => agy.listDisabledAccounts(),
       defaultAccountId: () => agy.getDefaultAccountId(),
       cachedQuotas: () => agy.getCachedQuotas(),
+      // 主动消息：写进会话并广播，手机端会像普通回复一样出现在对话里。
+      appendUserFacingMessage: (threadId, text) => {
+        const message = {
+          id: crypto.randomUUID(),
+          threadId,
+          role: "assistant" as const,
+          text,
+          thinking: null,
+          toolCalls: [],
+          attachments: [],
+          usage: null,
+          createdAt: new Date().toISOString(),
+        };
+        db.appendMessage(message);
+        eventBus.broadcastThread(threadId, {
+          type: "message.committed",
+          payload: { threadId, message },
+        });
+        return { id: message.id };
+      },
+      // 推送只在设备离线时发，避免和活跃 WebSocket 双通道竞态。
+      pushNotification: async (threadId, title, body) => {
+        await fcm.sendToDevices(
+          { threadId, kind: "needs-input", title, body },
+          { excludeDeviceIds: wsHub.onlineDeviceIds() },
+        );
+      },
     }),
   );
   const agy = new AgySessionManager(runtimeConfig, db, eventBus, channels, agyToolBridge);

@@ -137,3 +137,52 @@ test("keycode_create_artifact 落到 artifacts 表并返回 apsis:// 深链，li
     cleanup();
   }
 });
+
+test("keycode_send_to_user 写进会话并推送通知，空文本与超长被拒", async () => {
+  const db = new KeyCodeDatabase(":memory:");
+  const appended: string[] = [];
+  const pushed: Array<{ title: string; body: string }> = [];
+  const handlers = buildAgyToolHandlers({
+    db,
+    environmentId: "env-test",
+    hostname: () => "hina-SER",
+    listAccounts: () => [],
+    listDisabledAccounts: () => [],
+    defaultAccountId: () => null,
+    cachedQuotas: () => [],
+    appendUserFacingMessage: (threadId, text) => {
+      appended.push(`${threadId}:${text}`);
+      return { id: "msg-1" };
+    },
+    pushNotification: async (_threadId, title, body) => {
+      pushed.push({ title, body });
+    },
+  });
+  db.createThread({
+    id: "thread-1",
+    projectId: null,
+    title: "长任务",
+    cwd: "/tmp",
+    engine: "agy",
+  });
+
+  const res = (await handlers.sendToUser("thread-1", { text: "  进度 50%  ", title: null })) as {
+    delivered: boolean;
+    messageId: string | null;
+  };
+  assert.equal(res.delivered, true);
+  assert.equal(res.messageId, "msg-1");
+  assert.deepEqual(appended, ["thread-1:进度 50%"]);
+  // 默认标题用会话标题
+  assert.deepEqual(pushed, [{ title: "KeyCode · 长任务", body: "进度 50%" }]);
+
+  // 自定义标题优先
+  await handlers.sendToUser("thread-1", { text: "完成了", title: "构建结果" });
+  assert.equal(pushed[1]!.title, "构建结果");
+
+  await assert.rejects(() => handlers.sendToUser("thread-1", { text: "   " }), /text 不能为空/);
+  await assert.rejects(
+    () => handlers.sendToUser("thread-1", { text: "x".repeat(2001) }),
+    /text 过长/,
+  );
+});

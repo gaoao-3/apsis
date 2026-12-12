@@ -9,6 +9,7 @@ import { mintPairingToken, sha256 } from "./auth.ts";
 import { detectAdvertiseUrls, loadConfig } from "./config.ts";
 import { KeyCodeDatabase } from "./db.ts";
 import { AgySessionManager } from "./agy/AgySessionManager.ts";
+import { AgyToolBridge } from "./agy/toolBridge.ts";
 import { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import { PiModelProviderStore } from "./channels/PiModelProviders.ts";
@@ -108,7 +109,76 @@ function main(): void {
   const channels = new ChannelRegistry(runtimeConfig, db);
   const providers = new PiModelProviderStore();
   const pi = new PiSessionManager(runtimeConfig, db, eventBus, channels);
-  const agy = new AgySessionManager(runtimeConfig, db, eventBus, channels);
+  // 反向工具通道：daemon 自建一个 127.0.0.1 上的 MCP server，通过 session/new 注入给 agy，
+  // 让 agent 能反过来查会话/账号，或把结果直接做成手机端可打开的页面产物。
+  const agyToolBridge: AgyToolBridge = new AgyToolBridge({
+    threadInfo: async (threadId) => {
+      const thread = db.getThreadSummary(threadId);
+      if (!thread) return { threadId, found: false };
+      return {
+        threadId,
+        title: thread.title,
+        engine: thread.engine,
+        provider: thread.provider,
+        modelId: thread.modelId,
+        thinkingLevel: thread.thinkingLevel,
+        mode: thread.agyMode,
+        permission: thread.agyPermission,
+        cwd: thread.cwd,
+        worktreePath: thread.worktreePath,
+        branch: thread.branch,
+      };
+    },
+    hostInfo: async (): Promise<Record<string, unknown>> => {
+      const enabled = agy.listAccounts();
+      const defaultAccountId = agy.getDefaultAccountId();
+      return {
+        hostname: os.hostname(),
+        environmentId,
+        accounts: enabled.map((account) => ({
+          id: account.id,
+          email: account.email,
+          isDefault: account.id === defaultAccountId,
+        })),
+        disabledAccounts: agy.listDisabledAccounts().map((account) => ({
+          id: account.id,
+          email: account.email,
+        })),
+        quotas: agy.getCachedQuotas().map((quota) => ({
+          accountId: quota.accountId,
+          checkedAt: quota.checkedAt,
+          error: quota.error,
+          groups: quota.groups,
+        })),
+      };
+    },
+    createArtifact: async (threadId, input) => {
+      const html = input.html ?? "";
+      if (html.trim() === "") throw new Error("html 不能为空");
+      const detail = db.createArtifact({
+        title: input.title,
+        kind: "html",
+        content: html,
+        note: input.note ?? null,
+        threadId,
+      });
+      return {
+        id: detail.id,
+        title: detail.title,
+        link: `apsis://artifact/${detail.id}`,
+        version: detail.currentVersion,
+        sizeBytes: Buffer.byteLength(html, "utf8"),
+      };
+    },
+    listArtifacts: async (threadId) =>
+      db.listArtifacts({ threadId, limit: 20 }).map((item) => ({
+        id: item.id,
+        title: item.title,
+        kind: item.kind,
+        updatedAt: item.updatedAt,
+      })),
+  });
+  const agy = new AgySessionManager(runtimeConfig, db, eventBus, channels, agyToolBridge);
   const harness = new CliHarnessSessionManager(runtimeConfig, db, eventBus, channels);
   const agyLogSync = new AgyLogSyncService(db, {
     agyAccountsDir: runtimeConfig.agyAccountsDir,

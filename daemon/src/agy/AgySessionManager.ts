@@ -43,6 +43,7 @@ import {
   updateAgyAccountLabel,
 } from "./accounts.ts";
 import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./quota.ts";
+import type { AgyToolBridge } from "./toolBridge.ts";
 import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome } from "./shadowHome.ts";
 import {
   AgySubagentError,
@@ -1090,17 +1091,21 @@ export class AgySessionManager {
   private readonly db: KeyCodeDatabase;
   private readonly bus: DaemonEventBus;
   private readonly channels?: ChannelRegistry;
+  /** 反向工具通道（可选）：有它才会把 KeyCode 的 MCP server 注入 `session/new`。 */
+  private readonly toolBridge?: AgyToolBridge;
 
   constructor(
     config: DaemonConfig,
     db: KeyCodeDatabase,
     bus: DaemonEventBus,
     channels?: ChannelRegistry,
+    toolBridge?: AgyToolBridge,
   ) {
     this.config = config;
     this.db = db;
     this.bus = bus;
     this.channels = channels;
+    this.toolBridge = toolBridge;
     this.health = new AgyAccountHealthStore(config.dataDir);
     this.meta = new AgyAccountMetaStore(config.dataDir);
     this.quota = new AgyQuotaService({
@@ -1576,6 +1581,18 @@ export class AgySessionManager {
     return createAgyAccountHome(this.config.agyAccountsDir);
   }
 
+  /**
+   * 组装 `session/new` / `session/resume` 的 mcpServers：
+   * 把 KeyCode 自己的 MCP server 注入给 agy，agent 才能回调 App（对应 T3 的 `t3-code`）。
+   */
+  private async buildAgyMcpServers(threadId: string): Promise<Record<string, unknown>[]> {
+    if (!this.toolBridge) return [];
+    // 桥的端口是 listen(0) 分配的，第一次需要等它就绪；之后幂等返回。
+    await this.toolBridge.start();
+    const spec = this.toolBridge.serverSpecFor(threadId);
+    return spec ? [spec] : [];
+  }
+
   /** 对外暴露：按账号 ID 或会话解析对应的影子 HOME 路径（用于能力中心存储统计与原生 compact）。 */
   resolveHomePathForAccount(accountId: string | null): string {
     return this.resolveSubagentHomePath(accountId);
@@ -2003,7 +2020,7 @@ export class AgySessionManager {
           try {
             const resumed = await proc.request<SessionSetupResult>(
               method,
-              { sessionId: resumeId, cwd, mcpServers: [] },
+              { sessionId: resumeId, cwd, mcpServers: await this.buildAgyMcpServers(threadId) },
               60_000,
             );
             assertCurrentEpoch();
@@ -2025,7 +2042,7 @@ export class AgySessionManager {
           "session/new",
           {
             cwd,
-            mcpServers: [],
+            mcpServers: await this.buildAgyMcpServers(threadId),
             _meta: {
               antigravity: {
                 systemPrompt: { append: buildAgySystemPromptAppend(contextSeed) },

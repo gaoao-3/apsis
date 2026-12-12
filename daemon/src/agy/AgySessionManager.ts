@@ -2117,7 +2117,7 @@ export class AgySessionManager {
 
       // 一行会话摘要：排查「额外工作区根 / 工具桥 / 进程隔离」是否真的生效时看这里。
       console.log(
-        `[AgySessionManager] 会话就绪 thread=${threadId} cwd=${cwd} 额外根=${additionalDirectories.length} mcp=${(await this.buildAgyMcpServers(threadId)).length} 进程隔离=${this.config.agyProcessPerSession ? "on" : "off"}`,
+        `[AgySessionManager] 会话就绪 thread=${threadId} cwd=${cwd} 额外根=${additionalDirectories.length} mcp=${(await this.buildAgyMcpServers(threadId)).length} 进程隔离=${this.config.agyProcessPerSession ? "on" : "off"} agy=${acpRuntime.negotiation?.agentVersion ?? "?"} 能力=${[...(acpRuntime.negotiation?.session ?? [])].sort().join(",") || "未协商"}`,
       );
       // 恢复会话后把保存的模型/档位/模式重新应用一遍（冷恢复会回到默认值）。
       await this.applySavedSelections(managed, summary);

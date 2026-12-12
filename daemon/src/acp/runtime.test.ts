@@ -275,3 +275,129 @@ test("hasAntigravityMeta 识别 agy 的 _meta.antigravity 扩展", () => {
   assert.equal(hasAntigravityMeta({ agentCapabilities: { _meta: {} } }), false);
   assert.equal(hasAntigravityMeta(null), false);
 });
+
+test("AcpSessionRuntime: 解析 initialize 的能力声明（驼峰 / 蛇形别名）", async () => {
+  const { transport } = makeTransport({
+    request: () => ({
+      agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+      agentCapabilities: {
+        session_capabilities: { resume: {}, close: {}, fork: {} },
+        mcp_capabilities: { http: true },
+      },
+    }),
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  await runtime.initialize();
+  assert.equal(runtime.negotiation?.agentVersion, "1.5.29");
+  assert.equal(runtime.negotiation?.agentName, "Antigravity ACP Server");
+  assert.equal(runtime.capability("fork"), true);
+  assert.equal(runtime.capability("list"), false);
+  assert.equal(runtime.capability("additionalDirectories"), false);
+  assert.equal(runtime.capability("resume"), true);
+  assert.equal(runtime.negotiation?.mcp.has("http"), true);
+});
+
+test("AcpSessionRuntime: 未协商时 capability 返回 undefined 并保守放行", () => {
+  const { transport } = makeTransport({});
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  assert.equal(runtime.capability("fork"), undefined);
+  assert.equal(runtime.negotiation, null);
+});
+
+test("AcpSessionRuntime: 对端未宣告 fork/list 时抛 AcpCapabilityError", async () => {
+  const { transport, calls } = makeTransport({
+    request: () => ({ agentCapabilities: { sessionCapabilities: { resume: {}, load: {}, close: {} } } }),
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  await runtime.initialize();
+  await assert.rejects(
+    () => runtime.forkSession({ sessionId: "s", cwd: "/tmp" }),
+    /未宣告 ACP 能力 fork/,
+  );
+  await assert.rejects(() => runtime.listSessions(), /未宣告 ACP 能力 list/);
+  assert.equal(calls.filter((c) => c.method === "session/fork" || c.method === "session/list").length, 0);
+});
+
+test("AcpSessionRuntime: resume 未宣告时直接走 load，两者都没宣告则报错", async () => {
+  const { transport, calls } = makeTransport({
+    request: (method) => {
+      if (method === "initialize") return { agentCapabilities: { sessionCapabilities: { load: {} } } };
+      if (method === "session/load") return { sessionId: "loaded" };
+      return {};
+    },
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  await runtime.initialize();
+  const opened = await runtime.resumeSession({ sessionId: "old", cwd: "/tmp" });
+  assert.equal(opened.method, "session/load");
+  assert.equal(calls.some((c) => c.method === "session/resume"), false);
+
+  const empty = makeTransport({
+    request: () => ({ agentCapabilities: { sessionCapabilities: { close: {} } } }),
+  });
+  const runtime2 = new AcpSessionRuntime(empty.transport, PROFILE);
+  await runtime2.initialize();
+  await assert.rejects(
+    () => runtime2.resumeSession({ sessionId: "old", cwd: "/tmp" }),
+    /对端未宣告 resume\/load 能力/,
+  );
+});
+
+test("AcpSessionRuntime: 未宣告 additionalDirectories / close 时不发对应字段与方法", async () => {
+  const { transport, calls } = makeTransport({
+    request: (method) => {
+      if (method === "initialize") return { agentCapabilities: { session_capabilities: { resume: {} } } };
+      if (method === "session/new") return { sessionId: "fresh" };
+      return {};
+    },
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  await runtime.initialize();
+  await runtime.createSession({ cwd: "/tmp", additionalDirectories: ["/work/main"] });
+  const params = calls.find((c) => c.method === "session/new")!.params as Record<string, unknown>;
+  assert.equal(params.additionalDirectories, undefined);
+  assert.equal(await runtime.close("fresh"), false);
+  assert.equal(calls.some((c) => c.method === "session/close"), false);
+});
+
+test("AcpSessionRuntime: 未宣告 mcpCapabilities.http 时剔除 HTTP mcpServers", async () => {
+  const { transport, calls } = makeTransport({
+    request: (method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { session_capabilities: {}, mcp_capabilities: { stdio: true } } };
+      }
+      if (method === "session/new") return { sessionId: "fresh" };
+      return {};
+    },
+  });
+  const warnings: string[] = [];
+  const runtime = new AcpSessionRuntime(transport, { ...PROFILE, onWarn: (m) => warnings.push(m) });
+  await runtime.initialize();
+  await runtime.createSession({
+    cwd: "/tmp",
+    mcpServers: [{ type: "http", name: "keycode" }, { type: "stdio", name: "local" }],
+  });
+  const params = calls.find((c) => c.method === "session/new")!.params as Record<string, unknown>;
+  assert.deepEqual(params.mcpServers, [{ type: "stdio", name: "local" }]);
+  assert.match(warnings[0] ?? "", /mcpCapabilities.http/);
+});
+
+test("AcpSessionRuntime: listSessions 按 nextCursor 翻页、坏 cursor 不成环", async () => {
+  const pages: Record<string, { sessions: Array<{ sessionId: string }>; nextCursor?: string }> = {
+    "": { sessions: [{ sessionId: "a" }], nextCursor: "c1" },
+    c1: { sessions: [{ sessionId: "b" }], nextCursor: "c1" }, // 坏 cursor：自指
+  };
+  const { transport, calls } = makeTransport({
+    request: (method, params) => {
+      if (method === "initialize") return { agentCapabilities: { session_capabilities: { list: {} } } };
+      const cursor = String((params as Record<string, unknown>).cursor ?? "");
+      return pages[cursor] ?? {};
+    },
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  await runtime.initialize();
+  const result = await runtime.listSessions();
+  assert.deepEqual(result.sessions?.map((s) => s.sessionId), ["a", "b"]);
+  assert.equal(result.nextCursor, "c1");
+  assert.equal(calls.filter((c) => c.method === "session/list").length, 2);
+});

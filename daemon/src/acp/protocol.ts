@@ -166,6 +166,52 @@ export function sessionUpdateKind(update: AcpSessionUpdate | null): string | nul
   return typeof kind === "string" && kind.length > 0 ? kind : null;
 }
 
+/** `initialize` 协商出的能力集合（agy 同时回驼峰与蛇形两套键）。 */
+export interface AcpNegotiatedCapabilities {
+  /** agentCapabilities.sessionCapabilities 中出现的键，如 resume/close/load/list/fork/additionalDirectories。 */
+  readonly session: ReadonlySet<string>;
+  /** agentCapabilities.mcpCapabilities，如 http/stdio/sse。 */
+  readonly mcp: ReadonlySet<string>;
+  readonly agentName: string | null;
+  readonly agentVersion: string | null;
+  /** initialize 确实回包了（哪怕没有能力字段）—— 用来区分「未协商」与「协商但没声明」。 */
+  readonly negotiated: boolean;
+}
+
+function readCapabilityKeys(value: unknown): ReadonlySet<string> {
+  if (!isRecord(value)) return new Set<string>();
+  return new Set(Object.keys(value).filter((key) => key.length > 0));
+}
+
+/** 解析 initialize 回包的能力声明；agy 会同时给 `sessionCapabilities` 与 `session_capabilities`。 */
+export function parseInitializeCapabilities(initResult: unknown): AcpNegotiatedCapabilities {
+  const empty: AcpNegotiatedCapabilities = {
+    session: new Set<string>(),
+    mcp: new Set<string>(),
+    agentName: null,
+    agentVersion: null,
+    negotiated: false,
+  };
+  if (!isRecord(initResult)) return empty;
+  const caps = isRecord(initResult.agentCapabilities)
+    ? initResult.agentCapabilities
+    : isRecord(initResult.agent_capabilities)
+      ? initResult.agent_capabilities
+      : null;
+  const info = isRecord(initResult.agentInfo)
+    ? initResult.agentInfo
+    : isRecord(initResult.agent_info)
+      ? initResult.agent_info
+      : null;
+  return {
+    negotiated: true,
+    session: caps ? readCapabilityKeys(caps.sessionCapabilities ?? caps.session_capabilities) : new Set<string>(),
+    mcp: caps ? readCapabilityKeys(caps.mcpCapabilities ?? caps.mcp_capabilities) : new Set<string>(),
+    agentName: info && typeof info.name === "string" ? info.name : null,
+    agentVersion: info && typeof info.version === "string" ? info.version : null,
+  };
+}
+
 /** 从 `initialize` 响应解析多模态 prompt 能力（兼容驼峰与蛇形键）。 */
 export function parsePromptCapabilities(initResult: unknown): AcpPromptCapabilities {
   const defaults: AcpPromptCapabilities = { image: false, audio: false, embeddedContext: false };

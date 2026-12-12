@@ -4,11 +4,14 @@ import {
   type AcpConfigOption,
   type AcpInitializeResult,
   type AcpListSessionsResult,
+  type AcpNegotiatedCapabilities,
   type AcpPromptCapabilities,
   type AcpPromptMediaBlock,
   type AcpPromptResult,
+  type AcpSessionInfo,
   type AcpSessionSetupResult,
   isRecord,
+  parseInitializeCapabilities,
   parsePromptCapabilities,
 } from "./protocol.ts";
 
@@ -63,6 +66,19 @@ const DEFAULT_INIT_TIMEOUT_MS = 60_000;
 const DEFAULT_SESSION_TIMEOUT_MS = 120_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 60 * 60_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
+/** session/list 防御性翻页上限，避免服务端给回坏 cursor 时死循环。 */
+export const MAX_SESSION_LIST_PAGES = 20;
+export const MAX_SESSION_LIST_ITEMS = 5_000;
+
+/** 对端 `initialize` 明确没宣告该能力时抛出，调用方据此静默回落到应用侧实现。 */
+export class AcpCapabilityError extends Error {
+  readonly capability: string;
+  constructor(capability: string) {
+    super(`对端未宣告 ACP 能力 ${capability}`);
+    this.name = "AcpCapabilityError";
+    this.capability = capability;
+  }
+}
 
 /**
  * 一次 ACP 会话的运行时封装。
@@ -80,6 +96,7 @@ export class AcpSessionRuntime {
     audio: false,
     embeddedContext: false,
   };
+  private negotiatedCapabilities: AcpNegotiatedCapabilities | null = null;
 
   constructor(transport: AcpTransport, profile: AcpRuntimeProfile) {
     this.transport = transport;
@@ -89,6 +106,22 @@ export class AcpSessionRuntime {
   /** initialize 协商出的多模态 prompt 能力。 */
   get capabilities(): AcpPromptCapabilities {
     return this.promptCapabilities;
+  }
+
+  /** initialize 协商出的能力声明；未 initialize 时为 null。 */
+  get negotiation(): AcpNegotiatedCapabilities | null {
+    return this.negotiatedCapabilities;
+  }
+
+  /**
+   * 对端是否声明了某项 session 能力。
+   * undefined = 还没协商（保守放行，兼容老版本）；
+   * false = 协商过但没声明（不该发对应方法）。
+   */
+  capability(name: string): boolean | undefined {
+    const negotiated = this.negotiatedCapabilities;
+    if (!negotiated) return undefined;
+    return negotiated.session.has(name);
   }
 
   get isClosed(): boolean {
@@ -111,6 +144,7 @@ export class AcpSessionRuntime {
       )
       .then((result) => {
         this.promptCapabilities = parsePromptCapabilities(result);
+        this.negotiatedCapabilities = parseInitializeCapabilities(result);
         return result ?? {};
       })
       .catch((err: unknown) => {
@@ -125,7 +159,7 @@ export class AcpSessionRuntime {
   async createSession<TModel = unknown>(input: AcpCreateSessionInput): Promise<AcpOpenedSession<TModel>> {
     const params: Record<string, unknown> = {
       cwd: input.cwd,
-      mcpServers: [...(input.mcpServers ?? [])],
+      mcpServers: this.filterMcpServers(input.mcpServers),
       ...this.directoryParams(input.additionalDirectories),
     };
     const meta = this.profile.sessionMeta?.({ contextSeed: input.contextSeed ?? null });
@@ -148,11 +182,17 @@ export class AcpSessionRuntime {
     const base: Record<string, unknown> = {
       sessionId: input.sessionId,
       cwd: input.cwd,
-      mcpServers: [...(input.mcpServers ?? [])],
+      mcpServers: this.filterMcpServers(input.mcpServers),
       ...this.directoryParams(input.additionalDirectories),
     };
     let lastError: unknown = null;
-    for (const method of ["session/resume", "session/load"] as const) {
+    const candidates: ReadonlyArray<{ readonly method: "session/resume" | "session/load"; readonly cap: string }> = [
+      { method: "session/resume", cap: "resume" },
+      { method: "session/load", cap: "load" },
+    ];
+    for (const candidate of candidates) {
+      if (this.capability(candidate.cap) === false) continue;
+      const method = candidate.method;
       try {
         const result = await this.transport.request<AcpSessionSetupResult<TModel>>(
           method,
@@ -168,7 +208,8 @@ export class AcpSessionRuntime {
         lastError = err;
       }
     }
-    throw lastError instanceof Error ? lastError : new Error("恢复 Antigravity 会话失败");
+    if (lastError instanceof Error) throw lastError;
+    throw new Error("恢复 Antigravity 会话失败（对端未宣告 resume/load 能力）");
   }
 
   /**
@@ -179,10 +220,11 @@ export class AcpSessionRuntime {
   async forkSession<TModel = unknown>(
     input: AcpResumeSessionInput,
   ): Promise<AcpOpenedSession<TModel>> {
+    if (this.capability("fork") === false) throw new AcpCapabilityError("fork");
     const params: Record<string, unknown> = {
       sessionId: input.sessionId,
       cwd: input.cwd,
-      mcpServers: [...(input.mcpServers ?? [])],
+      mcpServers: this.filterMcpServers(input.mcpServers),
       ...this.directoryParams(input.additionalDirectories),
     };
     const result = await this.transport.request<AcpSessionSetupResult<TModel>>(
@@ -200,14 +242,24 @@ export class AcpSessionRuntime {
     readonly cwd?: string | null;
     readonly cursor?: string | null;
   } = {}): Promise<AcpListSessionsResult> {
-    const params: Record<string, unknown> = {};
-    if (input.cwd) params.cwd = input.cwd;
-    if (input.cursor) params.cursor = input.cursor;
-    return this.transport.request<AcpListSessionsResult>(
-      "session/list",
-      params,
-      30_000,
-    );
+    if (this.capability("list") === false) throw new AcpCapabilityError("list");
+    const sessions: AcpSessionInfo[] = [];
+    let cursor = input.cursor?.trim() || null;
+    let nextCursor: string | undefined;
+    for (let page = 0; page < MAX_SESSION_LIST_PAGES; page += 1) {
+      const params: Record<string, unknown> = {};
+      if (input.cwd) params.cwd = input.cwd;
+      if (cursor) params.cursor = cursor;
+      const result = await this.transport.request<AcpListSessionsResult>("session/list", params, 30_000);
+      sessions.push(...(result?.sessions ?? []));
+      nextCursor = typeof result?.nextCursor === "string" && result.nextCursor ? result.nextCursor : undefined;
+      if (!nextCursor || nextCursor === cursor || sessions.length >= MAX_SESSION_LIST_ITEMS) break;
+      cursor = nextCursor;
+    }
+    if (sessions.length >= MAX_SESSION_LIST_ITEMS) {
+      this.warn(`session/list 达到 ${MAX_SESSION_LIST_ITEMS} 条上限，停止翻页`);
+    }
+    return { sessions: sessions.slice(0, MAX_SESSION_LIST_ITEMS), nextCursor };
   }
 
   /** 恢复优先、失败即新建。 */
@@ -259,6 +311,7 @@ export class AcpSessionRuntime {
   /** 让服务端把会话落盘；失败只留痕，绝不阻塞进程回收。 */
   async close(sessionId: string): Promise<boolean> {
     if (!sessionId || this.transport.isClosed) return false;
+    if (this.capability("close") === false) return false;
     try {
       await this.transport.request(
         "session/close",
@@ -305,7 +358,25 @@ export class AcpSessionRuntime {
 
   private directoryParams(additionalDirectories: readonly string[] | undefined): Record<string, unknown> {
     if (!additionalDirectories || additionalDirectories.length === 0) return {};
+    if (this.capability("additionalDirectories") === false) return {};
     return { additionalDirectories: [...additionalDirectories] };
+  }
+
+  /**
+   * agy 在 initialize 里用 `mcpCapabilities.http` 声明是否接受 HTTP MCP server。
+   * 协商过但没声明时去掉 http 项，避免老版本 agy 连不上还白等握手。
+   */
+  private filterMcpServers(
+    servers: readonly Readonly<Record<string, unknown>>[] | undefined,
+  ): Array<Record<string, unknown>> {
+    const list = (servers ?? []).map((server) => ({ ...server }));
+    const negotiated = this.negotiatedCapabilities;
+    if (!negotiated || negotiated.mcp.size === 0 || negotiated.mcp.has("http")) return list;
+    const kept = list.filter((server) => server.type !== "http");
+    if (kept.length !== list.length) {
+      this.warn("对端未宣告 mcpCapabilities.http，已跳过 HTTP 类型的 mcpServers");
+    }
+    return kept;
   }
 
   private warn(message: string): void {

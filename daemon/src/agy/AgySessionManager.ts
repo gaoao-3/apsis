@@ -1597,7 +1597,10 @@ export class AgySessionManager {
       const opened = await managed.runtime.forkSession<AgyModel>({
         sessionId: sourceSessionId,
         cwd: targetCwd,
-        mcpServers: await this.buildAgyMcpServers(sourceThreadId),
+        // 关键：绝不能带源线程的 mcpServers。工具桥的 bearer token 绑定 threadId，
+        // 若 fork 会话沿用源 token，agent 回调 keycode_* 工具时会以源线程身份写数据。
+        // 新线程稍后 session/resume 时会注入属于自己的 spec。
+        mcpServers: [],
       });
       console.log(
         `[AgySessionManager] 原生分叉 thread=${sourceThreadId} ${sourceSessionId} -> ${opened.sessionId}`,

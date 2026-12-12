@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 
 import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "../config.ts";
+import { compareVersions } from "../update.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
 import type {
@@ -95,6 +96,14 @@ const TOOL_ARGS_LIMIT = 2_000;
 const PROMPT_TIMEOUT_MS =
   Number(process.env.KEYCODE_AGY_PROMPT_TIMEOUT_MS ?? "") || 60 * 60_000;
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
+/** `session/close` 只用于让 agy 落盘会话，拿不到回包也必须继续杀进程。 */
+const SESSION_CLOSE_TIMEOUT_MS = 5_000;
+/** agy 1.5.1 起对所有客户端开放非 Gemini 模型，早于此版本才需要伪装成 Zed。 */
+const AGY_OPEN_MODEL_ACCESS_VERSION = "1.5.1";
+/** 探测 `agy --version` 的超时：只用于决定 clientInfo，探测失败按最新版本处理。 */
+const AGY_VERSION_PROBE_TIMEOUT_MS = 5_000;
+/** 冒充 Zed 时使用其公开版本号；正常路径上报自己的客户端名与版本。 */
+const KEYCODE_ACP_CLIENT_VERSION = "0.9.16";
 const STREAM_FLUSH_INTERVAL_MS = 50;
 const VALID_THINKING_LEVELS = new Set<string>([
   "off",
@@ -846,6 +855,23 @@ const EXT_TO_MEDIA_MIME: Readonly<Record<string, string>> = {
   ".3gp": "video/3gpp",
   ".pdf": "application/pdf",
 };
+
+/**
+ * 按 agy 版本决定 `initialize` 的 clientInfo。
+ *
+ * agy 1.5.1 之前只对 Zed 等白名单客户端开放非 Gemini 模型（T3 Code 同样按
+ * `OPEN_MODEL_ACCESS_RELEASE = 1.5.1` 判断），此时伪装成 `zed/0.0.0` 才能看到全部模型；
+ * 1.5.1 起所有客户端一视同仁，如实上报 KeyCode 即可。
+ */
+export function buildAgyClientInfo(
+  agyVersion: string | null,
+  keycodeVersion: string = KEYCODE_ACP_CLIENT_VERSION,
+): { readonly name: string; readonly title?: string; readonly version: string } {
+  if (agyVersion && compareVersions(agyVersion, AGY_OPEN_MODEL_ACCESS_VERSION) < 0) {
+    return { name: "zed", version: "0.0.0" };
+  }
+  return { name: "keycode", title: "KeyCode", version: keycodeVersion };
+}
 
 /** 从 `initialize` 响应解析 `agentCapabilities.promptCapabilities`（兼容驼峰与蛇形键）。 */
 export function parseAcpPromptCapabilities(initResult: unknown): AcpPromptCapabilities {
@@ -1767,11 +1793,8 @@ export class AgySessionManager {
     managed.queue.length = 0;
     const hadActiveTurn = managed.activeTurn !== null;
     managed.activeTurn = null;
-    try {
-      managed.proc.kill();
-    } catch {
-      /* already gone */
-    }
+    // 先礼后兵：给 agy 一次 `session/close` 让它把会话落盘，再杀进程释放资源。
+    this.closeSessionThenKill(managed);
     const current = this.sessions.get(managed.threadId);
     const ownsThread = current === managed || current === undefined;
     if (current === managed) {
@@ -1789,6 +1812,64 @@ export class AgySessionManager {
       type: "ui.request",
       payload: { threadId: managed.threadId, request: null },
     });
+  }
+
+  /**
+   * agy 没有优雅退出通道，直接 kill 会让服务端会话停在未落盘状态。
+   * 先发 `session/close`（等不到回包就按超时放手），再回收进程组。
+   */
+  private closeSessionThenKill(managed: ManagedAgySession): void {
+    const proc = managed.proc;
+    const killNow = (): void => {
+      try {
+        proc.kill();
+      } catch {
+        /* already gone */
+      }
+    };
+    const sessionId = managed.sessionId;
+    // 测试里的假进程没有 request，真实 AgyAcpProcess 才有；两者都必须能安全收尾。
+    if (!sessionId || proc.isClosed || typeof proc.request !== "function") {
+      killNow();
+      return;
+    }
+    proc
+      .request("session/close", { sessionId }, SESSION_CLOSE_TIMEOUT_MS)
+      .catch((err: unknown) => {
+        // 老版本 agy 不认 session/close 属正常回落，只有其它失败值得留痕。
+        const detail = err instanceof Error ? err.message : String(err);
+        if (!/method not found|-32601/i.test(detail)) {
+          console.warn(`[AgySessionManager] session/close 失败 thread=${managed.threadId}: ${detail}`);
+        }
+      })
+      .finally(killNow);
+  }
+
+  /** agy 版本只影响 `initialize` 的 clientInfo，按二进制路径缓存一次即可。 */
+  private readonly agyVersionCache = new Map<string, string>();
+
+  private async resolveAgyVersion(binPath: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+    const cached = this.agyVersionCache.get(binPath);
+    if (cached) return cached;
+    const { execFile } = await import("node:child_process");
+    const version = await new Promise<string | null>((resolve) => {
+      execFile(
+        binPath,
+        ["--version"],
+        { env, timeout: AGY_VERSION_PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+        (err, stdout, stderr) => {
+          if (err) {
+            resolve(null);
+            return;
+          }
+          const text = `${stdout ?? ""} ${stderr ?? ""}`;
+          resolve(/(\d+\.\d+\.\d+)/.exec(text)?.[1] ?? null);
+        },
+      );
+    });
+    // 探测失败不缓存，下次拉起会话再试；成功则整个进程生命周期复用。
+    if (version) this.agyVersionCache.set(binPath, version);
+    return version;
   }
 
   private async createOrReuseSession(threadId: string): Promise<ManagedAgySession> {
@@ -1895,7 +1976,7 @@ export class AgySessionManager {
             terminal: false,
             elicitation: { form: {} },
           },
-          clientInfo: { name: "keycode", version: "0.9.16" },
+          clientInfo: buildAgyClientInfo(await this.resolveAgyVersion(runtime.binPath, procEnv)),
         },
         60_000,
       );

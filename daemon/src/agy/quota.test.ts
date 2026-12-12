@@ -9,6 +9,8 @@ import {
   AgyQuotaService,
   DEFAULT_QUOTA_REFRESH_MINUTES,
   normalizeQuotaRefreshIntervalMinutes,
+  parseAgyUsage,
+  parseAgyUsageJsonOutput,
   parseAgyUsageOutput,
 } from "./quota.ts";
 
@@ -242,4 +244,96 @@ test("AgyQuotaService 识别 Verify your account / Eligibility check failed 为�
   } finally {
     tmp.cleanup();
   }
+});
+
+test("parseAgyUsageJsonOutput 解析 agy usage --json 的浮点比例、window 与官方说明", () => {
+  const nowMs = Date.parse("2026-12-12T12:00:00Z");
+  const stdout = JSON.stringify({
+    conversation_id: "",
+    status: "SUCCESS",
+    response: "Gemini Models\tWeekly Limit Remaining\t82%\t2026-12-18T10:23:00Z\n",
+    command: {
+      name: "usage",
+      data: {
+        description: "Within each group, models share a weekly limit and a 5-hour limit.",
+        groups: [
+          {
+            name: "Gemini Models",
+            description: "Models within this group: Gemini 4 Neon",
+            buckets: [
+              {
+                id: "gemini-weekly",
+                name: "Weekly Limit Remaining",
+                description: "You have used some of your weekly limit.",
+                window: "weekly",
+                remaining_fraction: 0.8152941465377808,
+                reset_time: "2026-12-18T10:23:00Z",
+              },
+              {
+                id: "gemini-5h",
+                name: "Five Hour Limit Remaining",
+                window: "5h",
+                remaining_fraction: 1,
+                reset_time: "2026-12-12T12:54:43Z",
+              },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              { id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 1 },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  const groups = parseAgyUsageJsonOutput(stdout, nowMs);
+  assert.equal(groups.length, 2);
+  const gemini = groups[0]!;
+  assert.equal(gemini.displayName, "Gemini Models");
+  assert.equal(gemini.description, "Models within this group: Gemini 4 Neon");
+  // 5h 优先于 weekly
+  assert.equal(gemini.buckets[0]!.window, "5h");
+  const weekly = gemini.buckets[1]!;
+  assert.equal(weekly.bucketId, "gemini-models-weekly");
+  assert.equal(weekly.displayName, "Weekly Limit Remaining");
+  assert.ok(Math.abs(weekly.remainingFraction - 0.8152941465377808) < 1e-12);
+  assert.equal(weekly.resetTime, "2026-12-18T10:23:00.000Z");
+  assert.equal(weekly.description, "You have used some of your weekly limit.");
+
+  // 缺 reset_time 的满额窗口不能报倒计时
+  assert.equal(groups[1]!.buckets[0]!.resetTime, null);
+  assert.equal(groups[1]!.description, null);
+});
+
+test("parseAgyUsageJsonOutput 对非 JSON 或结构缺失返回空数组", () => {
+  const nowMs = Date.parse("2026-12-12T12:00:00Z");
+  assert.deepEqual(parseAgyUsageJsonOutput("Gemini Models\tWeekly\t82%\t-\n", nowMs), []);
+  assert.deepEqual(parseAgyUsageJsonOutput('{"status":"SUCCESS"}', nowMs), []);
+  assert.deepEqual(parseAgyUsageJsonOutput("{broken", nowMs), []);
+});
+
+test("parseAgyUsage 优先结构化 JSON，回落旧的制表符文本", () => {
+  const nowMs = Date.parse("2026-12-12T12:00:00Z");
+  const fromJson = parseAgyUsage(
+    JSON.stringify({
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            { name: "Gemini Models", buckets: [{ name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.5 }] },
+          ],
+        },
+      },
+    }),
+    nowMs,
+  );
+  assert.equal(fromJson.length, 1);
+  assert.equal(fromJson[0]!.buckets[0]!.remainingFraction, 0.5);
+
+  const fromText = parseAgyUsage("Gemini Models\tWeekly Limit Remaining\t66%\t2026-12-18T10:23:00Z\n", nowMs);
+  assert.equal(fromText.length, 1);
+  assert.ok(Math.abs(fromText[0]!.buckets[0]!.remainingFraction - 0.66) < 1e-9);
 });

@@ -130,7 +130,7 @@ function parseResetTimestamp(
 }
 
 /**
- * 解析官方 `agy -p /usage` 的输出为结构化分组。
+ * 解析官方 `agy usage --json` 的输出为结构化分组。
  *
  * 管道模式典型输出（Tab 分隔 + ISO-8601 UTC）：
  *   Gemini Models\tWeekly Limit Remaining\t66%\t2026-12-08T06:04:08Z
@@ -188,13 +188,103 @@ export function parseAgyUsageOutput(stdout: string, requestedAtMs: number): AgyQ
   return groups;
 }
 
+/**
+ * 解析 `agy usage --json` 的结构化输出。
+ *
+ * 形如：
+ *   {"status":"SUCCESS","response":"<同样的制表符文本>",
+ *    "command":{"name":"usage","data":{"groups":[{"name","description",
+ *      "buckets":[{"id","name","description","window","remaining_fraction","reset_time"}]}]}}}
+ *
+ * 比解析 `-p /usage` 的文本更稳：比例是浮点、`window` 直接给出、还带官方说明文案。
+ * 非 JSON 或结构不符时返回空数组，由调用方回落到文本解析。
+ */
+export function parseAgyUsageJsonOutput(stdout: string, requestedAtMs: number): AgyQuotaGroup[] {
+  const trimmed = stdout.trim();
+  if (!trimmed.startsWith("{")) return [];
+  let payload: unknown;
+  try {
+    payload = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+  if (!payload || typeof payload !== "object") return [];
+  const command = (payload as Record<string, unknown>).command;
+  if (!command || typeof command !== "object") return [];
+  const data = (command as Record<string, unknown>).data;
+  if (!data || typeof data !== "object") return [];
+  const rawGroups = (data as Record<string, unknown>).groups;
+  if (!Array.isArray(rawGroups)) return [];
+
+  const rank = (w: AgyQuotaWindowKind): number => (w === "5h" ? 0 : w === "weekly" ? 1 : 2);
+  const groups: AgyQuotaGroup[] = [];
+  for (const rawGroup of rawGroups) {
+    if (!rawGroup || typeof rawGroup !== "object") continue;
+    const group = rawGroup as Record<string, unknown>;
+    const displayName =
+      typeof group.name === "string" && group.name.trim() ? group.name.trim() : "Quota";
+    const rawBuckets = Array.isArray(group.buckets) ? group.buckets : [];
+    const buckets: AgyQuotaBucket[] = [];
+    for (const rawBucket of rawBuckets) {
+      if (!rawBucket || typeof rawBucket !== "object") continue;
+      const bucket = rawBucket as Record<string, unknown>;
+      const fractionRaw =
+        typeof bucket.remaining_fraction === "number"
+          ? bucket.remaining_fraction
+          : Number(bucket.remaining_fraction);
+      const remainingFraction = clampFraction(fractionRaw);
+      if (remainingFraction === null) continue;
+      const windowLabel =
+        typeof bucket.name === "string" && bucket.name.trim() ? bucket.name.trim() : "Quota";
+      const window = detectWindowKind(
+        typeof bucket.window === "string" && bucket.window.trim() ? bucket.window : windowLabel,
+      );
+      const resetTime = parseResetTimestamp(
+        typeof bucket.reset_time === "string" ? bucket.reset_time : undefined,
+        window,
+        remainingFraction,
+        requestedAtMs,
+      );
+      buckets.push({
+        bucketId: `${slugifyId(displayName)}-${window === "other" ? slugifyId(windowLabel) : window}`,
+        displayName: windowLabel,
+        window,
+        remainingFraction,
+        resetTime,
+        description:
+          typeof bucket.description === "string" && bucket.description.trim()
+            ? bucket.description.trim()
+            : null,
+      });
+    }
+    if (buckets.length === 0) continue;
+    buckets.sort((a, b) => rank(a.window) - rank(b.window));
+    groups.push({
+      displayName,
+      description:
+        typeof group.description === "string" && group.description.trim()
+          ? group.description.trim()
+          : null,
+      buckets,
+    });
+  }
+  return groups;
+}
+
+/** 优先按 `agy usage --json` 的结构化输出解析，回落兼容旧的制表符文本。 */
+export function parseAgyUsage(stdout: string, requestedAtMs: number): AgyQuotaGroup[] {
+  const structured = parseAgyUsageJsonOutput(stdout, requestedAtMs);
+  if (structured.length > 0) return structured;
+  return parseAgyUsageOutput(stdout, requestedAtMs);
+}
+
 function defaultRunUsageViaAgy(homePath: string, runtime: AgyRuntimeSpec): Promise<string> {
-  logShadowHomePluginSync(homePath, prepareShadowHome(homePath, { extraEnv: runtime.env }), "agy /usage");
+  logShadowHomePluginSync(homePath, prepareShadowHome(homePath, { extraEnv: runtime.env }), "agy usage");
   const env = buildShadowEnv(homePath, { extraEnv: runtime.env });
   return new Promise<string>((resolve, reject) => {
     execFile(
       runtime.binPath,
-      ["-p", "/usage"],
+      ["usage", "--json"],
       {
         env,
         timeout: AGY_USAGE_TIMEOUT_MS,
@@ -203,7 +293,7 @@ function defaultRunUsageViaAgy(homePath: string, runtime: AgyRuntimeSpec): Promi
       (err, stdout, stderr) => {
         if (err) {
           const detail = String(stderr || stdout || err.message || "").trim();
-          reject(new Error(detail || "agy -p /usage 执行失败"));
+          reject(new Error(detail || "agy usage 执行失败"));
           return;
         }
         resolve(String(stdout ?? ""));
@@ -229,7 +319,7 @@ export interface AgyQuotaServiceOptions {
  *
  * 安全设计：
  * - 零自定义 HTTP / TLS / User-Agent 模拟，不直接访问任何 `cloudcode-pa` 私有接口；
- * - 所有额度查询均通过官方 `agy -p /usage` 在对应账号的影子 HOME 中执行，复用官方完整路由、鉴权与刷新链路；
+ * - 所有额度查询均通过官方 `agy usage --json` 在对应账号的影子 HOME 中执行，复用官方完整路由、鉴权与刷新链路；
  * - 严格串行（并发度 1）+ 30 分钟本地落盘缓存 + 单飞去重，避免多号同 IP 并发突发请求；
  * - 套餐等级（Google AI Ultra / Pro 等）在正常 ACP 会话握手时被动记录，不额外发接口。
  */
@@ -368,9 +458,9 @@ export class AgyQuotaService {
     const checkedAt = new Date(requestedAtMs).toISOString();
     try {
       const stdout = await this.runUsageImpl(account.homePath, this.resolveRuntime());
-      const groups = parseAgyUsageOutput(stdout, requestedAtMs);
+      const groups = parseAgyUsage(stdout, requestedAtMs);
       if (groups.length === 0) {
-        return this.saveFailure(account.id, previous, checkedAt, "官方 agy /usage 未返回额度明细");
+        return this.saveFailure(account.id, previous, checkedAt, "官方 agy usage 未返回额度明细");
       }
 
       const quota: AgyAccountQuota = {

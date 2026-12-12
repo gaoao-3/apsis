@@ -53,6 +53,20 @@ class DiagramAndNextStepTest {
     }
 
     @Test
+    fun copyableReplyNeverCarriesHiddenNextStepComments() {
+        // 契约：所有「复制回复 / 复制全文」路径拿到的文本都必须是剔除注释后的干净 markdown。
+        // 真实回复形态 = 围栏代码块 + 末尾连续两行 apsis-next 注释 + 无尾换行。
+        val md = "## 结论\n\n```bash\necho ok\n```\n\n要我继续吗？\n\n" +
+            "<!--apsis-next: 推送并延迟重启 daemon-->\n" +
+            "<!--apsis-next: 先看 CI 结果-->"
+        val copyable = NextStepExtractor.stripNextStepComments(md)
+        assertFalse(copyable.contains("<!--"))
+        assertFalse(copyable.contains("apsis-next"))
+        assertTrue(copyable.contains("```bash"))
+        assertTrue(copyable.endsWith("要我继续吗？"))
+    }
+
+    @Test
     fun nextStepExtractorSynthesizesContextualFallbackWhenModelOmitsTags() {
         val editTool = ToolCallRecord(
             toolCallId = "t1",

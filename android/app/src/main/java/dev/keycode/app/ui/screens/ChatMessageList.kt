@@ -451,7 +451,7 @@ internal fun MessageItem(
                 MessageActionSheet(
                     subtitle = "你说的话",
                     onCopyText = {
-                        clipboard.setText(AnnotatedString(message.text))
+                        clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(message.text)))
                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                     },
                     onDismiss = { showActions = false },
@@ -482,6 +482,11 @@ internal fun MessageItem(
         else -> {
             var showActions by remember { mutableStateOf(false) }
             var selectableText by remember { mutableStateOf(false) }
+            // 复制/引用一律用剔除隐藏注释后的文本：MarkdownView 渲染时自己会 sanitize，
+            // 但剪贴板拿的是原始 markdown，不处理就会把 <!--apsis-next: ...--> 一起复制出去。
+            val copyableText = remember(message.text) {
+                NextStepExtractor.stripNextStepComments(message.text)
+            }
             Column(
                 modifier = modifier
                     .fillMaxWidth()
@@ -583,7 +588,7 @@ internal fun MessageItem(
 
                     IconButton(
                         onClick = {
-                            clipboard.setText(AnnotatedString(message.text))
+                            clipboard.setText(AnnotatedString(copyableText))
                             Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.size(28.dp),
@@ -602,7 +607,7 @@ internal fun MessageItem(
                     subtitle = "助手回复",
                     selecting = selectableText,
                     onCopyText = {
-                        clipboard.setText(AnnotatedString(message.text))
+                        clipboard.setText(AnnotatedString(copyableText))
                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                     },
                     onSelectText = {
@@ -617,7 +622,7 @@ internal fun MessageItem(
                             Toast.LENGTH_LONG,
                         ).show()
                     },
-                    onCopyCode = firstCodeBlock(message.text)?.let { code ->
+                    onCopyCode = firstCodeBlock(copyableText)?.let { code ->
                         {
                             clipboard.setText(AnnotatedString(code))
                             Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()

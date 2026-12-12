@@ -12,6 +12,12 @@ export interface ForkThreadInput {
   readonly worktreesBaseDir?: string;
   readonly branchName?: string | null;
   readonly baseRef?: string | null;
+  /**
+   * 可选：ACP 原生 `session/fork` 回调。返回新的 agySessionId 时，新线程会直接
+   * resume 这个会话（保留 agy 的 continuation key），不再生成预算化 contextSeed；
+   * 返回 null 时完整回落到「克隆历史 + contextSeed」。
+   */
+  readonly nativeFork?: ((sourceThreadId: string, targetCwd: string) => Promise<string | null>) | null;
 }
 
 export interface ForkThreadResult {
@@ -19,12 +25,15 @@ export interface ForkThreadResult {
   readonly copiedMessages: number;
   readonly sourceThreadId: string;
   readonly upToMessageId: string | null;
+  /** 是否走了 agy 的原生 session/fork（便于日志与测试观察）。 */
+  readonly nativeForked: boolean;
 }
 
 /**
  * 从现有会话的指定消息节点（或末尾）分叉出一个独立新会话：
  * - 完整复制可见对话消息（不重复写入 usage_ledger）；
- * - 生成 contextSeed，确保下一轮在 agy / pi / claude / codex 任意引擎无缝续接上下文；
+ * - agy 且源会话有活动进程时，优先用 ACP `session/fork` 保留原生续接；
+ *   否则生成 contextSeed，确保下一轮在 agy / pi / claude / codex 任意引擎无缝续接上下文；
  * - 可选基于 GitService.createWorktree 同步拉起隔离工作树，方便手机端做 A/B 方案对比。
  */
 export async function forkThread(
@@ -84,14 +93,31 @@ export async function forkThread(
   });
 
   try {
+    // 原生分叉：新线程直接 resume fork 出的会话，历史由 agy 自己续接。
+    let nativeSessionId: string | null = null;
+    if (source.engine === "agy" && input.nativeFork) {
+      try {
+        nativeSessionId = await input.nativeFork(source.id, targetCwd);
+      } catch {
+        nativeSessionId = null;
+      }
+    }
+    // 「截断到某条消息」与原生 fork 语义冲突（agy 会保留完整历史），此时不走原生路径。
+    if (input.upToMessageId?.trim()) nativeSessionId = null;
+    if (nativeSessionId) {
+      db.updateThread(forked.id, { agySessionId: nativeSessionId });
+    }
+
     const cloned = db.cloneMessagesIntoThread(
       source.id,
       forked.id,
       input.upToMessageId?.trim() || null,
     );
-    const seed = buildContextSeed(cloned.slice(-40));
-    if (seed) {
-      db.updateThread(forked.id, { contextSeed: seed });
+    if (!nativeSessionId) {
+      const seed = buildContextSeed(cloned.slice(-40));
+      if (seed) {
+        db.updateThread(forked.id, { contextSeed: seed });
+      }
     }
     const refreshed = db.getThreadSummary(forked.id) ?? forked;
     return {
@@ -99,6 +125,7 @@ export async function forkThread(
       copiedMessages: cloned.length,
       sourceThreadId: source.id,
       upToMessageId: input.upToMessageId?.trim() || null,
+      nativeForked: nativeSessionId !== null,
     };
   } catch (err) {
     db.deleteThread(forked.id);

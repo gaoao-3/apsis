@@ -226,6 +226,47 @@ test("AcpSessionRuntime: cancel 用 notify，空 sessionId 不发", () => {
   assert.deepEqual(calls[0], { kind: "notify", method: "session/cancel", params: { sessionId: "sess" } });
 });
 
+test("AcpSessionRuntime: forkSession 发 session/fork 并返回 setup result", async () => {
+  const { transport, calls } = makeTransport({
+    request: () => ({ sessionId: "forked-1", configOptions: [{ id: "model", currentValue: "gemini-4-neon" }] }),
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  const opened = await runtime.forkSession({
+    sessionId: "origin-1",
+    cwd: "/work/repo",
+    mcpServers: [{ type: "http", name: "keycode" }],
+    additionalDirectories: ["/work/main"],
+  });
+  assert.equal(opened.method, "session/fork");
+  assert.equal(opened.sessionId, "forked-1");
+  assert.equal(opened.result.configOptions?.[0]?.currentValue, "gemini-4-neon");
+  const params = calls[0]!.params as Record<string, unknown>;
+  assert.equal(calls[0]!.method, "session/fork");
+  assert.equal(params.sessionId, "origin-1");
+  assert.deepEqual(params.additionalDirectories, ["/work/main"]);
+
+  const broken = makeTransport({ request: () => ({}) });
+  await assert.rejects(
+    () => new AcpSessionRuntime(broken.transport, PROFILE).forkSession({ sessionId: "x", cwd: "/tmp" }),
+    /分叉未返回有效会话 ID/,
+  );
+});
+
+test("AcpSessionRuntime: listSessions 透传 cwd/cursor 并归一化 sessions", async () => {
+  const { transport, calls } = makeTransport({
+    request: () => ({
+      sessions: [{ sessionId: "s1", cwd: "/tmp", title: "hello", updatedAt: "2026-12-12T00:00:00Z" }],
+      nextCursor: "c2",
+    }),
+  });
+  const runtime = new AcpSessionRuntime(transport, PROFILE);
+  const result = await runtime.listSessions({ cwd: "/tmp", cursor: "c1" });
+  assert.equal(result.sessions?.[0]?.title, "hello");
+  assert.equal(result.nextCursor, "c2");
+  assert.equal(calls[0]!.method, "session/list");
+  assert.deepEqual(calls[0]!.params, { cwd: "/tmp", cursor: "c1" });
+});
+
 test("hasAntigravityMeta 识别 agy 的 _meta.antigravity 扩展", () => {
   assert.equal(
     hasAntigravityMeta({ agentCapabilities: { _meta: { antigravity: { tier: true } } } }),

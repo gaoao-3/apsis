@@ -487,6 +487,15 @@ export function createApiRouter(ctx: AppContext): Hono {
   const agyCapabilities = ctx.agyCapabilities ?? new AgyCapabilitiesService();
 
   // Antigravity 能力中心：聚合 MCP、插件、工作区/全局 Rules & Skills & Hooks、存储占用与 CLI 版本。
+  /** ACP 官方会话清单（session/list），无活动 agy 进程时回落空列表并标出来源。 */
+  app.get("/api/antigravity/sessions", async (c) => {
+    const native = await ctx.engines.listAgyNativeSessions();
+    return c.json({
+      source: native ? "acp" : "unavailable",
+      sessions: native ?? [],
+    });
+  });
+
   app.get("/api/antigravity/capabilities", async (c) => {
     const threadId = c.req.query("threadId")?.trim() || null;
     const rawCwd = c.req.query("cwd")?.trim() || null;
@@ -2323,6 +2332,8 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!res.ok) return c.json({ error: res.error }, res.status);
     const asciiName = res.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\;\r\n]/g, "_") || "download";
     const encodedName = encodeURIComponent(res.name);
+    // SAFETY: Readable.toWeb() 返回 @types/node 的 ReadableStream，与 lib.dom 的 BodyInit
+    // 结构兼容但类型系统不认；Node 的 undici Response 在运行时确实接受这个流。
     const stream = Readable.toWeb(fs.createReadStream(res.absPath)) as unknown as BodyInit;
     return new Response(stream, {
       status: 200,
@@ -2780,6 +2791,8 @@ export function createApiRouter(ctx: AppContext): Hono {
         worktreesBaseDir: ctx.config.worktreesDir,
         branchName: body.branchName ?? null,
         baseRef: body.baseRef ?? null,
+        nativeFork: async (sourceThreadId, targetCwd) =>
+          ctx.engines.forkAgyNativeSession(sourceThreadId, targetCwd),
       });
       ctx.wsHub.broadcastAll({
         type: "shell.snapshot",

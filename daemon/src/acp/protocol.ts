@@ -98,6 +98,19 @@ export interface AcpSessionSetupResult<TModel = unknown> {
   readonly _meta?: AcpSessionSetupMeta;
 }
 
+/** `session/list` 返回的会话摘要（agy 1.5.29 实际字段）。 */
+export interface AcpSessionInfo {
+  readonly sessionId: string;
+  readonly cwd?: string;
+  readonly title?: string;
+  readonly updatedAt?: string;
+}
+
+export interface AcpListSessionsResult {
+  readonly sessions?: readonly AcpSessionInfo[];
+  readonly nextCursor?: string;
+}
+
 /** `session/prompt` 的多模态内容块（agy 支持 image / audio / resource 三种）。 */
 export type AcpPromptMediaBlock =
   | { readonly type: "image"; readonly data: string; readonly mimeType: string }

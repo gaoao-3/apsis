@@ -241,6 +241,59 @@ test("P2-2 forkThread 支持截断节点克隆、生成 contextSeed、不重复�
   }
 });
 
+test("forkThread 优先用 ACP 原生 session/fork，跳过 contextSeed 但保留历史气泡", async () => {
+  const dbPath = path.join(os.tmpdir(), `apsis-p2-forknative-${Date.now()}.db`);
+  const db = new KeyCodeDatabase(dbPath);
+  try {
+    const src = db.createThread({ projectId: null, title: "原生分叉源", cwd: os.tmpdir(), engine: "agy" });
+    db.appendMessage(makeMessage(src.id, "user", "第一步"));
+    db.appendMessage(makeMessage(src.id, "assistant", "第二步"));
+    const calls: Array<{ readonly sid: string; readonly cwd: string }> = [];
+
+    const res = await forkThread(db, {
+      sourceThreadId: src.id,
+      nativeFork: async (sid, cwd) => {
+        calls.push({ sid, cwd });
+        return "native-forked-session";
+      },
+    });
+    assert.equal(res.nativeForked, true);
+    assert.equal(res.thread.agySessionId, "native-forked-session");
+    assert.equal(res.copiedMessages, 2);
+    assert.deepEqual(calls, [{ sid: src.id, cwd: os.tmpdir() }]);
+    const seedRow = db.sqlite.prepare("SELECT context_seed FROM threads WHERE id = ?").get(res.thread.id) as {
+      context_seed: string | null;
+    };
+    assert.equal(seedRow.context_seed, null, "原生分叉保留 continuation key，不该再压上下文摘要");
+
+    // 截断到某条消息时不走原生 fork（agy 会保留完整历史，与截断语义冲突）
+    const m1 = db.listMessages(src.id)[0]!;
+    const truncated = await forkThread(db, {
+      sourceThreadId: src.id,
+      upToMessageId: m1.id,
+      nativeFork: async () => "should-not-be-used",
+    });
+    assert.equal(truncated.nativeForked, false);
+    assert.equal(truncated.thread.agySessionId, null);
+    const truncatedSeed = db.sqlite.prepare("SELECT context_seed FROM threads WHERE id = ?").get(truncated.thread.id) as {
+      context_seed: string | null;
+    };
+    assert.ok(truncatedSeed.context_seed, "回落路径应生成 contextSeed");
+
+    // 回调失败/返回 null 时完整回落
+    const fallback = await forkThread(db, { sourceThreadId: src.id, nativeFork: async () => null });
+    assert.equal(fallback.nativeForked, false);
+    assert.equal(fallback.copiedMessages, 2);
+    const fallbackSeed = db.sqlite.prepare("SELECT context_seed FROM threads WHERE id = ?").get(fallback.thread.id) as {
+      context_seed: string | null;
+    };
+    assert.ok(fallbackSeed.context_seed);
+  } finally {
+    db.sqlite.close();
+    fs.rmSync(dbPath, { force: true });
+  }
+});
+
 test("P2-3 DoctorService 检测多引擎/工具链并对代理凭据脱敏", async () => {
   const dbPath = path.join(os.tmpdir(), `apsis-p2-doc-${Date.now()}.db`);
   const db = new KeyCodeDatabase(dbPath);

@@ -1580,6 +1580,56 @@ export class AgySessionManager {
     return this.toolBridge?.revokeThread(threadId) ?? false;
   }
 
+
+  /**
+   * 用 ACP 原生 `session/fork` 分叉一个 agy 会话。
+   * 需要源线程当前有活着的 agy 进程（runtime 挂在 managed 上）；没有时返回 null，
+   * 由调用方回落到「新建会话 + 克隆历史 + 预算化 contextSeed」。
+   */
+  async forkNativeSession(
+    sourceThreadId: string,
+    targetCwd: string,
+  ): Promise<{ readonly sessionId: string; readonly sourceSessionId: string } | null> {
+    const managed = this.sessions.get(sourceThreadId);
+    const sourceSessionId = managed?.sessionId;
+    if (!managed?.runtime || !sourceSessionId) return null;
+    try {
+      const opened = await managed.runtime.forkSession<AgyModel>({
+        sessionId: sourceSessionId,
+        cwd: targetCwd,
+        mcpServers: await this.buildAgyMcpServers(sourceThreadId),
+      });
+      console.log(
+        `[AgySessionManager] 原生分叉 thread=${sourceThreadId} ${sourceSessionId} -> ${opened.sessionId}`,
+      );
+      return { sessionId: opened.sessionId, sourceSessionId };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.warn(`[AgySessionManager] session/fork 失败，回落应用侧分叉: ${detail}`);
+      return null;
+    }
+  }
+
+  /** 用 ACP `session/list` 取 agy 侧已存储的会话；无活动进程时返回 null。 */
+  async listNativeSessions(): Promise<readonly {
+    readonly sessionId: string;
+    readonly cwd?: string;
+    readonly title?: string;
+    readonly updatedAt?: string;
+  }[] | null> {
+    for (const managed of this.sessions.values()) {
+      if (!managed.runtime) continue;
+      try {
+        const result = await managed.runtime.listSessions();
+        return result.sessions ?? [];
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        console.warn(`[AgySessionManager] session/list 失败: ${detail}`);
+        return null;
+      }
+    }
+    return null;
+  }
   /**
    * 组装 `session/new` / `session/resume` 的 mcpServers：
    * 把 KeyCode 自己的 MCP server 注入给 agy，agent 才能回调 App（对应 T3 的 `t3-code`）。
@@ -2904,6 +2954,21 @@ export class AgySessionManager {
           type: "context.updated",
           payload: { threadId: managed.threadId, contextStats: nextStats },
         });
+      }
+      return;
+    }
+
+    if (kind === "session_info_update") {
+      // agy 1.5.29 二进制里有这个通知：会话名/更新时间的动态更新。
+      // 只在标题还是占位值时采纳，绝不覆盖用户或我们生成好的会话名。
+      const title = typeof update.title === "string" ? update.title.trim() : "";
+      if (title) {
+        const summary = this.db.getThreadSummary(managed.threadId);
+        const current = summary?.title?.trim() ?? "";
+        if (current === "" || current === "新会话" || current === "新对话") {
+          this.db.updateThread(managed.threadId, { title: title.slice(0, 200) });
+          this.broadcastShellSnapshot();
+        }
       }
       return;
     }

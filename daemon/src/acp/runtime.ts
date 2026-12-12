@@ -3,6 +3,7 @@ import {
   type AcpClientInfo,
   type AcpConfigOption,
   type AcpInitializeResult,
+  type AcpListSessionsResult,
   type AcpPromptCapabilities,
   type AcpPromptMediaBlock,
   type AcpPromptResult,
@@ -55,7 +56,7 @@ export interface AcpResumeSessionInput {
 export interface AcpOpenedSession<TModel = unknown> {
   readonly result: AcpSessionSetupResult<TModel>;
   readonly sessionId: string;
-  readonly method: "session/new" | "session/resume" | "session/load";
+  readonly method: "session/new" | "session/resume" | "session/load" | "session/fork";
 }
 
 const DEFAULT_INIT_TIMEOUT_MS = 60_000;
@@ -168,6 +169,45 @@ export class AcpSessionRuntime {
       }
     }
     throw lastError instanceof Error ? lastError : new Error("恢复 Antigravity 会话失败");
+  }
+
+  /**
+   * 原生分叉：`session/fork`（agy 1.5.29 的 sessionCapabilities.fork 实测可用）。
+   * 返回与 session/new 同构的 setup result，新会话保留源会话的 continuation key，
+   * 比「新建会话 + 克隆历史 + 预算化 contextSeed」少一次上下文有损压缩。
+   */
+  async forkSession<TModel = unknown>(
+    input: AcpResumeSessionInput,
+  ): Promise<AcpOpenedSession<TModel>> {
+    const params: Record<string, unknown> = {
+      sessionId: input.sessionId,
+      cwd: input.cwd,
+      mcpServers: [...(input.mcpServers ?? [])],
+      ...this.directoryParams(input.additionalDirectories),
+    };
+    const result = await this.transport.request<AcpSessionSetupResult<TModel>>(
+      "session/fork",
+      params,
+      this.profile.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS,
+    );
+    const sessionId = result?.sessionId;
+    if (!sessionId) throw new Error("Antigravity 分叉未返回有效会话 ID");
+    return { result: result ?? {}, sessionId, method: "session/fork" };
+  }
+
+  /** 列出 agent 侧已存储的会话（agy 1.5.29 返回 sessionId/cwd/title/updatedAt）。 */
+  async listSessions(input: {
+    readonly cwd?: string | null;
+    readonly cursor?: string | null;
+  } = {}): Promise<AcpListSessionsResult> {
+    const params: Record<string, unknown> = {};
+    if (input.cwd) params.cwd = input.cwd;
+    if (input.cursor) params.cursor = input.cursor;
+    return this.transport.request<AcpListSessionsResult>(
+      "session/list",
+      params,
+      30_000,
+    );
   }
 
   /** 恢复优先、失败即新建。 */

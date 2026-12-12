@@ -420,6 +420,17 @@ export class EngineRouter {
     return this.agy.revokeToolBridgeToken(threadId);
   }
 
+  /** ACP 原生 `session/fork`：成功返回新的 agySessionId，源会话无活动进程时返回 null。 */
+  async forkAgyNativeSession(sourceThreadId: string, targetCwd: string): Promise<string | null> {
+    const forked = await this.agy.forkNativeSession(sourceThreadId, targetCwd);
+    return forked?.sessionId ?? null;
+  }
+
+  /** ACP `session/list`：agy 侧已存储的会话；无活动 agy 进程时返回 null。 */
+  listAgyNativeSessions() {
+    return this.agy.listNativeSessions();
+  }
+
   /** 获取 agy 原生斜杠命令与 Skill 目录。 */
   getAgyCommands() {
     return this.agy.getCachedCommands();

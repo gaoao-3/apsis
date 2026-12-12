@@ -32,6 +32,7 @@ import {
 import {
   AgyAccountError,
   AgyAccountMetaStore,
+  createAgyAccountHome,
   type AgyAccountState,
   deleteAgyAccount,
   findAgyAccount,
@@ -1561,6 +1562,18 @@ export class AgySessionManager {
   /** 获取 agy 原生斜杠命令与 Skill 目录（ACP available_commands_update 实时更新，未推送前用内置默认表）。 */
   getCachedCommands(): readonly SlashCommandDescriptor[] {
     return this.cachedCommands;
+  }
+
+  /**
+   * 应用内登录复用的 agy 运行时：与拉起会话时同一套二进制与额外 env。
+   */
+  resolveRuntimeSpec(): AgyRuntimeSpec {
+    return this.resolveAgyRuntime();
+  }
+
+  /** 新建一个空的账号影子 HOME；登录成功后它才会出现在账号列表里。 */
+  createAccountHome(): { readonly id: string; readonly homePath: string } {
+    return createAgyAccountHome(this.config.agyAccountsDir);
   }
 
   /** 对外暴露：按账号 ID 或会话解析对应的影子 HOME 路径（用于能力中心存储统计与原生 compact）。 */

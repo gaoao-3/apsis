@@ -47,6 +47,7 @@ import type { EngineRouter } from "./engines.ts";
 import type { AgyAccountQuota } from "./agy/quota.ts";
 import type { AgyLogSyncService } from "./agy/agyLogSync.ts";
 import { AgyAccountError } from "./agy/accounts.ts";
+import { AgyAccountLoginService } from "./agy/accountLogin.ts";
 import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import { AgySubagentError } from "./agy/subagentTranscript.ts";
 import { isAgySandboxAvailable } from "./agy/AgySessionManager.ts";
@@ -105,6 +106,8 @@ export interface AppContext {
   readonly github?: GitHubService;
   readonly activity?: ActivityService;
   readonly agyCapabilities?: AgyCapabilitiesService;
+  /** 应用内 Antigravity 登录/登出服务；未注入时路由层自建一个。 */
+  readonly agyLogin?: AgyAccountLoginService;
   readonly agentUpdater?: AgentUpdateService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
@@ -411,6 +414,74 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.get("/api/antigravity/accounts", (c) => {
     return c.json(buildAgyAccountsPayload(ctx));
+  });
+
+  // 应用内登录：`agy login --no-browser` 打印授权链接 → 用户贴回授权码/回调 URL → 凭据落影子 HOME。
+  const agyLogin =
+    ctx.agyLogin ??
+    new AgyAccountLoginService({
+      resolveRuntime: () => ctx.engines.resolveAgyRuntime(),
+      accountsDir: ctx.config.agyAccountsDir,
+    });
+
+  /** 发起登录：不传 accountId 表示新建一个账号目录，传则重新登录既有账号。 */
+  app.post("/api/antigravity/accounts/login", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { accountId?: string | null };
+    const requested = body.accountId?.trim() || null;
+    try {
+      let target: { id: string; homePath: string };
+      if (requested) {
+        const account = ctx.engines.listAgyAccounts().find((item) => item.id === requested);
+        if (!account) return c.json({ error: `Antigravity 账号不存在: ${requested}` }, 404);
+        target = { id: account.id, homePath: account.homePath };
+      } else {
+        target = ctx.engines.createAgyAccountHome();
+      }
+      const flow = await agyLogin.start(target.id, target.homePath);
+      return c.json({ ...flow, createdAccount: !requested });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "启动 Antigravity 登录失败" }, 400);
+    }
+  });
+
+  /** 查询进行中的登录流程（手机端刷新后可恢复授权链接）。 */
+  app.get("/api/antigravity/accounts/:id/login", (c) => {
+    return c.json({ login: agyLogin.snapshot(c.req.param("id")) });
+  });
+
+  /** 回填授权码或整段回调 URL，等 agy 完成登录。 */
+  app.post("/api/antigravity/accounts/:id/login", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { code?: string };
+    if (typeof body.code !== "string" || body.code.trim() === "") {
+      return c.json({ error: "请提供授权码或回调 URL" }, 400);
+    }
+    try {
+      const done = await agyLogin.submit(id, body.code);
+      const snapshot = broadcastAgyAccountsUpdated(ctx);
+      const state = snapshot.accounts.find((item) => item.id === done.accountId);
+      return c.json({ account: state ?? toAgyAccountJson({ ...done.account, enabled: true }), ...snapshot });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Antigravity 登录失败" }, 400);
+    }
+  });
+
+  /** 取消进行中的登录。 */
+  app.delete("/api/antigravity/accounts/:id/login", (c) => {
+    return c.json({ cancelled: agyLogin.cancel(c.req.param("id")) });
+  });
+
+  /** 登出：清除该账号保存的凭据（账号目录保留，可再登录）。 */
+  app.post("/api/antigravity/accounts/:id/logout", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const homePath = ctx.engines.resolveAgyHomePath(id);
+      await agyLogin.logout(homePath);
+      const snapshot = broadcastAgyAccountsUpdated(ctx);
+      return c.json({ ok: true, ...snapshot });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Antigravity 登出失败" }, 400);
+    }
   });
 
   const agyCapabilities = ctx.agyCapabilities ?? new AgyCapabilitiesService();

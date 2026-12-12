@@ -1,5 +1,10 @@
 package dev.keycode.app.ui.screens
 
+import android.content.ClipData
+import android.content.Context
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -81,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AgentChannel
 import dev.keycode.app.data.AgyAccountInfo
+import dev.keycode.app.data.AgyLoginFlow
 import dev.keycode.app.data.ChannelConfig
 import dev.keycode.app.data.ChannelProbeResult
 import dev.keycode.app.data.DoctorReport
@@ -127,6 +133,8 @@ internal fun ChannelsTab(
     var showAgyCapabilitiesSheet by remember { mutableStateOf(false) }
     var editingAgyAccount by remember { mutableStateOf<AgyAccountInfo?>(null) }
     var deletingAgyAccount by remember { mutableStateOf<AgyAccountInfo?>(null) }
+    var agyLoginFlow by remember { mutableStateOf<AgyLoginFlow?>(null) }
+    var agyLoginStarting by remember { mutableStateOf(false) }
 
     var doctorReport by remember { mutableStateOf<DoctorReport?>(null) }
     var doctorLoading by remember { mutableStateOf(false) }
@@ -443,6 +451,36 @@ internal fun ChannelsTab(
                         Text("Antigravity 能力中心（MCP / 插件 / 规则 / 存储）", maxLines = 1)
                     }
 
+                    // 应用内登录：daemon 用 `agy login --no-browser` 出授权链接，手机端贴回授权码即可，
+                    // 不再需要在宿主机先跑一次 CLI 登录（T3 Code 的「远端登录」同款流程）。
+                    OutlinedButton(
+                        onClick = {
+                            if (agyLoginStarting) return@OutlinedButton
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            agyLoginStarting = true
+                            scope.launch {
+                                store
+                                    .startAgyLogin(null)
+                                    .onSuccess { flow ->
+                                        agyLoginFlow = flow
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "启动登录失败", Toast.LENGTH_SHORT).show()
+                                    }
+                                agyLoginStarting = false
+                            }
+                        },
+                        enabled = !agyLoginStarting,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (agyLoginStarting) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                        } else {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (agyLoginStarting) "正在获取授权链接…" else "登录 / 添加 Antigravity 账号（应用内）", maxLines = 1)
+                    }
+
                     if (orderedAccounts.isEmpty()) {
                         Text(
                             text =
@@ -500,6 +538,29 @@ internal fun ChannelsTab(
                                 },
                                 onEditLabel = { editingAgyAccount = account },
                                 onDelete = { deletingAgyAccount = account },
+                                onRelogin = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch {
+                                        store
+                                            .startAgyLogin(account.id)
+                                            .onSuccess { flow -> agyLoginFlow = flow }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "启动登录失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                },
+                                onLogout = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch {
+                                        store
+                                            .logoutAgyAccount(account.id)
+                                            .onSuccess {
+                                                Toast.makeText(context, "已登出该账号（凭据已清除）", Toast.LENGTH_SHORT).show()
+                                            }.onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "登出失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                },
                             )
                         }
                     }
@@ -915,6 +976,111 @@ internal fun ChannelsTab(
                 TextButton(
                     enabled = !deleting,
                     onClick = { deletingAgyAccount = null },
+                ) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    agyLoginFlow?.let { flow ->
+        var codeDraft by remember(flow.accountId) { mutableStateOf("") }
+        var submitting by remember(flow.accountId) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = {
+                if (!submitting) {
+                    scope.launch { store.cancelAgyLogin(flow.accountId) }
+                    agyLoginFlow = null
+                }
+            },
+            title = {
+                Text(if (flow.createdAccount) "登录新的 Antigravity 账号" else "重新登录 Antigravity 账号")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "1. 用手机浏览器打开下面的授权链接，登录要使用的 Google 账号。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = flow.url,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = palette.accent,
+                        maxLines = 6,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                val clipboard =
+                                    context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("Antigravity 授权链接", flow.url))
+                                Toast.makeText(context, "授权链接已复制", Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Text("复制链接")
+                        }
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(flow.url)))
+                                }.onFailure {
+                                    Toast.makeText(context, "没有可用的浏览器，请复制链接", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) {
+                            Text("打开浏览器")
+                        }
+                    }
+                    Text(
+                        text = "2. 授权后 Google 会跳到回调页，把页面上的授权码（或整段回调 URL）粘贴到这里。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = codeDraft,
+                        onValueChange = { codeDraft = it.trim() },
+                        label = { Text("授权码 / 回调 URL") },
+                        placeholder = { Text("4/0AX4Xf…") },
+                        singleLine = true,
+                        enabled = !submitting,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !submitting && codeDraft.isNotBlank(),
+                    onClick = {
+                        submitting = true
+                        scope.launch {
+                            store
+                                .submitAgyLogin(flow.accountId, codeDraft)
+                                .onSuccess { res ->
+                                    val email =
+                                        res.accounts.firstOrNull { it.id == flow.accountId }?.email
+                                            ?: res.disabledAccounts.firstOrNull { it.id == flow.accountId }?.email
+                                    Toast.makeText(
+                                        context,
+                                        email?.let { "登录成功：$it" } ?: "登录成功",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    agyLoginFlow = null
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "登录失败", Toast.LENGTH_SHORT).show()
+                                    submitting = false
+                                }
+                        }
+                    },
+                ) {
+                    Text(if (submitting) "登录中…" else "完成登录")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !submitting,
+                    onClick = {
+                        scope.launch { store.cancelAgyLogin(flow.accountId) }
+                        agyLoginFlow = null
+                    },
                 ) {
                     Text("取消")
                 }

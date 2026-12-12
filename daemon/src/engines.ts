@@ -3,7 +3,7 @@ import type { DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase } from "./db.ts";
 import { AgyCapabilitiesService } from "./agy/AgyCapabilitiesService.ts";
 import type { AgySessionManager } from "./agy/AgySessionManager.ts";
-import type { AgyAccountQuota } from "./agy/quota.ts";
+import type { AgyAccountQuota, AgyRuntimeSpec } from "./agy/quota.ts";
 import {
   CliHarnessSessionManager,
   type CliHarnessDriver,
@@ -403,6 +403,16 @@ export class EngineRouter {
   /** 解析 agy 账号或默认账号对应的影子 HOME（供能力中心使用）。 */
   resolveAgyHomePath(accountId: string | null): string {
     return this.agy.resolveHomePathForAccount(accountId);
+  }
+
+  /** 应用内登录/登出复用的 agy 运行时（与拉会话时一致）。 */
+  resolveAgyRuntime(): AgyRuntimeSpec {
+    return this.agy.resolveRuntimeSpec();
+  }
+
+  /** 新建一个空的账号影子 HOME，登录成功后才会出现在账号列表。 */
+  createAgyAccountHome(): { readonly id: string; readonly homePath: string } {
+    return this.agy.createAccountHome();
   }
 
   /** 获取 agy 原生斜杠命令与 Skill 目录。 */

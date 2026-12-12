@@ -2307,5 +2307,49 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
+    /** 发起应用内登录（accountId 为空表示新建账号）。 */
+    suspend fun startAgyLogin(accountId: String? = null): Result<AgyLoginFlow> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching { api.startAgyLogin(creds, accountId) }
+    }
+
+    /** 回填授权码/回调 URL，完成后刷新账号列表。 */
+    suspend fun submitAgyLogin(
+        accountId: String,
+        code: String,
+    ): Result<AgyAccountsResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
+        return try {
+            runCatching {
+                val res = api.submitAgyLogin(creds, accountId, code)
+                applyAgyAccountInventory(res)
+                res
+            }
+        } finally {
+            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
+        }
+    }
+
+    suspend fun cancelAgyLogin(accountId: String): Result<Unit> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching { api.cancelAgyLogin(creds, accountId) }
+    }
+
+    /** 登出账号：清除保存的凭据，账号目录保留。 */
+    suspend fun logoutAgyAccount(accountId: String): Result<AgyAccountsResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
+        return try {
+            runCatching {
+                val res = api.logoutAgyAccount(creds, accountId)
+                applyAgyAccountInventory(res)
+                res
+            }
+        } finally {
+            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
+        }
+    }
+
     fun currentCreds(): ConnectionCredentials? = activeCredentials
 }

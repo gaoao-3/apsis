@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -279,6 +280,10 @@ fun AgyAccountQuotaCard(
     onSetDefault: (() -> Unit)? = null,
     onEditLabel: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    /** 重新走一遍应用内登录（换号或凭据失效时用）。 */
+    onRelogin: (() -> Unit)? = null,
+    /** 登出：清除保存的凭据，账号目录保留。 */
+    onLogout: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val quota = account.quota
@@ -286,7 +291,12 @@ fun AgyAccountQuotaCard(
     val isHealthDisabled = account.healthStatus == "disabled"
     val hasDistinctLabel =
         !account.label.isNullOrBlank() && account.label.trim() != account.email
-    val hasActions = onSetDefault != null || onEditLabel != null || onDelete != null
+    val hasActions =
+        onSetDefault != null ||
+            onEditLabel != null ||
+            onDelete != null ||
+            onRelogin != null ||
+            onLogout != null
     val accentBorder =
         when {
             highlightCurrent -> palette.accent.copy(alpha = 0.85f)
@@ -541,6 +551,34 @@ fun AgyAccountQuotaCard(
 
                 Spacer(Modifier.weight(1f))
 
+                if (onRelogin != null) {
+                    IconButton(
+                        onClick = onRelogin,
+                        enabled = !isBusy,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "重新登录",
+                            tint = palette.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (onLogout != null && !isArchived) {
+                    IconButton(
+                        onClick = onLogout,
+                        enabled = !isBusy,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Logout,
+                            contentDescription = "登出账号",
+                            tint = palette.danger,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
                 if (onEditLabel != null) {
                     IconButton(
                         onClick = onEditLabel,

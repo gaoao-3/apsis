@@ -382,6 +382,72 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
     }
 
+    /** 发起应用内登录：不传 accountId 时 daemon 会新建一个账号目录。 */
+    suspend fun startAgyLogin(
+        creds: ConnectionCredentials,
+        accountId: String? = null,
+    ): AgyLoginFlow {
+        val body =
+            buildJsonObject {
+                val normalized = accountId?.trim()?.takeIf { it.isNotEmpty() }
+                if (normalized != null) put("accountId", JsonPrimitive(normalized))
+            }
+        val raw =
+            requestRaw(
+                creds.baseUrl,
+                creds.accessToken,
+                "POST",
+                "/api/antigravity/accounts/login",
+                body.toString(),
+            )
+        return KeyCodeJson.instance.decodeFromString(AgyLoginFlow.serializer(), raw)
+    }
+
+    /** 回填授权码或整段回调 URL，等 daemon 完成登录并返回最新账号列表。 */
+    suspend fun submitAgyLogin(
+        creds: ConnectionCredentials,
+        accountId: String,
+        code: String,
+    ): AgyAccountsResponse {
+        val encoded = URLEncoder.encode(accountId, "UTF-8")
+        val body = buildJsonObject { put("code", JsonPrimitive(code)) }
+        val raw =
+            requestRaw(
+                creds.baseUrl,
+                creds.accessToken,
+                "POST",
+                "/api/antigravity/accounts/$encoded/login",
+                body.toString(),
+            )
+        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
+    }
+
+    /** 取消进行中的登录流程。 */
+    suspend fun cancelAgyLogin(
+        creds: ConnectionCredentials,
+        accountId: String,
+    ) {
+        val encoded = URLEncoder.encode(accountId, "UTF-8")
+        requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/antigravity/accounts/$encoded/login")
+    }
+
+    /** 登出账号（清除保存的凭据，目录保留）。 */
+    suspend fun logoutAgyAccount(
+        creds: ConnectionCredentials,
+        accountId: String,
+    ): AgyAccountsResponse {
+        val encoded = URLEncoder.encode(accountId, "UTF-8")
+        val raw =
+            requestRaw(
+                creds.baseUrl,
+                creds.accessToken,
+                "POST",
+                "/api/antigravity/accounts/$encoded/logout",
+                "{}",
+            )
+        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
+    }
+
     suspend fun fetchAgyQuota(
         creds: ConnectionCredentials,
         accountId: String? = null,

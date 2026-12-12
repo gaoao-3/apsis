@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -65,6 +66,24 @@ export function listAgyAccounts(accountsDir: string): AgyAccount[] {
 export function findAgyAccount(accountsDir: string, id: string | null): AgyAccount | null {
   if (!id) return null;
   return listAgyAccounts(accountsDir).find((account) => account.id === id) ?? null;
+}
+
+/**
+ * 新建一个空的账号影子 HOME，供应用内登录使用。
+ *
+ * 目录名沿用既有格式（16 位十六进制）；登录成功后 token 落盘，listAgyAccounts 才会
+ * 把它当成账号，失败或取消时目录里没有 token，天然不会被列出。
+ */
+export function createAgyAccountHome(accountsDir: string): { readonly id: string; readonly homePath: string } {
+  fs.mkdirSync(accountsDir, { recursive: true, mode: 0o700 });
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const id = crypto.randomBytes(8).toString("hex");
+    const homePath = path.join(accountsDir, id);
+    if (fs.existsSync(homePath)) continue;
+    fs.mkdirSync(homePath, { recursive: true, mode: 0o700 });
+    return { id, homePath };
+  }
+  throw new Error("无法创建 Antigravity 账号目录");
 }
 
 export interface AgyAccountMeta {

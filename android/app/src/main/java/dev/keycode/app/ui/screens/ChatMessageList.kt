@@ -257,6 +257,8 @@ internal fun MessageItem(
     onRetryMessage: ((String) -> Unit)? = null,
     /** 子代理任务项的「完整对话」入口。 */
     onOpenSubagent: ((String) -> Unit)? = null,
+    /** 工具输出里的页面产物深链入口。 */
+    onOpenArtifact: ((String) -> Unit)? = null,
     /** 点击用户消息附件时的统一预览回调（由 ChatScreen 承载下载与缓存）。 */
     onPreviewAttachment: ((AttachmentRef) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -520,6 +522,7 @@ internal fun MessageItem(
                     toolDisplayMode,
                     isStreaming = false,
                     onOpenSubagent = onOpenSubagent,
+                    onOpenArtifact = onOpenArtifact,
                 )
 
                 val activeStandalonePack = LocalActiveThemePack.current
@@ -708,6 +711,8 @@ internal fun AssistantTurnItem(
     driver: String = "pi",
     onRunCode: ((String, String) -> Unit)? = null,
     onOpenSubagent: ((String) -> Unit)? = null,
+    /** 工具输出里的页面产物深链入口。 */
+    onOpenArtifact: ((String) -> Unit)? = null,
     workspaceRoot: String? = null,
     onOpenFilePreview: ((HostFileLinkTarget) -> Unit)? = null,
     onOpenGitDiff: (() -> Unit)? = null,
@@ -799,6 +804,7 @@ internal fun AssistantTurnItem(
                 toolDisplayMode = toolDisplayMode,
                 showThinking = showThinking,
                 onOpenSubagent = onOpenSubagent,
+                onOpenArtifact = onOpenArtifact,
             )
         }
 
@@ -989,6 +995,8 @@ internal fun LiveStreamItem(
     driver: String = "pi",
     onRunCode: ((String, String) -> Unit)? = null,
     onOpenSubagent: ((String) -> Unit)? = null,
+    /** 工具输出里的页面产物深链入口。 */
+    onOpenArtifact: ((String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val fontSize = when (chatFontSize) {
@@ -1033,6 +1041,7 @@ internal fun LiveStreamItem(
             toolDisplayMode,
             isStreaming = true,
             onOpenSubagent = onOpenSubagent,
+            onOpenArtifact = onOpenArtifact,
         )
         if (text.isNotBlank()) {
             Row(verticalAlignment = Alignment.Bottom) {

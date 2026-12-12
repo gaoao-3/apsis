@@ -1101,6 +1101,7 @@ fun ChatScreen(
                                         }
                                     },
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                                    onOpenArtifact = { id -> openArtifactId = id },
                                     onPreviewAttachment = { att -> previewingAttachment = att },
                                 )
                             }
@@ -1116,6 +1117,7 @@ fun ChatScreen(
                                     driver = currentDriver,
                                     onRunCode = runCodeOnHost,
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                                    onOpenArtifact = { id -> openArtifactId = id },
                                     onPreviewAttachment = { att -> previewingAttachment = att },
                                 )
                             }
@@ -1131,6 +1133,7 @@ fun ChatScreen(
                                     driver = currentDriver,
                                     onRunCode = runCodeOnHost,
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
+                                    onOpenArtifact = { id -> openArtifactId = id },
                                     workspaceRoot = workspaceCwd,
                                     onOpenFilePreview = { target -> quickPreviewFile = target },
                                     onOpenGitDiff = { onOpenGit(threadId) },

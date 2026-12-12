@@ -526,6 +526,7 @@ internal fun AssistantExecutionTree(
     toolDisplayMode: ToolDisplayMode,
     showThinking: Boolean,
     onOpenSubagent: ((String) -> Unit)? = null,
+    onOpenArtifact: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val visibleSteps =
@@ -1046,6 +1047,7 @@ internal fun AssistantExecutionTree(
                             subTrunkColor = subBranchColor,
                             isStreamingThinking = step.isLive && turn.isStreamingThinking,
                             onOpenSubagent = onOpenSubagent,
+                            onOpenArtifact = onOpenArtifact,
                         )
                     }
                 }
@@ -1165,6 +1167,7 @@ private fun ExecutionStepBranch(
     subTrunkColor: Color,
     isStreamingThinking: Boolean,
     onOpenSubagent: ((String) -> Unit)?,
+    onOpenArtifact: ((String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val childCount = (if (step.hasCommentary) 1 else 0) + step.toolCalls.size
@@ -1198,6 +1201,7 @@ private fun ExecutionStepBranch(
                             step = step,
                             subTrunkColor = subTrunkColor,
                             onOpenSubagent = onOpenSubagent,
+                            onOpenArtifact = onOpenArtifact,
                         )
                     }
                 }
@@ -1207,6 +1211,7 @@ private fun ExecutionStepBranch(
                     TreeToolCallNode(
                         tc = step.toolCalls[0],
                         onOpenSubagent = onOpenSubagent,
+                        onOpenArtifact = onOpenArtifact,
                     )
                 }
 
@@ -1241,6 +1246,7 @@ private fun ExecutionStepBranch(
                         step = step,
                         subTrunkColor = subTrunkColor,
                         onOpenSubagent = onOpenSubagent,
+                        onOpenArtifact = onOpenArtifact,
                     )
                 }
             }
@@ -1253,6 +1259,7 @@ private fun ExecutionStepChildren(
     step: ExecutionStepNode,
     subTrunkColor: Color,
     onOpenSubagent: ((String) -> Unit)?,
+    onOpenArtifact: ((String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val totalChildren = (if (step.hasCommentary) 1 else 0) + step.toolCalls.size
@@ -1305,6 +1312,7 @@ private fun ExecutionStepChildren(
                 TreeToolCallNode(
                     tc = tc,
                     onOpenSubagent = onOpenSubagent,
+                    onOpenArtifact = onOpenArtifact,
                 )
             }
         }
@@ -1531,6 +1539,7 @@ private fun TreeCommentaryLeaf(
 internal fun TreeToolCallNode(
     tc: ToolCallRecord,
     onOpenSubagent: ((String) -> Unit)? = null,
+    onOpenArtifact: ((String) -> Unit)? = null,
 ) {
     val liveSubagent =
         if (tc.taskKind == "subagent" && !tc.taskId.isNullOrBlank()) {
@@ -1740,6 +1749,28 @@ internal fun TreeToolCallNode(
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
+            }
+        }
+
+        // 工具输出里带了页面产物深链（keycode_create_artifact / _update_artifact）时给一个直达入口
+        val artifactId = remember(tc.resultText) { extractArtifactId(tc.resultText) }
+        if (artifactId != null && onOpenArtifact != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 32.dp, bottom = 2.dp),
+            ) {
+                Text(
+                    text = "打开页面产物 ›",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.accent,
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accent.copy(alpha = 0.12f))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenArtifact(artifactId)
+                            }.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
             }
         }
 

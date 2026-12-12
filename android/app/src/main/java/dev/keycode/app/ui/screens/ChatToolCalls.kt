@@ -79,6 +79,7 @@ import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -164,6 +165,8 @@ internal fun ToolCallList(
     isStreaming: Boolean = false,
     /** 子代理任务项的「完整对话」入口；null 表示不提供（例如 pi 会话）。 */
     onOpenSubagent: ((String) -> Unit)? = null,
+    /** 工具输出里出现 apsis://artifact/<id> 时的「打开产物」入口；null 表示不提供。 */
+    onOpenArtifact: ((String) -> Unit)? = null,
 ) {
     if (toolCalls.isEmpty()) return
 
@@ -255,7 +258,7 @@ internal fun ToolCallList(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 for (tc in toolCalls) {
-                    SingleToolItem(tc, onOpenSubagent)
+                    SingleToolItem(tc, onOpenSubagent, onOpenArtifact)
                 }
             }
         }
@@ -263,7 +266,13 @@ internal fun ToolCallList(
 }
 
 @Composable
-internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Unit)? = null) {
+internal fun SingleToolItem(
+    tc: ToolCallRecord,
+    onOpenSubagent: ((String) -> Unit)? = null,
+    onOpenArtifact: ((String) -> Unit)? = null,
+) {
+    // 反向工具通道（keycode_create_artifact / keycode_update_artifact）会在输出里返回深链
+    val artifactId = remember(tc.resultText) { extractArtifactId(tc.resultText) }
     var expanded by remember(tc.toolCallId) { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
     val palette = LocalKeyCodePalette.current
@@ -463,6 +472,32 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
                         )
                     }
                 }
+                if (artifactId != null && onOpenArtifact != null) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.accent.copy(alpha = 0.12f))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenArtifact(artifactId)
+                                }.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "打开页面产物",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                        )
+                    }
+                }
                 if (!tc.resultText.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
@@ -499,4 +534,13 @@ internal fun SingleToolItem(tc: ToolCallRecord, onOpenSubagent: ((String) -> Uni
             }
         }
     }
+}
+
+/** 工具输出里的页面产物深链（keycode_create_artifact / keycode_update_artifact 会返回）。 */
+private val ARTIFACT_DEEP_LINK = Regex("""apsis://artifact/(art_[A-Za-z0-9_-]+)""")
+
+/** 从工具输出中提取产物 id；没有深链时返回 null。 */
+internal fun extractArtifactId(resultText: String?): String? {
+    val text = resultText ?: return null
+    return ARTIFACT_DEEP_LINK.find(text)?.groupValues?.getOrNull(1)
 }

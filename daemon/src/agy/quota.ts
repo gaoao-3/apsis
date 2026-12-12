@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { AgyAccount } from "./accounts.ts";
-import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
+import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome } from "./shadowHome.ts";
 
 export type AgyQuotaWindowKind = "5h" | "weekly" | "other";
 
@@ -189,7 +189,7 @@ export function parseAgyUsageOutput(stdout: string, requestedAtMs: number): AgyQ
 }
 
 function defaultRunUsageViaAgy(homePath: string, runtime: AgyRuntimeSpec): Promise<string> {
-  prepareShadowHome(homePath, { extraEnv: runtime.env });
+  logShadowHomePluginSync(homePath, prepareShadowHome(homePath, { extraEnv: runtime.env }), "agy /usage");
   const env = buildShadowEnv(homePath, { extraEnv: runtime.env });
   return new Promise<string>((resolve, reject) => {
     execFile(

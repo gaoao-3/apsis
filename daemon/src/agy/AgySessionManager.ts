@@ -41,7 +41,7 @@ import {
   updateAgyAccountLabel,
 } from "./accounts.ts";
 import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./quota.ts";
-import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
+import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome } from "./shadowHome.ts";
 import {
   AgySubagentError,
   type AgySubagentSummary,
@@ -1645,7 +1645,11 @@ export class AgySessionManager {
     const { execFile } = await import("node:child_process");
     const models = await new Promise<readonly AgyModel[] | null>((resolve) => {
       if (account) {
-        prepareShadowHome(account.homePath, { extraEnv: runtime.env });
+        logShadowHomePluginSync(
+          account.homePath,
+          prepareShadowHome(account.homePath, { extraEnv: runtime.env }),
+          "agy models",
+        );
       }
       const env = account
         ? buildShadowEnv(account.homePath, { extraEnv: runtime.env })

@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { terminateProcessTree } from "../processTree.ts";
-import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
+import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome } from "./shadowHome.ts";
 
 interface JsonRpcMessage {
   readonly jsonrpc?: string;
@@ -49,7 +49,7 @@ export class AgyAcpProcess {
     this.options = options;
     let env: NodeJS.ProcessEnv;
     if (options.home) {
-      prepareShadowHome(options.home, { extraEnv: options.env });
+      logShadowHomePluginSync(options.home, prepareShadowHome(options.home, { extraEnv: options.env }), "agy acp");
       env = buildShadowEnv(options.home, { extraEnv: options.env });
     } else if (options.env) {
       env = { ...process.env, ...options.env };

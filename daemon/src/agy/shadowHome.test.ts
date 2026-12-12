@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   buildShadowEnv,
   ensureHostSandboxPermissions,
+  logShadowHomePluginSync,
   prepareShadowHome,
 } from "./shadowHome.ts";
 
@@ -424,5 +425,97 @@ test("prepareShadowHome 同步宿主 plugins、commands、GEMINI.md 与 rules �
     assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "GEMINI.md")).isSymbolicLink(), true);
   } finally {
     cleanup();
+  }
+});
+
+test("prepareShadowHome 在影子 plugins 已是真实目录时补齐宿主子插件软链并合并 config.json 元数据", () => {
+  const { hostHome, shadowHome, cleanup } = makeTempPair();
+  try {
+    const hostPluginsDir = path.join(hostHome, ".gemini", "config", "plugins");
+    const shadowPluginsDir = path.join(shadowHome, ".gemini", "config", "plugins");
+    fs.mkdirSync(path.join(hostPluginsDir, "magic-context"), { recursive: true });
+    fs.mkdirSync(path.join(hostPluginsDir, "chrome-devtools-plugin"), { recursive: true });
+    fs.mkdirSync(path.join(hostPluginsDir, "mobbin"), { recursive: true });
+
+    fs.mkdirSync(path.join(shadowPluginsDir, "local-only"), { recursive: true });
+    fs.writeFileSync(path.join(shadowPluginsDir, "local-only", "plugin.json"), "{}");
+    fs.symlinkSync(path.join(hostPluginsDir, "magic-context"), path.join(shadowPluginsDir, "magic-context"), "dir");
+    // 模拟宿主卸载某插件后遗留的失效子软链
+    fs.symlinkSync(path.join(hostPluginsDir, "removed-plugin"), path.join(shadowPluginsDir, "removed-plugin"), "dir");
+
+    fs.writeFileSync(
+      path.join(hostHome, ".gemini", "config", "config.json"),
+      JSON.stringify({
+        plugins: {
+          "magic-context": { enabled: true },
+          "chrome-devtools-plugin": { enabled: true, installedFrom: { marketplace: "antigravity-plugins-official" } },
+          mobbin: { installedFrom: { marketplace: "antigravity-plugins-partners" } },
+          "ghost-plugin": { enabled: true },
+          swarm: { enabled: true },
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(shadowHome, ".gemini", "config", "config.json"),
+      JSON.stringify({
+        plugins: {
+          swarm: { enabled: true },
+          "chrome-devtools-plugin": { enabled: false },
+        },
+      }),
+    );
+
+    const res = prepareShadowHome(shadowHome, { hostHome, seedSettings: false, sandboxPermissions: false });
+
+    assert.equal(fs.lstatSync(shadowPluginsDir).isSymbolicLink(), false);
+    assert.equal(fs.lstatSync(path.join(shadowPluginsDir, "mobbin")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(shadowPluginsDir, "chrome-devtools-plugin")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(shadowPluginsDir, "local-only")).isSymbolicLink(), false);
+    assert.equal(fs.existsSync(path.join(shadowPluginsDir, "removed-plugin")), false);
+    assert.throws(() => fs.lstatSync(path.join(shadowPluginsDir, "removed-plugin")));
+
+    assert.equal(res.syncedPluginConfigs, 2); // magic-context + mobbin；chrome-devtools-plugin 保留账号覆盖，ghost-plugin 无目录跳过
+    const shadowCfg = JSON.parse(
+      fs.readFileSync(path.join(shadowHome, ".gemini", "config", "config.json"), "utf8"),
+    );
+    assert.deepEqual(shadowCfg.plugins.swarm, { enabled: true });
+    assert.deepEqual(shadowCfg.plugins["chrome-devtools-plugin"], { enabled: false });
+    assert.deepEqual(shadowCfg.plugins["magic-context"], { enabled: true });
+    assert.deepEqual(shadowCfg.plugins.mobbin, { installedFrom: { marketplace: "antigravity-plugins-partners" } });
+    assert.equal(shadowCfg.plugins["ghost-plugin"], undefined);
+
+    // 幂等性
+    const res2 = prepareShadowHome(shadowHome, { hostHome, seedSettings: false, sandboxPermissions: false });
+    assert.equal(res2.syncedPluginConfigs, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test("logShadowHomePluginSync 仅在确有新增时输出，且带调用方标签与影子 HOME 路径", () => {
+  const logs: string[] = [];
+  const original = console.log;
+  console.log = (...args: unknown[]) => {
+    logs.push(args.map((v) => String(v)).join(" "));
+  };
+  try {
+    logShadowHomePluginSync(
+      "/shadow/agy",
+      { linked: [], seededSettings: false, syncedPluginConfigs: 0, sandboxPermissionsAdded: 0, prunedLogs: 0, prunedCrashes: 0 },
+      "agy acp",
+    );
+    assert.deepEqual(logs, []);
+
+    logShadowHomePluginSync(
+      "/shadow/agy",
+      { linked: ["a", "b"], seededSettings: false, syncedPluginConfigs: 2, sandboxPermissionsAdded: 0, prunedLogs: 0, prunedCrashes: 0 },
+      "agy acp",
+    );
+    assert.equal(logs.length, 1);
+    assert.match(logs[0] ?? "", /^\[ShadowHome\] agy acp \/shadow\/agy: /);
+    assert.match(logs[0] ?? "", /同步宿主插件元数据 2 项/);
+    assert.match(logs[0] ?? "", /新增宿主软链 2 条/);
+  } finally {
+    console.log = original;
   }
 });

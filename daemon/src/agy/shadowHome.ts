@@ -37,6 +37,7 @@ export interface PrepareShadowHomeOptions {
 export interface PrepareShadowHomeResult {
   readonly linked: readonly string[];
   readonly seededSettings: boolean;
+  readonly syncedPluginConfigs: number;
   readonly sandboxPermissionsAdded: number;
   readonly prunedLogs: number;
   readonly prunedCrashes: number;
@@ -143,6 +144,8 @@ interface LinkEntry {
   readonly relPath: string;
   readonly isDir: boolean;
   readonly requireNonEmpty?: boolean;
+  /** 当影子 HOME 已有同名真实目录时，按子项补齐宿主软链并清理失效的宿主子软链，绝不覆盖账号内既有真实条目。 */
+  readonly mergeChildrenIfRealDir?: boolean;
 }
 
 function ensureSymlink(shadowTarget: string, hostTarget: string, isDir: boolean): boolean {
@@ -244,14 +247,14 @@ const BASE_CANDIDATE_LINKS: readonly LinkEntry[] = [
   },
   // 共享全局 skills、plugins、commands、rules 与自定义 agent 配置，避免切换账号后能力缺失
   { relPath: path.join(".gemini", "GEMINI.md"), isDir: false, requireNonEmpty: true },
-  { relPath: path.join(".gemini", "rules"), isDir: true },
-  { relPath: path.join(".gemini", "skills"), isDir: true },
-  { relPath: path.join(".gemini", "config", "skills"), isDir: true },
-  { relPath: path.join(".gemini", "config", "plugins"), isDir: true },
-  { relPath: path.join(".gemini", "antigravity-cli", "skills"), isDir: true },
-  { relPath: path.join(".gemini", "antigravity-cli", "agents"), isDir: true },
-  { relPath: path.join(".gemini", "antigravity-cli", "commands"), isDir: true },
-  { relPath: path.join(".gemini", "antigravity-cli", "rules"), isDir: true },
+  { relPath: path.join(".gemini", "rules"), isDir: true, mergeChildrenIfRealDir: true },
+  { relPath: path.join(".gemini", "skills"), isDir: true, mergeChildrenIfRealDir: true },
+  { relPath: path.join(".gemini", "config", "skills"), isDir: true, mergeChildrenIfRealDir: true },
+  { relPath: path.join(".gemini", "config", "plugins"), isDir: true, mergeChildrenIfRealDir: true },
+  { relPath: path.join(".gemini", "antigravity-cli", "skills"), isDir: true, mergeChildrenIfRealDir: true },
+  { relPath: path.join(".gemini", "antigravity-cli", "agents"), isDir: true, mergeChildrenIfRealDir: true },
+  { relPath: path.join(".gemini", "antigravity-cli", "commands"), isDir: true, mergeChildrenIfRealDir: true },
+  { relPath: path.join(".gemini", "antigravity-cli", "rules"), isDir: true, mergeChildrenIfRealDir: true },
 ];
 
 const GIT_AUTH_LINKS: readonly LinkEntry[] = [
@@ -286,6 +289,64 @@ function unlinkHostSymlink(shadowTarget: string, hostTarget: string): void {
   }
 }
 
+function syncHostDirectoryChildren(shadowDir: string, hostDir: string, relPath: string): string[] {
+  try {
+    const shadowStat = fs.lstatSync(shadowDir);
+    if (!shadowStat.isDirectory() || shadowStat.isSymbolicLink()) return [];
+  } catch {
+    return [];
+  }
+
+  const resolvedHostDir = path.resolve(hostDir);
+  const hostPrefix = `${resolvedHostDir}${path.sep}`;
+
+  // 清理宿主已卸载后遗留在影子目录里的失效软链；账号自建真实条目与外链一律不动
+  try {
+    for (const name of fs.readdirSync(shadowDir)) {
+      const shadowChild = path.join(shadowDir, name);
+      try {
+        const childStat = fs.lstatSync(shadowChild);
+        if (!childStat.isSymbolicLink()) continue;
+        const target = fs.readlinkSync(shadowChild);
+        const resolvedTarget = path.resolve(shadowDir, target);
+        if (resolvedTarget.startsWith(hostPrefix) && !fs.existsSync(resolvedTarget)) {
+          fs.unlinkSync(shadowChild);
+        }
+      } catch {
+        // 忽略并发消失或权限异常
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  const linked: string[] = [];
+  let hostEntries: string[];
+  try {
+    hostEntries = fs.readdirSync(hostDir);
+  } catch {
+    return linked;
+  }
+
+  for (const name of hostEntries) {
+    const hostChild = path.join(hostDir, name);
+    let isDir: boolean;
+    try {
+      const stat = fs.statSync(hostChild);
+      if (stat.isDirectory()) isDir = true;
+      else if (stat.isFile()) isDir = false;
+      else continue;
+    } catch {
+      continue;
+    }
+    const shadowChild = path.join(shadowDir, name);
+    if (ensureSymlink(shadowChild, hostChild, isDir)) {
+      linked.push(path.join(relPath, name));
+    }
+  }
+  return linked;
+}
+
 function linkHostEntries(shadowHome: string, hostHome: string, shareGitAuth: boolean): string[] {
   if (!hostHome || path.resolve(hostHome) === path.resolve(shadowHome)) {
     return [];
@@ -298,6 +359,8 @@ function linkHostEntries(shadowHome: string, hostHome: string, shareGitAuth: boo
     const shadowTarget = path.join(shadowHome, entry.relPath);
     if (ensureSymlink(shadowTarget, hostTarget, entry.isDir)) {
       linked.push(entry.relPath);
+    } else if (entry.isDir && entry.mergeChildrenIfRealDir) {
+      linked.push(...syncHostDirectoryChildren(shadowTarget, hostTarget, entry.relPath));
     }
   }
   if (!shareGitAuth) {
@@ -577,6 +640,59 @@ function applySandboxAllowRules(home: string, rules: ReadonlySet<string>): numbe
   return added;
 }
 
+/**
+ * 将宿主 `.gemini/config/config.json` 中的 `plugins` 元数据补齐到影子 HOME（只增不覆写）：
+ * 既保留宿主插件的安装来源/禁用状态，也不覆盖影子账号内单独调整过的插件设置。
+ */
+function syncHostPluginConfigs(shadowHome: string, hostHome: string): number {
+  if (!hostHome || path.resolve(hostHome) === path.resolve(shadowHome)) return 0;
+
+  const hostConfigPath = path.join(hostHome, ".gemini", "config", "config.json");
+  let hostPlugins: JsonObject;
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(hostConfigPath, "utf8"));
+    if (!isJsonObject(parsed) || !isJsonObject(parsed.plugins)) return 0;
+    hostPlugins = parsed.plugins;
+  } catch {
+    return 0;
+  }
+
+  const shadowConfigPath = path.join(shadowHome, ".gemini", "config", "config.json");
+  let shadowRoot: JsonObject = {};
+  try {
+    const stat = fs.lstatSync(shadowConfigPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return 0;
+    const parsed: unknown = JSON.parse(fs.readFileSync(shadowConfigPath, "utf8"));
+    if (!isJsonObject(parsed)) return 0;
+    shadowRoot = parsed;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT") return 0;
+  }
+
+  let shadowPlugins: JsonObject;
+  if (shadowRoot.plugins === undefined) {
+    shadowPlugins = {};
+    shadowRoot.plugins = shadowPlugins;
+  } else if (isJsonObject(shadowRoot.plugins)) {
+    shadowPlugins = shadowRoot.plugins;
+  } else {
+    return 0;
+  }
+
+  const hostPluginsDir = path.join(hostHome, ".gemini", "config", "plugins");
+  let added = 0;
+  for (const [name, cfg] of Object.entries(hostPlugins)) {
+    if (shadowPlugins[name] !== undefined || !isJsonObject(cfg)) continue;
+    if (name !== "swarm" && !fs.existsSync(path.join(hostPluginsDir, name))) continue;
+    shadowPlugins[name] = structuredClone(cfg);
+    added += 1;
+  }
+
+  if (added <= 0) return 0;
+  return writeJsonAtomic(shadowConfigPath, shadowRoot) ? added : 0;
+}
+
 function ensureSandboxPermissions(shadowHome: string, hostHome: string, enabled: boolean): number {
   if (!enabled || !hostHome || path.resolve(hostHome) === path.resolve(shadowHome)) return 0;
   return applySandboxAllowRules(shadowHome, buildSandboxAllowRules(hostHome));
@@ -636,6 +752,7 @@ export function prepareShadowHome(
   const shareGitAuth = isGitAuthShared(process.env, options.extraEnv, options.shareGitAuth);
   const linked = linkHostEntries(shadowHome, hostHome, shareGitAuth);
   const seededSettings = seedShadowSettings(shadowHome, hostHome, options.seedSettings !== false);
+  const syncedPluginConfigs = syncHostPluginConfigs(shadowHome, hostHome);
   const sandboxPermissionsAdded = ensureSandboxPermissions(
     shadowHome,
     hostHome,
@@ -643,5 +760,29 @@ export function prepareShadowHome(
   );
   ensureKeyringFileStorageMarker(shadowHome, hostHome);
   const { prunedLogs, prunedCrashes } = pruneShadowLogs(shadowHome, options);
-  return { linked, seededSettings, sandboxPermissionsAdded, prunedLogs, prunedCrashes };
+  return {
+    linked,
+    seededSettings,
+    syncedPluginConfigs,
+    sandboxPermissionsAdded,
+    prunedLogs,
+    prunedCrashes,
+  };
+}
+
+/**
+ * 把影子 HOME 的宿主插件元数据同步结果写进日志。
+ * 仅在确有新增（`syncedPluginConfigs > 0`）时输出，避免每次拉起 agy 都刷屏；
+ * 调用方紧随 `prepareShadowHome` 之后调用即可。
+ */
+export function logShadowHomePluginSync(
+  shadowHome: string,
+  result: PrepareShadowHomeResult,
+  tag = "agy",
+): void {
+  if (result.syncedPluginConfigs <= 0 && result.linked.length === 0) return;
+  const parts: string[] = [];
+  if (result.syncedPluginConfigs > 0) parts.push(`同步宿主插件元数据 ${result.syncedPluginConfigs} 项`);
+  if (result.linked.length > 0) parts.push(`新增宿主软链 ${result.linked.length} 条`);
+  console.log(`[ShadowHome] ${tag} ${shadowHome}: ${parts.join("，")}`);
 }

@@ -42,7 +42,8 @@ import {
   setAgyAccountEnabled,
   updateAgyAccountLabel,
 } from "./accounts.ts";
-import { AcpSessionRuntime } from "../acp/runtime.ts";
+import { type AcpPromptMediaBlock, type AcpPromptResult } from "../acp/protocol.ts";
+import { AcpSessionRuntime, buildPromptBlocks } from "../acp/runtime.ts";
 import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./quota.ts";
 import type { AgyToolBridge } from "./toolBridge.ts";
 import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome } from "./shadowHome.ts";
@@ -805,17 +806,7 @@ export const MAX_AGY_INLINE_MEDIA_ITEM_BYTES = 15 * 1024 * 1024;
 /** 单轮 prompt 所有内联媒体原始字节总上限（18 MB，防止多附件叠加触发 agy total inline media limit）。 */
 export const MAX_AGY_INLINE_MEDIA_TOTAL_BYTES = 18 * 1024 * 1024;
 
-export type AcpPromptMediaBlock =
-  | { readonly type: "image"; readonly data: string; readonly mimeType: string }
-  | { readonly type: "audio"; readonly data: string; readonly mimeType: string }
-  | {
-      readonly type: "resource";
-      readonly resource: {
-        readonly uri: string;
-        readonly mimeType: string;
-        readonly blob: string;
-      };
-    };
+export type { AcpPromptMediaBlock };
 
 const MIME_ALIAS_MAP: Readonly<Record<string, string>> = {
   "image/jpg": "image/jpeg",
@@ -2363,17 +2354,30 @@ export class AgySessionManager {
     };
     managed.activeTurn = turn;
 
-    const prompt: Array<Record<string, unknown>> = [];
-    if (input.text) prompt.push({ type: "text", text: input.text });
-    for (const block of input.media ?? []) prompt.push(block);
-    for (const image of input.images ?? []) prompt.push(image);
+    const promptSessionId = managed.sessionId;
+    if (!promptSessionId) throw new Error("会话尚未建立");
+    const promptRequest: Promise<AcpPromptResult> = managed.runtime
+      ? managed.runtime.prompt({
+          sessionId: promptSessionId,
+          text: input.text,
+          media: input.media,
+          images: input.images,
+          timeoutMs: PROMPT_TIMEOUT_MS,
+        })
+      : managed.proc.request<AcpPromptResult>(
+          "session/prompt",
+          {
+            sessionId: promptSessionId,
+            prompt: buildPromptBlocks({
+              text: input.text,
+              media: input.media,
+              images: input.images,
+            }),
+          },
+          PROMPT_TIMEOUT_MS,
+        );
 
-    void managed.proc
-      .request<{ stopReason?: string; usage?: Record<string, number> }>(
-        "session/prompt",
-        { sessionId: managed.sessionId, prompt },
-        PROMPT_TIMEOUT_MS,
-      )
+    void promptRequest
       .then((result) => {
         // 用 turn 引用身份判定归属：即使外部中断/收尾后立刻起了下一轮，旧回合迟到的回包也不能误伤新回合。
         if (managed.activeTurn !== turn || managed.settledExternally) return;

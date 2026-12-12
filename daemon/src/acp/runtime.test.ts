@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AcpSessionRuntime, hasAntigravityMeta, type AcpTransport } from "./runtime.ts";
+import { AcpSessionRuntime, buildPromptBlocks, hasAntigravityMeta, type AcpTransport } from "./runtime.ts";
 
 interface Recorded {
   readonly kind: "request" | "notify";
@@ -138,12 +138,41 @@ test("AcpSessionRuntime: openSession 恢复失败后自动新建", async () => {
 test("AcpSessionRuntime: prompt 只放非空文本并带上媒体块", async () => {
   const { transport, calls } = makeTransport({ request: () => ({ stopReason: "end_turn" }) });
   const runtime = new AcpSessionRuntime(transport, PROFILE);
-  await runtime.prompt({ sessionId: "s", text: "  ", media: [{ type: "image", data: "x" }] });
+  await runtime.prompt({ sessionId: "s", text: "  ", media: [{ type: "image", data: "x", mimeType: "image/png" }] });
   const params = calls[0]!.params as { prompt: Array<Record<string, unknown>> };
-  assert.deepEqual(params.prompt, [{ type: "image", data: "x" }]);
+  assert.deepEqual(params.prompt, [{ type: "image", data: "x", mimeType: "image/png" }]);
   await runtime.prompt({ sessionId: "s", text: "你好" });
   const second = calls[1]!.params as { prompt: Array<Record<string, unknown>> };
   assert.deepEqual(second.prompt, [{ type: "text", text: "你好" }]);
+});
+
+test("buildPromptBlocks: 文本在前，媒体按 image/audio/resource 透传，旧 images 追加在后", () => {
+  const blocks = buildPromptBlocks({
+    text: "看一下",
+    media: [
+      { type: "audio", data: "AAA", mimeType: "audio/mp3" },
+      { type: "resource", resource: { uri: "file:///a.txt", mimeType: "text/plain", blob: "QQ==" } },
+    ],
+    images: [{ type: "image", data: "BBB", mimeType: "image/jpeg" }],
+  });
+  assert.deepEqual(blocks, [
+    { type: "text", text: "看一下" },
+    { type: "audio", data: "AAA", mimeType: "audio/mp3" },
+    { type: "resource", resource: { uri: "file:///a.txt", mimeType: "text/plain", blob: "QQ==" } },
+    { type: "image", data: "BBB", mimeType: "image/jpeg" },
+  ]);
+  assert.deepEqual(buildPromptBlocks({ text: "   " }), []);
+});
+
+test("AcpSessionRuntime: prompt 透传 timeoutMs 与 usage 回包", async () => {
+  const { transport, calls } = makeTransport({
+    request: () => ({ stopReason: "end_turn", usage: { inputTokens: 12, outputTokens: 3 } }),
+  });
+  const runtime = new AcpSessionRuntime(transport, { ...PROFILE, promptTimeoutMs: 5_000 });
+  const result = await runtime.prompt({ sessionId: "s", text: "hi" });
+  assert.equal(result.stopReason, "end_turn");
+  assert.equal(result.usage?.inputTokens, 12);
+  assert.equal(calls[0]!.method, "session/prompt");
 });
 
 test("AcpSessionRuntime: setConfigOption 失败时 model 回落 set_model，其它配置直接抛错", async () => {

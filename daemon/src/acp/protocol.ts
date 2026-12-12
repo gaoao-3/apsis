@@ -98,6 +98,25 @@ export interface AcpSessionSetupResult<TModel = unknown> {
   readonly _meta?: AcpSessionSetupMeta;
 }
 
+/** `session/prompt` 的多模态内容块（agy 支持 image / audio / resource 三种）。 */
+export type AcpPromptMediaBlock =
+  | { readonly type: "image"; readonly data: string; readonly mimeType: string }
+  | { readonly type: "audio"; readonly data: string; readonly mimeType: string }
+  | {
+      readonly type: "resource";
+      readonly resource: {
+        readonly uri: string;
+        readonly mimeType: string;
+        readonly blob: string;
+      };
+    };
+
+/** `session/prompt` 的返回体。 */
+export interface AcpPromptResult {
+  readonly stopReason?: string;
+  readonly usage?: Readonly<Record<string, number>>;
+}
+
 export interface AcpPermissionOption {
   readonly optionId: string;
   readonly name: string;

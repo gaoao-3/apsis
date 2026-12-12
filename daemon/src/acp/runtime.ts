@@ -4,6 +4,8 @@ import {
   type AcpConfigOption,
   type AcpInitializeResult,
   type AcpPromptCapabilities,
+  type AcpPromptMediaBlock,
+  type AcpPromptResult,
   type AcpSessionSetupResult,
   isRecord,
   parsePromptCapabilities,
@@ -189,18 +191,22 @@ export class AcpSessionRuntime {
     return this.createSession(input);
   }
 
+  /**
+   * 发一轮 prompt。
+   * 文本非空才放 text 块；媒体按 image / audio / resource 原样透传；
+   * `images` 是旧调用方（只传图片）的兼容入口。
+   */
   prompt(input: {
     readonly sessionId: string;
     readonly text: string;
-    readonly media?: readonly Readonly<Record<string, unknown>>[];
+    readonly media?: readonly AcpPromptMediaBlock[];
+    readonly images?: readonly { readonly type: "image"; readonly data: string; readonly mimeType: string }[];
     readonly timeoutMs?: number;
-  }): Promise<unknown> {
-    const prompt: Array<Record<string, unknown>> = [];
-    if (input.text.trim() !== "") prompt.push({ type: "text", text: input.text });
-    for (const block of input.media ?? []) prompt.push({ ...block });
-    return this.transport.request(
+  }): Promise<AcpPromptResult> {
+    const blocks = buildPromptBlocks(input);
+    return this.transport.request<AcpPromptResult>(
       "session/prompt",
-      { sessionId: input.sessionId, prompt },
+      { sessionId: input.sessionId, prompt: blocks },
       input.timeoutMs ?? this.profile.promptTimeoutMs ?? DEFAULT_PROMPT_TIMEOUT_MS,
     );
   }
@@ -277,4 +283,17 @@ export function hasAntigravityMeta(initResult: unknown): boolean {
   const caps = isRecord(initResult.agentCapabilities) ? initResult.agentCapabilities : null;
   const meta = caps && isRecord(caps._meta) ? caps._meta : null;
   return meta !== null && isRecord(meta.antigravity);
+}
+
+/** 把文本、多模态媒体与旧式图片列表拼成 `session/prompt` 的 content blocks。 */
+export function buildPromptBlocks(input: {
+  readonly text: string;
+  readonly media?: readonly AcpPromptMediaBlock[];
+  readonly images?: readonly { readonly type: "image"; readonly data: string; readonly mimeType: string }[];
+}): Array<Record<string, unknown>> {
+  const blocks: Array<Record<string, unknown>> = [];
+  if (input.text.trim() !== "") blocks.push({ type: "text", text: input.text });
+  for (const block of input.media ?? []) blocks.push({ ...block });
+  for (const image of input.images ?? []) blocks.push({ ...image });
+  return blocks;
 }

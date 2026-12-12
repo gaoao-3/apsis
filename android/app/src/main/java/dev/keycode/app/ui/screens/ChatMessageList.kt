@@ -46,6 +46,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -481,19 +482,14 @@ internal fun MessageItem(
 
         else -> {
             var showActions by remember { mutableStateOf(false) }
-            var selectableText by remember { mutableStateOf(false) }
             // 复制/引用一律用剔除隐藏注释后的文本：MarkdownView 渲染时自己会 sanitize，
             // 但剪贴板拿的是原始 markdown，不处理就会把 <!--apsis-next: ...--> 一起复制出去。
             val copyableText = remember(message.text) {
                 NextStepExtractor.stripNextStepComments(message.text)
             }
             Column(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .combinedClickable(
-                        onClick = { if (selectableText) selectableText = false },
-                        onLongClick = { showActions = true },
-                    ),
+                // 正文默认可选：长按文字交给系统选择工具栏；「更多」按钮仍开我们的动作面板。
+                modifier = modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
@@ -542,7 +538,7 @@ internal fun MessageItem(
                             wrapCode = codeBlockWrap,
                             fontSize = fontSize,
                             onRunCode = onRunCode,
-                            selectable = selectableText,
+                            selectable = true,
                         )
                     }
                 }
@@ -600,27 +596,25 @@ internal fun MessageItem(
                             modifier = Modifier.size(15.dp),
                         )
                     }
+                    IconButton(
+                        onClick = { showActions = true },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = "更多操作",
+                            tint = palette.mutedText,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
             if (showActions) {
                 MessageActionSheet(
                     subtitle = "助手回复",
-                    selecting = selectableText,
                     onCopyText = {
                         clipboard.setText(AnnotatedString(copyableText))
                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                    },
-                    onSelectText = {
-                        selectableText = !selectableText
-                        Toast.makeText(
-                            context,
-                            if (selectableText) {
-                                "已开启文本选择：长按文字选段，点一下消息退出"
-                            } else {
-                                "已关闭文本选择"
-                            },
-                            Toast.LENGTH_LONG,
-                        ).show()
                     },
                     onCopyCode = firstCodeBlock(copyableText)?.let { code ->
                         {
@@ -736,7 +730,6 @@ internal fun AssistantTurnItem(
     }
 
     var showActions by remember(turn.id) { mutableStateOf(false) }
-    var selectableText by remember(turn.id) { mutableStateOf(false) }
 
     val displayAnswerText =
         if (turn.isStreamingText) {
@@ -752,13 +745,9 @@ internal fun AssistantTurnItem(
     val activeTurnPack = LocalActiveThemePack.current
 
     Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .combinedClickable(
-                    onClick = { if (selectableText) selectableText = false },
-                    onLongClick = { if (turn.finalAnswerText.isNotBlank()) showActions = true },
-                ),
+        // 不再拦截长按：正文包在 SelectionContainer 里，长按文字直接弹系统选择工具栏
+        //（复制 / 转发 / 部分选中 / 翻译…），与我们自己那套「复制全文」并存。
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // 回合唯一模型品牌头（禅意手稿流隐藏头像缩进以拉满阅读幅宽）
@@ -838,7 +827,8 @@ internal fun AssistantTurnItem(
                         wrapCode = codeBlockWrap,
                         fontSize = fontSize,
                         onRunCode = onRunCode,
-                        selectable = selectableText,
+                        // 完成态回复默认可选：长按即出系统工具栏，选段后原生「复制」。
+                        selectable = true,
                     )
                 }
             }
@@ -944,6 +934,17 @@ internal fun AssistantTurnItem(
                                 size = 15.dp,
                             )
                         }
+                        IconButton(
+                            onClick = { showActions = true },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreHoriz,
+                                contentDescription = "更多操作",
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -953,22 +954,9 @@ internal fun AssistantTurnItem(
     if (showActions && turn.finalAnswerText.isNotBlank()) {
         MessageActionSheet(
             subtitle = "助手回复",
-            selecting = selectableText,
             onCopyText = {
                 clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
                 Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-            },
-            onSelectText = {
-                selectableText = !selectableText
-                Toast.makeText(
-                    context,
-                    if (selectableText) {
-                        "已开启文本选择：长按文字选段，点一下消息退出"
-                    } else {
-                        "已关闭文本选择"
-                    },
-                    Toast.LENGTH_LONG,
-                ).show()
             },
             onCopyCode = firstCodeBlock(turn.finalAnswerText)?.let { code ->
                 {

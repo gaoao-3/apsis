@@ -90,6 +90,15 @@ export class AgyToolBridge {
     this.threadByToken.clear();
   }
 
+  /** 撤销某个线程的 token（线程被删除时调用，避免 token 表无限增长）。 */
+  revokeThread(threadId: string): boolean {
+    const token = this.tokenByThread.get(threadId);
+    if (!token) return false;
+    this.tokenByThread.delete(threadId);
+    this.threadByToken.delete(token);
+    return true;
+  }
+
   /**
    * 生成 `session/new` 用的 mcpServers 条目；返回 null 表示桥未启动（调用方退回空数组）。
    * 同一线程复用同一 token，会话 resume 后仍然有效。
@@ -170,6 +179,11 @@ export class AgyToolBridge {
       switch (method) {
         case "initialize": {
           const requested = request.params?.protocolVersion;
+          // 每个会话只打印一行，方便排查「工具没出现」到底是没连上还是模型没选。
+          const client = request.params?.clientInfo as { name?: unknown; version?: unknown } | undefined;
+          console.log(
+            `[AgyToolBridge] agy 已连接工具桥 thread=${threadId} client=${String(client?.name ?? "?")}/${String(client?.version ?? "?")} protocol=${typeof requested === "string" ? requested : DEFAULT_PROTOCOL_VERSION}`,
+          );
           return {
             jsonrpc: "2.0",
             id: request.id ?? null,

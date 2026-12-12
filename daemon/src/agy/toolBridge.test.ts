@@ -76,6 +76,27 @@ test("工具桥：未启动时不发 spec，启动后按线程发独立 token", 
   }
 });
 
+test("工具桥：撤销线程 token 后旧 token 立刻失效，重新分配会换新 token", async () => {
+  const { bridge, cleanup } = makeBridge();
+  try {
+    const port = await bridge.start();
+    const oldToken = tokenOf(bridge.serverSpecFor("thread-1")!);
+
+    assert.equal(bridge.revokeThread("thread-1"), true);
+    assert.equal(bridge.revokeThread("thread-1"), false);
+
+    const rejected = await post(port, { jsonrpc: "2.0", id: 1, method: "initialize" }, oldToken);
+    assert.equal(rejected.status, 401);
+
+    const fresh = tokenOf(bridge.serverSpecFor("thread-1")!);
+    assert.notEqual(fresh, oldToken);
+    const accepted = await post(port, { jsonrpc: "2.0", id: 2, method: "initialize" }, fresh);
+    assert.equal(accepted.status, 200);
+  } finally {
+    cleanup();
+  }
+});
+
 test("工具桥：鉴权、initialize、tools/list 与 tools/call 全链路", async () => {
   const { bridge, calls, cleanup } = makeBridge();
   try {

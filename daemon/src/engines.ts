@@ -415,6 +415,11 @@ export class EngineRouter {
     return this.agy.createAccountHome();
   }
 
+  /** 线程被删除时撤销它的 agy 工具桥 token。 */
+  revokeAgyTools(threadId: string): boolean {
+    return this.agy.revokeToolBridgeToken(threadId);
+  }
+
   /** 获取 agy 原生斜杠命令与 Skill 目录。 */
   getAgyCommands() {
     return this.agy.getCachedCommands();

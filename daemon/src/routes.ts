@@ -1551,6 +1551,7 @@ export function createApiRouter(ctx: AppContext): Hono {
   app.delete("/api/threads/:id", (c) => {
     const id = c.req.param("id");
     ctx.engines.disposeSession(id);
+    ctx.engines.revokeAgyTools(id);
     ctx.db.deleteThread(id);
     ctx.sseHub.clearThread(id);
     ctx.wsHub.broadcastAll({

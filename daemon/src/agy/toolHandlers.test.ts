@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { KeyCodeDatabase } from "../db.ts";
+import { buildAgyToolHandlers } from "./toolHandlers.ts";
+
+function makeDeps(): {
+  readonly db: KeyCodeDatabase;
+  readonly handlers: ReturnType<typeof buildAgyToolHandlers>;
+  readonly cleanup: () => void;
+} {
+  const db = new KeyCodeDatabase(":memory:");
+  const handlers = buildAgyToolHandlers({
+    db,
+    environmentId: "env-test",
+    hostname: () => "hina-SER",
+    listAccounts: () => [
+      { id: "acc-a", email: "a@example.com" },
+      { id: "acc-b", email: "b@example.com" },
+    ],
+    listDisabledAccounts: () => [{ id: "acc-c", email: "c@example.com" }],
+    defaultAccountId: () => "acc-b",
+    cachedQuotas: () => [
+      {
+        accountId: "acc-a",
+        checkedAt: "2026-12-12T05:00:00.000Z",
+        error: null,
+        groups: [{ displayName: "Gemini Models", buckets: [] }],
+      },
+    ],
+  });
+  // 内存库随进程结束回收；KeyCodeDatabase 没有 close()
+  return { db, handlers, cleanup: () => {} };
+}
+
+test("keycode_thread_info 读真实线程行，缺失时返回 found:false", async () => {
+  const { db, handlers, cleanup } = makeDeps();
+  try {
+    db.createThread({
+      id: "thread-1",
+      projectId: null,
+      title: "对比页",
+      cwd: "/work/repo",
+      worktreePath: null,
+      branch: "main",
+      provider: "agy",
+      modelId: "gemini-3.8-flash",
+      thinkingLevel: "high",
+      engine: "agy",
+      agyAccount: "acc-a",
+      agyMode: "plan",
+      agyPermission: "ask",
+    });
+    const info = (await handlers.threadInfo("thread-1")) as Record<string, unknown>;
+    assert.equal(info.threadId, "thread-1");
+    assert.equal(info.title, "对比页");
+    assert.equal(info.engine, "agy");
+    assert.equal(info.modelId, "gemini-3.8-flash");
+    assert.equal(info.thinkingLevel, "high");
+    assert.equal(info.mode, "plan");
+    assert.equal(info.permission, "ask");
+    assert.equal(info.cwd, "/work/repo");
+    assert.equal(info.branch, "main");
+
+    assert.deepEqual(await handlers.threadInfo("nope"), { threadId: "nope", found: false });
+  } finally {
+    cleanup();
+  }
+});
+
+test("keycode_host_info 汇总账号、默认账号与已缓存额度", async () => {
+  const { handlers, cleanup } = makeDeps();
+  try {
+    const info = (await handlers.hostInfo()) as {
+      hostname: string;
+      environmentId: string;
+      accounts: Array<{ id: string; email: string; isDefault: boolean }>;
+      disabledAccounts: Array<{ id: string; email: string }>;
+      quotas: Array<{ accountId: string; groups: unknown }>;
+    };
+    assert.equal(info.hostname, "hina-SER");
+    assert.equal(info.environmentId, "env-test");
+    assert.deepEqual(info.accounts, [
+      { id: "acc-a", email: "a@example.com", isDefault: false },
+      { id: "acc-b", email: "b@example.com", isDefault: true },
+    ]);
+    assert.deepEqual(info.disabledAccounts, [{ id: "acc-c", email: "c@example.com" }]);
+    assert.equal(info.quotas.length, 1);
+    assert.equal(info.quotas[0]!.accountId, "acc-a");
+  } finally {
+    cleanup();
+  }
+});
+
+test("keycode_create_artifact 落到 artifacts 表并返回 apsis:// 深链，list_artifacts 能读回", async () => {
+  const { db, handlers, cleanup } = makeDeps();
+  try {
+    db.createThread({
+      id: "thread-1",
+      projectId: null,
+      title: "对比页",
+      cwd: "/work/repo",
+      engine: "agy",
+    });
+    const created = (await handlers.createArtifact("thread-1", {
+      title: "  ",
+      html: "<html><body>hello</body></html>",
+      note: "v1",
+    })) as { id: string; title: string; link: string; version: number; sizeBytes: number };
+    assert.match(created.id, /^art_[0-9a-f]{16}$/);
+    assert.equal(created.title, "交互页面产物"); // 空标题回落默认值
+    assert.equal(created.link, `apsis://artifact/${created.id}`);
+    assert.equal(created.version, 1);
+    assert.equal(created.sizeBytes, Buffer.byteLength("<html><body>hello</body></html>"));
+
+    // 真的写进了库，并挂在当前线程上
+    const listed = (await handlers.listArtifacts("thread-1")) as Array<{ id: string; title: string; kind: string }>;
+    assert.deepEqual(
+      listed.map((item) => item.id),
+      [created.id],
+    );
+    assert.equal(listed[0]!.kind, "html");
+    assert.equal(db.listArtifacts({ threadId: "thread-1" }).length, 1);
+
+    // 空 HTML 直接报错，避免写入空产物
+    await assert.rejects(
+      () => handlers.createArtifact("thread-1", { title: "空", html: "   " }),
+      /html 不能为空/,
+    );
+
+    // 超大 HTML 被挡在上限外
+    await assert.rejects(
+      () => handlers.createArtifact("thread-1", { title: "大", html: "<p>" + "x".repeat(4 * 1024 * 1024) + "</p>" }),
+      /页面产物过大/,
+    );
+  } finally {
+    cleanup();
+  }
+});

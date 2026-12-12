@@ -26,6 +26,11 @@ export interface DaemonConfig {
   readonly agyDefaultAccount: string;
   /** true 时自动批准 agy 的工具权限请求（等价 `--dangerously-skip-permissions`）。 */
   readonly agyAutoApprove: boolean;
+  /**
+   * true 时给 `agy acp` 加 `--process-per-session`：每个会话跑在独立 worker 进程里，
+   * 单个会话崩溃不会连坐同一 daemon 上的其它会话（默认关闭，便于回滚）。
+   */
+  readonly agyProcessPerSession?: boolean;
   /** 回合静默多久后才去探查是否卡死（毫秒）。 */
   readonly turnStallMs: number;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的受限临时令牌。 */
@@ -81,6 +86,7 @@ export function loadConfig(): DaemonConfig {
     agyDisabledAccountsDir,
     agyDefaultAccount,
     agyAutoApprove,
+    agyProcessPerSession: process.env.KEYCODE_AGY_PROCESS_PER_SESSION === "1",
     turnStallMs,
   };
 }

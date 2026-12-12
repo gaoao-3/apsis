@@ -1581,6 +1581,11 @@ export class AgySessionManager {
     return createAgyAccountHome(this.config.agyAccountsDir);
   }
 
+  /** 线程被删除时撤销它的工具桥 token，避免 token 表随线程无限增长。 */
+  revokeToolBridgeToken(threadId: string): boolean {
+    return this.toolBridge?.revokeThread(threadId) ?? false;
+  }
+
   /**
    * 组装 `session/new` / `session/resume` 的 mcpServers：
    * 把 KeyCode 自己的 MCP server 注入给 agy，agent 才能回调 App（对应 T3 的 `t3-code`）。
@@ -1591,6 +1596,25 @@ export class AgySessionManager {
     await this.toolBridge.start();
     const spec = this.toolBridge.serverSpecFor(threadId);
     return spec ? [spec] : [];
+  }
+
+  /**
+   * ACP 的 `additionalDirectories`：把工程根目录一并授权给会话。
+   * worktree 场景下 cwd 指向 worktree，主仓根目录不声明就不可见。
+   */
+  private resolveAdditionalDirectories(
+    summary: { readonly projectId: string | null },
+    cwd: string,
+  ): string[] {
+    const roots = new Set<string>();
+    if (summary.projectId) {
+      const project = this.db.getProject(summary.projectId);
+      if (project?.rootPath) roots.add(project.rootPath);
+    }
+    const resolvedCwd = path.resolve(cwd);
+    return [...roots]
+      .map((root) => path.resolve(root))
+      .filter((root) => root !== resolvedCwd && fs.existsSync(root));
   }
 
   /** 对外暴露：按账号 ID 或会话解析对应的影子 HOME 路径（用于能力中心存储统计与原生 compact）。 */
@@ -1920,6 +1944,8 @@ export class AgySessionManager {
       summary.worktreePath && fs.existsSync(summary.worktreePath)
         ? summary.worktreePath
         : summary.cwd;
+    // worktree 场景下 cwd 是 worktree 路径，主仓根目录要显式声明成额外工作区根。
+    const additionalDirectories = this.resolveAdditionalDirectories(summary, cwd);
     const existing = this.sessions.get(threadId);
     const sandboxNow = isAgySandboxAvailable();
     if (
@@ -1964,7 +1990,11 @@ export class AgySessionManager {
       bin: runtime.binPath,
       cwd,
       home: account?.homePath ?? null,
-      extraArgs: runtime.extraArgs,
+      extraArgs: [
+        ...runtime.extraArgs,
+        // 可选：会话级 worker 隔离，单个会话崩掉不连坐其它会话。
+        ...(this.config.agyProcessPerSession ? ["--process-per-session"] : []),
+      ],
       env: procEnv,
       onNotification: (method, params) => this.onNotification(managed, method, params),
       onRequest: (method, params) => this.onAgentRequest(managed, method, params),
@@ -2020,7 +2050,12 @@ export class AgySessionManager {
           try {
             const resumed = await proc.request<SessionSetupResult>(
               method,
-              { sessionId: resumeId, cwd, mcpServers: await this.buildAgyMcpServers(threadId) },
+              {
+                sessionId: resumeId,
+                cwd,
+                mcpServers: await this.buildAgyMcpServers(threadId),
+                ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
+              },
               60_000,
             );
             assertCurrentEpoch();
@@ -2043,6 +2078,7 @@ export class AgySessionManager {
           {
             cwd,
             mcpServers: await this.buildAgyMcpServers(threadId),
+            ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
             _meta: {
               antigravity: {
                 systemPrompt: { append: buildAgySystemPromptAppend(contextSeed) },
@@ -2064,6 +2100,10 @@ export class AgySessionManager {
         throw new Error("Antigravity 未返回有效会话 ID");
       }
 
+      // 一行会话摘要：排查「额外工作区根 / 工具桥 / 进程隔离」是否真的生效时看这里。
+      console.log(
+        `[AgySessionManager] 会话就绪 thread=${threadId} cwd=${cwd} 额外根=${additionalDirectories.length} mcp=${(await this.buildAgyMcpServers(threadId)).length} 进程隔离=${this.config.agyProcessPerSession ? "on" : "off"}`,
+      );
       // 恢复会话后把保存的模型/档位/模式重新应用一遍（冷恢复会回到默认值）。
       await this.applySavedSelections(managed, summary);
       assertCurrentEpoch();

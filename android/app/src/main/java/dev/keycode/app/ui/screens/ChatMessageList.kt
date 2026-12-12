@@ -34,6 +34,9 @@ import androidx.compose.ui.unit.sp
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.PiBrandBadge
 import dev.keycode.app.ui.components.NextStepExtractor
+import dev.keycode.app.ui.components.MarkdownPlainText
+import dev.keycode.app.ui.components.MessageActionSheet
+import dev.keycode.app.ui.components.sharePlainText
 import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.formatCleanModelName
 import androidx.compose.animation.AnimatedVisibility
@@ -95,6 +98,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -277,6 +281,10 @@ internal fun MessageItem(
 
     when (message.role) {
         "user" -> {
+            // 自己的消息同样过一遍隐藏注释剔除 + 纯文本降级，面板里三档复制都基于它。
+            val copyableText = remember(message.text) {
+                NextStepExtractor.stripNextStepComments(message.text)
+            }
             var showActions by remember { mutableStateOf(false) }
             var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
             val activeBubblePack = LocalActiveThemePack.current
@@ -431,15 +439,18 @@ internal fun MessageItem(
                             }
                         }
                         if (message.text.isNotBlank()) {
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = fontSize,
-                                    lineHeight = (fontSize.value * 1.45f).sp,
-                                    fontWeight = if (isZenBubble) FontWeight.Medium else FontWeight.Normal,
-                                ),
-                                color = if (isZenBubble) palette.foreground else palette.userBubbleText,
-                            )
+                            // 自己发的话也允许选段复制：长按文字走系统工具栏，点一下气泡仍是戳一戳。
+                            SelectionContainer {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = fontSize,
+                                        lineHeight = (fontSize.value * 1.45f).sp,
+                                        fontWeight = if (isZenBubble) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                    color = if (isZenBubble) palette.foreground else palette.userBubbleText,
+                                )
+                            }
                         }
                         if (message.status != null) {
                             DeliveryStatusRow(message.status, message.id, onRetryMessage, palette)
@@ -452,8 +463,15 @@ internal fun MessageItem(
                 MessageActionSheet(
                     subtitle = "你说的话",
                     onCopyText = {
-                        clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(message.text)))
+                        clipboard.setText(AnnotatedString(copyableText))
                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    },
+                    onCopyPlainText = {
+                        clipboard.setText(AnnotatedString(MarkdownPlainText.convert(copyableText)))
+                        Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                    },
+                    onShare = {
+                        sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
                     },
                     onDismiss = { showActions = false },
                 )
@@ -615,6 +633,13 @@ internal fun MessageItem(
                     onCopyText = {
                         clipboard.setText(AnnotatedString(copyableText))
                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    },
+                    onCopyPlainText = {
+                        clipboard.setText(AnnotatedString(MarkdownPlainText.convert(copyableText)))
+                        Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                    },
+                    onShare = {
+                        sharePlainText(context, "Apsis 回复", MarkdownPlainText.convert(copyableText))
                     },
                     onCopyCode = firstCodeBlock(copyableText)?.let { code ->
                         {
@@ -957,6 +982,19 @@ internal fun AssistantTurnItem(
             onCopyText = {
                 clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
                 Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+            },
+            onCopyPlainText = {
+                clipboard.setText(
+                    AnnotatedString(MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText))),
+                )
+                Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+            },
+            onShare = {
+                sharePlainText(
+                    context,
+                    "Apsis 回复",
+                    MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)),
+                )
             },
             onCopyCode = firstCodeBlock(turn.finalAnswerText)?.let { code ->
                 {

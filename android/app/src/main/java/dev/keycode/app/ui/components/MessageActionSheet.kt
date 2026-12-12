@@ -2,8 +2,8 @@ package dev.keycode.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +16,8 @@ import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Notes
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,10 +38,9 @@ import dev.keycode.app.ui.theme.LocalKeyCodePalette
 /**
  * 消息长按菜单。
  *
- * 之前长按消息会弹出系统的「翻译 / 全选 / 朗读 / AI 写作」选择工具条，
- * 一大块浮层直接盖在正文上，很难看也不好用。现在长按先给一个自己的
- * 动作面板：复制全文 / 选择文字 / 复制代码块。选「选择文字」才临时打开
- * 系统的文本选择，用完关掉。
+ * 长按正文已经交给系统选择工具栏（选段 + 复制 / 全选 / 翻译），这个面板是
+ * 「整条消息」级别的操作入口：复制全文、复制纯文本、分享到其他应用、
+ * 引用追问、从此分叉、复制代码块。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,6 +49,8 @@ fun MessageActionSheet(
     onCopyText: () -> Unit,
     onDismiss: () -> Unit,
     onSelectText: (() -> Unit)? = null,
+    onCopyPlainText: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
     onCopyCode: (() -> Unit)? = null,
     onQuoteText: (() -> Unit)? = null,
     onForkFromHere: (() -> Unit)? = null,
@@ -87,6 +90,28 @@ fun MessageActionSheet(
                     onDismiss()
                 },
             )
+            if (onCopyPlainText != null) {
+                ActionRow(
+                    icon = Icons.Rounded.Notes,
+                    label = "复制纯文本",
+                    hint = "去掉 Markdown 标记，直接贴进聊天软件",
+                    onClick = {
+                        onCopyPlainText()
+                        onDismiss()
+                    },
+                )
+            }
+            if (onShare != null) {
+                ActionRow(
+                    icon = Icons.Rounded.Share,
+                    label = "分享到其他应用",
+                    hint = "走系统分享面板（微信 / QQ / 邮件…）",
+                    onClick = {
+                        onShare()
+                        onDismiss()
+                    },
+                )
+            }
             if (onQuoteText != null) {
                 ActionRow(
                     icon = Icons.Rounded.FormatQuote,
@@ -113,11 +138,12 @@ fun MessageActionSheet(
                 ActionRow(
                     icon = Icons.Rounded.TextFields,
                     label = if (selecting) "关闭文字选择" else "选择文字",
-                    hint = if (selecting) {
-                        "当前已开启：长按文字可挑选片段"
-                    } else {
-                        "临时开启系统选择，点一下消息即可退出"
-                    },
+                    hint =
+                        if (selecting) {
+                            "当前已开启：长按文字可挑选片段"
+                        } else {
+                            "临时开启系统选择，点一下消息即可退出"
+                        },
                     onClick = {
                         onSelectText()
                         onDismiss()
@@ -157,8 +183,7 @@ private fun ActionRow(
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
-                }
-                .padding(horizontal = 12.dp, vertical = 11.dp),
+                }.padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -189,4 +214,25 @@ private fun ActionRow(
             )
         }
     }
+}
+
+/**
+ * 走系统分享面板把纯文本发出去（微信 / QQ / 邮件 / 备忘录…）。
+ *
+ * 与「复制」互补：复制是给本机粘贴用，分享是直接送到别的 App，省一次切来切去。
+ */
+fun sharePlainText(
+    context: android.content.Context,
+    subject: String,
+    text: String,
+) {
+    val body = text.trim()
+    if (body.isEmpty()) return
+    val intent =
+        android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, subject)
+            putExtra(android.content.Intent.EXTRA_TEXT, body)
+        }
+    context.startActivity(android.content.Intent.createChooser(intent, "分享到"))
 }

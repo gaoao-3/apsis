@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.animation.core.LinearEasing
@@ -35,7 +36,9 @@ import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.PiBrandBadge
 import dev.keycode.app.ui.components.NextStepExtractor
 import dev.keycode.app.ui.components.MarkdownPlainText
-import dev.keycode.app.ui.components.MessageActionSheet
+import dev.keycode.app.ui.components.MessageQuickMenu
+import dev.keycode.app.ui.components.QuickAction
+import dev.keycode.app.ui.components.processTextWithSystem
 import dev.keycode.app.ui.components.sharePlainText
 import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.formatCleanModelName
@@ -50,6 +53,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.rounded.Forward
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Notes
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,7 +89,6 @@ import dev.keycode.app.ui.components.AttachmentPreviewSheet
 import dev.keycode.app.ui.components.attachmentMediaBadgeLabel
 import dev.keycode.app.ui.components.attachmentMediaIcon
 import dev.keycode.app.ui.components.classifyAttachmentMedia
-import dev.keycode.app.ui.components.MessageActionSheet
 import dev.keycode.app.ui.components.formatBytes
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -285,7 +293,8 @@ internal fun MessageItem(
             val copyableText = remember(message.text) {
                 NextStepExtractor.stripNextStepComments(message.text)
             }
-            var showActions by remember { mutableStateOf(false) }
+            var menuAnchor by remember { mutableStateOf<Offset?>(null) }
+            var msgWidthPx by remember { mutableStateOf(0f) }
             var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
             val activeBubblePack = LocalActiveThemePack.current
             val envController = LocalThemePackEnvironment.current
@@ -311,7 +320,10 @@ internal fun MessageItem(
                 resolvedBubbleShape
             }
             Box(
-                modifier = modifier.fillMaxWidth(),
+                modifier =
+                    modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { msgWidthPx = it.size.width.toFloat() },
                 contentAlignment = if (isZenBubble) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
                 Surface(
@@ -365,7 +377,7 @@ internal fun MessageItem(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 envController?.triggerBurst(effect = "POKE", origin = bubbleCenter)
                             },
-                            onLongClick = { showActions = true },
+                            onLongClick = { menuAnchor = Offset(msgWidthPx * 0.55f, 0f) },
                         ),
                 ) {
                     Box {
@@ -459,21 +471,30 @@ internal fun MessageItem(
                     }
                 }
             }
-            if (showActions) {
-                MessageActionSheet(
-                    subtitle = "你说的话",
-                    onCopyText = {
-                        clipboard.setText(AnnotatedString(copyableText))
-                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                    },
-                    onCopyPlainText = {
-                        clipboard.setText(AnnotatedString(MarkdownPlainText.convert(copyableText)))
-                        Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
-                    },
-                    onShare = {
-                        sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
-                    },
-                    onDismiss = { showActions = false },
+            menuAnchor?.let { anchor ->
+                MessageQuickMenu(
+                    anchor = anchor,
+                    actions =
+                        listOf(
+                            QuickAction(Icons.Rounded.ContentCopy, "复制") {
+                                clipboard.setText(AnnotatedString(copyableText))
+                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                            },
+                            QuickAction(Icons.Rounded.Forward, "转发") {
+                                sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
+                            },
+                            QuickAction(Icons.Rounded.Translate, "翻译") {
+                                processTextWithSystem(context, MarkdownPlainText.convert(copyableText))
+                            },
+                        ),
+                    moreActions =
+                        listOf(
+                            QuickAction(Icons.Rounded.Notes, "纯文本") {
+                                clipboard.setText(AnnotatedString(MarkdownPlainText.convert(copyableText)))
+                                Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                            },
+                        ),
+                    onDismiss = { menuAnchor = null },
                 )
             }
             previewAttachment?.let { attachment ->
@@ -499,15 +520,25 @@ internal fun MessageItem(
         }
 
         else -> {
-            var showActions by remember { mutableStateOf(false) }
+            var menuAnchor by remember { mutableStateOf<Offset?>(null) }
+            var selectionArmed by remember { mutableStateOf(false) }
             // 复制/引用一律用剔除隐藏注释后的文本：MarkdownView 渲染时自己会 sanitize，
             // 但剪贴板拿的是原始 markdown，不处理就会把 <!--apsis-next: ...--> 一起复制出去。
             val copyableText = remember(message.text) {
                 NextStepExtractor.stripNextStepComments(message.text)
             }
             Column(
-                // 正文默认可选：长按文字交给系统选择工具栏；「更多」按钮仍开我们的动作面板。
-                modifier = modifier.fillMaxWidth(),
+                // 长按弹微信式悬浮菜单；「部分选中」才把正文切成可选，避免两个手势互抢。
+                modifier =
+                    modifier
+                        .fillMaxWidth()
+                        .pointerInput(message.id, selectionArmed) {
+                            detectTapGestures(
+                                // 已经进入「部分选中」时，长按归系统选择，别再弹菜单抢焦点。
+                                onLongPress = { if (!selectionArmed) menuAnchor = it },
+                                onTap = { if (selectionArmed) selectionArmed = false },
+                            )
+                        },
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
@@ -556,7 +587,8 @@ internal fun MessageItem(
                             wrapCode = codeBlockWrap,
                             fontSize = fontSize,
                             onRunCode = onRunCode,
-                            selectable = true,
+                            // 只有点了「部分选中」才交给系统选择，平时长按压在菜单手里。
+                            selectable = selectionArmed,
                         )
                     }
                 }
@@ -614,40 +646,46 @@ internal fun MessageItem(
                             modifier = Modifier.size(15.dp),
                         )
                     }
-                    IconButton(
-                        onClick = { showActions = true },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "更多操作",
-                            tint = palette.mutedText,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
                 }
             }
-            if (showActions) {
-                MessageActionSheet(
-                    subtitle = "助手回复",
-                    onCopyText = {
-                        clipboard.setText(AnnotatedString(copyableText))
-                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                    },
-                    onCopyPlainText = {
-                        clipboard.setText(AnnotatedString(MarkdownPlainText.convert(copyableText)))
-                        Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
-                    },
-                    onShare = {
-                        sharePlainText(context, "Apsis 回复", MarkdownPlainText.convert(copyableText))
-                    },
-                    onCopyCode = firstCodeBlock(copyableText)?.let { code ->
-                        {
-                            clipboard.setText(AnnotatedString(code))
-                            Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onDismiss = { showActions = false },
+            menuAnchor?.let { anchor ->
+                MessageQuickMenu(
+                    anchor = anchor,
+                    actions =
+                        listOf(
+                            QuickAction(Icons.Rounded.ContentCopy, "复制") {
+                                clipboard.setText(AnnotatedString(copyableText))
+                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                            },
+                            QuickAction(Icons.Rounded.Forward, "转发") {
+                                sharePlainText(context, "Apsis 回复", MarkdownPlainText.convert(copyableText))
+                            },
+                            QuickAction(Icons.Rounded.TextFields, "部分选中") {
+                                selectionArmed = true
+                                Toast.makeText(context, "拖动选择文字", Toast.LENGTH_SHORT).show()
+                            },
+                            QuickAction(Icons.Rounded.Translate, "翻译") {
+                                processTextWithSystem(context, MarkdownPlainText.convert(copyableText))
+                            },
+                        ),
+                    moreActions =
+                        buildList {
+                            add(
+                                QuickAction(Icons.Rounded.Notes, "纯文本") {
+                                    clipboard.setText(AnnotatedString(MarkdownPlainText.convert(copyableText)))
+                                    Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                            firstCodeBlock(copyableText)?.let { code ->
+                                add(
+                                    QuickAction(Icons.Rounded.DataObject, "代码") {
+                                        clipboard.setText(AnnotatedString(code))
+                                        Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            }
+                        },
+                    onDismiss = { menuAnchor = null },
                 )
             }
         }
@@ -754,7 +792,8 @@ internal fun AssistantTurnItem(
         else -> 15.sp
     }
 
-    var showActions by remember(turn.id) { mutableStateOf(false) }
+    var menuAnchor by remember(turn.id) { mutableStateOf<Offset?>(null) }
+    var selectionArmed by remember(turn.id) { mutableStateOf(false) }
 
     val displayAnswerText =
         if (turn.isStreamingText) {
@@ -770,9 +809,17 @@ internal fun AssistantTurnItem(
     val activeTurnPack = LocalActiveThemePack.current
 
     Column(
-        // 不再拦截长按：正文包在 SelectionContainer 里，长按文字直接弹系统选择工具栏
-        //（复制 / 转发 / 部分选中 / 翻译…），与我们自己那套「复制全文」并存。
-        modifier = modifier.fillMaxWidth(),
+        // 长按弹悬浮菜单；「部分选中」后才把正文变可选，别的时侯长按不会被选择抢走。
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .pointerInput(turn.id, selectionArmed) {
+                    detectTapGestures(
+                        // 已经进入「部分选中」时，长按归系统选择，别再弹菜单抢焦点。
+                        onLongPress = { if (!selectionArmed) menuAnchor = it },
+                        onTap = { if (selectionArmed) selectionArmed = false },
+                    )
+                },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // 回合唯一模型品牌头（禅意手稿流隐藏头像缩进以拉满阅读幅宽）
@@ -852,8 +899,8 @@ internal fun AssistantTurnItem(
                         wrapCode = codeBlockWrap,
                         fontSize = fontSize,
                         onRunCode = onRunCode,
-                        // 完成态回复默认可选：长按即出系统工具栏，选段后原生「复制」。
-                        selectable = true,
+                        // 只有点了「部分选中」才交给系统选择，平时长按压在菜单手里。
+                        selectable = selectionArmed,
                     )
                 }
             }
@@ -959,56 +1006,73 @@ internal fun AssistantTurnItem(
                                 size = 15.dp,
                             )
                         }
-                        IconButton(
-                            onClick = { showActions = true },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreHoriz,
-                                contentDescription = "更多操作",
-                                tint = palette.mutedText,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
                     }
                 }
             }
         }
     }
 
-    if (showActions && turn.finalAnswerText.isNotBlank()) {
-        MessageActionSheet(
-            subtitle = "助手回复",
-            onCopyText = {
-                clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
-                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-            },
-            onCopyPlainText = {
-                clipboard.setText(
-                    AnnotatedString(MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText))),
-                )
-                Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
-            },
-            onShare = {
-                sharePlainText(
-                    context,
-                    "Apsis 回复",
-                    MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)),
-                )
-            },
-            onCopyCode = firstCodeBlock(turn.finalAnswerText)?.let { code ->
-                {
-                    clipboard.setText(AnnotatedString(code))
-                    Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onQuoteText = onQuoteText?.let { cb ->
-                { cb(turn.finalAnswerText) }
-            },
-            onForkFromHere = onForkFromMessage?.let { cb ->
-                { cb(turn.finalAnswerMessageId, turn.finalAnswerText.trim().take(80)) }
-            },
-            onDismiss = { showActions = false },
+    menuAnchor?.let { anchor ->
+        val replyPlain = MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText))
+        MessageQuickMenu(
+            anchor = anchor,
+            actions =
+                buildList {
+                    add(
+                        QuickAction(Icons.Rounded.ContentCopy, "复制") {
+                            clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
+                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    add(
+                        QuickAction(Icons.Rounded.Forward, "转发") {
+                            sharePlainText(context, "Apsis 回复", replyPlain)
+                        },
+                    )
+                    add(
+                        QuickAction(Icons.Rounded.TextFields, "部分选中") {
+                            selectionArmed = true
+                            Toast.makeText(context, "拖动选择文字", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    if (onQuoteText != null) {
+                        add(
+                            QuickAction(Icons.Rounded.FormatQuote, "引用") {
+                                onQuoteText(turn.finalAnswerText)
+                            },
+                        )
+                    }
+                    add(
+                        QuickAction(Icons.Rounded.Translate, "翻译") {
+                            processTextWithSystem(context, replyPlain)
+                        },
+                    )
+                },
+            moreActions =
+                buildList {
+                    add(
+                        QuickAction(Icons.Rounded.Notes, "纯文本") {
+                            clipboard.setText(AnnotatedString(replyPlain))
+                            Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    firstCodeBlock(turn.finalAnswerText)?.let { code ->
+                        add(
+                            QuickAction(Icons.Rounded.DataObject, "代码") {
+                                clipboard.setText(AnnotatedString(code))
+                                Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                    }
+                    if (onForkFromMessage != null) {
+                        add(
+                            QuickAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉") {
+                                onForkFromMessage(turn.finalAnswerMessageId, turn.finalAnswerText.trim().take(80))
+                            },
+                        )
+                    }
+                },
+            onDismiss = { menuAnchor = null },
         )
     }
 }

@@ -38,7 +38,7 @@ object MessageSegments {
             prose.toString().split(Regex("""\n\s*\n""")).forEach { paragraph ->
                 paragraph.trim().takeIf { it.isNotEmpty() }?.let { p ->
                     if (p.length <= MAX_SEGMENT_CHARS) {
-                        out += p
+                        out += degradeProse(p)
                     } else {
                         p
                             .split(SENTENCE_END)
@@ -46,10 +46,10 @@ object MessageSegments {
                             .filter { it.isNotEmpty() }
                             .forEach { sentence ->
                                 if (sentence.length <= MAX_SEGMENT_CHARS) {
-                                    out += sentence
+                                    out += degradeProse(sentence)
                                 } else {
                                     // 超长单句再按硬长度切，避免一条就占满屏幕。
-                                    sentence.chunked(MAX_SEGMENT_CHARS).forEach { out += it.trim() }
+                                    sentence.chunked(MAX_SEGMENT_CHARS).forEach { out += degradeProse(it.trim()) }
                                 }
                             }
                     }
@@ -94,6 +94,12 @@ object MessageSegments {
         flushProse()
         return out.filter { it.isNotBlank() }
     }
+
+    /**
+     * 片段是直接展示给人看的，所以散文部分要顺手去掉 `##`、`**`、反引号这类
+     * 排版标记（否则面板里满屏井号和星号）；代码片段不经过这一步，保持原样。
+     */
+    private fun degradeProse(text: String): String = MarkdownPlainText.convert(text).ifBlank { text }
 
     /** 选中的片段合并成待复制文本：段间空一行，保持可读性。 */
     fun join(segments: List<String>): String = segments.joinToString("\n\n")

@@ -84,6 +84,14 @@ class MessageSegmentsTest {
     }
 
     @Test
+    fun segmentsAreDisplayReadyWithoutMarkup() {
+        val segs = MessageSegments.split("## 标题\n\n**加粗**的句子，带 `code` 内联。\n\n```kotlin\nval a = 1\n```")
+        assertTrue(segs.none { it.contains("##") || it.contains("**") || it.contains("`") })
+        assertTrue(segs.contains("标题"))
+        assertTrue("代码片段内容必须保留", segs.any { it.contains("val a = 1") })
+    }
+
+    @Test
     fun joinUsesBlankLineBetweenSegments() {
         assertEquals("a\n\nb", MessageSegments.join(listOf("a", "b")))
     }

@@ -54,3 +54,37 @@ class MarkdownPlainTextTest {
         assertEquals("echo hi", MarkdownPlainText.convert("```bash\necho hi\n```"))
     }
 }
+
+class MessageSegmentsTest {
+    @Test
+    fun splitsParagraphsAndKeepsCodeBlockWhole() {
+        val md =
+            """
+            第一段。
+
+            第二段。
+
+            ```kotlin
+            val a = 1
+            val b = 2
+            ```
+            """.trimIndent()
+        val segs = MessageSegments.split(md)
+        assertEquals(listOf("第一段。", "第二段。", "val a = 1\nval b = 2"), segs)
+    }
+
+    @Test
+    fun longParagraphSplitsOnSentenceEndAndDropsHiddenComments() {
+        val body = "甲".repeat(120) + "。" + "乙".repeat(120) + "！"
+        val segs = MessageSegments.split("$body\n\n<!--apsis-next: 下一步-->")
+        assertEquals(2, segs.size)
+        assertTrue(segs[0].endsWith("。"))
+        assertTrue(segs[1].endsWith("！"))
+        assertFalse(segs.joinToString().contains("apsis-next"))
+    }
+
+    @Test
+    fun joinUsesBlankLineBetweenSegments() {
+        assertEquals("a\n\nb", MessageSegments.join(listOf("a", "b")))
+    }
+}

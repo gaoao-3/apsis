@@ -37,6 +37,8 @@ import dev.keycode.app.ui.components.PiBrandBadge
 import dev.keycode.app.ui.components.NextStepExtractor
 import dev.keycode.app.ui.components.MarkdownPlainText
 import dev.keycode.app.ui.components.MessageQuickMenu
+import dev.keycode.app.ui.components.MessageSegmentSheet
+import dev.keycode.app.ui.components.MessageSegments
 import dev.keycode.app.ui.components.QuickAction
 import dev.keycode.app.ui.components.processTextWithSystem
 import dev.keycode.app.ui.components.sharePlainText
@@ -274,6 +276,8 @@ internal fun MessageItem(
     onOpenArtifact: ((String) -> Unit)? = null,
     /** 点击用户消息附件时的统一预览回调（由 ChatScreen 承载下载与缓存）。 */
     onPreviewAttachment: ((AttachmentRef) -> Unit)? = null,
+    /** 「转发 / 翻译」把内容送进输入框；没有就退化成复制到剪贴板。 */
+    onQuoteText: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
@@ -294,6 +298,7 @@ internal fun MessageItem(
                 NextStepExtractor.stripNextStepComments(message.text)
             }
             var menuAnchor by remember { mutableStateOf<Offset?>(null) }
+            var segmentText by remember { mutableStateOf<String?>(null) }
             var msgWidthPx by remember { mutableStateOf(0f) }
             var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
             val activeBubblePack = LocalActiveThemePack.current
@@ -481,10 +486,14 @@ internal fun MessageItem(
                                 Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                             },
                             QuickAction(Icons.Rounded.Forward, "转发") {
-                                sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
+                                onQuoteText?.invoke(copyableText)
+                                    ?: clipboard.setText(AnnotatedString(copyableText))
+                                Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
                             },
                             QuickAction(Icons.Rounded.Translate, "翻译") {
-                                processTextWithSystem(context, MarkdownPlainText.convert(copyableText))
+                                onQuoteText?.invoke(translationPrompt(copyableText))
+                                    ?: clipboard.setText(AnnotatedString(copyableText))
+                                Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
                             },
                         ),
                     moreActions =
@@ -495,6 +504,28 @@ internal fun MessageItem(
                             },
                         ),
                     onDismiss = { menuAnchor = null },
+                )
+            }
+            segmentText?.let { raw ->
+                MessageSegmentSheet(
+                    segments = MessageSegments.split(raw),
+                    onDismiss = { segmentText = null },
+                    onCopy = { picked ->
+                        clipboard.setText(AnnotatedString(MessageSegments.join(picked)))
+                        segmentText = null
+                        Toast.makeText(context, "已复制 ${picked.size} 段", Toast.LENGTH_SHORT).show()
+                    },
+                    onCopyPlain = { picked ->
+                        clipboard.setText(AnnotatedString(MarkdownPlainText.convert(MessageSegments.join(picked))))
+                        segmentText = null
+                        Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                    },
+                    onQuote = onQuoteText?.let { cb ->
+                        { joined: String ->
+                            cb(joined)
+                            segmentText = null
+                        }
+                    },
                 )
             }
             previewAttachment?.let { attachment ->
@@ -521,7 +552,7 @@ internal fun MessageItem(
 
         else -> {
             var menuAnchor by remember { mutableStateOf<Offset?>(null) }
-            var selectionArmed by remember { mutableStateOf(false) }
+            var segmentText by remember { mutableStateOf<String?>(null) }
             // 复制/引用一律用剔除隐藏注释后的文本：MarkdownView 渲染时自己会 sanitize，
             // 但剪贴板拿的是原始 markdown，不处理就会把 <!--apsis-next: ...--> 一起复制出去。
             val copyableText = remember(message.text) {
@@ -532,12 +563,8 @@ internal fun MessageItem(
                 modifier =
                     modifier
                         .fillMaxWidth()
-                        .pointerInput(message.id, selectionArmed) {
-                            detectTapGestures(
-                                // 已经进入「部分选中」时，长按归系统选择，别再弹菜单抢焦点。
-                                onLongPress = { if (!selectionArmed) menuAnchor = it },
-                                onTap = { if (selectionArmed) selectionArmed = false },
-                            )
+                        .pointerInput(message.id) {
+                            detectTapGestures(onLongPress = { menuAnchor = it })
                         },
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -587,8 +614,6 @@ internal fun MessageItem(
                             wrapCode = codeBlockWrap,
                             fontSize = fontSize,
                             onRunCode = onRunCode,
-                            // 只有点了「部分选中」才交给系统选择，平时长按压在菜单手里。
-                            selectable = selectionArmed,
                         )
                     }
                 }
@@ -658,14 +683,17 @@ internal fun MessageItem(
                                 Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                             },
                             QuickAction(Icons.Rounded.Forward, "转发") {
-                                sharePlainText(context, "Apsis 回复", MarkdownPlainText.convert(copyableText))
+                                onQuoteText?.invoke(copyableText)
+                                    ?: clipboard.setText(AnnotatedString(copyableText))
+                                Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
                             },
                             QuickAction(Icons.Rounded.TextFields, "部分选中") {
-                                selectionArmed = true
-                                Toast.makeText(context, "拖动选择文字", Toast.LENGTH_SHORT).show()
+                                segmentText = copyableText
                             },
                             QuickAction(Icons.Rounded.Translate, "翻译") {
-                                processTextWithSystem(context, MarkdownPlainText.convert(copyableText))
+                                onQuoteText?.invoke(translationPrompt(copyableText))
+                                    ?: clipboard.setText(AnnotatedString(copyableText))
+                                Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
                             },
                         ),
                     moreActions =
@@ -686,6 +714,28 @@ internal fun MessageItem(
                             }
                         },
                     onDismiss = { menuAnchor = null },
+                )
+            }
+            segmentText?.let { raw ->
+                MessageSegmentSheet(
+                    segments = MessageSegments.split(raw),
+                    onDismiss = { segmentText = null },
+                    onCopy = { picked ->
+                        clipboard.setText(AnnotatedString(MessageSegments.join(picked)))
+                        segmentText = null
+                        Toast.makeText(context, "已复制 ${picked.size} 段", Toast.LENGTH_SHORT).show()
+                    },
+                    onCopyPlain = { picked ->
+                        clipboard.setText(AnnotatedString(MarkdownPlainText.convert(MessageSegments.join(picked))))
+                        segmentText = null
+                        Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                    },
+                    onQuote = onQuoteText?.let { cb ->
+                        { joined: String ->
+                            cb(joined)
+                            segmentText = null
+                        }
+                    },
                 )
             }
         }
@@ -793,7 +843,7 @@ internal fun AssistantTurnItem(
     }
 
     var menuAnchor by remember(turn.id) { mutableStateOf<Offset?>(null) }
-    var selectionArmed by remember(turn.id) { mutableStateOf(false) }
+    var segmentText by remember(turn.id) { mutableStateOf<String?>(null) }
 
     val displayAnswerText =
         if (turn.isStreamingText) {
@@ -813,12 +863,8 @@ internal fun AssistantTurnItem(
         modifier =
             modifier
                 .fillMaxWidth()
-                .pointerInput(turn.id, selectionArmed) {
-                    detectTapGestures(
-                        // 已经进入「部分选中」时，长按归系统选择，别再弹菜单抢焦点。
-                        onLongPress = { if (!selectionArmed) menuAnchor = it },
-                        onTap = { if (selectionArmed) selectionArmed = false },
-                    )
+                .pointerInput(turn.id) {
+                    detectTapGestures(onLongPress = { menuAnchor = it })
                 },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -899,8 +945,6 @@ internal fun AssistantTurnItem(
                         wrapCode = codeBlockWrap,
                         fontSize = fontSize,
                         onRunCode = onRunCode,
-                        // 只有点了「部分选中」才交给系统选择，平时长按压在菜单手里。
-                        selectable = selectionArmed,
                     )
                 }
             }
@@ -1026,13 +1070,17 @@ internal fun AssistantTurnItem(
                     )
                     add(
                         QuickAction(Icons.Rounded.Forward, "转发") {
-                            sharePlainText(context, "Apsis 回复", replyPlain)
+                            if (onQuoteText != null) {
+                                onQuoteText(turn.finalAnswerText)
+                            } else {
+                                clipboard.setText(AnnotatedString(turn.finalAnswerText))
+                            }
+                            Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
                         },
                     )
                     add(
                         QuickAction(Icons.Rounded.TextFields, "部分选中") {
-                            selectionArmed = true
-                            Toast.makeText(context, "拖动选择文字", Toast.LENGTH_SHORT).show()
+                            segmentText = NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
                         },
                     )
                     if (onQuoteText != null) {
@@ -1044,7 +1092,12 @@ internal fun AssistantTurnItem(
                     }
                     add(
                         QuickAction(Icons.Rounded.Translate, "翻译") {
-                            processTextWithSystem(context, replyPlain)
+                            if (onQuoteText != null) {
+                                onQuoteText(translationPrompt(turn.finalAnswerText))
+                            } else {
+                                clipboard.setText(AnnotatedString(turn.finalAnswerText))
+                            }
+                            Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
                         },
                     )
                 },
@@ -1075,6 +1128,37 @@ internal fun AssistantTurnItem(
             onDismiss = { menuAnchor = null },
         )
     }
+    segmentText?.let { raw ->
+        MessageSegmentSheet(
+            segments = MessageSegments.split(raw),
+            onDismiss = { segmentText = null },
+            onCopy = { picked ->
+                clipboard.setText(AnnotatedString(MessageSegments.join(picked)))
+                segmentText = null
+                Toast.makeText(context, "已复制 ${picked.size} 段", Toast.LENGTH_SHORT).show()
+            },
+            onCopyPlain = { picked ->
+                clipboard.setText(AnnotatedString(MarkdownPlainText.convert(MessageSegments.join(picked))))
+                segmentText = null
+                Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+            },
+            onQuote = onQuoteText?.let { cb ->
+                { joined: String ->
+                    cb(joined)
+                    segmentText = null
+                }
+            },
+        )
+    }
+}
+
+
+/** 把一段正文包成「让当前模型翻译」的指令，放进输入框由用户确认再发。 */
+private fun translationPrompt(text: String): String {
+    val body = MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(text))
+    val hasCjk = body.any { it.code in 0x4E00..0x9FFF }
+    val target = if (hasCjk) "英文" else "中文"
+    return "把下面这段内容翻译成$target，只给译文，保留代码块与专有名词：\n\n$body"
 }
 
 @Composable

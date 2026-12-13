@@ -1103,6 +1103,7 @@ fun ChatScreen(
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
                                     onOpenArtifact = { id -> openArtifactId = id },
                                     onPreviewAttachment = { att -> previewingAttachment = att },
+                                    onQuoteText = { md -> quoteSourceMarkdown = md },
                                 )
                             }
 
@@ -1119,6 +1120,7 @@ fun ChatScreen(
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
                                     onOpenArtifact = { id -> openArtifactId = id },
                                     onPreviewAttachment = { att -> previewingAttachment = att },
+                                    onQuoteText = { md -> quoteSourceMarkdown = md },
                                 )
                             }
 

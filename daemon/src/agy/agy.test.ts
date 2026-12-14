@@ -553,12 +553,14 @@ test("BypassSandbox 参数被识别为沙盒突破", () => {
   assert.equal(extractBypassSandbox("BypassSandbox: true"), false);
 });
 
-test("agy 模式名与描述统一汉化，未知 id 保留 agy 原文", () => {
-  // agy 自己返回的是英文（Auto / Accept edits），对外暴露前必须汉化。
+test("agy 模式名与描述统一汉化，过滤 plan、支持托管模式并保留未知 id 原文", () => {
+  // agy 自己返回的是英文（Auto / Accept edits / Auto edit / YOLO），对外暴露前必须汉化并过滤 plan。
   const localized = localizeAgyModes([
     { id: "default", name: "Default", description: "Ask before acting" },
     { id: "accept-edits", name: "Accept edits" },
+    { id: "auto_edit", name: "Auto edit" },
     { id: "auto", name: "Auto", description: "Auto-approve everything" },
+    { id: "yolo", name: "YOLO" },
     { id: "plan", name: "Plan" },
     { id: "fast", name: "Fast" },
     { id: "brand-new-mode", name: "Brand new", description: "Keep me" },
@@ -568,23 +570,33 @@ test("agy 模式名与描述统一汉化，未知 id 保留 agy 原文", () => {
     [
       ["default", "默认"],
       ["accept-edits", "自动接受编辑"],
+      ["auto_edit", "自动接受编辑"],
       ["auto", "自动"],
-      ["plan", "计划"],
+      ["yolo", "全放行"],
       ["fast", "快速"],
       ["brand-new-mode", "Brand new"],
     ],
   );
   assert.equal(localized[0]?.description, "执行前先询问，按权限设置放行");
-  assert.equal(localized[5]?.description, "Keep me");
+  assert.equal(localized[6]?.description, "Keep me");
 
-  // 兜底列表同样汉化，且英文原名不再泄漏到界面。
-  const fallback = getFallbackAgyModes(true);
+  // 兜底列表同样汉化且不含 plan（区分 CLI 与托管版）。
+  const fallbackCli = getFallbackAgyModes(true, false);
   assert.deepEqual(
-    fallback.map((mode) => mode.name),
-    ["默认", "自动接受编辑", "自动", "计划"],
+    fallbackCli.map((mode) => mode.name),
+    ["默认", "自动接受编辑", "自动"],
   );
-  assert.equal(fallback.every((mode) => !/^[A-Za-z ]+$/.test(mode.name ?? "")), true);
-  assert.equal(localizeAgyMode({ id: "plan" }).name, "计划");
+  const fallbackManaged = getFallbackAgyModes(false, true);
+  assert.deepEqual(
+    fallbackManaged.map((mode) => [mode.id, mode.name]),
+    [
+      ["default", "默认"],
+      ["auto_edit", "自动接受编辑"],
+      ["yolo", "全放行"],
+    ],
+  );
+  assert.equal(fallbackCli.every((mode) => !/^[A-Za-z ]+$/.test(mode.name ?? "")), true);
+  assert.equal(localizeAgyMode({ id: "yolo" }).name, "全放行");
 });
 
 
@@ -862,12 +874,33 @@ test("shouldAutoApproveAgyPermission 在原生 auto 模式下尊重 agy 升级�
     }),
     true,
   );
+  // 托管版 auto_edit 仅自动放行编辑；yolo 自动放行（除非 permission=ask 或触发升级审查）
+  assert.equal(
+    shouldAutoApproveAgyPermission({
+      permission: "follow",
+      globalAutoApprove: false,
+      currentModeId: "auto_edit",
+      isQuestion: false,
+      toolKind: "edit",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldAutoApproveAgyPermission({
+      permission: "follow",
+      globalAutoApprove: false,
+      currentModeId: "yolo",
+      isQuestion: false,
+      toolKind: "command",
+    }),
+    true,
+  );
   // 原生提问绝不自动放行
   assert.equal(
     shouldAutoApproveAgyPermission({
       permission: "auto",
       globalAutoApprove: true,
-      currentModeId: "plan",
+      currentModeId: "yolo",
       isQuestion: true,
       toolKind: "question",
     }),
@@ -2325,7 +2358,7 @@ test("AgySessionManager 在 pending 态定位真实行号 Diff 并清洗大载�
   }
 });
 
-test("onNotification 过滤 isReplay / 串台 sessionId / 握手前重放噪音，且 additionalDirectories 包含 uploadsDir", () => {
+test("onNotification 过滤 isReplay / 串台 sessionId / 握手前重放噪音，且 additionalDirectories 不包含 uploadsDir", () => {
   const { manager, db, dir, cleanup } = makeTestManager();
   try {
     const wsDir = path.join(dir, "workspace");
@@ -2344,11 +2377,12 @@ test("onNotification 过滤 isReplay / 串台 sessionId / 握手前重放噪音�
       resolveAdditionalDirectories(summary: { projectId: string | null }, cwd: string): string[];
     };
 
-    // 1. additionalDirectories 应包含存在的 uploadsDir
+    // 1. 对齐上游 #37997：additionalDirectories 不应纳入 uploadsDir，避免扰乱工作区 cwd 边界判定
     const extraDirs = internals.resolveAdditionalDirectories({ projectId: null }, wsDir);
-    assert.ok(
+    assert.equal(
       extraDirs.some((d) => d.endsWith(`${path.sep}uploads`) || d === path.resolve(dir, "uploads")),
-      `additionalDirectories 应包含 uploadsDir，实际: ${JSON.stringify(extraDirs)}`,
+      false,
+      `additionalDirectories 不应包含 uploadsDir，实际: ${JSON.stringify(extraDirs)}`,
     );
 
     const session: Record<string, unknown> = {
@@ -2629,6 +2663,200 @@ test("AgySessionManager 消费 ACP compaction_update/compaction_summary_chunk �
     const finalMsgs = db.listMessages(thread.id);
     assert.equal(finalMsgs[finalMsgs.length - 1]?.role, "system");
     assert.match(finalMsgs[finalMsgs.length - 1]?.text ?? "", /已浓缩 2 条历史消息/);
+
+    // 3. clearThreadContext 必须清除残留 contextSeed
+    await manager.clearThreadContext(thread.id);
+    assert.equal(db.getContextSeed(thread.id), null);
+
+    // 4. 压缩进行中禁止并发 sendMessage，且子进程意外退出必须复位 isCompacting=false
+    internals.sessions.set(thread.id, session);
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-compact-1",
+      update: { sessionUpdate: "compaction_update", status: "started" },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.isCompacting, true);
+    await assert.rejects(
+      () => manager.sendMessage({ threadId: thread.id, text: "hello during compact", mode: "auto" }),
+      /正在压缩历史上下文/,
+    );
+    (internals as unknown as { onProcessExit(s: Record<string, unknown>, reason: string): void }).onProcessExit(
+      session,
+      "crashed during compaction",
+    );
+    assert.equal(db.getThreadSummary(thread.id)?.isCompacting, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("sanitizeAcpStderrExcerpt 脱敏 JSON 凭据字段与 API Key 环境变量", () => {
+  const sample = `GEMINI_API_KEY=AIzaSecretValue123456789012345 {"refresh_token":"1//secret-refresh","access_token":"tok_abc"}`;
+  const redacted = sanitizeAcpStderrExcerpt(sample);
+  assert.doesNotMatch(redacted, /AIzaSecretValue/);
+  assert.doesNotMatch(redacted, /secret-refresh/);
+  assert.doesNotMatch(redacted, /tok_abc/);
+});
+
+test("AgySessionManager 托管版 isAvailable、分组模型 ACP 探针与托管目录遥测路径", async () => {
+  const { manager, dir, cleanup } = makeTestManager();
+  try {
+    assert.equal(manager.isAvailable(), false);
+
+    const binDir = path.join(dir, "antigravity", "runtime", "1.4.5");
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeServer = path.join(binDir, "agy_acp_server.par");
+    const fakeScript = path.join(binDir, "probe-server.mjs");
+    const fakeHarness = path.join(binDir, "localharness_external");
+    fs.writeFileSync(fakeHarness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(
+      fakeServer,
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeScript)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const probeSid = "12345678-1234-4123-8123-1234567890ab";
+    fs.writeFileSync(
+      fakeScript,
+      `import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "antigravity-acp", version: "1.4.5" } } }) + "\\n");
+  } else if (msg.method === "authenticate") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+  } else if (msg.method === "session/new") {
+    const convDir = path.join(process.env.GEMINI_HOME, "antigravity-acp", "conversations");
+    fs.mkdirSync(convDir, { recursive: true });
+    fs.writeFileSync(path.join(convDir, "${probeSid}.db"), "fake");
+    fs.writeFileSync(path.join(convDir, "${probeSid}.meta"), JSON.stringify({ cwd: msg.params.cwd }));
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "${probeSid}",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            currentValue: "gemini-4-neon",
+            options: [
+              { group: "Google", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }] },
+              { group: "Anthropic", options: [{ value: "claude-sonnet-5", name: "Claude Sonnet 5" }] },
+            ],
+          },
+          {
+            id: "thought_level",
+            category: "thought_level",
+            currentValue: "high",
+            options: [{ value: "low" }, { value: "high" }],
+          },
+        ],
+      },
+    }) + "\\n");
+  } else if (msg.method === "session/close") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+
+    await manager.managedRuntime.updateConfig({ authMethod: "gemini-api-key", apiKey: "AIza-probe-key" });
+    assert.equal(manager.isAvailable(), true);
+
+    const models = await manager.listModels(true);
+    assert.deepEqual(
+      models.map((m) => [m.modelId, m.name]),
+      [
+        ["gemini-4-neon", "Gemini 4 Neon"],
+        ["claude-sonnet-5", "Claude Sonnet 5"],
+      ],
+    );
+    // 一次性探针会话的 .db / .meta 必须已被自动清理
+    const probeDb = path.join(manager.managedRuntime.acpDir, "conversations", `${probeSid}.db`);
+    assert.equal(fs.existsSync(probeDb), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("config_option_update 校验思考档位并更新分组模型缓存，current_mode_update 不落库 plan", () => {
+  const { manager, db, dir, cleanup } = makeTestManager();
+  try {
+    const thread = db.createThread({
+      projectId: null,
+      title: "update-guard",
+      cwd: dir,
+      engine: "agy",
+    });
+    const internals = manager as unknown as {
+      sessions: Map<string, Record<string, unknown>>;
+      onNotification(session: Record<string, unknown>, method: string, params: unknown): void;
+    };
+    const session: Record<string, unknown> = {
+      threadId: thread.id,
+      channelId: "agy",
+      proc: { isClosed: false, notify() {}, kill() {} },
+      sessionId: "s-guard-1",
+      cwd: dir,
+      accountId: null,
+      homePath: null,
+      profileDir: null,
+      modelId: null,
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.sessions.set(thread.id, session);
+
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-guard-1",
+      update: {
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "model",
+            currentValue: "gemini-4-neon",
+            options: [{ group: "G", options: [{ value: "gemini-4-neon", name: "Gemini 4" }] }],
+          },
+          {
+            id: "thought_level",
+            category: "thought_level",
+            currentValue: "not-a-valid-level",
+            options: [{ value: "low" }, { value: "high" }],
+          },
+        ],
+      },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.modelId, "gemini-4-neon");
+    assert.notEqual(db.getThreadSummary(thread.id)?.thinkingLevel, "not-a-valid-level");
+    assert.deepEqual(manager.getAvailableThinkingLevels(thread.id), ["low", "high"]);
+
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-guard-1",
+      update: { sessionUpdate: "current_mode_update", currentModeId: "plan" },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.agyMode, null);
+
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-guard-1",
+      update: { sessionUpdate: "current_mode_update", currentModeId: "auto_edit" },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.agyMode, "auto_edit");
   } finally {
     cleanup();
   }

@@ -149,7 +149,8 @@ internal fun AntigravityManagedPanel(
                 }
             val sourceLabel =
                 when (runtime?.source) {
-                    "managed" -> "托管版 agy_acp_server v${runtime.activeVersion ?: runtime.managedVersion}"
+                    "managed" -> "托管版 Antigravity v${runtime.activeVersion ?: runtime.managedVersion}"
+                    "path" -> "宿主机 PATH agy${runtime.activeVersion?.let { " v$it" }.orEmpty()}"
                     "custom" -> "自定义二进制"
                     else -> "尚未安装托管运行时"
                 }
@@ -182,12 +183,14 @@ internal fun AntigravityManagedPanel(
                         val sub =
                             when {
                                 runtime == null -> "正在查询宿主机运行态…"
+                                runtime.installed && runtime.updateAvailable && !runtime.latestVersion.isNullOrBlank() ->
+                                    "发现官方新版 v${runtime.latestVersion} · ${runtime.executablePath.orEmpty()}"
                                 runtime.installed -> runtime.executablePath.orEmpty()
                                 runtime.downloadBytes != null -> {
                                     val mb = runtime.downloadBytes / (1024 * 1024)
-                                    "官方 ACP Registry v${runtime.managedVersion}（下载约 ${mb} MB，SHA-256 校验）"
+                                    "官方动态清单 v${runtime.managedVersion}（下载约 ${mb} MB，SHA-512 校验）"
                                 }
-                                else -> "当前宿主机平台不支持自动托管，请手动指定二进制路径"
+                                else -> "官方动态清单自动拉取最新单二进制（SHA-512 校验）"
                             }
                         Text(
                             text = sub,
@@ -258,7 +261,32 @@ internal fun AntigravityManagedPanel(
                         Text("取消下载")
                     }
                 } else {
-                    if (runtime?.managedInstalled != true && runtime?.platformSupported != false) {
+                    if (runtime?.updateAvailable == true && runtime.platformSupported) {
+                        Button(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    store
+                                        .installAntigravityRuntime(forceUpdate = true)
+                                        .onSuccess {
+                                            Toast.makeText(
+                                                context,
+                                                "正在升级托管运行时至 v${runtime.latestVersion ?: runtime.managedVersion}",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "启动升级失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            },
+                            enabled = !state.antigravityRuntimeBusy,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("升级至 v${runtime.latestVersion ?: runtime.managedVersion}", maxLines = 1)
+                        }
+                    } else if (runtime?.managedInstalled != true && runtime?.platformSupported != false) {
                         Button(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -280,6 +308,32 @@ internal fun AntigravityManagedPanel(
                             Text("安装托管运行时", maxLines = 1)
                         }
                     }
+                    if (runtime?.platformSupported == true && runtime.managedInstalled && !runtime.updateAvailable) {
+                        OutlinedButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    store
+                                        .checkAntigravityRuntimeUpdate()
+                                        .onSuccess { res ->
+                                            val msg =
+                                                if (res.runtime.updateAvailable && !res.runtime.latestVersion.isNullOrBlank()) {
+                                                    "发现官方新版 v${res.runtime.latestVersion}"
+                                                } else {
+                                                    "已是官方最新版本 (v${res.runtime.latestVersion ?: res.runtime.activeVersion ?: res.runtime.managedVersion})"
+                                                }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "检查更新失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            },
+                            enabled = !state.antigravityRuntimeBusy,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("检查更新", maxLines = 1)
+                        }
+                    }
                     if (runtime?.managedInstalled == true) {
                         OutlinedButton(
                             onClick = { showUninstallConfirm = true },
@@ -289,7 +343,7 @@ internal fun AntigravityManagedPanel(
                         ) {
                             Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("移除托管运行时", maxLines = 1)
+                            Text("移除托管", maxLines = 1)
                         }
                     }
                 }
@@ -316,7 +370,7 @@ internal fun AntigravityManagedPanel(
                     Text(
                         text =
                             if (binaryPathDraft.isBlank()) {
-                                "留空默认走托管版 agy_acp_server.par"
+                                "留空默认走托管单二进制 / PATH agy CLI"
                             } else {
                                 binaryPathDraft
                             },
@@ -338,7 +392,7 @@ internal fun AntigravityManagedPanel(
                     value = binaryPathDraft,
                     onValueChange = { binaryPathDraft = it },
                     label = { Text("可执行文件路径（留空恢复托管）") },
-                    placeholder = { Text("/path/to/agy_acp_server.par 或 /usr/local/bin/agy") },
+                    placeholder = { Text("/usr/local/bin/agy 或自定义 antigravity 路径") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -557,8 +611,9 @@ internal fun AntigravityManagedPanel(
                                 apiKeyDraft = ""
                             }
 
+                            val isBrowserMethod = authMethodDraft == "oauth-personal" || authMethodDraft == "oauth-business"
                             store
-                                .startAntigravityAuth()
+                                .startAntigravityAuth(forceRelogin = signedIn && isBrowserMethod)
                                 .onSuccess { res ->
                                     if (res.auth.usesBrowser && res.auth.phase in setOf("starting", "waiting", "verifying")) {
                                         showAuthDialog = true
@@ -693,18 +748,25 @@ private fun AntigravityManagedAuthDialog(
     var callbackDraft by remember(auth.flowId) { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var completedNotified by remember(auth.flowId) { mutableStateOf(false) }
+
+    fun notifyCompletedOnce() {
+        if (completedNotified) return
+        completedNotified = true
+        onCompleted()
+    }
 
     // 轮询登录状态（拿到链接或完成认证自动推进）
     LaunchedEffect(auth.flowId, auth.phase) {
         if (auth.phase == "authenticated") {
-            onCompleted()
+            notifyCompletedOnce()
             return@LaunchedEffect
         }
         while (auth.phase in setOf("starting", "waiting", "verifying")) {
             delay(1500)
             val res = store.refreshAntigravityAuthStatus().getOrNull()?.auth ?: continue
             if (res.phase == "authenticated") {
-                onCompleted()
+                notifyCompletedOnce()
                 return@LaunchedEffect
             }
             if (res.phase == "error") {
@@ -718,9 +780,15 @@ private fun AntigravityManagedAuthDialog(
         onDismissRequest = onDismiss,
         title = { Text("Google 账号远端登录") },
         text = {
+            val isCodeLogin = auth.authMode == "code"
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "1. 打开下方 Google 登录页并授权；\n2. 跳转后浏览器会停在无法访问的 127.0.0.1 地址，复制完整地址栏链接贴回下方即可。",
+                    text =
+                        if (isCodeLogin) {
+                            "1. 打开下方 Google 登录页并授权；\n2. 授权成功后复制页面显示的授权码（或完整回调地址）贴回下方即可。"
+                        } else {
+                            "1. 打开下方 Google 登录页并授权；\n2. 跳转后浏览器会停在无法访问的 127.0.0.1 地址，复制完整地址栏链接贴回下方即可。"
+                        },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
                 )
@@ -744,8 +812,18 @@ private fun AntigravityManagedAuthDialog(
                     ) {
                         Button(
                             onClick = {
+                                val parsed = runCatching { Uri.parse(url) }.getOrNull()
+                                val isTrustedGoogleOAuth =
+                                    parsed != null &&
+                                        parsed.scheme.equals("https", ignoreCase = true) &&
+                                        parsed.host.equals("accounts.google.com", ignoreCase = true) &&
+                                        (parsed.path == "/o/oauth2/v2/auth" || parsed.path == "/o/oauth2/auth")
+                                if (!isTrustedGoogleOAuth) {
+                                    Toast.makeText(context, "登录链接未通过安全域名校验，已拒绝打开", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
                                 runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
                                 }.onFailure {
                                     Toast.makeText(context, "无法拉起浏览器，请复制链接打开", Toast.LENGTH_SHORT).show()
                                 }
@@ -773,8 +851,16 @@ private fun AntigravityManagedAuthDialog(
                             callbackDraft = it
                             errorText = null
                         },
-                        label = { Text("粘贴 127.0.0.1 回跳链接") },
-                        placeholder = { Text("http://127.0.0.1:xxxxx/?state=...&code=...") },
+                        label = { Text(if (isCodeLogin) "粘贴授权码或回调链接" else "粘贴 127.0.0.1 回跳链接") },
+                        placeholder = {
+                            Text(
+                                if (isCodeLogin) {
+                                    "4/0A... 或 https://antigravity.google/oauth-callback?..."
+                                } else {
+                                    "http://127.0.0.1:xxxxx/?state=...&code=..."
+                                },
+                            )
+                        },
                         minLines = 2,
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
@@ -801,11 +887,17 @@ private fun AntigravityManagedAuthDialog(
             }
         },
         confirmButton = {
+            val isCodeLogin = auth.authMode == "code"
             Button(
                 onClick = {
                     val trimmed = callbackDraft.trim()
                     if (trimmed.isEmpty()) {
-                        errorText = "请先粘贴完整的 127.0.0.1 回跳链接"
+                        errorText =
+                            if (isCodeLogin) {
+                                "请先粘贴授权码或完整回调链接"
+                            } else {
+                                "请先粘贴完整的 127.0.0.1 回跳链接"
+                            }
                         return@Button
                     }
                     submitting = true
@@ -821,7 +913,13 @@ private fun AntigravityManagedAuthDialog(
                 },
                 enabled = !submitting && !auth.authorizationUrl.isNullOrBlank() && auth.phase != "verifying",
             ) {
-                Text(if (submitting) "提交中…" else "提交回调")
+                Text(
+                    when {
+                        submitting -> "提交中…"
+                        isCodeLogin -> "提交授权码"
+                        else -> "提交回调"
+                    },
+                )
             }
         },
         dismissButton = {

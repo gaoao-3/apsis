@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 
 /**
  * Antigravity 编辑工具（`replace_file_content` / `multi_replace_file_content`）实时 Diff 行号定位器
@@ -14,6 +15,8 @@ const EDIT_DIFF_BUDGET = 1_000;
 const EDIT_TEXT_BUDGET = 256 * 1024;
 const MAX_LCS_CELLS = 200_000;
 const CONTEXT_LINES = 3;
+const MAX_NORMALIZE_DEPTH = 12;
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export const AGY_EDIT_DIFF_OMITTED = Symbol("AgyEditDiffOmitted");
 const SNIPPET_LABEL = " snippet, line unknown";
@@ -49,17 +52,19 @@ function toPositiveInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-function normalizePascalKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalizePascalKeys);
+function normalizePascalKeys(value: unknown, depth = 0): unknown {
+  if (depth > MAX_NORMALIZE_DEPTH) return undefined;
+  if (Array.isArray(value)) return value.map((item) => normalizePascalKeys(item, depth + 1));
   if (typeof value !== "object" || value === null) return value;
   const fields = value as Record<string, unknown>;
-  const result: Record<string, unknown> = {};
+  const result: Record<string, unknown> = Object.create(null);
   for (const [key, entry] of Object.entries(fields)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
     const pascal = PASCAL_KEYS[key];
     if (pascal === undefined) {
-      if (!(key in result)) result[key] = normalizePascalKeys(entry);
+      if (!(key in result)) result[key] = normalizePascalKeys(entry, depth + 1);
     } else if (fields[pascal] == null) {
-      result[pascal] = normalizePascalKeys(entry);
+      result[pascal] = normalizePascalKeys(entry, depth + 1);
     }
   }
   return result;
@@ -96,13 +101,30 @@ function parseEditChunks(rawInput: unknown): readonly ReplacementChunk[] | null 
   return single ? [single] : null;
 }
 
-/** 趁编辑尚未落盘读取原文件（仅限 <= 1MB 的普通文件）。 */
-export function readAgyPreEditFile(filePath: string): string | undefined {
+/** 趁编辑尚未落盘读取原文件（仅限 <= 1MB 的普通非软链文件，并支持限制在允许的工作区根内）。 */
+export function readAgyPreEditFile(filePath: string, allowedRoots?: readonly string[]): string | undefined {
   try {
-    const stat = fs.statSync(filePath);
-    return stat.isFile() && stat.size <= PRE_EDIT_FILE_LIMIT
-      ? fs.readFileSync(filePath, "utf8")
-      : undefined;
+    const resolvedPath =
+      !path.isAbsolute(filePath) && allowedRoots && allowedRoots.length > 0
+        ? path.resolve(allowedRoots[0]!, filePath)
+        : path.resolve(filePath);
+    const lstat = fs.lstatSync(resolvedPath);
+    if (!lstat.isFile() || lstat.isSymbolicLink() || lstat.size > PRE_EDIT_FILE_LIMIT) {
+      return undefined;
+    }
+    if (allowedRoots && allowedRoots.length > 0) {
+      const realTarget = fs.realpathSync(resolvedPath);
+      const insideAllowed = allowedRoots.some((root) => {
+        try {
+          const realRoot = fs.realpathSync(root);
+          return realTarget === realRoot || realTarget.startsWith(`${realRoot}${path.sep}`);
+        } catch {
+          return false;
+        }
+      });
+      if (!insideAllowed) return undefined;
+    }
+    return fs.readFileSync(resolvedPath, "utf8");
   } catch {
     return undefined;
   }

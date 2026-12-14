@@ -329,7 +329,7 @@ function unlinkHostSymlink(shadowTarget: string, hostTarget: string): void {
   }
 }
 
-function syncHostDirectoryChildren(shadowDir: string, hostDir: string, relPath: string): string[] {
+export function syncHostDirectoryChildren(shadowDir: string, hostDir: string, relPath = ""): string[] {
   try {
     const shadowStat = fs.lstatSync(shadowDir);
     if (!shadowStat.isDirectory() || shadowStat.isSymbolicLink()) return [];
@@ -654,6 +654,38 @@ function buildSandboxAllowRules(hostHome: string): Set<string> {
   return rules;
 }
 
+/** 把同一套沙盒规则幂等写进某个 `.gemini`（或 `--gemini-dir`）目录的三层 grant 文件，返回新增条数。 */
+export function applySandboxAllowRulesForGeminiDir(
+  targetGeminiDir: string,
+  appDataDirName: string,
+  hostHome: string,
+): number {
+  if (!hostHome) return 0;
+  const rules = buildSandboxAllowRules(hostHome);
+  let added = 0;
+  added += mergeAllowRulesIntoJsonFile(
+    path.join(targetGeminiDir, appDataDirName, "settings.json"),
+    ["permissions"],
+    rules,
+  );
+  added += mergeAllowRulesIntoJsonFile(
+    path.join(targetGeminiDir, "config", "config.json"),
+    ["userSettings", "globalPermissionGrants"],
+    rules,
+  );
+  added += mergeAllowRulesIntoJsonFile(
+    path.join(targetGeminiDir, "config", "projects", "default-cli-project.json"),
+    ["permissionGrants", "permissionGrants"],
+    rules,
+    {
+      id: "default-cli-project",
+      name: "CLI Project",
+      permissionGrants: { v2Migrated: true },
+    },
+  );
+  return added;
+}
+
 /** 把同一套沙盒规则幂等写进某个 HOME 的三层 grant 文件，返回新增条数。 */
 function applySandboxAllowRules(home: string, rules: ReadonlySet<string>): number {
   let added = 0;
@@ -681,13 +713,15 @@ function applySandboxAllowRules(home: string, rules: ReadonlySet<string>): numbe
 }
 
 /**
- * 将宿主 `.gemini/config/config.json` 中的 `plugins` 元数据补齐到影子 HOME（只增不覆写）：
- * 既保留宿主插件的安装来源/禁用状态，也不覆盖影子账号内单独调整过的插件设置。
+ * 将宿主 `.gemini/config/config.json` 中的 `plugins` 元数据补齐到目标 `.gemini` / `--gemini-dir`
+ * 目录（只增不覆写）：既保留宿主插件的安装来源/禁用状态，也不覆盖 profile 内单独调整过的插件设置。
  */
-function syncHostPluginConfigs(shadowHome: string, hostHome: string): number {
-  if (!hostHome || path.resolve(hostHome) === path.resolve(shadowHome)) return 0;
+export function syncHostPluginConfigsForGeminiDir(targetGeminiDir: string, hostHome: string): number {
+  if (!hostHome) return 0;
+  const hostGeminiDir = path.join(hostHome, ".gemini");
+  if (path.resolve(hostGeminiDir) === path.resolve(targetGeminiDir)) return 0;
 
-  const hostConfigPath = path.join(hostHome, ".gemini", "config", "config.json");
+  const hostConfigPath = path.join(hostGeminiDir, "config", "config.json");
   let hostPlugins: JsonObject;
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(hostConfigPath, "utf8"));
@@ -697,40 +731,111 @@ function syncHostPluginConfigs(shadowHome: string, hostHome: string): number {
     return 0;
   }
 
-  const shadowConfigPath = path.join(shadowHome, ".gemini", "config", "config.json");
-  let shadowRoot: JsonObject = {};
+  const targetConfigPath = path.join(targetGeminiDir, "config", "config.json");
+  let targetRoot: JsonObject = {};
   try {
-    const stat = fs.lstatSync(shadowConfigPath);
+    const stat = fs.lstatSync(targetConfigPath);
     if (!stat.isFile() || stat.isSymbolicLink()) return 0;
-    const parsed: unknown = JSON.parse(fs.readFileSync(shadowConfigPath, "utf8"));
+    const parsed: unknown = JSON.parse(fs.readFileSync(targetConfigPath, "utf8"));
     if (!isJsonObject(parsed)) return 0;
-    shadowRoot = parsed;
+    targetRoot = parsed;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code !== "ENOENT") return 0;
   }
 
-  let shadowPlugins: JsonObject;
-  if (shadowRoot.plugins === undefined) {
-    shadowPlugins = {};
-    shadowRoot.plugins = shadowPlugins;
-  } else if (isJsonObject(shadowRoot.plugins)) {
-    shadowPlugins = shadowRoot.plugins;
+  let targetPlugins: JsonObject;
+  if (targetRoot.plugins === undefined) {
+    targetPlugins = {};
+    targetRoot.plugins = targetPlugins;
+  } else if (isJsonObject(targetRoot.plugins)) {
+    targetPlugins = targetRoot.plugins;
   } else {
     return 0;
   }
 
-  const hostPluginsDir = path.join(hostHome, ".gemini", "config", "plugins");
+  const hostPluginsDir = path.join(hostGeminiDir, "config", "plugins");
   let added = 0;
   for (const [name, cfg] of Object.entries(hostPlugins)) {
-    if (shadowPlugins[name] !== undefined || !isJsonObject(cfg)) continue;
+    if (targetPlugins[name] !== undefined || !isJsonObject(cfg)) continue;
     if (name !== "swarm" && !fs.existsSync(path.join(hostPluginsDir, name))) continue;
-    shadowPlugins[name] = structuredClone(cfg);
+    targetPlugins[name] = structuredClone(cfg);
     added += 1;
   }
 
   if (added <= 0) return 0;
-  return writeJsonAtomic(shadowConfigPath, shadowRoot) ? added : 0;
+  return writeJsonAtomic(targetConfigPath, targetRoot) ? added : 0;
+}
+
+/**
+ * 在目标 `--gemini-dir` 的 `config/config.json` 中显式更新指定插件的 `enabled` 状态（保留其它字段），
+ * 用于能力中心切换插件开关时同步更新托管 profile。
+ */
+export function setHostPluginEnabledInGeminiDir(
+  targetGeminiDir: string,
+  pluginName: string,
+  enabled: boolean,
+  hostHome?: string,
+): boolean {
+  const cleanName = pluginName.trim();
+  if (!cleanName || !targetGeminiDir.trim()) return false;
+  if (hostHome && path.resolve(path.join(hostHome, ".gemini")) === path.resolve(targetGeminiDir)) {
+    return false;
+  }
+
+  const targetConfigPath = path.join(targetGeminiDir, "config", "config.json");
+  let targetRoot: JsonObject = {};
+  try {
+    const stat = fs.lstatSync(targetConfigPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    const parsed: unknown = JSON.parse(fs.readFileSync(targetConfigPath, "utf8"));
+    if (!isJsonObject(parsed)) return false;
+    targetRoot = parsed;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT") return false;
+  }
+
+  let targetPlugins: JsonObject;
+  if (targetRoot.plugins === undefined) {
+    targetPlugins = {};
+    targetRoot.plugins = targetPlugins;
+  } else if (isJsonObject(targetRoot.plugins)) {
+    targetPlugins = targetRoot.plugins;
+  } else {
+    return false;
+  }
+
+  const existing = targetPlugins[cleanName];
+  if (isJsonObject(existing)) {
+    targetPlugins[cleanName] = { ...existing, enabled };
+  } else {
+    let baseEntry: JsonObject = {};
+    if (hostHome) {
+      try {
+        const hostParsed: unknown = JSON.parse(
+          fs.readFileSync(path.join(hostHome, ".gemini", "config", "config.json"), "utf8"),
+        );
+        if (isJsonObject(hostParsed) && isJsonObject(hostParsed.plugins) && isJsonObject(hostParsed.plugins[cleanName])) {
+          baseEntry = structuredClone(hostParsed.plugins[cleanName] as JsonObject);
+        }
+      } catch {
+        // 宿主机配置不可读时仅写入 enabled
+      }
+    }
+    targetPlugins[cleanName] = { ...baseEntry, enabled };
+  }
+
+  return writeJsonAtomic(targetConfigPath, targetRoot);
+}
+
+/**
+ * 将宿主 `.gemini/config/config.json` 中的 `plugins` 元数据补齐到影子 HOME（只增不覆写）：
+ * 既保留宿主插件的安装来源/禁用状态，也不覆盖影子账号内单独调整过的插件设置。
+ */
+function syncHostPluginConfigs(shadowHome: string, hostHome: string): number {
+  if (!hostHome || path.resolve(hostHome) === path.resolve(shadowHome)) return 0;
+  return syncHostPluginConfigsForGeminiDir(path.join(shadowHome, ".gemini"), hostHome);
 }
 
 function ensureSandboxPermissions(shadowHome: string, hostHome: string, enabled: boolean): number {

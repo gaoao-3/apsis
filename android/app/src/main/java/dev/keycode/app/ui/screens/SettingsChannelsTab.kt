@@ -1041,7 +1041,7 @@ private fun ChannelEditorSheet(
                 )
                 Text("默认会话模式", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("", "default", "accept-edits", "auto", "plan").forEach { id ->
+                    listOf("", "default", "accept-edits", "auto", "yolo").forEach { id ->
                         val label = if (id.isEmpty()) "不指定" else agyModeLabel(id)
                         FilterChip(
                             selected = defaultMode == id,

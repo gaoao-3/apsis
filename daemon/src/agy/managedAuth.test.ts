@@ -10,6 +10,7 @@ import {
   forwardAntigravityCallback,
   parseAntigravityAuthorizationUrl,
   validateAntigravityCallbackUrl,
+  validateAntigravityLoginCodeResponse,
 } from "./managedAuth.ts";
 import { AntigravityManagedRuntimeService } from "./managedRuntime.ts";
 
@@ -148,6 +149,7 @@ rl.on("line", (line) => {
       platform: "linux",
       arch: "x64",
       userHome: dir,
+      discoverPathCli: () => null,
     });
     const authService = new AntigravityManagedAuthService({
       runtimeService,
@@ -177,6 +179,185 @@ rl.on("line", (line) => {
     assert.equal(signedOut.phase, "idle");
     assert.equal(signedOut.signedIn, false);
     assert.equal(fs.existsSync(runtimeService.tokenPath), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("parseAntigravityAuthorizationUrl 拒绝超范围端口，并发 startAuth 共享启动且 forceRelogin 取消可回滚 token", async () => {
+  // 端口 > 65535 应被拒绝
+  assert.throws(
+    () =>
+      parseAntigravityAuthorizationUrl(
+        "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=s1&redirect_uri=http%3A%2F%2F127.0.0.1%3A99999%2F",
+      ),
+    /安全校验/,
+  );
+
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const binDir = path.join(dir, "antigravity", "runtime", "1.4.5");
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeServer = path.join(binDir, "agy_acp_server.par");
+    const fakeServerScript = path.join(binDir, "fake-server-relogin.mjs");
+    const fakeHarness = path.join(binDir, "localharness_external");
+    const spawnCountFile = path.join(dir, "spawn-count.txt");
+    fs.writeFileSync(fakeHarness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(
+      fakeServer,
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeServerScript)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      fakeServerScript,
+      `import fs from "node:fs";
+import readline from "node:readline";
+fs.appendFileSync(${JSON.stringify(spawnCountFile)}, "1\\n");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+  } else if (msg.method === "authenticate") {
+    const authUrl = "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=relogin1&redirect_uri=" + encodeURIComponent("http://127.0.0.1:45555/");
+    process.stdout.write("Open the following link to authenticate the ACP server: " + authUrl + "\\n");
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const runtimeService = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      userHome: dir,
+      discoverPathCli: () => null,
+    });
+    fs.mkdirSync(path.dirname(runtimeService.tokenPath), { recursive: true });
+    fs.writeFileSync(runtimeService.tokenPath, JSON.stringify({ access_token: "old-token" }));
+
+    const authService = new AntigravityManagedAuthService({
+      runtimeService,
+      cwd: dir,
+      onBeforeAuthOrLogout: async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      },
+    });
+
+    // 并发两次 startAuth(forceRelogin) 必须共享同一次启动，只拉起 1 个子进程
+    const [a, b] = await Promise.all([
+      authService.startAuth({ forceRelogin: true }),
+      authService.startAuth({ forceRelogin: true }),
+    ]);
+    assert.equal(a.phase, "waiting");
+    assert.equal(a.flowId, b.flowId);
+    assert.equal(fs.readFileSync(spawnCountFile, "utf8").trim().split("\n").length, 1);
+    // forceRelogin 进行中旧 token 已被临时移走
+    assert.equal(fs.existsSync(runtimeService.tokenPath), false);
+
+    // 取消重登后旧 token 必须自动恢复
+    const cancelled = authService.cancelAuth();
+    assert.equal(cancelled.signedIn, true);
+    assert.equal(fs.existsSync(runtimeService.tokenPath), true);
+    assert.match(fs.readFileSync(runtimeService.tokenPath, "utf8"), /old-token/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("1.5.x 单二进制 --login 授权码流：解析 code OAuth URL、提交裸授权码并校验会话", async () => {
+  const codeUrl =
+    "https://accounts.google.com/o/oauth2/auth?response_type=code&state=code-st-1&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback";
+  const parsed = parseAntigravityAuthorizationUrl(codeUrl, "code");
+  assert.equal(parsed.kind, "code");
+  assert.equal(validateAntigravityLoginCodeResponse(parsed, "4/0AfCode123"), "4/0AfCode123");
+  assert.equal(
+    validateAntigravityLoginCodeResponse(
+      parsed,
+      "https://antigravity.google/oauth-callback?state=code-st-1&code=4/0AfCode123",
+    ),
+    "https://antigravity.google/oauth-callback?state=code-st-1&code=4/0AfCode123",
+  );
+  assert.throws(
+    () =>
+      validateAntigravityLoginCodeResponse(
+        parsed,
+        "https://antigravity.google/oauth-callback?state=wrong&code=4/0AfCode123",
+      ),
+    /不属于当前/,
+  );
+
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const binDir = path.join(dir, "antigravity", "runtime", "1.5.30");
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeCli = path.join(binDir, "antigravity");
+    const fakeScript = path.join(binDir, "fake-cli.mjs");
+    fs.writeFileSync(
+      fakeCli,
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeScript)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      fakeScript,
+      `import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+
+const args = process.argv.slice(2);
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+if (args.includes("--login")) {
+  process.stdout.write("Open this link in a browser to log in with Google:\\n\\n  ${codeUrl}\\n\\nThen paste the authorization code:\\n");
+  rl.once("line", (line) => {
+    const tokenDir = path.join(process.env.GEMINI_HOME, "antigravity-acp");
+    fs.mkdirSync(tokenDir, { recursive: true });
+    fs.writeFileSync(path.join(tokenDir, "antigravity-oauth-token"), JSON.stringify({ code: line.trim() }));
+    process.exit(0);
+  });
+} else {
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.30" } } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-cli-1530" } }) + "\\n");
+    } else if (msg.method === "session/close") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    }
+  });
+}
+`,
+      { mode: 0o755 },
+    );
+
+    const runtimeService = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      userHome: dir,
+      discoverPathCli: () => null,
+    });
+    const authService = new AntigravityManagedAuthService({
+      runtimeService,
+      cwd: dir,
+    });
+
+    const waiting = await authService.startAuth();
+    assert.equal(waiting.phase, "waiting");
+    assert.equal(waiting.authMode, "code");
+    assert.equal(waiting.authorizationUrl, codeUrl);
+
+    await authService.submitCallback(waiting.flowId ?? undefined, "4/0AfCliCodeOk");
+    const deadline = Date.now() + 5_000;
+    while (authService.getStatus().phase !== "authenticated" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(authService.getStatus().phase, "authenticated");
+    assert.equal(authService.getStatus().signedIn, true);
+    assert.equal(fs.existsSync(runtimeService.cliTokenPath), true);
   } finally {
     cleanup();
   }

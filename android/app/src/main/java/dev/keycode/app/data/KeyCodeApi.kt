@@ -342,8 +342,17 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AntigravityRuntimeResponse.serializer(), raw)
     }
 
-    suspend fun installAntigravityRuntime(creds: ConnectionCredentials): AntigravityRuntimeResponse {
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/runtime/install", "{}")
+    suspend fun checkAntigravityRuntimeUpdate(creds: ConnectionCredentials): AntigravityRuntimeResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/runtime/check-update", "{}")
+        return KeyCodeJson.instance.decodeFromString(AntigravityRuntimeResponse.serializer(), raw)
+    }
+
+    suspend fun installAntigravityRuntime(
+        creds: ConnectionCredentials,
+        forceUpdate: Boolean = false,
+    ): AntigravityRuntimeResponse {
+        val body = if (forceUpdate) """{"forceUpdate":true}""" else "{}"
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/runtime/install", body)
         return KeyCodeJson.instance.decodeFromString(AntigravityRuntimeResponse.serializer(), raw)
     }
 
@@ -387,8 +396,12 @@ class KeyCodeApi {
         return KeyCodeJson.instance.decodeFromString(AntigravityAuthResponse.serializer(), raw)
     }
 
-    suspend fun startAntigravityAuth(creds: ConnectionCredentials): AntigravityAuthResponse {
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/auth/start", "{}")
+    suspend fun startAntigravityAuth(
+        creds: ConnectionCredentials,
+        forceRelogin: Boolean = false,
+    ): AntigravityAuthResponse {
+        val body = if (forceRelogin) """{"forceRelogin":true}""" else "{}"
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/auth/start", body)
         return KeyCodeJson.instance.decodeFromString(AntigravityAuthResponse.serializer(), raw)
     }
 

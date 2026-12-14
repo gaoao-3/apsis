@@ -19,6 +19,7 @@ import type { KeyCodeDatabase, AgyLogLedgerRowInput } from "../db.ts";
 
 const AGY_APP_DATA_DIRS = [
   "antigravity-cli",
+  "antigravity-acp",
   "antigravity",
   "antigravity-ide",
   "antigravity-idea",
@@ -873,6 +874,8 @@ export interface AgyLogSyncConfig {
   readonly agyAccountsDir?: string;
   readonly disabledAgyAccountsDir?: string;
   readonly extraHomes?: readonly string[];
+  /** 直接作为 GEMINI_HOME 的目录（如托管版 `<dataDir>/antigravity/profile`，其下直挂 `antigravity-acp/`）。 */
+  readonly extraGeminiDirs?: readonly string[];
 }
 
 export interface AgyLogSyncStatus {
@@ -925,6 +928,13 @@ async function discoverAgyRoots(cfg: AgyLogSyncConfig): Promise<AgyRootTarget[]>
     if (!home.trim()) continue;
     candidates.push({
       geminiDir: path.join(home.trim(), ".gemini"),
+      agyAccountId: null,
+    });
+  }
+  for (const dir of cfg.extraGeminiDirs ?? []) {
+    if (!dir.trim()) continue;
+    candidates.push({
+      geminiDir: dir.trim(),
       agyAccountId: null,
     });
   }

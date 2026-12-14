@@ -221,6 +221,59 @@ test("AgyCapabilitiesService 区分 plugin/builtin 只读域、安全读写规�
     assert.throws(() => svc.readCustomizationFile({ filePath: "/etc/hosts", workspacePath: workspace }));
     assert.throws(() => svc.writeCustomizationFile({ filePath: builtinSkill, content: "hack", workspacePath: workspace }));
     assert.throws(() => svc.writeCustomizationFile({ filePath: pluginRule, content: "hack", workspacePath: workspace }));
+
+    // 5. 托管 profileDir 下的 antigravity-acp 存储统计与无 CLI 版本回退
+    const managedProfile = path.join(home, "managed-profile");
+    const acpConv = path.join(managedProfile, "antigravity-acp", "conversations");
+    fs.mkdirSync(acpConv, { recursive: true });
+    fs.writeFileSync(path.join(acpConv, "12345678-1234-4123-8123-1234567890ab.db"), Buffer.alloc(1024));
+    const managedStorage = scanAgyStorageSummary(home, 12, managedProfile);
+    assert.equal(managedStorage.conversationCount, 1);
+    assert.equal(managedStorage.totalBytes, 1024);
+
+    const noCliSvc = new AgyCapabilitiesService({
+      hostHome: home,
+      cliRunner: async () => {
+        throw new Error("ENOENT: agy not found");
+      },
+    });
+    const managedOverview = await noCliSvc.getOverview({
+      profileDir: managedProfile,
+      managedVersion: "1.4.5",
+    });
+    assert.equal(managedOverview.cliVersion, "managed v1.4.5");
+    assert.equal(managedOverview.storage.conversationCount, 1);
+
+    // 6. 能力中心切换插件开关时，同步更新托管 profile/config/config.json（保留已有元数据字段）
+    const profileConfigPath = path.join(managedProfile, "config", "config.json");
+    fs.mkdirSync(path.dirname(profileConfigPath), { recursive: true });
+    fs.writeFileSync(
+      profileConfigPath,
+      JSON.stringify({
+        plugins: {
+          "magic-context": { enabled: true, source: "host-marketplace" },
+          swarm: { enabled: true },
+        },
+      }),
+    );
+    const cliHistory: string[][] = [];
+    const toggleSvc = new AgyCapabilitiesService({
+      hostHome: home,
+      cliRunner: async (args) => {
+        cliHistory.push([...args]);
+        return { stdout: "", stderr: "" };
+      },
+    });
+    await toggleSvc.togglePlugin("magic-context", false, { profileDir: managedProfile });
+    assert.deepEqual(cliHistory, [["plugin", "disable", "magic-context"]]);
+    const updatedProfileCfg = JSON.parse(fs.readFileSync(profileConfigPath, "utf8")) as {
+      plugins: Record<string, Record<string, unknown>>;
+    };
+    assert.deepEqual(updatedProfileCfg.plugins["magic-context"], {
+      enabled: false,
+      source: "host-marketplace",
+    });
+    assert.deepEqual(updatedProfileCfg.plugins.swarm, { enabled: true });
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

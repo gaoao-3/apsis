@@ -24,6 +24,7 @@ export class AcpJsonRpcError extends Error {
 const MAX_STDERR_TAIL_CHARS = 16_384;
 const MAX_STDERR_EXCERPT_CHARS = 600;
 const MAX_RPC_ERROR_MESSAGE_CHARS = 500;
+const MAX_STDOUT_BUFFER_CHARS = 32 * 1024 * 1024;
 
 /** 脱敏并裁剪 agy stderr 尾部片段，避免把 OAuth token / API key 暴露到报错信息中。 */
 export function sanitizeAcpStderrExcerpt(raw: string): string {
@@ -31,6 +32,8 @@ export function sanitizeAcpStderrExcerpt(raw: string): string {
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]")
     .replace(/\b(AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{12,}|sk-[A-Za-z0-9_-]{16,})\b/g, "[REDACTED]")
     .replace(/([?&](?:access_token|refresh_token|id_token|api_key|key|code|token)=)[^&\s"'<>]+/gi, "$1[REDACTED]")
+    .replace(/("(?:access_token|refresh_token|id_token|api_?key|token|secret)"\s*:\s*")[^"]+(")/gi, "$1[REDACTED]$2")
+    .replace(/\b((?:GEMINI|GOOGLE|OPENAI|ANTHROPIC)_API_KEY=)[^\s"'<>]+/gi, "$1[REDACTED]")
     .replace(/\r\n?/g, "\n")
     .trim();
   if (!cleaned) return "";
@@ -201,6 +204,9 @@ export class AgyAcpProcess {
     }
     if (start > 0) {
       this.buffer = this.buffer.slice(start);
+    } else if (this.buffer.length > MAX_STDOUT_BUFFER_CHARS) {
+      this.buffer = "";
+      this.fail("agy acp stdout 单行输出超出安全上限");
     }
   }
 
@@ -259,7 +265,8 @@ export class AgyAcpProcess {
       this.pending.delete(message.id);
       clearTimeout(call.timer);
       if (message.error) {
-        call.reject(new Error(message.error.message));
+        const code = typeof message.error.code === "number" ? message.error.code : -32000;
+        call.reject(new AcpJsonRpcError(code, message.error.message || "ACP JSON-RPC error"));
       } else {
         call.resolve(message.result ?? {});
       }

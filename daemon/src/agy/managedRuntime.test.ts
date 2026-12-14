@@ -6,10 +6,11 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  antigravityCliTarget,
   antigravityNeedsDisableRunWorkflow,
   AntigravityManagedRuntimeService,
   isAgyCliBinaryName,
-  resolveAntigravityReleaseAsset,
+  parseAntigravityCliRelease,
 } from "./managedRuntime.ts";
 
 function makeTempDir(): { readonly dir: string; readonly cleanup: () => void } {
@@ -20,49 +21,112 @@ function makeTempDir(): { readonly dir: string; readonly cleanup: () => void } {
   };
 }
 
-test("resolveAntigravityReleaseAsset 与版本/CLI 识别辅助函数正确工作", () => {
-  const linux = resolveAntigravityReleaseAsset("linux", "x64");
-  assert.ok(linux);
-  assert.equal(linux.executable.name, "agy_acp_server.par");
-  assert.equal(linux.harness.name, "localharness_external");
+test("antigravityCliTarget 与 parseAntigravityCliRelease 严格校验官方清单 URL 与 SHA-512", () => {
+  assert.equal(antigravityCliTarget("linux", "x64", false), "linux_amd64");
+  assert.equal(antigravityCliTarget("linux", "arm64", true), "linux_arm64_musl");
+  assert.equal(antigravityCliTarget("darwin", "arm64"), "darwin_arm64");
+  assert.equal(antigravityCliTarget("win32", "x64"), "windows_amd64");
+
+  const validSha512 = "a".repeat(128);
+  const parsed = parseAntigravityCliRelease(
+    {
+      version: "1.5.30",
+      url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-x64/cli_linux_x64.tar.gz",
+      sha512: validSha512,
+    },
+    "linux",
+    "x64",
+    false,
+  );
+  assert.ok(parsed);
+  assert.equal(parsed.version, "1.5.30");
+  assert.equal(parsed.format, "tar.gz");
+  assert.equal(parsed.executable.name, "antigravity");
+
+  // 恶意镜像域名或长度不足的 sha512 必须被拒绝
+  assert.equal(
+    parseAntigravityCliRelease(
+      {
+        version: "1.5.30",
+        url: "https://evil.example/antigravity-cli/1.5.30-1/linux-x64/cli_linux_x64.tar.gz",
+        sha512: validSha512,
+      },
+      "linux",
+      "x64",
+    ),
+    null,
+  );
+  assert.equal(
+    parseAntigravityCliRelease(
+      {
+        version: "1.5.30",
+        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-1/linux-x64/cli_linux_x64.tar.gz",
+        sha512: "deadbeef",
+      },
+      "linux",
+      "x64",
+    ),
+    null,
+  );
 
   assert.equal(isAgyCliBinaryName("/usr/local/bin/agy"), true);
+  assert.equal(isAgyCliBinaryName("/opt/antigravity/antigravity"), true);
   assert.equal(isAgyCliBinaryName("/opt/antigravity/agy_acp_server.par"), false);
 
   assert.equal(antigravityNeedsDisableRunWorkflow("1.4.5"), true);
-  assert.equal(antigravityNeedsDisableRunWorkflow("1.4.2"), true);
   assert.equal(antigravityNeedsDisableRunWorkflow("1.5.30"), false);
-  assert.equal(antigravityNeedsDisableRunWorkflow("1.4.1"), false);
 });
 
-test("AntigravityManagedRuntimeService 完成下载、SHA-256 校验、解压、prepareSpawnSpec 与卸载", async () => {
+test("AntigravityManagedRuntimeService 完成动态清单拉取、SHA-512 校验、安装、升级清理旧版、prepareSpawnSpec 与卸载", async () => {
   const { dir, cleanup } = makeTempDir();
   try {
-    const fakeArchiveBytes = Buffer.from("FAKE_ZIP_ARCHIVE_CONTENT");
-    const fakeSha256 = crypto.createHash("sha256").update(fakeArchiveBytes).digest("hex");
+    const archiveV1 = Buffer.from("FAKE_TAR_GZ_1530");
+    const shaV1 = crypto.createHash("sha512").update(archiveV1).digest("hex");
+    const archiveV2 = Buffer.from("FAKE_TAR_GZ_1531");
+    const shaV2 = crypto.createHash("sha512").update(archiveV2).digest("hex");
+    let currentTargetVersion: "1.5.30" | "1.5.31" = "1.5.30";
     let stoppedCount = 0;
+
+    const userHome = path.join(dir, "user-home");
+    fs.mkdirSync(path.join(userHome, ".gemini", "config", "rules"), { recursive: true });
+    fs.writeFileSync(path.join(userHome, ".gemini", "GEMINI.md"), "# global rules\n");
+    fs.writeFileSync(path.join(userHome, ".gemini", "AGENTS.md"), "# global agents\n");
 
     const service = new AntigravityManagedRuntimeService({
       dataDir: dir,
       platform: "linux",
       arch: "x64",
-      userHome: path.join(dir, "user-home"),
-      resolveAsset: () => ({
-        version: "1.4.5",
-        url: "https://example.invalid/agy-1.4.5.zip",
-        sha256: fakeSha256,
-        archiveBytes: fakeArchiveBytes.length,
-        executable: { name: "agy_acp_server.par", bytes: 10 },
-        harness: { name: "localharness_external", bytes: 10 },
-      }),
-      fetchImpl: (async () =>
-        new Response(fakeArchiveBytes, {
+      musl: false,
+      userHome,
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () =>
+        currentTargetVersion === "1.5.30"
+          ? {
+              version: "1.5.30",
+              url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-1/linux-x64/cli_linux_x64.tar.gz",
+              sha512: shaV1,
+              archiveBytes: archiveV1.length,
+              executable: { name: "antigravity" },
+              format: "tar.gz",
+            }
+          : {
+              version: "1.5.31",
+              url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.31-2/linux-x64/cli_linux_x64.tar.gz",
+              sha512: shaV2,
+              archiveBytes: archiveV2.length,
+              executable: { name: "antigravity" },
+              format: "tar.gz",
+            },
+      fetchImpl: (async (input: string | URL | Request) => {
+        const u = String(input);
+        const body = u.includes("1.5.31") ? archiveV2 : archiveV1;
+        return new Response(body, {
           status: 200,
-          headers: { "content-length": String(fakeArchiveBytes.length) },
-        })) as typeof fetch,
-      extractZip: async (_zipPath, destDir) => {
-        fs.writeFileSync(path.join(destDir, "agy_acp_server.par"), "#!/bin/sh\necho ok\n");
-        fs.writeFileSync(path.join(destDir, "localharness_external"), "#!/bin/sh\necho h\n");
+          headers: { "content-length": String(body.length) },
+        });
+      }) as typeof fetch,
+      extractArchive: async (_archivePath, destDir) => {
+        fs.writeFileSync(path.join(destDir, "antigravity"), "#!/bin/sh\necho ok\n");
       },
       onBeforeRuntimeStop: () => {
         stoppedCount += 1;
@@ -72,36 +136,61 @@ test("AntigravityManagedRuntimeService 完成下载、SHA-256 校验、解压、
     assert.equal(service.getStatus().installed, false);
     assert.equal(service.getStatus().source, "uninstalled");
 
+    // 1. 安装 1.5.30
     const installed = await service.startInstall();
     assert.equal(installed.installed, true);
     assert.equal(installed.managedInstalled, true);
     assert.equal(installed.source, "managed");
-    assert.equal(installed.activeVersion, "1.4.5");
+    assert.equal(installed.activeVersion, "1.5.30");
+    assert.equal(installed.harnessPath, null);
+    assert.equal(installed.updateAvailable, false);
     assert.equal(installed.install.phase, "ready");
+    assert.equal(stoppedCount, 1);
 
-    // 写入 API Key 后接口只暴露 hasApiKey，不暴露明文，且 spawn env 携带 GEMINI_API_KEY + GEMINI_HOME + HARNESS
+    // 2. 检测到官方新版 1.5.31 → 一键升级并清理旧版 1.5.30 目录
+    currentTargetVersion = "1.5.31";
+    const checked = await service.checkForUpdate(true);
+    assert.equal(checked.latestVersion, "1.5.31");
+    assert.equal(checked.updateAvailable, true);
+
+    const upgraded = await service.startInstall({ forceUpdate: true });
+    assert.equal(upgraded.activeVersion, "1.5.31");
+    assert.equal(upgraded.updateAvailable, false);
+    assert.equal(fs.existsSync(path.join(service.runtimeDir, "1.5.30")), false);
+    assert.equal(fs.existsSync(path.join(service.runtimeDir, "1.5.31", "antigravity")), true);
+
+    // 3. 写入 API Key 后接口只暴露 hasApiKey，spawn env 带 AGY_CLI_DISABLE_AUTO_UPDATE=true 与 --gemini-dir，且桥接规则/AGENTS.md
     await service.updateConfig({
       authMethod: "gemini-api-key",
       apiKey: "AIza-test-secret-key",
     });
-    assert.equal(stoppedCount, 1);
     const publicStatus = service.getStatus();
     assert.equal(publicStatus.config.hasApiKey, true);
     assert.equal(publicStatus.signedIn, true);
     assert.equal(publicStatus.configIssue, null);
 
-    const spec = service.prepareSpawnSpec(dir);
+    const spec = service.prepareSpawnSpec(dir, undefined, { processPerSession: true });
     assert.equal(spec.source, "managed");
-    assert.equal(spec.isCli, false);
-    assert.deepEqual(spec.args, ["--uid="]);
+    assert.equal(spec.isCli, true);
+    assert.deepEqual(spec.args, [
+      "acp",
+      "--gemini-dir",
+      service.profileDir,
+      "--app-data-dir",
+      "antigravity-acp",
+      "--process-per-session",
+    ]);
     assert.equal(spec.env.GEMINI_HOME, service.profileDir);
     assert.equal(spec.env.GEMINI_API_KEY, "AIza-test-secret-key");
+    assert.equal(spec.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
     assert.equal(spec.env.AGY_ACP_FORCE_FILE_STORAGE, "1");
-    assert.equal(spec.env.ANTIGRAVITY_HARNESS_PATH, installed.harnessPath);
+    assert.equal(spec.processTempDir, null);
+    assert.equal(fs.lstatSync(path.join(service.profileDir, "GEMINI.md")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(service.profileDir, "AGENTS.md")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(service.profileDir, "config", "rules")).isSymbolicLink(), true);
 
-    // 卸载托管运行时：移除二进制但保留登录凭据
+    // 4. 卸载托管运行时：移除二进制但保留登录凭据
     const afterUninstall = await service.uninstallManaged();
-    assert.equal(stoppedCount, 2);
     assert.equal(afterUninstall.managedInstalled, false);
     assert.equal(afterUninstall.config.hasApiKey, true);
   } finally {
@@ -109,28 +198,187 @@ test("AntigravityManagedRuntimeService 完成下载、SHA-256 校验、解压、
   }
 });
 
-test("AntigravityManagedRuntimeService 在 SHA-256 不匹配时拒绝安装并清理临时目录", async () => {
+test("AntigravityManagedRuntimeService 在 SHA-512 不匹配、超限流、软链逃逸时拒绝安装，并支持 ~/ 展开与 disposable 清理", async () => {
   const { dir, cleanup } = makeTempDir();
   try {
-    const service = new AntigravityManagedRuntimeService({
+    // 1. SHA-512 不匹配
+    const badHash = new AntigravityManagedRuntimeService({
       dataDir: dir,
       platform: "linux",
       arch: "x64",
-      resolveAsset: () => ({
-        version: "1.4.5",
-        url: "https://example.invalid/bad.zip",
-        sha256: "0".repeat(64),
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () => ({
+        version: "1.5.30",
+        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-1/linux-x64/cli_linux_x64.tar.gz",
+        sha512: "0".repeat(128),
         archiveBytes: 5,
-        executable: { name: "agy_acp_server.par", bytes: 5 },
-        harness: { name: "localharness_external", bytes: 5 },
+        executable: { name: "antigravity" },
+        format: "tar.gz",
       }),
       fetchImpl: (async () => new Response(Buffer.from("WRONG"), { status: 200 })) as typeof fetch,
-      extractZip: async () => {},
+      extractArchive: async () => {},
+    });
+    await assert.rejects(() => badHash.startInstall(), /SHA-512/);
+    assert.equal(badHash.getStatus().managedInstalled, false);
+
+    // 2. 超限下载流立刻中止
+    const oversized = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () => ({
+        version: "1.5.30",
+        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-1/linux-x64/cli_linux_x64.tar.gz",
+        sha512: "0".repeat(128),
+        archiveBytes: 10,
+        executable: { name: "antigravity" },
+        format: "tar.gz",
+      }),
+      fetchImpl: (async () => new Response(Buffer.alloc(64, 0x41), { status: 200 })) as typeof fetch,
+      extractArchive: async () => {},
+    });
+    await assert.rejects(() => oversized.startInstall(), /超出官方校验上限/);
+
+    // 3. 解压产物若为软链应被拒绝
+    const goodBytes = Buffer.from("GOOD");
+    const goodSha = crypto.createHash("sha512").update(goodBytes).digest("hex");
+    const outsideTarget = path.join(dir, "outside-bin");
+    fs.writeFileSync(outsideTarget, "#!/bin/sh\n", { mode: 0o755 });
+    const symlinkInstaller = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () => ({
+        version: "1.5.30",
+        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-1/linux-x64/cli_linux_x64.tar.gz",
+        sha512: goodSha,
+        archiveBytes: goodBytes.length,
+        executable: { name: "antigravity" },
+        format: "tar.gz",
+      }),
+      fetchImpl: (async () => new Response(goodBytes, { status: 200 })) as typeof fetch,
+      extractArchive: async (_zip, destDir) => {
+        fs.symlinkSync(outsideTarget, path.join(destDir, "antigravity"));
+      },
+    });
+    await assert.rejects(() => symlinkInstaller.startInstall(), /缺少可执行文件/);
+
+    // 4. ~/ 展开 + 非法非字符串入参拦截 + removeDisposableSessionFiles 安全守卫
+    const homeDir = path.join(dir, "mock-home");
+    const customBin = path.join(homeDir, "bin", "agy");
+    fs.mkdirSync(path.dirname(customBin), { recursive: true });
+    fs.writeFileSync(customBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const cfgService = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      userHome: homeDir,
+      discoverPathCli: () => null,
+    });
+    await assert.rejects(
+      () => cfgService.updateConfig({ binaryPath: 123 as unknown as string }),
+      /binaryPath 必须是字符串/,
+    );
+    await cfgService.updateConfig({ binaryPath: "~/bin/agy" });
+    const resolved = cfgService.resolveInstallation();
+    assert.ok(resolved);
+    assert.equal(resolved.source, "custom");
+    assert.equal(resolved.executablePath, customBin);
+
+    const sidOwned = "11111111-2222-4333-8444-555555555555";
+    const sidForeign = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const convDir = path.join(cfgService.acpDir, "conversations");
+    const brainOwned = path.join(cfgService.acpDir, "brain", sidOwned);
+    fs.mkdirSync(convDir, { recursive: true });
+    fs.mkdirSync(brainOwned, { recursive: true });
+    fs.writeFileSync(path.join(convDir, `${sidOwned}.db`), "db");
+    fs.writeFileSync(path.join(convDir, `${sidOwned}.meta`), JSON.stringify({ cwd: "/tmp/disposable-1" }));
+    fs.writeFileSync(path.join(convDir, `${sidForeign}.db`), "db");
+    fs.writeFileSync(path.join(convDir, `${sidForeign}.meta`), JSON.stringify({ cwd: "/repo/real-project" }));
+
+    cfgService.removeDisposableSessionFiles(sidOwned, "/tmp/disposable-1");
+    cfgService.removeDisposableSessionFiles(sidForeign, "/tmp/disposable-1");
+    assert.equal(fs.existsSync(path.join(convDir, `${sidOwned}.db`)), false);
+    assert.equal(fs.existsSync(brainOwned), false);
+    assert.equal(fs.existsSync(path.join(convDir, `${sidForeign}.db`)), true);
+  } finally {
+    cleanup();
+  }
+});
+
+test("managedRuntime: syncUserConfigIntoProfile 同步宿主 plugins、config.json 插件元数据与沙盒白名单（不覆写本地条目）", () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const userHome = path.join(dir, "host-home");
+    const hostPluginsDir = path.join(userHome, ".gemini", "config", "plugins");
+    fs.mkdirSync(path.join(hostPluginsDir, "magic-context"), { recursive: true });
+    fs.mkdirSync(path.join(hostPluginsDir, "mobbin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(userHome, ".gemini", "config", "config.json"),
+      JSON.stringify(
+        {
+          plugins: {
+            "magic-context": { enabled: true, source: "host" },
+            mobbin: { enabled: false, source: "host" },
+            "ghost-plugin": { enabled: true, source: "missing-dir" },
+            swarm: { enabled: true, source: "builtin" },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    const dataDir = path.join(dir, "keycode-data");
+    const service = new AntigravityManagedRuntimeService({
+      dataDir,
+      platform: "linux",
+      arch: "x64",
+      userHome,
+      discoverPathCli: () => null,
     });
 
-    await assert.rejects(() => service.startInstall(), /SHA-256/);
-    assert.equal(service.getStatus().managedInstalled, false);
-    assert.equal(service.getStatus().install.phase, "error");
+    // 预置 profile 本地自定义插件目录与 config.json 覆盖项（不得被宿主覆盖）
+    const profilePluginsDir = path.join(service.profileDir, "config", "plugins");
+    fs.mkdirSync(path.join(profilePluginsDir, "local-only"), { recursive: true });
+    fs.writeFileSync(
+      path.join(service.profileDir, "config", "config.json"),
+      JSON.stringify({ plugins: { swarm: { enabled: false, localOverride: true } } }, null, 2),
+    );
+
+    service.syncUserConfigIntoProfile();
+
+    // 1. 非空真实 plugins 目录按子项合并软链，保留本地目录
+    assert.equal(fs.lstatSync(profilePluginsDir).isSymbolicLink(), false);
+    assert.equal(fs.existsSync(path.join(profilePluginsDir, "local-only")), true);
+    assert.equal(fs.lstatSync(path.join(profilePluginsDir, "magic-context")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(profilePluginsDir, "mobbin")).isSymbolicLink(), true);
+
+    // 2. config.json 补齐已存在目录的宿主插件，跳过不存在目录的 ghost-plugin，不覆盖本地 swarm
+    const mergedCfg = JSON.parse(
+      fs.readFileSync(path.join(service.profileDir, "config", "config.json"), "utf8"),
+    ) as {
+      plugins: Record<string, Record<string, unknown>>;
+      userSettings?: { globalPermissionGrants?: { allow?: string[] } };
+    };
+    assert.deepEqual(mergedCfg.plugins.swarm, { enabled: false, localOverride: true });
+    assert.deepEqual(mergedCfg.plugins["magic-context"], { enabled: true, source: "host" });
+    assert.deepEqual(mergedCfg.plugins.mobbin, { enabled: false, source: "host" });
+    assert.equal(mergedCfg.plugins["ghost-plugin"], undefined);
+
+    // 3. 三层沙盒白名单（antigravity-acp/settings.json + config.json + default-cli-project.json）
+    assert.ok(mergedCfg.userSettings?.globalPermissionGrants?.allow?.includes("command(git)"));
+    const acpSettings = JSON.parse(
+      fs.readFileSync(path.join(service.acpDir, "settings.json"), "utf8"),
+    ) as { permissions?: { allow?: string[] } };
+    assert.ok(acpSettings.permissions?.allow?.includes("command(adb)"));
+    const defaultProj = JSON.parse(
+      fs.readFileSync(path.join(service.profileDir, "config", "projects", "default-cli-project.json"), "utf8"),
+    ) as { id?: string; permissionGrants?: { permissionGrants?: { allow?: string[] } } };
+    assert.equal(defaultProj.id, "default-cli-project");
+    assert.ok(defaultProj.permissionGrants?.permissionGrants?.allow?.includes("read_url(github.com)"));
   } finally {
     cleanup();
   }

@@ -11,8 +11,9 @@ internal val AGY_MODE_LABELS: Map<String, String> =
     mapOf(
         "default" to "默认",
         "accept-edits" to "自动接受编辑",
+        "auto_edit" to "自动接受编辑",
         "auto" to "自动",
-        "plan" to "计划",
+        "yolo" to "全放行",
         "fast" to "快速",
     )
 
@@ -20,8 +21,9 @@ internal val AGY_MODE_DESCRIPTIONS: Map<String, String> =
     mapOf(
         "default" to "执行前先询问，按权限设置放行",
         "accept-edits" to "自动批准工作区文件编辑，其它操作仍会询问",
+        "auto_edit" to "自动批准工作区文件编辑，其它操作仍会询问",
         "auto" to "自动批准编辑与安全命令（不可逆操作仍询问）",
-        "plan" to "先出方案不动手，确认后再执行",
+        "yolo" to "自动批准所有工具与命令执行（高风险操作仍受全局权限约束）",
         "fast" to "精简流程、优先速度的执行模式",
     )
 

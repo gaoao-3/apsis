@@ -1066,7 +1066,11 @@ fun ThreeTierComposer(
                                         },
                                     )
                                 }
-                                if (!agySandboxAvailable && agyModes.none { it.id == "auto" }) {
+                                if (
+                                    !agySandboxAvailable &&
+                                    agyModes.none { it.id == "auto" || it.id == "yolo" } &&
+                                    agyModes.any { it.id == "accept-edits" }
+                                ) {
                                     DropdownMenuItem(
                                         enabled = false,
                                         text = {

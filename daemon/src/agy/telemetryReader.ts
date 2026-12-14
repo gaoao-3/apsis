@@ -442,7 +442,15 @@ export function isSqliteReadyForRead(dbPath: string): boolean {
   }
 }
 
-export function resolveAgyConversationDbPath(homePath: string, sessionId: string): string {
+export function resolveAgyConversationDbPath(
+  homePath: string,
+  sessionId: string,
+  profileDir?: string | null,
+): string {
+  if (profileDir?.trim()) {
+    const managedPath = path.join(profileDir.trim(), "antigravity-acp", "conversations", `${sessionId}.db`);
+    if (fs.existsSync(managedPath)) return managedPath;
+  }
   return path.join(homePath, ".gemini", "antigravity-cli", "conversations", `${sessionId}.db`);
 }
 
@@ -453,9 +461,10 @@ export function resolveAgyConversationDbPath(homePath: string, sessionId: string
 export async function readLatestAgyStepTelemetry(
   homePath: string,
   sessionId: string,
+  profileDir?: string | null,
 ): Promise<AgyStepTelemetry | null> {
-  if (!homePath || !sessionId || !/^[a-zA-Z0-9._-]+$/.test(sessionId)) return null;
-  const dbPath = resolveAgyConversationDbPath(homePath, sessionId);
+  if ((!homePath && !profileDir?.trim()) || !sessionId || !/^[a-zA-Z0-9._-]+$/.test(sessionId)) return null;
+  const dbPath = resolveAgyConversationDbPath(homePath, sessionId, profileDir);
   if (!isSqliteReadyForRead(dbPath)) return null;
 
   const { DatabaseSync } = await import("node:sqlite");

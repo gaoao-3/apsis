@@ -44,13 +44,43 @@ export interface AcpConfigOptionChoice {
   readonly description?: string;
 }
 
+export interface AcpConfigOptionGroup {
+  readonly group?: string;
+  readonly name?: string;
+  readonly options: readonly AcpConfigOptionChoice[];
+}
+
+export type AcpConfigOptionEntry = AcpConfigOptionChoice | AcpConfigOptionGroup;
+
 export interface AcpConfigOption {
   readonly id: string;
   readonly name?: string;
   readonly category?: string;
   readonly type?: string;
   readonly currentValue?: string;
-  readonly options?: readonly AcpConfigOptionChoice[];
+  readonly options?: readonly AcpConfigOptionEntry[];
+}
+
+/** 展平 ACP `configOptions[].options`（兼容扁平数组与分组 `{ group, options }` 结构）。 */
+export function flattenAcpConfigOptionChoices(
+  option: AcpConfigOption | null | undefined,
+): AcpConfigOptionChoice[] {
+  const raw = option?.options;
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const out: AcpConfigOptionChoice[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    if ("value" in entry && typeof entry.value === "string" && entry.value.trim()) {
+      out.push(entry);
+    } else if ("options" in entry && Array.isArray(entry.options)) {
+      for (const nested of entry.options) {
+        if (nested && typeof nested === "object" && typeof nested.value === "string" && nested.value.trim()) {
+          out.push(nested);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 export interface AcpMode {

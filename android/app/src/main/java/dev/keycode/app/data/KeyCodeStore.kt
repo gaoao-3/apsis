@@ -2256,10 +2256,29 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
-    suspend fun installAntigravityRuntime(): Result<AntigravityRuntimeResponse> {
+    suspend fun checkAntigravityRuntimeUpdate(): Result<AntigravityRuntimeResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(antigravityRuntimeBusy = true) }
+        return try {
+            runCatching {
+                val res = api.checkAntigravityRuntimeUpdate(creds)
+                _state.update {
+                    it.copy(
+                        antigravityRuntime = res.runtime,
+                        antigravityAuth = res.auth ?: it.antigravityAuth,
+                    )
+                }
+                res
+            }
+        } finally {
+            _state.update { it.copy(antigravityRuntimeBusy = false) }
+        }
+    }
+
+    suspend fun installAntigravityRuntime(forceUpdate: Boolean = false): Result<AntigravityRuntimeResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
         return runCatching {
-            val res = api.installAntigravityRuntime(creds)
+            val res = api.installAntigravityRuntime(creds, forceUpdate = forceUpdate)
             _state.update { it.copy(antigravityRuntime = res.runtime) }
             res
         }
@@ -2280,7 +2299,12 @@ class KeyCodeStore(private val appContext: Context) {
         return try {
             runCatching {
                 val res = api.uninstallAntigravityRuntime(creds)
-                _state.update { it.copy(antigravityRuntime = res.runtime) }
+                _state.update {
+                    it.copy(
+                        antigravityRuntime = res.runtime,
+                        antigravityAuth = res.auth ?: it.antigravityAuth,
+                    )
+                }
                 res
             }
         } finally {
@@ -2337,10 +2361,10 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
-    suspend fun startAntigravityAuth(): Result<AntigravityAuthResponse> {
+    suspend fun startAntigravityAuth(forceRelogin: Boolean = false): Result<AntigravityAuthResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
         return runCatching {
-            val res = api.startAntigravityAuth(creds)
+            val res = api.startAntigravityAuth(creds, forceRelogin = forceRelogin)
             _state.update { it.copy(antigravityAuth = res.auth) }
             res
         }

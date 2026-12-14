@@ -9,23 +9,39 @@ import { promisify } from "node:util";
 
 import { compareVersions } from "../update.ts";
 import { ANTIGRAVITY_AUTH_BROWSER_MARKER } from "./AgyAcpProcess.ts";
-import { stripAgyHostAuthEnv } from "./shadowHome.ts";
+import {
+  applySandboxAllowRulesForGeminiDir,
+  stripAgyHostAuthEnv,
+  syncHostDirectoryChildren,
+  syncHostPluginConfigsForGeminiDir,
+} from "./shadowHome.ts";
 
 const execFileAsync = promisify(execFile);
 
 /**
- * Antigravity 官方 ACP Registry 托管运行时管理服务（参考 T3 Code `antigravityRelease.ts` +
+ * Antigravity 单实例托管运行时管理服务（对齐上游 T3 Code 2026-12 `antigravityCliRelease.ts` +
  * `AntigravityInstallation.ts` + `antigravityAuthSupport.ts`）。
  *
  * 设计要点：
- * - 单实例架构：彻底摆脱多账号影子 HOME，所有运行态收拢在 `<dataDir>/antigravity/` 下；
- * - 默认优先使用托管版 `agy_acp_server.par` + `localharness_external`，也支持用户手动指定
- *   `binaryPath`（既可指向手动下载的 `agy_acp_server.par`，也可指向系统 `agy` CLI）；
- * - 凭据隔离：API Key 单独存在 `0o600` 的 `secret.json`，接口只暴露 `hasApiKey: boolean`，绝不明文回传；
- * - 完整下载校验：流式下载带实时进度、SHA-256 严格核验、解压后二次检查二进制与 harness、原子切换。
+ * - 动态官方清单：直接拉取 Google 官方 `antigravity-cli-auto-updater` manifest（当前 1.5.30+），
+ *   强校验 `storage.googleapis.com/antigravity-public/antigravity-cli/` URL 前缀与 SHA-512，
+ *   解压单二进制 `antigravity`（`.tar.gz` / Windows `.exe`），支持在线检查更新与一键升级并清理旧版；
+ * - 单实例隔离：所有运行态收拢在 `<dataDir>/antigravity/profile/antigravity-acp/`，通过
+ *   `--gemini-dir <profileDir> --app-data-dir antigravity-acp` 与 `AGY_CLI_DISABLE_AUTO_UPDATE=true`
+ *   实现凭据隔离并禁止二进制原地自更新；
+ * - 解析优先级：自定义 `binaryPath` → 已安装托管单二进制 → 宿主机 PATH `agy`（≥1.5.1）；
+ * - 兼容旧版：自定义路径指向旧 `.par` + `localharness_external` 时仍可正常工作。
  */
 
-export const ANTIGRAVITY_MANAGED_VERSION = "1.4.5";
+export const ANTIGRAVITY_CLI_MANIFEST_BASE =
+  "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
+export const ANTIGRAVITY_MIN_SUPPORTED_VERSION = "1.5.1";
+/** 尚未在线拉取 manifest 时的离线展示基线版本（不写死下载 URL/哈希，安装时始终拉官方 manifest）。 */
+export const ANTIGRAVITY_MANAGED_VERSION = "1.5.30";
+
+const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+const UPDATE_CHECK_CACHE_MS = 60 * 60 * 1000;
+const MANIFEST_FETCH_TIMEOUT_MS = 10_000;
 
 export type AntigravityAuthMethod =
   | "oauth-personal"
@@ -40,89 +56,72 @@ export const VALID_ANTIGRAVITY_AUTH_METHODS: ReadonlySet<string> = new Set<Antig
   "agent-platform",
 ]);
 
-export interface AntigravityReleaseAsset {
+export interface AntigravityCliReleaseAsset {
   readonly version: string;
   readonly url: string;
-  readonly sha256: string;
-  readonly archiveBytes: number;
-  readonly executable: { readonly name: string; readonly bytes: number };
-  readonly harness: { readonly name: string; readonly bytes: number };
+  readonly sha512: string;
+  readonly executable: { readonly name: string };
+  readonly format: "tar.gz" | "executable";
+  /** 可选：测试或预检已知体积时提供；未提供时使用响应 Content-Length 或 512MB 上限。 */
+  readonly archiveBytes?: number;
 }
 
-const RELEASE_ASSETS = new Map<string, AntigravityReleaseAsset>([
-  [
-    "darwin-arm64",
-    {
-      version: ANTIGRAVITY_MANAGED_VERSION,
-      url: "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.4.5-darwin-arm64.zip",
-      sha256: "886fff7767d08994ca39eb02c3d01a7532c7325a94aa33aaf52d52068733284f",
-      archiveBytes: 97_923_855,
-      executable: { name: "agy_acp_server.par", bytes: 178_915_920 },
-      harness: { name: "localharness_external", bytes: 122_957_936 },
-    },
-  ],
-  [
-    "darwin-x64",
-    {
-      version: ANTIGRAVITY_MANAGED_VERSION,
-      url: "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.4.5-darwin-x86_64.zip",
-      sha256: "b39f3573c03b9acb9df028853f647527f1f3133f32bd77e78b796e48a205114a",
-      archiveBytes: 103_577_295,
-      executable: { name: "agy_acp_server.par", bytes: 183_127_600 },
-      harness: { name: "localharness_external", bytes: 127_612_208 },
-    },
-  ],
-  [
-    "linux-x64",
-    {
-      version: ANTIGRAVITY_MANAGED_VERSION,
-      url: "https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.4.5-linux-x86_64.zip",
-      sha256: "923923a0d7dc8073f66cc6f78647a3107e3a7ee2b7e1a24df8b3927b5188013b",
-      archiveBytes: 321_783_181,
-      executable: { name: "agy_acp_server.par", bytes: 826_226_766 },
-      harness: { name: "localharness_external", bytes: 133_926_136 },
-    },
-  ],
-  [
-    "linux-arm64",
-    {
-      version: ANTIGRAVITY_MANAGED_VERSION,
-      url: "https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.4.5-linux-arm64.zip",
-      sha256: "7d64246633ae094f67e3bbcd2d679e89048f91346d5339313336e7483f40f056",
-      archiveBytes: 307_829_008,
-      executable: { name: "agy_acp_server.par", bytes: 831_194_025 },
-      harness: { name: "localharness_external", bytes: 127_512_832 },
-    },
-  ],
-  [
-    "win32-x64",
-    {
-      version: ANTIGRAVITY_MANAGED_VERSION,
-      url: "https://dl.google.com/agy-extensions/releases/windows/agy-acp-server-1.4.5-windows-x86_64.zip",
-      sha256: "d24f4c73c9f96d4f44384e281c855a56c72d8eaa9c5b0fad7ccb1635c6b63f50",
-      archiveBytes: 100_423_655,
-      executable: { name: "agy_acp_server.exe", bytes: 55_839_864 },
-      harness: { name: "localharness_external.exe", bytes: 147_843_736 },
-    },
-  ],
-  [
-    "win32-arm64",
-    {
-      version: ANTIGRAVITY_MANAGED_VERSION,
-      url: "https://dl.google.com/agy-extensions/releases/windows/agy-acp-server-1.4.5-windows-arm64.zip",
-      sha256: "ab0a9aac8349e08ef289be6d16da8f89e3abe60eba5158032ef78c4a1220261c",
-      archiveBytes: 102_703_121,
-      executable: { name: "agy_acp_server.exe", bytes: 62_293_488 },
-      harness: { name: "localharness_external.exe", bytes: 139_322_008 },
-    },
-  ],
-]);
-
-export function resolveAntigravityReleaseAsset(
+/** 根据平台/架构/musl 映射官方 manifest 文件名（如 `linux_amd64`）。 */
+export function antigravityCliTarget(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
-): AntigravityReleaseAsset | null {
-  return RELEASE_ASSETS.get(`${platform}-${arch}`) ?? null;
+  musl = false,
+): string | null {
+  if (!["darwin", "linux", "win32"].includes(platform) || !["x64", "arm64"].includes(arch)) {
+    return null;
+  }
+  const osName = platform === "win32" ? "windows" : platform;
+  return `${osName}_${arch === "x64" ? "amd64" : arch}${platform === "linux" && musl ? "_musl" : ""}`;
+}
+
+export function isLinuxMusl(platform: NodeJS.Platform = process.platform, arch: string = process.arch): boolean {
+  if (platform !== "linux") return false;
+  const loader = arch === "arm64" ? "/lib/libc.musl-aarch64.so.1" : "/lib/libc.musl-x86_64.so.1";
+  try {
+    return fs.existsSync(loader);
+  } catch {
+    return false;
+  }
+}
+
+/** 严格解析并校验官方 Antigravity CLI manifest（对齐上游 `antigravityCliRelease.ts`）。 */
+export function parseAntigravityCliRelease(
+  value: unknown,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  musl = false,
+): AntigravityCliReleaseAsset | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (antigravityCliTarget(platform, arch, musl) === null) return null;
+  const raw = value as Record<string, unknown>;
+  const version = typeof raw.version === "string" ? raw.version.trim() : "";
+  const url = typeof raw.url === "string" ? raw.url.trim() : "";
+  const sha512 = typeof raw.sha512 === "string" ? raw.sha512.trim().toLowerCase() : "";
+  if (!/^\d+\.\d+\.\d+$/.test(version) || !/^[a-f0-9]{128}$/.test(sha512)) {
+    return null;
+  }
+  const osName = platform === "darwin" ? "mac" : platform === "win32" ? "windows" : "linux";
+  const cpu = arch === "x64" ? "x64" : "arm64";
+  const suffix = platform === "linux" && musl ? "_musl" : "";
+  const extension = platform === "win32" ? "exe" : "tar.gz";
+  const folder = `${platform === "win32" ? "windows" : platform}-${arch === "arm64" ? "arm" : "x64"}${suffix ? "-musl" : ""}`;
+  const prefix = `https://storage.googleapis.com/antigravity-public/antigravity-cli/${version}-`;
+  const rest = url.startsWith(prefix) ? url.slice(prefix.length) : "";
+  if (!/^\d+\//.test(rest) || rest.replace(/^\d+\//, "") !== `${folder}/cli_${osName}_${cpu}${suffix}.${extension}`) {
+    return null;
+  }
+  return {
+    version,
+    url,
+    sha512,
+    executable: { name: platform === "win32" ? "agy.exe" : "antigravity" },
+    format: platform === "win32" ? "executable" : "tar.gz",
+  };
 }
 
 /** 1.4.2~1.4.5 会在工作区写入 `skills/system/run-workflow/SKILL.md`，除非显式禁用 `run_workflow`。 */
@@ -131,14 +130,14 @@ export function antigravityNeedsDisableRunWorkflow(version: string | null | unde
   return compareVersions(version, "1.4.2") >= 0 && compareVersions(version, "1.4.5") <= 0;
 }
 
-/** 判断二进制路径是否是 `agy` CLI（自带 harness，用 `agy acp` 启动）。 */
+/** 判断二进制路径是否是 `agy` / `antigravity` CLI（单二进制，用 `acp` 启动）。 */
 export function isAgyCliBinaryName(binPath: string): boolean {
   const base = path.basename(binPath.trim());
   return /^(?:agy|antigravity)(?:\.(?:exe|cmd|bat))?$/i.test(base);
 }
 
 export interface AntigravityManagedConfig {
-  /** 空字符串表示默认使用托管版 `agy_acp_server.par`；非空表示手动指定的二进制路径。 */
+  /** 空字符串表示默认走托管/PATH 单二进制；非空表示手动指定的二进制路径。 */
   readonly binaryPath: string;
   readonly authMethod: AntigravityAuthMethod;
   readonly gcpProject: string;
@@ -166,19 +165,23 @@ export interface AntigravityInstallProgress {
 }
 
 export interface AntigravityResolvedInstallation {
-  readonly source: "managed" | "custom";
+  readonly source: "managed" | "custom" | "path";
   readonly executablePath: string;
-  /** null 表示 `agy` CLI（通过 `agy acp` 启动）；非 null 表示独立 `agy_acp_server.par` 对应的 harness 路径。 */
+  /** null 表示 `agy`/`antigravity` CLI（通过 `acp` 启动）；非 null 表示旧版独立 `.par` 对应的 harness。 */
   readonly harnessPath: string | null;
   readonly version: string | null;
 }
 
 export interface AntigravityRuntimeStatusSnapshot {
-  readonly source: "managed" | "custom" | "uninstalled";
+  readonly source: "managed" | "custom" | "path" | "uninstalled";
   readonly installed: boolean;
   readonly managedInstalled: boolean;
   readonly managedVersion: string;
   readonly activeVersion: string | null;
+  /** 官方 manifest 检测到的最新版本号（尚未检查时为 null）。 */
+  readonly latestVersion: string | null;
+  /** 存在比当前生效版本更新的官方版本。 */
+  readonly updateAvailable: boolean;
   readonly executablePath: string | null;
   readonly harnessPath: string | null;
   readonly profileDir: string;
@@ -191,14 +194,22 @@ export interface AntigravityRuntimeStatusSnapshot {
 }
 
 export interface AntigravitySpawnSpec {
-  readonly source: "managed" | "custom";
+  readonly source: "managed" | "custom" | "path";
   readonly bin: string;
   readonly args: readonly string[];
   readonly env: NodeJS.ProcessEnv;
   readonly version: string | null;
   readonly isCli: boolean;
   readonly profileDir: string;
+  /** 仅旧版 `.par` 创建独立 PyInstaller 临时目录；1.5.x 单二进制保留宿主机 TMPDIR（为 null）。 */
+  readonly processTempDir: string | null;
   readonly authMethod: AntigravityAuthMethod;
+}
+
+interface ActiveManagedRecord {
+  readonly version: string;
+  readonly executableName: string;
+  readonly sha512?: string;
 }
 
 const DEFAULT_CONFIG: AntigravityManagedConfig = {
@@ -215,6 +226,14 @@ const BROWSER_HELPER_SOURCE =
 
 function quoteBrowserArg(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
+}
+
+function expandUserPath(raw: string, userHome: string): string {
+  if (raw === "~") return userHome;
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+    return path.join(userHome, raw.slice(2));
+  }
+  return raw;
 }
 
 function isExecutableFile(filePath: string): boolean {
@@ -258,13 +277,16 @@ export interface AntigravityManagedRuntimeOptions {
   readonly dataDir: string;
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
+  readonly musl?: boolean;
   readonly nodeExecutablePath?: string;
   readonly userHome?: string;
-  /** 测试可注入自定义 release 清单或 fetch/unzip 实现。 */
-  readonly resolveAsset?: (platform: NodeJS.Platform, arch: string) => AntigravityReleaseAsset | null;
+  /** 可选：禁用探测宿主机 PATH 上的 `agy`（测试隔离用）。 */
+  readonly discoverPathCli?: () => { readonly executablePath: string; readonly version: string | null } | null;
+  /** 测试可注入自定义动态清单拉取、fetch 或 tar 解压实现。 */
+  readonly fetchLatestRelease?: (signal?: AbortSignal) => Promise<AntigravityCliReleaseAsset | null>;
   readonly fetchImpl?: typeof fetch;
-  readonly extractZip?: (zipPath: string, destDir: string) => Promise<void>;
-  /** 卸载或修改认证方式前，由调用方停止所有正在运行的 agy 会话进程。 */
+  readonly extractArchive?: (archivePath: string, destDir: string, format: "tar.gz" | "executable") => Promise<void>;
+  /** 卸载、升级或修改认证方式前，由调用方停止所有正在运行的 agy 会话与认证进程。 */
   readonly onBeforeRuntimeStop?: () => Promise<void> | void;
 }
 
@@ -273,21 +295,33 @@ export class AntigravityManagedRuntimeService {
   readonly runtimeDir: string;
   readonly profileDir: string;
   readonly acpDir: string;
+  /** 旧版 ACP token 文件路径。 */
   readonly tokenPath: string;
+  /** 1.5.x CLI 文件存储 OAuth token 路径。 */
+  readonly cliTokenPath: string;
   readonly tempDir: string;
   private readonly configPath: string;
   private readonly secretPath: string;
+  private readonly activeRecordPath: string;
   private readonly platform: NodeJS.Platform;
   private readonly arch: string;
+  private readonly musl: boolean;
   private readonly nodeExecutablePath: string;
   private readonly userHome: string;
-  private readonly resolveAsset: (platform: NodeJS.Platform, arch: string) => AntigravityReleaseAsset | null;
+  private readonly discoverPathCliImpl: () => { readonly executablePath: string; readonly version: string | null } | null;
+  private readonly fetchLatestReleaseImpl?: (signal?: AbortSignal) => Promise<AntigravityCliReleaseAsset | null>;
   private readonly fetchImpl: typeof fetch;
-  private readonly extractZipImpl: (zipPath: string, destDir: string) => Promise<void>;
+  private readonly extractArchiveImpl: (
+    archivePath: string,
+    destDir: string,
+    format: "tar.gz" | "executable",
+  ) => Promise<void>;
   private readonly onBeforeRuntimeStop?: () => Promise<void> | void;
 
   private installAbort: AbortController | null = null;
   private installPromise: Promise<AntigravityRuntimeStatusSnapshot> | null = null;
+  private latestReleaseCache: { readonly asset: AntigravityCliReleaseAsset | null; readonly at: number } | null = null;
+  private pathCliCache: { readonly entry: { readonly executablePath: string; readonly version: string | null } | null; readonly at: number } | null = null;
   private installProgress: AntigravityInstallProgress = {
     phase: "idle",
     downloadedBytes: 0,
@@ -302,17 +336,25 @@ export class AntigravityManagedRuntimeService {
     this.profileDir = path.join(this.rootDir, "profile");
     this.acpDir = path.join(this.profileDir, "antigravity-acp");
     this.tokenPath = path.join(this.acpDir, "acp_token.json");
+    this.cliTokenPath = path.join(this.acpDir, "antigravity-oauth-token");
     this.tempDir = path.join(this.acpDir, "tmp");
     this.configPath = path.join(this.rootDir, "config.json");
     this.secretPath = path.join(this.rootDir, "secret.json");
+    this.activeRecordPath = path.join(this.runtimeDir, "active.json");
     this.platform = options.platform ?? process.platform;
     this.arch = options.arch ?? process.arch;
+    this.musl = options.musl ?? isLinuxMusl(this.platform, this.arch);
     this.nodeExecutablePath = options.nodeExecutablePath ?? process.execPath;
     this.userHome = options.userHome ?? os.homedir();
-    this.resolveAsset = options.resolveAsset ?? resolveAntigravityReleaseAsset;
+    this.discoverPathCliImpl = options.discoverPathCli ?? (() => defaultDiscoverPathAgy(this.platform));
+    this.fetchLatestReleaseImpl = options.fetchLatestRelease;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
-    this.extractZipImpl = options.extractZip ?? defaultExtractZip;
+    this.extractArchiveImpl = options.extractArchive ?? defaultExtractArchive;
     this.onBeforeRuntimeStop = options.onBeforeRuntimeStop;
+  }
+
+  get tokenPaths(): readonly string[] {
+    return [this.cliTokenPath, this.tokenPath];
   }
 
   getConfig(): AntigravityManagedConfig {
@@ -350,6 +392,21 @@ export class AntigravityManagedRuntimeService {
   }
 
   async updateConfig(patch: AntigravityManagedConfigUpdate): Promise<AntigravityRuntimeStatusSnapshot> {
+    if (patch === null || typeof patch !== "object" || Array.isArray(patch)) {
+      throw new Error("配置载荷必须是 JSON 对象");
+    }
+    if (patch.binaryPath !== undefined && typeof patch.binaryPath !== "string") {
+      throw new Error("binaryPath 必须是字符串");
+    }
+    if (patch.gcpProject !== undefined && typeof patch.gcpProject !== "string") {
+      throw new Error("gcpProject 必须是字符串");
+    }
+    if (patch.gcpLocation !== undefined && typeof patch.gcpLocation !== "string") {
+      throw new Error("gcpLocation 必须是字符串");
+    }
+    if (patch.apiKey !== undefined && patch.apiKey !== null && typeof patch.apiKey !== "string") {
+      throw new Error("apiKey 必须是字符串或 null");
+    }
     const prev = this.getConfig();
     if (patch.authMethod !== undefined && !VALID_ANTIGRAVITY_AUTH_METHODS.has(patch.authMethod)) {
       throw new Error(`不支持的认证方式: ${String(patch.authMethod)}`);
@@ -373,6 +430,13 @@ export class AntigravityManagedRuntimeService {
 
     fs.mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(this.configPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+    if (this.platform !== "win32") {
+      try {
+        fs.chmodSync(this.configPath, 0o600);
+      } catch {
+        /* ignore */
+      }
+    }
 
     if (patch.apiKey !== undefined) {
       const cleanedKey = (patch.apiKey ?? "").trim();
@@ -395,6 +459,7 @@ export class AntigravityManagedRuntimeService {
 
   clearCredentials(): void {
     fs.rmSync(this.tokenPath, { force: true });
+    fs.rmSync(this.cliTokenPath, { force: true });
     fs.rmSync(this.secretPath, { force: true });
   }
 
@@ -405,44 +470,112 @@ export class AntigravityManagedRuntimeService {
     if (config.authMethod === "agent-platform") {
       return apiKey.length > 0 || (config.gcpProject.length > 0 && config.gcpLocation.length > 0);
     }
-    try {
-      const stat = fs.statSync(this.tokenPath);
-      return stat.isFile() && stat.size > 2;
-    } catch {
-      return false;
+    for (const file of this.tokenPaths) {
+      try {
+        const stat = fs.statSync(file);
+        if (stat.isFile() && stat.size > 2) return true;
+      } catch {
+        /* try next */
+      }
     }
+    return false;
   }
 
-  private managedVersionDir(version = ANTIGRAVITY_MANAGED_VERSION): string {
-    return path.join(this.runtimeDir, version);
+  private readActiveRecord(): ActiveManagedRecord | null {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.activeRecordPath, "utf8")) as Record<string, unknown>;
+      if (typeof raw.version === "string" && typeof raw.executableName === "string") {
+        return {
+          version: raw.version.trim(),
+          executableName: raw.executableName.trim(),
+          sha512: typeof raw.sha512 === "string" ? raw.sha512 : undefined,
+        };
+      }
+    } catch {
+      /* not present */
+    }
+    return null;
   }
 
+  /** 解析已安装的托管版本（优先读取 active.json，兼容历史版本目录扫描与旧 `.par` 目录）。 */
   private resolveManagedInstallation(): AntigravityResolvedInstallation | null {
-    const asset = this.resolveAsset(this.platform, this.arch);
-    if (!asset) return null;
-    const versionDir = this.managedVersionDir(asset.version);
-    const executablePath = path.join(versionDir, asset.executable.name);
-    const harnessPath = path.join(versionDir, asset.harness.name);
-    if (!isExecutableFile(executablePath) || !isExecutableFile(harnessPath)) {
+    const active = this.readActiveRecord();
+    if (active) {
+      const candidate = path.join(this.runtimeDir, active.version, active.executableName);
+      if (isExecutableFile(candidate)) {
+        return {
+          source: "managed",
+          executablePath: candidate,
+          harnessPath: null,
+          version: active.version,
+        };
+      }
+    }
+
+    if (!fs.existsSync(this.runtimeDir)) return null;
+    const versions = fs
+      .readdirSync(this.runtimeDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && /^\d+\.\d+\.\d+$/.test(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => compareVersions(b, a));
+
+    const cliBinName = this.platform === "win32" ? "agy.exe" : "antigravity";
+    const legacyParName = this.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
+    const legacyHarnessName = this.platform === "win32" ? "localharness_external.exe" : "localharness_external";
+
+    for (const ver of versions) {
+      const versionDir = path.join(this.runtimeDir, ver);
+      const cliBin = path.join(versionDir, cliBinName);
+      if (isExecutableFile(cliBin)) {
+        return {
+          source: "managed",
+          executablePath: cliBin,
+          harnessPath: null,
+          version: ver,
+        };
+      }
+      const parBin = path.join(versionDir, legacyParName);
+      const harnessBin = path.join(versionDir, legacyHarnessName);
+      if (isExecutableFile(parBin) && isExecutableFile(harnessBin)) {
+        return {
+          source: "managed",
+          executablePath: parBin,
+          harnessPath: harnessBin,
+          version: ver,
+        };
+      }
+    }
+    return null;
+  }
+
+  private resolvePathInstallation(): AntigravityResolvedInstallation | null {
+    const now = Date.now();
+    if (!this.pathCliCache || now - this.pathCliCache.at > 60_000) {
+      this.pathCliCache = { entry: this.discoverPathCliImpl(), at: now };
+    }
+    const found = this.pathCliCache.entry;
+    if (!found || !isExecutableFile(found.executablePath)) return null;
+    if (found.version && compareVersions(found.version, ANTIGRAVITY_MIN_SUPPORTED_VERSION) < 0) {
       return null;
     }
     return {
-      source: "managed",
-      executablePath,
-      harnessPath,
-      version: asset.version,
+      source: "path",
+      executablePath: found.executablePath,
+      harnessPath: null,
+      version: found.version,
     };
   }
 
   /**
    * 解析当前生效的 Antigravity 二进制：
    * 1. 若用户显式设置了 `binaryPath`，优先校验并使用它；
-   * 2. 否则默认使用托管下载的 `agy_acp_server.par` + `localharness_external`。
+   * 2. 否则优先使用托管下载的官方单二进制（`runtime/<ver>/antigravity`）；
+   * 3. 尚未下载托管版时，若宿主机 PATH 上已有 `agy` CLI（≥1.5.1），自动复用（仍运行在独立 `profileDir` 内）。
    */
   resolveInstallation(): AntigravityResolvedInstallation | null {
     const config = this.getConfig();
     if (config.binaryPath) {
-      const customBin = path.resolve(config.binaryPath);
+      const customBin = path.resolve(expandUserPath(config.binaryPath, this.userHome));
       if (!isExecutableFile(customBin)) return null;
       if (isAgyCliBinaryName(customBin)) {
         return {
@@ -459,54 +592,99 @@ export class AntigravityManagedRuntimeService {
         source: "custom",
         executablePath: customBin,
         harnessPath,
-        version: ANTIGRAVITY_MANAGED_VERSION,
+        version: null,
       };
     }
-    return this.resolveManagedInstallation();
+    return this.resolveManagedInstallation() ?? this.resolvePathInstallation();
+  }
+
+  /** 在线拉取 Google 官方自动更新清单，检查最新 Antigravity CLI 版本（默认 1 小时缓存）。 */
+  async checkForUpdate(force = false, signal?: AbortSignal): Promise<AntigravityRuntimeStatusSnapshot> {
+    await this.fetchLatestRelease(force, signal);
+    return this.getStatus();
+  }
+
+  async fetchLatestRelease(
+    force = false,
+    signal?: AbortSignal,
+  ): Promise<AntigravityCliReleaseAsset | null> {
+    if (
+      !force &&
+      this.latestReleaseCache &&
+      Date.now() - this.latestReleaseCache.at < UPDATE_CHECK_CACHE_MS
+    ) {
+      return this.latestReleaseCache.asset;
+    }
+
+    let asset: AntigravityCliReleaseAsset | null = null;
+    if (this.fetchLatestReleaseImpl) {
+      asset = await this.fetchLatestReleaseImpl(signal);
+    } else {
+      const target = antigravityCliTarget(this.platform, this.arch, this.musl);
+      if (!target) return null;
+      const manifestUrl = `${ANTIGRAVITY_CLI_MANIFEST_BASE}/${target}.json`;
+      const timeoutController = new AbortController();
+      const timer = setTimeout(() => timeoutController.abort(), MANIFEST_FETCH_TIMEOUT_MS);
+      timer.unref();
+      const onParentAbort = () => timeoutController.abort();
+      signal?.addEventListener("abort", onParentAbort, { once: true });
+      try {
+        const res = await this.fetchImpl(manifestUrl, { signal: timeoutController.signal });
+        if (!res.ok) throw new Error(`拉取官方版本清单失败 (HTTP ${res.status})`);
+        const json = (await res.json()) as unknown;
+        asset = parseAntigravityCliRelease(json, this.platform, this.arch, this.musl);
+        if (!asset) {
+          throw new Error("官方版本清单未通过 URL 与 SHA-512 格式校验");
+        }
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onParentAbort);
+      }
+    }
+
+    this.latestReleaseCache = { asset, at: Date.now() };
+    return asset;
   }
 
   getStatus(): AntigravityRuntimeStatusSnapshot {
-    const asset = this.resolveAsset(this.platform, this.arch);
+    const target = antigravityCliTarget(this.platform, this.arch, this.musl);
     const managed = this.resolveManagedInstallation();
     const active = this.resolveInstallation();
     const config = this.getConfig();
     const publicConfig = this.getPublicConfig();
+    const latestAsset = this.latestReleaseCache?.asset ?? null;
+    const latestVersion = latestAsset?.version ?? null;
+    const compareBase = managed?.version ?? active?.version ?? null;
+    const updateAvailable = Boolean(
+      latestVersion && (!compareBase || compareVersions(latestVersion, compareBase) > 0),
+    );
 
     return {
       source: active ? active.source : "uninstalled",
       installed: active !== null,
       managedInstalled: managed !== null,
-      managedVersion: asset?.version ?? ANTIGRAVITY_MANAGED_VERSION,
+      managedVersion: latestVersion ?? managed?.version ?? ANTIGRAVITY_MANAGED_VERSION,
       activeVersion: active?.version ?? null,
+      latestVersion,
+      updateAvailable,
       executablePath: active?.executablePath ?? null,
       harnessPath: active?.harnessPath ?? null,
       profileDir: this.profileDir,
       signedIn: this.hasSavedCredentials(),
-      platformSupported: asset !== null,
-      downloadBytes: asset?.archiveBytes ?? null,
+      platformSupported: target !== null,
+      downloadBytes: latestAsset?.archiveBytes ?? null,
       config: publicConfig,
       install: { ...this.installProgress },
       configIssue: validateAntigravityAuthConfig(config, this.getApiKey()),
     };
   }
 
-  /** 开始下载、校验 SHA-256 并安装官方托管版 `agy_acp_server.par`。并发调用共享同一次安装任务。 */
-  startInstall(): Promise<AntigravityRuntimeStatusSnapshot> {
+  /** 开始下载、校验 SHA-512 并安装/升级官方 Antigravity 单二进制运行时。并发调用共享同一次任务。 */
+  startInstall(options?: { readonly forceUpdate?: boolean }): Promise<AntigravityRuntimeStatusSnapshot> {
     if (this.installPromise) return this.installPromise;
-    const asset = this.resolveAsset(this.platform, this.arch);
-    if (!asset) {
+    const target = antigravityCliTarget(this.platform, this.arch, this.musl);
+    if (!target) {
       throw new Error(`当前平台 (${this.platform}-${this.arch}) 暂不支持官方 Antigravity 托管运行时。`);
-    }
-    const existing = this.resolveManagedInstallation();
-    if (existing) {
-      this.installProgress = {
-        phase: "ready",
-        downloadedBytes: asset.archiveBytes,
-        totalBytes: asset.archiveBytes,
-        percent: 100,
-        message: `托管运行时 v${asset.version} 已就绪`,
-      };
-      return Promise.resolve(this.getStatus());
     }
 
     const abort = new AbortController();
@@ -514,19 +692,19 @@ export class AntigravityManagedRuntimeService {
     this.installProgress = {
       phase: "downloading",
       downloadedBytes: 0,
-      totalBytes: asset.archiveBytes,
+      totalBytes: 0,
       percent: 0,
-      message: `正在下载 Antigravity 托管运行时 v${asset.version}...`,
+      message: "正在查询 Google 官方 Antigravity 最新版本清单...",
     };
 
-    const task = this.runInstall(asset, abort.signal)
-      .then(() => {
+    const task = this.runInstallFlow(abort.signal, options?.forceUpdate === true)
+      .then((installedVersion) => {
         this.installProgress = {
           phase: "ready",
-          downloadedBytes: asset.archiveBytes,
-          totalBytes: asset.archiveBytes,
+          downloadedBytes: this.installProgress.totalBytes,
+          totalBytes: this.installProgress.totalBytes,
           percent: 100,
-          message: `托管运行时 v${asset.version} 安装完成`,
+          message: `托管运行时 v${installedVersion} 已就绪`,
         };
         return this.getStatus();
       })
@@ -536,7 +714,7 @@ export class AntigravityManagedRuntimeService {
         this.installProgress = {
           phase: cancelled ? "idle" : "error",
           downloadedBytes: 0,
-          totalBytes: asset.archiveBytes,
+          totalBytes: 0,
           percent: 0,
           message: cancelled ? "已取消下载安装" : `安装失败: ${detail}`,
         };
@@ -574,56 +752,100 @@ export class AntigravityManagedRuntimeService {
     return this.getStatus();
   }
 
-  private async runInstall(asset: AntigravityReleaseAsset, signal: AbortSignal): Promise<void> {
+  private async runInstallFlow(signal: AbortSignal, forceUpdate: boolean): Promise<string> {
+    const asset = await this.fetchLatestRelease(true, signal);
+    if (!asset) {
+      throw new Error("无法获取当前平台的官方 Antigravity 发布清单");
+    }
+    if (compareVersions(asset.version, ANTIGRAVITY_MIN_SUPPORTED_VERSION) < 0) {
+      throw new Error(`官方清单版本 (${asset.version}) 低于最低要求 (${ANTIGRAVITY_MIN_SUPPORTED_VERSION})`);
+    }
+
+    const existing = this.resolveManagedInstallation();
+    if (
+      !forceUpdate &&
+      existing &&
+      existing.harnessPath === null &&
+      existing.version &&
+      compareVersions(existing.version, asset.version) >= 0
+    ) {
+      return existing.version;
+    }
+
+    await this.runInstall(asset, signal);
+    return asset.version;
+  }
+
+  private async runInstall(asset: AntigravityCliReleaseAsset, signal: AbortSignal): Promise<void> {
     await fsp.mkdir(this.runtimeDir, { recursive: true, mode: 0o700 });
     const stageDir = await fsp.mkdtemp(path.join(this.runtimeDir, ".install-"));
-    const zipPath = path.join(stageDir, "release.zip");
+    const archiveFilename = asset.format === "tar.gz" ? "release.tar.gz" : asset.executable.name;
+    const archivePath = path.join(stageDir, archiveFilename);
     const extractDir = path.join(stageDir, "extracted");
 
     try {
+      this.installProgress = {
+        phase: "downloading",
+        downloadedBytes: 0,
+        totalBytes: asset.archiveBytes ?? 0,
+        percent: 0,
+        message: `正在下载 Antigravity v${asset.version}...`,
+      };
       const response = await this.fetchImpl(asset.url, { signal });
       if (!response.ok || !response.body) {
         throw new Error(`下载失败 (HTTP ${response.status})`);
       }
 
       const contentLengthHeader = Number(response.headers.get("content-length") ?? "");
+      const maxArchiveBytes =
+        asset.archiveBytes && asset.archiveBytes > 0
+          ? Math.min(asset.archiveBytes, MAX_DOWNLOAD_BYTES)
+          : MAX_DOWNLOAD_BYTES;
+      if (Number.isFinite(contentLengthHeader) && contentLengthHeader > maxArchiveBytes) {
+        throw new Error(`下载体积超出官方校验上限 (${contentLengthHeader} > ${maxArchiveBytes} 字节)`);
+      }
       const totalBytes =
         Number.isFinite(contentLengthHeader) && contentLengthHeader > 0
           ? contentLengthHeader
-          : asset.archiveBytes;
-      const hash = crypto.createHash("sha256");
-      const out = fs.createWriteStream(zipPath, { mode: 0o600 });
+          : (asset.archiveBytes ?? 0);
+      const hash = crypto.createHash("sha512");
+      const out = fs.createWriteStream(archivePath, { mode: 0o600 });
       let downloaded = 0;
 
       const bodyStream = Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]);
       await new Promise<void>((resolve, reject) => {
-        const onAbort = () => {
-          bodyStream.destroy(new Error("安装已取消"));
+        let settled = false;
+        const finishError = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort);
+          bodyStream.destroy();
           out.destroy();
-          reject(new Error("安装已取消"));
+          reject(err);
         };
+        const onAbort = () => finishError(new Error("安装已取消"));
         signal.addEventListener("abort", onAbort, { once: true });
         bodyStream.on("data", (chunk: Buffer) => {
-          hash.update(chunk);
           downloaded += chunk.length;
+          if (downloaded > maxArchiveBytes) {
+            finishError(new Error(`下载体积超出官方校验上限 (${maxArchiveBytes} 字节)`));
+            return;
+          }
+          hash.update(chunk);
           const percent = totalBytes > 0 ? Math.min(99, Math.round((downloaded / totalBytes) * 100)) : 0;
           this.installProgress = {
             phase: "downloading",
             downloadedBytes: downloaded,
-            totalBytes,
+            totalBytes: totalBytes || downloaded,
             percent,
             message: `正在下载 v${asset.version} (${percent}%)...`,
           };
         });
-        bodyStream.on("error", (err) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(err);
-        });
-        out.on("error", (err) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(err);
-        });
+        bodyStream.on("error", (err) => finishError(err instanceof Error ? err : new Error(String(err))));
+        out.on("error", (err) => finishError(err instanceof Error ? err : new Error(String(err))));
         out.on("finish", () => {
+          if (settled) return;
+          settled = true;
           signal.removeEventListener("abort", onAbort);
           resolve();
         });
@@ -633,66 +855,93 @@ export class AntigravityManagedRuntimeService {
       this.installProgress = {
         phase: "verifying",
         downloadedBytes: downloaded,
-        totalBytes,
+        totalBytes: totalBytes || downloaded,
         percent: 99,
-        message: "正在校验 SHA-256 摘要...",
+        message: "正在校验 SHA-512 摘要...",
       };
       const digest = hash.digest("hex");
-      if (digest !== asset.sha256) {
-        throw new Error(`SHA-256 校验失败（期望 ${asset.sha256.slice(0, 12)}…，实际 ${digest.slice(0, 12)}…）`);
+      if (digest !== asset.sha512.toLowerCase()) {
+        throw new Error(`SHA-512 校验失败（期望 ${asset.sha512.slice(0, 12)}…，实际 ${digest.slice(0, 12)}…）`);
       }
 
       this.installProgress = {
         phase: "extracting",
         downloadedBytes: downloaded,
-        totalBytes,
+        totalBytes: totalBytes || downloaded,
         percent: 99,
         message: "正在解压运行时文件...",
       };
       await fsp.mkdir(extractDir, { recursive: true, mode: 0o700 });
-      await this.extractZipImpl(zipPath, extractDir);
+      await this.extractArchiveImpl(archivePath, extractDir, asset.format);
 
-      const execFile = findFileRecursive(extractDir, asset.executable.name);
-      const harnessFile = findFileRecursive(extractDir, asset.harness.name);
-      if (!execFile || !harnessFile) {
-        throw new Error(`压缩包缺少必要文件 (${asset.executable.name} 或 ${asset.harness.name})`);
+      const execFile =
+        findSafeExtractedFile(extractDir, asset.executable.name) ??
+        (asset.format === "tar.gz" ? findSafeExtractedFile(extractDir, "agy") : null);
+      if (!execFile) {
+        throw new Error(`压缩包缺少可执行文件 (${asset.executable.name})`);
       }
 
-      const finalDir = this.managedVersionDir(asset.version);
+      // 切换版本前先优雅停止正在运行的旧托管进程
+      await this.onBeforeRuntimeStop?.();
+
+      const finalDir = path.join(this.runtimeDir, asset.version);
       const readyDir = path.join(stageDir, "ready");
       await fsp.mkdir(readyDir, { recursive: true, mode: 0o755 });
-      await fsp.rename(execFile, path.join(readyDir, asset.executable.name));
-      await fsp.rename(harnessFile, path.join(readyDir, asset.harness.name));
+      const stagedExec = path.join(readyDir, asset.executable.name);
+      await fsp.rename(execFile, stagedExec);
       if (this.platform !== "win32") {
-        await fsp.chmod(path.join(readyDir, asset.executable.name), 0o755);
-        await fsp.chmod(path.join(readyDir, asset.harness.name), 0o755);
+        await fsp.chmod(stagedExec, 0o755);
       }
 
       await fsp.rm(finalDir, { recursive: true, force: true });
       await fsp.rename(readyDir, finalDir);
+
+      const record: ActiveManagedRecord = {
+        version: asset.version,
+        executableName: asset.executable.name,
+        sha512: asset.sha512,
+      };
+      await fsp.writeFile(this.activeRecordPath, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+
+      // 清理已被替换的旧托管版本目录（#38740）
+      await this.pruneOldManagedVersions(asset.version);
     } finally {
       await fsp.rm(stageDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
+  private async pruneOldManagedVersions(keepVersion: string): Promise<void> {
+    try {
+      const entries = await fsp.readdir(this.runtimeDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (!/^\d+\.\d+\.\d+$/.test(entry.name) || entry.name === keepVersion) continue;
+        await fsp.rm(path.join(this.runtimeDir, entry.name), { recursive: true, force: true }).catch(() => {});
+      }
+    } catch {
+      /* best effort */
+    }
+  }
+
   /**
-   * 准备独立 `GEMINI_HOME` profile 目录、写 `settings.json`、桥接用户全局 skills，
-   * 并返回启动托管进程所需的完整干净环境变量与参数。
+   * 准备独立 `GEMINI_HOME` profile 目录、写 `settings.json`、桥接用户全局配置（skills/rules/GEMINI.md/AGENTS.md），
+   * 并返回启动进程所需的完整干净环境变量与参数。
    */
   prepareSpawnSpec(
     cwd: string,
     extraEnv?: Readonly<Record<string, string>>,
+    options?: { readonly processPerSession?: boolean },
   ): AntigravitySpawnSpec {
     const installation = this.resolveInstallation();
     if (!installation) {
       const cfg = this.getConfig();
       if (cfg.binaryPath) {
         throw new Error(
-          `自定义的 Antigravity 二进制不可用 (${cfg.binaryPath})：请确认文件可执行且同目录下存在 localharness_external（agy CLI 除外）。`,
+          `自定义的 Antigravity 二进制不可用 (${cfg.binaryPath})：请确认文件可执行且路径有效。`,
         );
       }
       throw new Error(
-        `Antigravity 托管运行时 (v${ANTIGRAVITY_MANAGED_VERSION}) 尚未安装，请先调用安装接口或指定自定义二进制路径。`,
+        `Antigravity 运行时尚未安装，请先在设置页点击「安装托管运行时」或指定自定义二进制路径。`,
       );
     }
 
@@ -718,13 +967,17 @@ export class AntigravityManagedRuntimeService {
         ...(config.gcpLocation ? { location: config.gcpLocation } : {}),
       };
     }
-    fs.writeFileSync(
-      path.join(this.acpDir, "settings.json"),
-      `${JSON.stringify(settingsPayload)}\n`,
-      { mode: 0o600 },
-    );
+    const settingsPath = path.join(this.acpDir, "settings.json");
+    fs.writeFileSync(settingsPath, `${JSON.stringify(settingsPayload)}\n`, { mode: 0o600 });
+    if (this.platform !== "win32") {
+      try {
+        fs.chmodSync(settingsPath, 0o600);
+      } catch {
+        /* ignore */
+      }
+    }
 
-    this.linkUserSkillsIntoProfile();
+    this.linkUserConfigIntoProfile();
 
     const baseClean = stripAgyHostAuthEnv(process.env);
     const credentialEnv: Record<string, string> =
@@ -743,26 +996,56 @@ export class AntigravityManagedRuntimeService {
       .map(quoteBrowserArg)
       .join(" ");
 
+    const isCli = installation.harnessPath === null;
+    // 仅旧版 PyInstaller `.par` 需要私有 TMPDIR；1.5.x 单二进制保留宿主机临时目录（#45979）
+    let processTempDir: string | null = null;
+    if (!isCli) {
+      processTempDir = fs.mkdtempSync(path.join(this.tempDir, "run-"));
+      if (this.platform !== "win32") {
+        try {
+          fs.chmodSync(processTempDir, 0o700);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
     const env: NodeJS.ProcessEnv = {
       ...baseClean,
       ...credentialEnv,
       ...(caBundlePath && !baseClean.SSL_CERT_FILE && !baseClean.SSL_CERT_DIR
         ? { SSL_CERT_FILE: caBundlePath }
         : {}),
+      // 1.5.x CLI 遇到 oauth-personal 时，仅在存在 SSH_CONNECTION 或 FORCE_FILE_TOKEN_STORAGE 时把 token 存成独立文件，
+      // 避免污染或争抢宿主机 OS Keyring。
+      ...(isCli && config.authMethod === "oauth-personal"
+        ? { SSH_CONNECTION: baseClean.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
+        : {}),
       GEMINI_HOME: this.profileDir,
       AGY_ACP_FORCE_FILE_STORAGE: "1",
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+      // 必须为 "true"（官方文档要求），禁止托管二进制原地自更新（#39363）
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       BROWSER: browserCommand,
       PYTHONUNBUFFERED: "1",
-      ...(this.platform === "win32"
-        ? { TEMP: this.tempDir, TMP: this.tempDir }
-        : { TMPDIR: this.tempDir }),
+      ...(processTempDir
+        ? this.platform === "win32"
+          ? { TEMP: processTempDir, TMP: processTempDir }
+          : { TMPDIR: processTempDir }
+        : {}),
       ...(installation.harnessPath ? { ANTIGRAVITY_HARNESS_PATH: installation.harnessPath } : {}),
       ...(extraEnv ?? {}),
     };
 
-    const isCli = installation.harnessPath === null;
     const args: readonly string[] = isCli
-      ? ["acp"]
+      ? [
+          "acp",
+          "--gemini-dir",
+          this.profileDir,
+          "--app-data-dir",
+          "antigravity-acp",
+          ...(options?.processPerSession ? ["--process-per-session"] : []),
+        ]
       : this.platform === "linux"
         ? ["--uid="]
         : [];
@@ -775,19 +1058,64 @@ export class AntigravityManagedRuntimeService {
       version: installation.version,
       isCli,
       profileDir: this.profileDir,
+      processTempDir,
       authMethod: config.authMethod,
     };
   }
 
-  /** 清理 PyInstaller 遗留的旧临时解压目录（移开后异步删除，不拖慢启动）。 */
+  /** 安全回收单个临时目录（不阻塞主流程）。 */
+  removeProcessTempDir(dir: string | null | undefined): void {
+    if (!dir) return;
+    try {
+      const resolved = path.resolve(dir);
+      const base = path.resolve(this.tempDir);
+      if (!resolved.startsWith(`${base}${path.sep}`)) return;
+      void fsp.rm(resolved, { recursive: true, force: true }).catch(() => {});
+    } catch {
+      /* best effort */
+    }
+  }
+
+  /**
+   * 清理登录校验 / 模型探针这类一次性会话留下的本地轨迹与 brain 目录
+   * （核对 `.meta.cwd === expectedCwd` 后才删除，绝不误伤正常会话）。
+   */
+  removeDisposableSessionFiles(sessionId: string | null | undefined, expectedCwd: string): void {
+    const sid = sessionId?.trim() ?? "";
+    if (!sid || !/^[A-Za-z0-9-]{8,64}$/.test(sid)) return;
+    try {
+      const base = path.join(this.acpDir, "conversations", sid);
+      const metaPath = `${base}.meta`;
+      if (!fs.existsSync(metaPath)) return;
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { cwd?: unknown };
+      if (typeof meta.cwd !== "string" || path.resolve(meta.cwd) !== path.resolve(expectedCwd)) {
+        return;
+      }
+      for (const suffix of [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"]) {
+        fs.rmSync(`${base}${suffix}`, { force: true });
+      }
+      fs.rmSync(path.join(this.acpDir, "brain", sid), { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+  }
+
+  /** 清理历史遗留的临时目录与上次残留的 `tmp.old-*`（移开后异步删除，不拖慢启动）。 */
   retireRuntimeTempDir(): void {
     try {
-      if (!fs.existsSync(this.tempDir)) return;
       const parent = path.dirname(this.tempDir);
-      const retired = path.join(parent, `tmp.old-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`);
-      fs.renameSync(this.tempDir, retired);
-      fs.mkdirSync(this.tempDir, { recursive: true, mode: 0o700 });
-      void fsp.rm(retired, { recursive: true, force: true }).catch(() => {});
+      const prefix = `${path.basename(this.tempDir)}.old-`;
+      if (fs.existsSync(this.tempDir)) {
+        const retired = path.join(parent, `${prefix}${Date.now()}-${Math.random().toString(16).slice(2, 8)}`);
+        fs.renameSync(this.tempDir, retired);
+        fs.mkdirSync(this.tempDir, { recursive: true, mode: 0o700 });
+      }
+      if (fs.existsSync(parent)) {
+        for (const entry of fs.readdirSync(parent)) {
+          if (!entry.startsWith(prefix)) continue;
+          void fsp.rm(path.join(parent, entry), { recursive: true, force: true }).catch(() => {});
+        }
+      }
     } catch {
       /* best effort */
     }
@@ -810,58 +1138,125 @@ export class AntigravityManagedRuntimeService {
     return undefined;
   }
 
-  /** 把宿主机 `~/.gemini/config/skills` 与 `~/.gemini/antigravity-cli/skills` 软链到独立 profile。 */
-  private linkUserSkillsIntoProfile(): void {
-    const pairs = [
-      [path.join(this.profileDir, "config", "skills"), path.join(this.userHome, ".gemini", "config", "skills")],
-      [
-        path.join(this.profileDir, "antigravity-cli", "skills"),
-        path.join(this.userHome, ".gemini", "antigravity-cli", "skills"),
-      ],
+  /**
+   * 桥接宿主机 `~/.gemini` 的全局 skills、rules、plugins、GEMINI.md、AGENTS.md、skills.json、
+   * mcp_config.json、config.json 插件元数据与沙盒权限白名单到独立 profile
+   * （对齐上游 #39531 / #39765 / #55557 以及旧 shadowHome 插件/沙盒桥接逻辑）。
+   */
+  syncUserConfigIntoProfile(): void {
+    this.linkUserConfigIntoProfile();
+  }
+
+  private linkUserConfigIntoProfile(): void {
+    const userGemini = path.join(this.userHome, ".gemini");
+    if (path.resolve(this.profileDir) === path.resolve(userGemini)) return;
+
+    const dirPairs = [
+      [path.join(this.profileDir, "config", "skills"), path.join(userGemini, "config", "skills")],
+      [path.join(this.profileDir, "config", "rules"), path.join(userGemini, "config", "rules")],
+      [path.join(this.profileDir, "config", "plugins"), path.join(userGemini, "config", "plugins")],
+      [path.join(this.profileDir, "rules"), path.join(userGemini, "rules")],
+      [path.join(this.profileDir, "skills"), path.join(userGemini, "skills")],
+      [path.join(this.profileDir, "antigravity-cli", "skills"), path.join(userGemini, "antigravity-cli", "skills")],
+      [path.join(this.profileDir, "antigravity-acp", "skills"), path.join(userGemini, "antigravity-cli", "skills")],
+      [path.join(this.profileDir, "antigravity-acp", "agents"), path.join(userGemini, "antigravity-cli", "agents")],
+      [path.join(this.profileDir, "antigravity-acp", "commands"), path.join(userGemini, "antigravity-cli", "commands")],
+      [path.join(this.profileDir, "antigravity-acp", "rules"), path.join(userGemini, "antigravity-cli", "rules")],
     ] as const;
 
-    for (const [linkPath, targetPath] of pairs) {
-      try {
-        if (!fs.existsSync(targetPath)) {
-          try {
-            if (fs.lstatSync(linkPath).isSymbolicLink()) fs.unlinkSync(linkPath);
-          } catch {
-            /* not present */
-          }
-          continue;
-        }
+    const dirKind = this.platform === "win32" ? "junction" : "dir";
+    for (const [linkPath, targetPath] of dirPairs) {
+      this.syncSymlink(linkPath, targetPath, dirKind);
+    }
+
+    const filePairs = [
+      [path.join(this.profileDir, "GEMINI.md"), path.join(userGemini, "GEMINI.md")],
+      [path.join(this.profileDir, "AGENTS.md"), path.join(userGemini, "AGENTS.md")],
+      [path.join(this.profileDir, "config", "skills.json"), path.join(userGemini, "config", "skills.json")],
+      [path.join(this.profileDir, "config", "mcp_config.json"), path.join(userGemini, "config", "mcp_config.json")],
+    ] as const;
+
+    for (const [linkPath, targetPath] of filePairs) {
+      this.syncSymlink(linkPath, targetPath, "file");
+    }
+
+    // 幂等合并宿主 config.json 的 plugins 元数据（只增不覆写）及三层沙盒权限白名单。
+    syncHostPluginConfigsForGeminiDir(this.profileDir, this.userHome);
+    applySandboxAllowRulesForGeminiDir(this.profileDir, "antigravity-acp", this.userHome);
+  }
+
+  private syncSymlink(linkPath: string, targetPath: string, kind: "dir" | "junction" | "file"): void {
+    try {
+      if (!fs.existsSync(targetPath)) {
         try {
-          const stat = fs.lstatSync(linkPath);
-          if (stat.isSymbolicLink()) {
-            const existing = path.resolve(path.dirname(linkPath), fs.readlinkSync(linkPath));
-            if (existing === path.resolve(targetPath)) continue;
-            fs.unlinkSync(linkPath);
-          } else if (stat.isDirectory()) {
-            // 仅在空占位目录时删除后建软链；非空目录绝不误删
-            if (fs.readdirSync(linkPath).length === 0) {
-              fs.rmdirSync(linkPath);
-            } else {
-              continue;
-            }
-          } else {
-            continue;
-          }
+          if (fs.lstatSync(linkPath).isSymbolicLink()) fs.unlinkSync(linkPath);
         } catch {
-          /* does not exist yet */
+          /* not present */
         }
-        fs.mkdirSync(path.dirname(linkPath), { recursive: true });
-        fs.symlinkSync(targetPath, linkPath, this.platform === "win32" ? "junction" : "dir");
+        return;
+      }
+      try {
+        const stat = fs.lstatSync(linkPath);
+        if (stat.isSymbolicLink()) {
+          const existing = path.resolve(path.dirname(linkPath), fs.readlinkSync(linkPath));
+          if (existing === path.resolve(targetPath)) return;
+          fs.unlinkSync(linkPath);
+        } else if (kind !== "file" && stat.isDirectory()) {
+          if (fs.readdirSync(linkPath).length === 0) {
+            fs.rmdirSync(linkPath);
+          } else {
+            // profile 内已有非空真实目录时，按子项补齐宿主软链并清理失效宿主软链，不覆盖本地条目
+            syncHostDirectoryChildren(linkPath, targetPath);
+            return;
+          }
+        } else {
+          return;
+        }
       } catch {
-        /* non-fatal */
+        /* does not exist yet */
+      }
+      fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+      fs.symlinkSync(targetPath, linkPath, kind);
+    } catch {
+      /* non-fatal */
+    }
+  }
+}
+
+function defaultDiscoverPathAgy(
+  platform: NodeJS.Platform,
+): { readonly executablePath: string; readonly version: string | null } | null {
+  const names = platform === "win32" ? ["agy.exe", "antigravity.exe"] : ["agy", "antigravity"];
+  const pathEnv = process.env.PATH ?? "";
+  const sep = platform === "win32" ? ";" : ":";
+  const dirs = pathEnv.split(sep).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (isExecutableFile(candidate)) {
+        return { executablePath: candidate, version: null };
       }
     }
   }
+  return null;
+}
+
+function findSafeExtractedFile(extractRoot: string, filename: string): string | null {
+  const realRoot = fs.realpathSync(extractRoot);
+  const found = findFileRecursive(realRoot, filename);
+  if (!found) return null;
+  const stat = fs.lstatSync(found);
+  if (!stat.isFile() || stat.isSymbolicLink()) return null;
+  const realTarget = fs.realpathSync(found);
+  if (!realTarget.startsWith(`${realRoot}${path.sep}`)) return null;
+  return realTarget;
 }
 
 function findFileRecursive(dir: string, filename: string, depth = 0): string | null {
   if (depth > 4) return null;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
     const full = path.join(dir, entry.name);
     if (entry.isFile() && entry.name === filename) return full;
     if (entry.isDirectory()) {
@@ -872,28 +1267,14 @@ function findFileRecursive(dir: string, filename: string, depth = 0): string | n
   return null;
 }
 
-async function defaultExtractZip(zipPath: string, destDir: string): Promise<void> {
-  if (process.platform === "win32") {
-    await execFileAsync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `Expand-Archive -LiteralPath '${zipPath.replaceAll("'", "''")}' -DestinationPath '${destDir.replaceAll("'", "''")}' -Force`,
-      ],
-      { timeout: 180_000 },
-    );
+async function defaultExtractArchive(
+  archivePath: string,
+  destDir: string,
+  format: "tar.gz" | "executable",
+): Promise<void> {
+  if (format === "executable") {
+    await fsp.copyFile(archivePath, path.join(destDir, path.basename(archivePath)));
     return;
   }
-  try {
-    await execFileAsync("unzip", ["-qo", zipPath, "-d", destDir], { timeout: 180_000 });
-  } catch {
-    // 兜底使用 python3 内置 zipfile
-    await execFileAsync(
-      "python3",
-      ["-m", "zipfile", "-e", zipPath, destDir],
-      { timeout: 180_000 },
-    );
-  }
+  await execFileAsync("tar", ["-xzf", archivePath, "-C", destDir], { timeout: 180_000 });
 }

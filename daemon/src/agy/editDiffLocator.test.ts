@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
   AGY_EDIT_DIFF_OMITTED,
   buildAgyEditPatch,
   isAgySnippetPatch,
+  readAgyPreEditFile,
 } from "./editDiffLocator.ts";
 
 const SAMPLE_FILE = [
@@ -108,4 +112,29 @@ test("buildAgyEditPatch 遇到混排（一段定位、一段未定位）或尾�
     readPreEditFile: () => SAMPLE_FILE,
   });
   assert.equal(eolMismatch, AGY_EDIT_DIFF_OMITTED);
+});
+
+test("readAgyPreEditFile 拒绝越界文件与软链，且 normalizePascalKeys 防深层递归", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "keycode-edit-diff-"));
+  try {
+    const repoDir = path.join(dir, "repo");
+    const outsideFile = path.join(dir, "secret.txt");
+    const insideFile = path.join(repoDir, "a.ts");
+    const symlinkFile = path.join(repoDir, "link.ts");
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.writeFileSync(outsideFile, "top-secret");
+    fs.writeFileSync(insideFile, "const ok = 1;\n");
+    fs.symlinkSync(outsideFile, symlinkFile);
+
+    assert.equal(readAgyPreEditFile(insideFile, [repoDir]), "const ok = 1;\n");
+    assert.equal(readAgyPreEditFile(outsideFile, [repoDir]), undefined);
+    assert.equal(readAgyPreEditFile(symlinkFile, [repoDir]), undefined);
+
+    // 构造深层嵌套对象不应触发栈溢出
+    let deep: Record<string, unknown> = { a: 1 };
+    for (let i = 0; i < 40; i += 1) deep = { nested: deep };
+    assert.equal(buildAgyEditPatch({ path: insideFile, rawInput: deep }), undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

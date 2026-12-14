@@ -133,12 +133,20 @@ export function findNativeSubagentId(value: unknown): string | null {
   return null;
 }
 
-function brainRoot(homePath: string): string {
-  return path.join(homePath, ".gemini", "antigravity-cli", "brain");
+function appDataRoot(homePath: string, profileDir?: string | null): string {
+  if (profileDir?.trim()) {
+    const managed = path.join(profileDir.trim(), "antigravity-acp");
+    if (fs.existsSync(managed)) return managed;
+  }
+  return path.join(homePath, ".gemini", "antigravity-cli");
 }
 
-function summaryDbPath(homePath: string): string {
-  return path.join(homePath, ".gemini", "antigravity-cli", "conversation_summaries.db");
+function brainRoot(homePath: string, profileDir?: string | null): string {
+  return path.join(appDataRoot(homePath, profileDir), "brain");
+}
+
+function summaryDbPath(homePath: string, profileDir?: string | null): string {
+  return path.join(appDataRoot(homePath, profileDir), "conversation_summaries.db");
 }
 
 function openReadOnlySummaryDb(dbPath: string): DatabaseSync {
@@ -230,7 +238,12 @@ function resolveRowStatus(row: SummaryRow): AgySubagentStatus {
  * 归属校验（大小写无关，支持沿 parent_conversation_id 向上回溯多层祖先链）：
  * 只要 childId 是 parentId 的直接子代理或嵌套子孙代理（如 run_workflow / swarm worker 帮手），即允许读取。
  */
-function readNativeState(homePath: string, parentId: string, childId: string): NativeSubagentState {
+function readNativeState(
+  homePath: string,
+  parentId: string,
+  childId: string,
+  profileDir?: string | null,
+): NativeSubagentState {
   const emptyState: NativeSubagentState = {
     ownership: "unavailable",
     status: "unknown",
@@ -243,7 +256,7 @@ function readNativeState(homePath: string, parentId: string, childId: string): N
     killed: false,
     updatedAt: null,
   };
-  const dbPath = summaryDbPath(homePath);
+  const dbPath = summaryDbPath(homePath, profileDir);
   if (!fs.existsSync(dbPath)) return emptyState;
   const normParent = parentId.trim().toLowerCase();
   const normChild = childId.trim().toLowerCase();
@@ -302,13 +315,15 @@ function readNativeState(homePath: string, parentId: string, childId: string): N
 export interface ListSubagentsInput {
   readonly homePath: string;
   readonly parentId: string;
+  /** 托管运行时独立 `GEMINI_HOME`（优先扫描 `<profileDir>/antigravity-acp`）。 */
+  readonly profileDir?: string | null;
 }
 
 /** 递归列出某父会话在 agy 本地数据库中的全部子孙代理（含实时运行态、角色名、步数与层级深度）。 */
 export function listAgySubagents(input: ListSubagentsInput): AgySubagentSummary[] {
   const parentId = input.parentId.trim().toLowerCase();
   if (!parentId) return [];
-  const dbPath = summaryDbPath(input.homePath);
+  const dbPath = summaryDbPath(input.homePath, input.profileDir);
   if (!fs.existsSync(dbPath)) return [];
 
   let db: DatabaseSync | null = null;
@@ -330,7 +345,7 @@ export function listAgySubagents(input: ListSubagentsInput): AgySubagentSummary[
       else byParent.set(p, [row]);
     }
 
-    const root = brainRoot(input.homePath);
+    const root = brainRoot(input.homePath, input.profileDir);
     const results: AgySubagentSummary[] = [];
     const visited = new Set<string>([parentId]);
     const queue: { id: string; depth: number }[] = [{ id: parentId, depth: 0 }];
@@ -669,6 +684,7 @@ export interface ReadSubagentTranscriptInput {
   readonly homePath: string;
   readonly parentId: string;
   readonly childId: string;
+  readonly profileDir?: string | null;
   readonly full?: boolean;
   readonly stepLimit?: number;
   readonly textLimit?: number;
@@ -680,12 +696,12 @@ export function readAgySubagentTranscript(input: ReadSubagentTranscriptInput): A
     throw new AgySubagentError("INVALID_ID", `非法的子代理 ID: ${input.childId}`);
   }
 
-  const state = readNativeState(input.homePath, input.parentId.trim().toLowerCase(), childId);
+  const state = readNativeState(input.homePath, input.parentId.trim().toLowerCase(), childId, input.profileDir);
   if (state.ownership === "foreign") {
     throw new AgySubagentError("FORBIDDEN", "该子代理不属于当前会话");
   }
 
-  const root = brainRoot(input.homePath);
+  const root = brainRoot(input.homePath, input.profileDir);
   const logsDir = path.join(root, childId, ".system_generated", "logs");
   const wantFull = input.full === true;
   const fullFile = path.join(logsDir, "transcript_full.jsonl");
@@ -748,6 +764,7 @@ export interface ReadSubagentAssetInput {
   readonly parentId: string;
   readonly childId: string;
   readonly assetPath: string;
+  readonly profileDir?: string | null;
 }
 
 export interface AgySubagentAsset {
@@ -777,7 +794,7 @@ export function readAgySubagentAsset(input: ReadSubagentAssetInput): AgySubagent
     throw new AgySubagentError("FORBIDDEN", "非法的资源路径");
   }
 
-  const state = readNativeState(input.homePath, parentId, childId);
+  const state = readNativeState(input.homePath, parentId, childId, input.profileDir);
   if (state.ownership === "foreign") {
     throw new AgySubagentError("FORBIDDEN", "该子代理不属于当前会话");
   }
@@ -789,7 +806,7 @@ export function readAgySubagentAsset(input: ReadSubagentAssetInput): AgySubagent
     throw new AgySubagentError("FORBIDDEN", "仅支持预览图片资源文件");
   }
 
-  const root = brainRoot(input.homePath);
+  const root = brainRoot(input.homePath, input.profileDir);
   const allowedDirs = [
     path.join(root, childId),
     path.join(root, parentId),

@@ -23,10 +23,34 @@ export function copyBoundedText(text: string): string {
   return Buffer.from(text, "utf16le").toString("utf16le");
 }
 
-/** 截断超长工具文本（保留尾部，因为报错通常在末尾），并断开切片引用。 */
+/** 从头部截断且不劈裂 UTF-16 代理对（避免 emoji/生僻字出现半个孤立代理码元）。 */
+export function sliceUtf16SafeHead(text: string, maxLen: number): string {
+  if (maxLen <= 0) return "";
+  if (text.length <= maxLen) return text;
+  let end = maxLen;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+/** 从尾部保留且不劈裂 UTF-16 代理对（#38837 / #39697）。 */
+export function sliceUtf16SafeTail(text: string, maxLen: number): string {
+  if (maxLen <= 0) return "";
+  if (text.length <= maxLen) return text;
+  let start = text.length - maxLen;
+  const first = text.charCodeAt(start);
+  if (first >= 0xdc00 && first <= 0xdfff) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
+/** 截断超长工具文本（保留尾部，因为报错通常在末尾），断开切片引用并保持合法 Unicode。 */
 export function boundAgyToolText(text: string, limit = AGY_TOOL_TEXT_LIMIT): string {
   if (text.length <= limit) return text;
-  return copyBoundedText(`${AGY_TOOL_TEXT_TRUNCATED}${text.slice(-limit)}`);
+  return copyBoundedText(`${AGY_TOOL_TEXT_TRUNCATED}${sliceUtf16SafeTail(text, limit)}`);
 }
 
 interface PayloadBudget {
@@ -166,7 +190,9 @@ export function extractAgySecurityWarnings(
       "";
     if (!text) continue;
     const bounded =
-      text.length > WARNING_TEXT_LIMIT ? copyBoundedText(`${text.slice(0, WARNING_TEXT_LIMIT - 3)}...`) : text;
+      text.length > WARNING_TEXT_LIMIT
+        ? copyBoundedText(`${sliceUtf16SafeHead(text, WARNING_TEXT_LIMIT - 3)}...`)
+        : text;
     if (seen.has(bounded)) continue;
     seen.add(bounded);
     warnings.push(bounded);

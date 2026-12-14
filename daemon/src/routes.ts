@@ -421,11 +421,25 @@ export function createApiRouter(ctx: AppContext): Hono {
     });
   });
 
-  app.post("/api/antigravity/runtime/install", (c) => {
+  app.post("/api/antigravity/runtime/check-update", async (c) => {
     const rt = ctx.engines.getAntigravityManagedRuntime();
     try {
-      // 下载 100~320MB 属于长任务，异步启动并立即返回进度快照，前端轮询 GET /api/antigravity/runtime。
-      void rt.startInstall().catch(() => {});
+      const runtime = await rt.checkForUpdate(true);
+      return c.json({
+        runtime,
+        auth: ctx.engines.getAntigravityManagedAuth().getStatus(),
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "检查 Antigravity 官方更新失败" }, 400);
+    }
+  });
+
+  app.post("/api/antigravity/runtime/install", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { forceUpdate?: unknown };
+    const rt = ctx.engines.getAntigravityManagedRuntime();
+    try {
+      // 下载 ~112MB 官方单二进制属于长任务，异步启动并立即返回进度快照，前端轮询 GET /api/antigravity/runtime。
+      void rt.startInstall({ forceUpdate: body?.forceUpdate === true }).catch(() => {});
       return c.json({ runtime: rt.getStatus() }, 202);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "启动托管运行时安装失败" }, 400);
@@ -440,8 +454,15 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.delete("/api/antigravity/runtime", async (c) => {
     const rt = ctx.engines.getAntigravityManagedRuntime();
-    const status = await rt.uninstallManaged();
-    return c.json({ runtime: status });
+    try {
+      const status = await rt.uninstallManaged();
+      return c.json({
+        runtime: status,
+        auth: ctx.engines.getAntigravityManagedAuth().getStatus(),
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "卸载托管运行时失败" }, 400);
+    }
   });
 
   app.put("/api/antigravity/runtime/config", async (c) => {
@@ -469,8 +490,11 @@ export function createApiRouter(ctx: AppContext): Hono {
   });
 
   app.post("/api/antigravity/auth/start", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { forceRelogin?: unknown };
     try {
-      const auth = await ctx.engines.getAntigravityManagedAuth().startAuth();
+      const auth = await ctx.engines
+        .getAntigravityManagedAuth()
+        .startAuth({ forceRelogin: body?.forceRelogin === true });
       return c.json({ auth });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "启动 Antigravity 认证失败" }, 400);
@@ -481,7 +505,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const body = (await c.req.json().catch(() => ({}))) as { flowId?: string; callbackUrl?: string };
     const callbackUrl = typeof body.callbackUrl === "string" ? body.callbackUrl.trim() : "";
     if (!callbackUrl) {
-      return c.json({ error: "请粘贴完整的 127.0.0.1 登录回跳链接" }, 400);
+      return c.json({ error: "请粘贴授权码或完整的登录回跳链接" }, 400);
     }
     try {
       const auth = await ctx.engines
@@ -600,8 +624,18 @@ export function createApiRouter(ctx: AppContext): Hono {
     const workspacePath = rawCwd ?? thread?.cwd ?? null;
     const accountId = accountIdParam ?? thread?.agyAccount ?? null;
     const homePath = ctx.engines.resolveAgyHomePath(accountId);
+    const managedRt = ctx.engines.getAntigravityManagedRuntime();
+    const managedInstall = managedRt.resolveInstallation();
+    const profileDir = managedInstall !== null ? managedRt.profileDir : null;
+    const managedVersion = managedInstall?.version ?? null;
     try {
-      const overview = await agyCapabilities.getOverview({ homePath, workspacePath, force });
+      const overview = await agyCapabilities.getOverview({
+        homePath,
+        profileDir,
+        managedVersion,
+        workspacePath,
+        force,
+      });
       return c.json(overview);
     } catch (err) {
       return c.json(
@@ -698,9 +732,11 @@ export function createApiRouter(ctx: AppContext): Hono {
   app.post("/api/antigravity/plugins/:name/toggle", async (c) => {
     const name = c.req.param("name");
     const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
+    const enabled = body.enabled !== false;
     try {
-      await agyCapabilities.togglePlugin(name, body.enabled !== false);
-      return c.json({ ok: true, name, enabled: body.enabled !== false });
+      const profileDir = ctx.engines.getAntigravityManagedRuntime().profileDir;
+      await agyCapabilities.togglePlugin(name, enabled, { profileDir });
+      return c.json({ ok: true, name, enabled });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "切换插件状态失败" }, 400);
     }
@@ -734,7 +770,12 @@ export function createApiRouter(ctx: AppContext): Hono {
       });
       return c.json(result);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : "压缩会话失败" }, 400);
+      const raw = err instanceof Error ? err.message : "压缩会话失败";
+      const friendly =
+        /ENOENT|spawn agy/i.test(raw) && ctx.engines.getAntigravityManagedRuntime().resolveInstallation()?.harnessPath
+          ? "当前为独立托管运行时，未安装 agy CLI 批量压缩工具；请在具体聊天会话中使用 /compact 或上下文面板压缩当前对话"
+          : raw;
+      return c.json({ error: friendly }, 400);
     }
   });
 

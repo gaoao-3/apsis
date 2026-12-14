@@ -5,6 +5,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
+import { setHostPluginEnabledInGeminiDir } from "./shadowHome.ts";
+
 const execFileAsync = promisify(execFile);
 
 const SAFE_NAME_RE = /^[a-zA-Z0-9._-]{1,64}$/;
@@ -429,9 +431,17 @@ function dirSizeBytes(targetDir: string, depth = 0): number {
   return total;
 }
 
-/** 统计指定 HOME 下 agy 会话磁盘占用与 Top 列表（毫秒级直读，无须启语言服务）。 */
-export function scanAgyStorageSummary(homePath: string, topLimit = 12): AgyStorageSummary {
-  const cliRoot = path.join(homePath, ".gemini", "antigravity-cli");
+/** 统计指定 HOME（或托管 `profileDir`）下 agy 会话磁盘占用与 Top 列表（毫秒级直读，无须启语言服务）。 */
+export function scanAgyStorageSummary(
+  homePath: string,
+  topLimit = 12,
+  profileDir?: string | null,
+): AgyStorageSummary {
+  const managedRoot = profileDir?.trim() ? path.join(profileDir.trim(), "antigravity-acp") : null;
+  const cliRoot =
+    managedRoot && fs.existsSync(managedRoot)
+      ? managedRoot
+      : path.join(homePath, ".gemini", "antigravity-cli");
   const brainDir = path.join(cliRoot, "brain");
   const convDir = path.join(cliRoot, "conversations");
   const dbPath = path.join(cliRoot, "conversation_summaries.db");
@@ -592,12 +602,15 @@ export class AgyCapabilitiesService {
 
   async getOverview(opts?: {
     readonly homePath?: string;
+    readonly profileDir?: string | null;
+    readonly managedVersion?: string | null;
     readonly workspacePath?: string | null;
     readonly force?: boolean;
   }): Promise<AgyCapabilitiesOverview> {
     const activeHome = opts?.homePath ?? this.hostHome;
     const force = opts?.force === true;
-    const [cliVersion, plugins] = await Promise.all([this.getCliVersion(force), this.listPlugins(force)]);
+    const [rawCliVersion, plugins] = await Promise.all([this.getCliVersion(force), this.listPlugins(force)]);
+    const cliVersion = rawCliVersion ?? (opts?.managedVersion ? `managed v${opts.managedVersion}` : null);
 
     const mcpByName = new Map<string, AgyMcpServerInfo>();
     const hostMcp = parseMcpConfigFile(path.join(this.hostHome, ".gemini", "config", "mcp_config.json"), "global");
@@ -605,6 +618,10 @@ export class AgyCapabilitiesService {
     if (path.resolve(activeHome) !== path.resolve(this.hostHome)) {
       const shadowMcp = parseMcpConfigFile(path.join(activeHome, ".gemini", "config", "mcp_config.json"), "account");
       for (const s of shadowMcp) mcpByName.set(s.name, s);
+    }
+    if (opts?.profileDir?.trim()) {
+      const managedMcp = parseMcpConfigFile(path.join(opts.profileDir.trim(), "config", "mcp_config.json"), "account");
+      for (const s of managedMcp) mcpByName.set(s.name, s);
     }
     // 将插件自带的 MCP Server 一并展示（标为只读来源，启停跟随所属插件）
     for (const plugin of plugins) {
@@ -624,11 +641,11 @@ export class AgyCapabilitiesService {
     }
 
     const customizations = scanAgyCustomizations(this.hostHome, opts?.workspacePath);
-    const storage = scanAgyStorageSummary(activeHome);
+    const storage = scanAgyStorageSummary(activeHome, 12, opts?.profileDir);
 
     return {
       cliVersion,
-      homePath: activeHome,
+      homePath: opts?.profileDir?.trim() || activeHome,
       workspacePath: opts?.workspacePath ?? null,
       mcpServers: [...mcpByName.values()].sort((a, b) => a.name.localeCompare(b.name)),
       plugins,
@@ -755,9 +772,16 @@ export class AgyCapabilitiesService {
     this.pluginsCache = null;
   }
 
-  async togglePlugin(name: string, enabled: boolean): Promise<void> {
+  async togglePlugin(
+    name: string,
+    enabled: boolean,
+    opts?: { readonly profileDir?: string | null },
+  ): Promise<void> {
     const safe = validateSafeAgyIdentifier(name, "插件名称");
     await this.runCli(["plugin", enabled ? "enable" : "disable", safe], { homePath: this.hostHome });
+    if (opts?.profileDir?.trim()) {
+      setHostPluginEnabledInGeminiDir(opts.profileDir.trim(), safe, enabled, this.hostHome);
+    }
     this.pluginsCache = null;
   }
 

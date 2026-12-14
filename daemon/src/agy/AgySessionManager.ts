@@ -22,7 +22,7 @@ import type {
   TodoItem,
   ToolCallRecord,
 } from "../types.ts";
-import { AgyAcpProcess } from "./AgyAcpProcess.ts";
+import { AcpJsonRpcError, AgyAcpProcess } from "./AgyAcpProcess.ts";
 import {
   AgyAccountHealthStore,
   isAccountDisabledError,
@@ -43,8 +43,10 @@ import {
   updateAgyAccountLabel,
 } from "./accounts.ts";
 import {
+  type AcpConfigOption,
   type AcpPromptMediaBlock,
   type AcpPromptResult,
+  flattenAcpConfigOptionChoices,
   isReplaySessionUpdate,
   readSessionUpdateSessionId,
 } from "../acp/protocol.ts";
@@ -73,6 +75,7 @@ import {
   antigravityNeedsDisableRunWorkflow,
   AntigravityManagedRuntimeService,
 } from "./managedRuntime.ts";
+import { type LegacyAgyMigrationResult, runLegacyAgyMigration } from "./legacyMigration.ts";
 import { AntigravityManagedAuthService } from "./managedAuth.ts";
 import {
   buildAgyEditPatch,
@@ -490,20 +493,6 @@ export function buildElicitationAcceptContent(
   return content;
 }
 
-/** ACP 的 select 型配置项（agy 1.5.x 用它暴露 model / thought_level / mode）。 */
-interface AcpConfigOption {
-  readonly id: string;
-  readonly name?: string;
-  readonly category?: string;
-  readonly type?: string;
-  readonly currentValue?: string;
-  readonly options?: readonly {
-    readonly value: string;
-    readonly name?: string;
-    readonly description?: string;
-  }[];
-}
-
 interface AcpMode {
   readonly id: string;
   readonly name?: string;
@@ -542,11 +531,18 @@ const AGY_MODE_LABELS: Readonly<Record<string, { readonly name: string; readonly
       name: "自动接受编辑",
       description: "自动批准工作区文件编辑，其它操作仍会询问",
     },
+    auto_edit: {
+      name: "自动接受编辑",
+      description: "自动批准工作区文件编辑，其它操作仍会询问",
+    },
     auto: {
       name: "自动",
       description: "自动批准编辑与安全命令（不可逆操作仍询问）",
     },
-    plan: { name: "计划", description: "先出方案不动手，确认后再执行" },
+    yolo: {
+      name: "全放行",
+      description: "自动批准所有工具与命令执行（高风险操作仍受全局权限约束）",
+    },
     fast: { name: "快速", description: "精简流程、优先速度的执行模式" },
   };
 
@@ -556,7 +552,7 @@ export function localizeAgyMode(mode: AcpMode): AcpMode {
 }
 
 export function localizeAgyModes(modes: readonly AcpMode[]): AcpMode[] {
-  return modes.map(localizeAgyMode);
+  return modes.filter((mode) => mode.id !== "plan").map(localizeAgyMode);
 }
 
 const AGY_AUTO_REVIEW_TRIGGER_LABELS: Readonly<Record<string, string>> = {
@@ -640,10 +636,12 @@ export function shouldAutoApproveAgyPermission(input: AgyPermissionDecisionInput
   if (input.permission === "auto") return true;
   if (input.permission === "ask") return false;
   if (input.autoReview?.decision === "escalated") return false;
-  if (input.currentModeId === "plan") return true;
+  if (input.currentModeId === "yolo") return true;
   if (input.currentModeId === "auto") return false;
   const editsOnly = (input.toolKind ?? "").toLowerCase().includes("edit");
-  if (input.currentModeId === "accept-edits" && editsOnly) return true;
+  if ((input.currentModeId === "accept-edits" || input.currentModeId === "auto_edit") && editsOnly) {
+    return true;
+  }
   return input.globalAutoApprove;
 }
 
@@ -734,7 +732,15 @@ export function normalizeAgyAvailableCommands(
 
 export function getFallbackAgyModes(
   sandboxAvailable = isAgySandboxAvailable(),
+  managedMode = false,
 ): readonly AcpMode[] {
+  if (managedMode) {
+    return localizeAgyModes([
+      { id: "default", name: "Default", description: "执行前询问（按权限设置）" },
+      { id: "auto_edit", name: "Auto edit", description: "自动批准工作区文件编辑" },
+      { id: "yolo", name: "YOLO", description: "自动批准所有工具与命令执行" },
+    ]);
+  }
   return localizeAgyModes([
     { id: "default", name: "Default", description: "执行前询问（按权限设置）" },
     { id: "accept-edits", name: "Accept edits", description: "自动批准工作区文件编辑" },
@@ -747,7 +753,6 @@ export function getFallbackAgyModes(
           },
         ]
       : []),
-    { id: "plan", name: "Plan", description: "先规划再执行" },
   ]);
 }
 
@@ -984,6 +989,34 @@ function isInlineTextAttachment(mimeType: string, name: string, filePath: string
   return ext.length > 0 && INLINE_TEXT_EXTENSIONS.has(ext);
 }
 
+function buildResumeFallbackContextSeed(messages: readonly ThreadMessage[]): string | null {
+  // 仅取 user/assistant 对话，且若末尾刚落盘的是本轮即将发出的 user 消息，则不重复塞进系统摘要
+  const dialog = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  const prior = dialog.length > 0 && dialog[dialog.length - 1]?.role === "user" ? dialog.slice(0, -1) : dialog;
+  if (prior.length === 0) return null;
+  const lines: string[] = [];
+  for (const m of prior) {
+    const text = (m.text ?? "").trim();
+    if (!text) continue;
+    const who = m.role === "user" ? "用户" : "助手";
+    const body = text.length > 400 ? `${text.slice(0, 400)}…（后略）` : text;
+    lines.push(`${who}：${body}`);
+  }
+  if (lines.length === 0) return null;
+  let body = lines.join("\n\n");
+  const maxChars = 6_000;
+  if (body.length > maxChars) {
+    body = `…（更早的内容已省略）\n\n${body.slice(-maxChars)}`;
+  }
+  return `下面是这段会话在重建底层运行时之前的历史摘要。请把它当作既有上下文，不要逐条复述；直接接着当前任务继续。\n\n${body}`;
+}
+
+function isAcpSignInRequiredError(error: unknown): boolean {
+  if (error instanceof AcpJsonRpcError && error.code === -32000) return true;
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return /sign\s*in|unauthenticated|login required|invalid_grant|unauthorized/i.test(msg);
+}
+
 function classifyInlineMediaKind(
   mimeType: string,
   capabilities: AcpPromptCapabilities,
@@ -1166,6 +1199,8 @@ interface ManagedAgySession {
   homePath?: string | null;
   /** 托管运行时独立 `GEMINI_HOME`（非空时轨迹库位于 `<profileDir>/antigravity-acp/conversations/`）。 */
   profileDir?: string | null;
+  /** 按子进程隔离的 PyInstaller 临时目录（退出后由 `managedRuntime.removeProcessTempDir` 回收）。 */
+  processTempDir?: string | null;
   modelId: string | null;
   lastActivityAt: number;
   activeTurn: ActiveTurn | null;
@@ -1254,8 +1289,15 @@ export class AgySessionManager {
     });
     this.managedRuntime = new AntigravityManagedRuntimeService({
       dataDir: config.dataDir,
-      onBeforeRuntimeStop: () => this.disposeAllSessions(),
+      // 仅在未覆盖自定义 agyBin 且无旧影子账号时自动探测宿主机 PATH 上的 agy CLI，避免干扰测试或旧多账号
+      ...(config.agyBin !== "agy" ? { discoverPathCli: () => null } : {}),
+      onBeforeRuntimeStop: () => {
+        this.managedAuth?.cancelAuth();
+        this.disposeAllSessions();
+      },
     });
+    // 启动时后台清理上次残留的 PyInstaller 临时解压目录，避免磁盘堆积
+    this.managedRuntime.retireRuntimeTempDir();
     this.managedAuth = new AntigravityManagedAuthService({
       runtimeService: this.managedRuntime,
       cwd: config.dataDir,
@@ -1338,6 +1380,24 @@ export class AgySessionManager {
       disabled: states.disabled.map((account) => this.enrichAccount(account, null)),
       defaultAccountId,
     };
+  }
+
+  /**
+   * 单实例托管 profile 首次上线时采纳旧影子账号的 OAuth token 与历史会话（幂等：profile 已有凭据/已迁移则空跑）。
+   * 必须在任何 agy 子进程启动前调用 —— profile 未登录时 agy 会静默登录失败，所有 `session/*` 请求回
+   * `-32000 Authentication required`，表现为「账号好好的但反重力用不了」。
+   */
+  migrateLegacyAccountState(): LegacyAgyMigrationResult {
+    return runLegacyAgyMigration({
+      profileDir: this.managedRuntime.profileDir,
+      acpDir: this.managedRuntime.acpDir,
+      tokenPaths: this.managedRuntime.tokenPaths,
+      authMethod: this.managedRuntime.getConfig().authMethod,
+      accountsDir: this.config.agyAccountsDir,
+      disabledAccountsDir: this.config.agyDisabledAccountsDir,
+      preferredAccountId: this.getDefaultAccountId(),
+      log: (message) => console.warn(`[AgyLegacyMigration] ${message}`),
+    });
   }
 
   listAccounts(): readonly ManagedAgyAccount[] {
@@ -1615,6 +1675,9 @@ export class AgySessionManager {
   }
 
   isAvailable(): boolean {
+    if (this.managedRuntime.resolveInstallation() !== null && this.managedRuntime.hasSavedCredentials()) {
+      return true;
+    }
     return this.listAccounts().length > 0 || Boolean(this.config.agyDefaultAccount);
   }
 
@@ -1635,7 +1698,7 @@ export class AgySessionManager {
    */
   private extractThinkingLevels(configOptions: readonly AcpConfigOption[]): readonly ThinkingLevel[] {
     const option = configOptions.find((candidate) => candidate.category === "thought_level");
-    const values = option?.options?.map((entry) => entry.value) ?? [];
+    const values = flattenAcpConfigOptionChoices(option).map((entry) => entry.value);
     return values.filter((value): value is ThinkingLevel => VALID_THINKING_LEVELS.has(value));
   }
 
@@ -1722,7 +1785,9 @@ export class AgySessionManager {
         return localizeAgyModes(session.availableModes);
       }
     }
-    return getFallbackAgyModes(sandboxNow);
+    const managedInstall = this.managedRuntime.resolveInstallation();
+    const isManagedPar = managedInstall !== null && managedInstall.harnessPath !== null;
+    return getFallbackAgyModes(sandboxNow, isManagedPar);
   }
 
 
@@ -1811,17 +1876,34 @@ export class AgySessionManager {
    * 组装 `session/new` / `session/resume` 的 mcpServers：
    * 把 KeyCode 自己的 MCP server 注入给 agy，agent 才能回调 App（对应 T3 的 `t3-code`）。
    */
-  private async buildAgyMcpServers(threadId: string): Promise<Record<string, unknown>[]> {
+  private async buildAgyMcpServers(threadId: string, profileDir?: string | null): Promise<Record<string, unknown>[]> {
     if (!this.toolBridge) return [];
     // 桥的端口是 listen(0) 分配的，第一次需要等它就绪；之后幂等返回。
     await this.toolBridge.start();
     const spec = this.toolBridge.serverSpecFor(threadId);
-    return spec ? [spec] : [];
+    if (!spec) return [];
+    // 对齐上游 #51858：若 profile 的 mcp_config.json 已配置同名 MCP Server，不再重复通过 session/new 注入
+    const specName = typeof spec.name === "string" ? spec.name.trim() : "";
+    if (specName && profileDir) {
+      const mcpConfigPath = path.join(profileDir, "config", "mcp_config.json");
+      try {
+        if (fs.existsSync(mcpConfigPath)) {
+          const parsed = JSON.parse(fs.readFileSync(mcpConfigPath, "utf8")) as { mcpServers?: Record<string, unknown> };
+          if (parsed?.mcpServers && Object.prototype.hasOwnProperty.call(parsed.mcpServers, specName)) {
+            return [];
+          }
+        }
+      } catch {
+        /* ignore malformed mcp_config.json */
+      }
+    }
+    return [spec];
   }
 
   /**
    * ACP 的 `additionalDirectories`：把工程根目录一并授权给会话。
    * worktree 场景下 cwd 指向 worktree，主仓根目录不声明就不可见。
+   * 对齐上游 #37997：不再把 `uploadsDir` 塞进 `additionalDirectories`，防止扰乱 agy 的工作区 cwd 边界判定。
    */
   private resolveAdditionalDirectories(
     summary: { readonly projectId: string | null },
@@ -1831,10 +1913,6 @@ export class AgySessionManager {
     if (summary.projectId) {
       const project = this.db.getProject(summary.projectId);
       if (project?.rootPath) roots.add(project.rootPath);
-    }
-    // 附件目录加入额外工作区根，保证沙箱模式下 agy 可读取 `resource_link` 与降级路径附件。
-    if (this.config.uploadsDir) {
-      roots.add(this.config.uploadsDir);
     }
     const resolvedCwd = path.resolve(cwd);
     return [...roots]
@@ -1862,6 +1940,13 @@ export class AgySessionManager {
     return fallback?.homePath ?? os.homedir();
   }
 
+  /** 解析子代理与遥测可能使用的托管 profileDir（会话优先，其次检查当前托管/隔离运行时是否激活）。 */
+  private resolveProfileDirForThread(session?: ManagedAgySession): string | null {
+    if (session?.profileDir) return session.profileDir;
+    const managedInstall = this.managedRuntime.resolveInstallation();
+    return managedInstall !== null ? this.managedRuntime.profileDir : null;
+  }
+
   /** 列出当前会话下全部 agy 子代理（含嵌套子孙与 swarm/workflow worker 的实时运行态）。 */
   listSubagents(threadId: string): {
     readonly threadId: string;
@@ -1875,10 +1960,11 @@ export class AgySessionManager {
     if (!parentId) return { threadId, parentId: null, subagents: [] };
     const accountId = session?.accountId ?? summary.agyAccount ?? null;
     const homePath = this.resolveSubagentHomePath(accountId);
+    const profileDir = this.resolveProfileDirForThread(session);
     return {
       threadId,
       parentId,
-      subagents: listAgySubagents({ homePath, parentId }),
+      subagents: listAgySubagents({ homePath, parentId, profileDir }),
     };
   }
 
@@ -1891,7 +1977,8 @@ export class AgySessionManager {
     if (!parentId) throw new AgySubagentError("NOT_FOUND", "当前会话还没有 Antigravity 会话 ID");
     const accountId = session?.accountId ?? summary.agyAccount ?? null;
     const homePath = this.resolveSubagentHomePath(accountId);
-    return readAgySubagentTranscript({ homePath, parentId, childId, full });
+    const profileDir = this.resolveProfileDirForThread(session);
+    return readAgySubagentTranscript({ homePath, parentId, childId, profileDir, full });
   }
 
   /** 安全读取子代理在 brain 目录内生成的图片资源，供手机端内嵌缩略图预览。 */
@@ -1903,7 +1990,8 @@ export class AgySessionManager {
     if (!parentId) throw new AgySubagentError("NOT_FOUND", "当前会话还没有 Antigravity 会话 ID");
     const accountId = session?.accountId ?? summary.agyAccount ?? null;
     const homePath = this.resolveSubagentHomePath(accountId);
-    return readAgySubagentAsset({ homePath, parentId, childId, assetPath });
+    const profileDir = this.resolveProfileDirForThread(session);
+    return readAgySubagentAsset({ homePath, parentId, childId, assetPath, profileDir });
   }
   private pickAccountForModelListing(
     inventory: ReturnType<AgySessionManager["listAccountInventory"]>,
@@ -1916,7 +2004,7 @@ export class AgySessionManager {
     return candidates.find((item) => item.health.status === "ok") ?? candidates[0];
   }
 
-  /** 模型目录：优先用会话里 ACP 返回的，其次问一次 `agy models`（10 分钟缓存 + singleflight 去重）。 */
+  /** 模型目录：优先用会话里 ACP 返回的，托管版走短生命周期 ACP 探针，本机 CLI 走 `agy models`（10 分钟缓存 + singleflight 去重）。 */
   async listModels(force = false): Promise<readonly AgyModel[]> {
     const cached = this.modelCache;
     if (!force && cached && Date.now() - cached.at < 10 * 60_000) return cached.models;
@@ -1927,13 +2015,94 @@ export class AgySessionManager {
       return this.modelListInFlight;
     }
 
-    const pending = this.fetchModelsFromCli().finally(() => {
+    const managedInstall = this.managedRuntime.resolveInstallation();
+    const useManagedAcpProbe = managedInstall !== null && this.managedRuntime.hasSavedCredentials();
+    const pending = (useManagedAcpProbe ? this.probeManagedModels() : this.fetchModelsFromCli()).finally(() => {
       if (this.modelListInFlight === pending) {
         this.modelListInFlight = null;
       }
     });
     this.modelListInFlight = pending;
     return pending;
+  }
+
+  /** 托管版 `agy_acp_server.par` 短生命周期 ACP 模型目录探针（拉起 → authenticate → session/new → session/close + 清理临时文件）。 */
+  private async probeManagedModels(): Promise<readonly AgyModel[]> {
+    if (!this.managedRuntime.hasSavedCredentials()) {
+      return this.modelCache?.models ?? this.getCachedModels();
+    }
+    let spec: ReturnType<AntigravityManagedRuntimeService["prepareSpawnSpec"]>;
+    try {
+      spec = this.managedRuntime.prepareSpawnSpec(this.config.dataDir);
+    } catch {
+      return this.modelCache?.models ?? this.getCachedModels();
+    }
+    const probeCwd = fs.mkdtempSync(path.join(this.managedRuntime.tempDir, "probe-cwd-"));
+    const proc = new AgyAcpProcess({
+      bin: spec.bin,
+      cwd: probeCwd,
+      args: spec.args,
+      rawEnv: spec.env,
+    });
+    const runtime = new AcpSessionRuntime(proc, {
+      clientInfo: buildAgyClientInfo(spec.version),
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+      },
+    });
+    let probeSessionId: string | null = null;
+    try {
+      await runtime.initialize();
+      // 1.5.x CLI + oauth-personal 通过 `--login` 落盘文件 token，session/new 直接读取；其它模式先发 authenticate
+      if (!spec.isCli || spec.authMethod !== "oauth-personal") {
+        await runtime.authenticate(spec.authMethod, 30_000);
+      }
+      const opened = await runtime.createSession<AgyModel>({
+        cwd: probeCwd,
+        mcpServers: [],
+      });
+      probeSessionId = opened.sessionId;
+      const result = opened.result;
+      const configOptions = result.configOptions ?? [];
+      const modelOption = configOptions.find((option) => option.id === "model" || option.category === "model");
+      const choices = flattenAcpConfigOptionChoices(modelOption);
+      const rawModels: readonly AgyModel[] =
+        choices.length > 0
+          ? choices.map((entry) => ({
+              modelId: entry.value,
+              name: entry.name ?? entry.value,
+            }))
+          : (result.models?.availableModels ?? []);
+      const currentModel = modelOption?.currentValue ?? result.models?.currentModelId ?? null;
+      if (currentModel && configOptions.length > 0) {
+        this.cacheModelThinkingLevels(currentModel, configOptions);
+      }
+      await runtime.close(opened.sessionId);
+      if (rawModels.length > 0) {
+        const enriched = rawModels.map((m) => ({
+          ...m,
+          contextWindow:
+            m.contextWindow && m.contextWindow > 0
+              ? m.contextWindow
+              : resolveEffectiveContextWindow({ engine: "agy", modelId: m.modelId }).contextWindow,
+        }));
+        this.modelCache = { at: Date.now(), models: enriched };
+        return enriched;
+      }
+      return this.modelCache?.models ?? this.getCachedModels();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      if (isAcpSignInRequiredError(err)) {
+        this.managedAuth.markAuthRequired(msg);
+      }
+      return this.modelCache?.models ?? this.getCachedModels();
+    } finally {
+      proc.kill();
+      this.managedRuntime.removeDisposableSessionFiles(probeSessionId, probeCwd);
+      this.managedRuntime.removeProcessTempDir(probeCwd);
+      this.managedRuntime.removeProcessTempDir(spec.processTempDir);
+    }
   }
 
   private async fetchModelsFromCli(): Promise<readonly AgyModel[]> {
@@ -2029,10 +2198,13 @@ export class AgySessionManager {
             : resolveEffectiveContextWindow({ engine: "agy", modelId: m.modelId }).contextWindow,
       }));
     for (const session of this.sessions.values()) {
-      const modelOption = session.configOptions.find((option) => option.category === "model");
-      if (modelOption?.options && modelOption.options.length > 0) {
+      const modelOption = session.configOptions.find(
+        (option) => option.id === "model" || option.category === "model",
+      );
+      const choices = flattenAcpConfigOptionChoices(modelOption);
+      if (choices.length > 0) {
         return enrich(
-          modelOption.options.map((entry) => ({
+          choices.map((entry) => ({
             modelId: entry.value,
             name: entry.name ?? entry.value,
           })),
@@ -2065,7 +2237,7 @@ export class AgySessionManager {
     return next;
   }
 
-  private killSessionResources(managed: ManagedAgySession): void {
+  private killSessionResources(managed: ManagedAgySession): Promise<void> {
     managed.settledExternally = true;
     this.clearStreamFlushTimer(managed);
     this.clearPendingPermissions(managed);
@@ -2073,13 +2245,13 @@ export class AgySessionManager {
     const hadActiveTurn = managed.activeTurn !== null;
     managed.activeTurn = null;
     // 先礼后兵：给 agy 一次 `session/close` 让它把会话落盘，再杀进程释放资源。
-    this.closeSessionThenKill(managed);
+    const closing = this.closeSessionThenKill(managed);
     const current = this.sessions.get(managed.threadId);
     const ownsThread = current === managed || current === undefined;
     if (current === managed) {
       this.sessions.delete(managed.threadId);
     }
-    if (!ownsThread) return;
+    if (!ownsThread) return closing;
     this.db.clearPendingRequestsForThread(managed.threadId);
     if (hadActiveTurn) {
       this.bus.broadcastThread(managed.threadId, {
@@ -2091,13 +2263,14 @@ export class AgySessionManager {
       type: "ui.request",
       payload: { threadId: managed.threadId, request: null },
     });
+    return closing;
   }
 
   /**
    * agy 没有优雅退出通道，直接 kill 会让服务端会话停在未落盘状态。
    * 先发 `session/close`（等不到回包就按超时放手），再回收进程组。
    */
-  private closeSessionThenKill(managed: ManagedAgySession): void {
+  private closeSessionThenKill(managed: ManagedAgySession): Promise<void> {
     const proc = managed.proc;
     const killNow = (): void => {
       try {
@@ -2105,12 +2278,13 @@ export class AgySessionManager {
       } catch {
         /* already gone */
       }
+      this.managedRuntime.removeProcessTempDir(managed.processTempDir);
     };
     const sessionId = managed.sessionId;
     // 测试里的假进程没有 request，真实 AgyAcpProcess 才有；两者都必须能安全收尾。
     if (!sessionId || proc.isClosed || typeof proc.request !== "function") {
       killNow();
-      return;
+      return Promise.resolve();
     }
     const closing = managed.runtime
       ? managed.runtime.close(sessionId)
@@ -2125,7 +2299,7 @@ export class AgySessionManager {
             }
             return false;
           });
-    void closing.finally(killNow);
+    return closing.finally(killNow).then(() => undefined);
   }
 
   /** agy 版本只影响 `initialize` 的 clientInfo，按二进制路径缓存一次即可。 */
@@ -2198,6 +2372,7 @@ export class AgySessionManager {
       ? this.managedRuntime.prepareSpawnSpec(
           cwd,
           buildArtifactProcessEnv(this.config, threadId, cwd, {}),
+          { processPerSession: this.config.agyProcessPerSession },
         )
       : null;
 
@@ -2309,6 +2484,7 @@ export class AgySessionManager {
       accountId,
       homePath: managedSpec ? null : (account?.homePath ?? null),
       profileDir: managedSpec ? managedSpec.profileDir : null,
+      processTempDir: managedSpec ? managedSpec.processTempDir : null,
       modelId: null,
       lastActivityAt: Date.now(),
       activeTurn: null,
@@ -2333,33 +2509,70 @@ export class AgySessionManager {
     try {
       await acpRuntime.initialize();
       assertCurrentEpoch();
-      // 托管版 `agy_acp_server.par` 需要先发 ACP `authenticate` 选定凭据源（对应 T3 authenticateEagerly）。
-      if (managedSpec && !managedSpec.isCli) {
-        await acpRuntime.authenticate(managedSpec.authMethod, 30_000);
+      // 托管版/隔离 profile 启动：非 CLI 或非 oauth-personal（API Key / Vertex / Enterprise）需先发 ACP `authenticate`；
+      // 1.5.x CLI + oauth-personal 通过 `--login` 落盘独立 token 文件，`session/new` 直接读取并在失效时返回 -32000。
+      if (managedSpec && (!managedSpec.isCli || managedSpec.authMethod !== "oauth-personal")) {
+        try {
+          await acpRuntime.authenticate(managedSpec.authMethod, 30_000);
+        } catch (authErr) {
+          const authMsg = authErr instanceof Error ? authErr.message : String(authErr ?? "");
+          if (isAcpSignInRequiredError(authErr)) {
+            this.managedAuth.markAuthRequired(authMsg);
+          }
+          throw authErr;
+        }
         assertCurrentEpoch();
       }
       managed.promptCapabilities = acpRuntime.capabilities;
 
-      // 恢复优先（resume → load 回落），两者都失败时 runtime 会新建会话。
-      const contextSeed = this.db.getContextSeed(threadId);
-      const opened = await acpRuntime.openSession<AgyModel>({
-        cwd,
-        mcpServers: await this.buildAgyMcpServers(threadId),
-        additionalDirectories,
-        contextSeed,
-        resumeId: summary.agySessionId,
-      });
+      // 恢复优先（resume → load 回落）；若旧 agySessionId 无法恢复（如本机 CLI ↔ 托管运行时切换或轨迹过期），
+      // 自动把历史对话浓缩为兜底 contextSeed 注入新建会话，防止老会话突然失忆。
+      const mcpServers = await this.buildAgyMcpServers(threadId, managed.profileDir);
+      const savedContextSeed = this.db.getContextSeed(threadId);
+      let opened: Awaited<ReturnType<AcpSessionRuntime["openSession"]>> & {
+        readonly result: SessionSetupResult;
+      };
+      if (summary.agySessionId) {
+        try {
+          opened = await acpRuntime.resumeSession<AgyModel>({
+            sessionId: summary.agySessionId,
+            cwd,
+            mcpServers,
+            additionalDirectories,
+          });
+        } catch (resumeErr) {
+          console.warn(
+            `[AgySessionManager] 恢复会话失败，回落新建并携带历史摘要 thread=${threadId}: ${
+              resumeErr instanceof Error ? resumeErr.message : String(resumeErr)
+            }`,
+          );
+          const fallbackSeed = savedContextSeed ?? buildResumeFallbackContextSeed(this.db.listMessages(threadId));
+          opened = await acpRuntime.createSession<AgyModel>({
+            cwd,
+            mcpServers,
+            additionalDirectories,
+            contextSeed: fallbackSeed,
+          });
+        }
+      } else {
+        opened = await acpRuntime.createSession<AgyModel>({
+          cwd,
+          mcpServers,
+          additionalDirectories,
+          contextSeed: savedContextSeed,
+        });
+      }
       assertCurrentEpoch();
       managed.sessionId = opened.sessionId;
       this.applySessionSetup(managed, opened.result);
       if (opened.method === "session/new") {
-        if (contextSeed) this.db.clearContextSeed(threadId);
+        if (savedContextSeed) this.db.clearContextSeed(threadId);
         this.db.updateThread(threadId, { agySessionId: opened.sessionId });
       }
 
       // 一行会话摘要：排查「额外工作区根 / 工具桥 / 进程隔离」是否真的生效时看这里。
       console.log(
-        `[AgySessionManager] 会话就绪 thread=${threadId} cwd=${cwd} 额外根=${additionalDirectories.length} mcp=${(await this.buildAgyMcpServers(threadId)).length} 进程隔离=${this.config.agyProcessPerSession ? "on" : "off"} agy=${acpRuntime.negotiation?.agentVersion ?? "?"} 能力=${[...(acpRuntime.negotiation?.session ?? [])].sort().join(",") || "未协商"}`,
+        `[AgySessionManager] 会话就绪 thread=${threadId} cwd=${cwd} 额外根=${additionalDirectories.length} mcp=${mcpServers.length} 进程隔离=${this.config.agyProcessPerSession ? "on" : "off"} agy=${acpRuntime.negotiation?.agentVersion ?? "?"} 能力=${[...(acpRuntime.negotiation?.session ?? [])].sort().join(",") || "未协商"}`,
       );
       // 恢复会话后把保存的模型/档位/模式重新应用一遍（冷恢复会回到默认值）。
       await this.applySavedSelections(managed, summary);
@@ -2385,12 +2598,15 @@ export class AgySessionManager {
     managed.currentModeId = result.modes?.currentModeId ?? managed.currentModeId;
 
     // configOptions 里的 model 列表是 agy 当前的权威目录（family id，如 gemini-3.8-flash），
-    // 比 `agy models` 输出的带档位后缀的老 id 更贴近 1.5.x 的语义。
-    const modelOption = managed.configOptions.find((option) => option.category === "model");
-    if (modelOption?.options && modelOption.options.length > 0) {
+    // 兼容扁平与分组选项结构。
+    const modelOption = managed.configOptions.find(
+      (option) => option.id === "model" || option.category === "model",
+    );
+    const modelChoices = flattenAcpConfigOptionChoices(modelOption);
+    if (modelChoices.length > 0) {
       this.modelCache = {
         at: Date.now(),
-        models: modelOption.options.map((entry) => ({
+        models: modelChoices.map((entry) => ({
           modelId: entry.value,
           name: entry.name ?? entry.value,
         })),
@@ -2417,7 +2633,19 @@ export class AgySessionManager {
     if (!summary.modelId && managed.modelId) {
       this.db.updateThread(managed.threadId, { modelId: managed.modelId, provider: "agy" });
     } else if (summary.modelId && managed.modelId !== summary.modelId) {
-      await this.setConfigOption(managed, "model", summary.modelId).catch(() => {});
+      // 兼容老版带思考后缀的模型 ID（如 gemini-3.8-flash-high → gemini-3.8-flash）
+      const modelOption = managed.configOptions.find(
+        (option) => option.id === "model" || option.category === "model",
+      );
+      const choices = flattenAcpConfigOptionChoices(modelOption);
+      const exactMatch = choices.some((entry) => entry.value === summary.modelId);
+      const familyFallback = exactMatch
+        ? summary.modelId
+        : choices
+            .map((entry) => entry.value)
+            .filter((family) => summary.modelId!.startsWith(`${family}-`))
+            .sort((a, b) => b.length - a.length)[0] ?? summary.modelId;
+      await this.setConfigOption(managed, "model", familyFallback).catch(() => {});
       if (managed.modelId && managed.modelId !== summary.modelId) {
         this.db.updateThread(managed.threadId, { modelId: managed.modelId, provider: "agy" });
       }
@@ -2440,9 +2668,21 @@ export class AgySessionManager {
         }
       }
     }
-    const mode = summary.agyMode;
-    if (mode && managed.currentModeId !== mode && managed.availableModes.some((candidate) => candidate.id === mode)) {
-      await this.setSessionMode(managed, mode).catch(() => {});
+    const savedMode = summary.agyMode;
+    if (savedMode && savedMode !== "plan") {
+      const hasMode = (id: string) => managed.availableModes.some((candidate) => candidate.id === id);
+      const resolvedMode = hasMode(savedMode)
+        ? savedMode
+        : savedMode === "accept-edits" && hasMode("auto_edit")
+          ? "auto_edit"
+          : savedMode === "auto_edit" && hasMode("accept-edits")
+            ? "accept-edits"
+            : savedMode === "yolo" && hasMode("auto")
+              ? "auto"
+              : null;
+      if (resolvedMode && managed.currentModeId !== resolvedMode) {
+        await this.setSessionMode(managed, resolvedMode).catch(() => {});
+      }
     }
   }
 
@@ -2492,6 +2732,9 @@ export class AgySessionManager {
   }
 
   async updateMode(threadId: string, modeId: string): Promise<void> {
+    if (modeId === "plan") {
+      throw new Error("Antigravity 已移除 plan 模式");
+    }
     const managed = await this.ensureSession(threadId);
     if (
       managed.availableModes.length > 0 &&
@@ -2533,7 +2776,15 @@ export class AgySessionManager {
     this.bumpEpoch(threadId);
     const managed = this.sessions.get(threadId);
     if (!managed) return;
-    this.killSessionResources(managed);
+    void this.killSessionResources(managed);
+  }
+
+  /** 优雅等待 `session/close` 与进程回收完成（供 CLI 原生 compact 在改写 `.db` 前调用）。 */
+  private async disposeSessionGracefully(threadId: string): Promise<void> {
+    this.bumpEpoch(threadId);
+    const managed = this.sessions.get(threadId);
+    if (!managed) return;
+    await this.killSessionResources(managed);
   }
 
   private clearPendingPermissions(managed: ManagedAgySession): void {
@@ -2571,6 +2822,11 @@ export class AgySessionManager {
       const att = this.db.getAttachment(attId);
       if (!att || !fs.existsSync(att.path)) continue;
       attachments.push(att);
+    }
+
+    const existingSummary = this.db.getThreadSummary(threadId);
+    if (existingSummary?.isCompacting) {
+      throw new Error("当前正在压缩历史上下文，请等待压缩完成后再发送消息");
     }
 
     const trimmedText = input.text.trim();
@@ -2842,7 +3098,7 @@ export class AgySessionManager {
       .filter((m) => m.role === "user" || m.role === "assistant");
     const agySid = summary.agySessionId?.trim() || null;
     const managedInstall = this.managedRuntime.resolveInstallation();
-    const isManagedPar = managedInstall !== null && managedInstall.harnessPath !== null;
+    const useSummaryCompact = managedInstall !== null;
 
     if (messages.length === 0 && !agySid) {
       throw new Error("当前会话还没有可压缩的历史对话");
@@ -2852,11 +3108,11 @@ export class AgySessionManager {
     this.broadcastShellSnapshot();
 
     try {
-      // 先优雅释放当前热态子进程，让服务端落盘再改写历史或切换新会话
-      this.disposeSession(threadId);
+      // 先优雅等待当前热态子进程完成 session/close 并退出，避免改写 `.db` 时与旧进程撞锁
+      await this.disposeSessionGracefully(threadId);
 
       let mode: "native" | "summary" = "summary";
-      if (!isManagedPar && agySid && options.runNativeCompact) {
+      if (!useSummaryCompact && agySid && options.runNativeCompact) {
         const homePath = this.resolveHomePathForAccount(summary.agyAccount ?? null);
         try {
           await options.runNativeCompact({ homePath, sessionId: agySid });
@@ -2917,11 +3173,12 @@ export class AgySessionManager {
     }
   }
 
-  /** ACP 没有上下文压缩；清空上下文 = 丢掉 agy 会话，下一轮重新 session/new。 */
+  /** ACP 没有上下文压缩；清空上下文 = 丢掉 agy 会话与残留 contextSeed，下一轮重新 session/new。 */
   async clearThreadContext(threadId: string): Promise<void> {
     this.disposeSession(threadId);
     this.db.clearPendingRequestsForThread(threadId);
-    this.db.updateThread(threadId, { agySessionId: null, status: "idle", lastError: null });
+    this.db.clearContextSeed(threadId);
+    this.db.updateThread(threadId, { agySessionId: null, status: "idle", isCompacting: false, lastError: null });
     this.db.clearContextStats(threadId);
     const stats = this.db.getContextStats(threadId);
     this.bus.broadcastThread(threadId, {
@@ -3314,15 +3571,32 @@ export class AgySessionManager {
     if (kind === "config_option_update") {
       const options = (update.configOptions as readonly AcpConfigOption[] | undefined) ?? [];
       if (options.length > 0) managed.configOptions = options;
-      const model = options.find((option) => option.category === "model")?.currentValue;
+      const modelOption = options.find((option) => option.id === "model" || option.category === "model");
+      const modelChoices = flattenAcpConfigOptionChoices(modelOption);
+      if (modelChoices.length > 0) {
+        this.modelCache = {
+          at: Date.now(),
+          models: modelChoices.map((entry) => ({
+            modelId: entry.value,
+            name: entry.name ?? entry.value,
+          })),
+        };
+      }
+      const model = modelOption?.currentValue;
+      let shouldBroadcast = false;
       if (model && model !== managed.modelId) {
         managed.modelId = model;
         this.db.updateThread(managed.threadId, { modelId: model, provider: "agy" });
-        this.broadcastShellSnapshot();
+        shouldBroadcast = true;
       }
+      this.cacheModelThinkingLevels(managed.modelId, managed.configOptions);
       const thought = options.find((option) => option.category === "thought_level")?.currentValue;
-      if (thought) {
+      if (thought && VALID_THINKING_LEVELS.has(thought)) {
         this.db.updateThread(managed.threadId, { thinkingLevel: thought as ThinkingLevel });
+        shouldBroadcast = true;
+      }
+      if (shouldBroadcast) {
+        this.broadcastShellSnapshot();
       }
       return;
     }
@@ -3339,8 +3613,12 @@ export class AgySessionManager {
     if (kind === "current_mode_update") {
       const modeId = update.currentModeId;
       if (typeof modeId === "string" && modeId) {
+        const changed = managed.currentModeId !== modeId;
         managed.currentModeId = modeId;
-        this.db.updateThread(managed.threadId, { agyMode: modeId });
+        if (modeId !== "plan") {
+          this.db.updateThread(managed.threadId, { agyMode: modeId });
+          if (changed) this.broadcastShellSnapshot();
+        }
       }
       return;
     }
@@ -3479,7 +3757,9 @@ export class AgySessionManager {
     if (method === "elicitation/create") {
       return this.handleElicitationRequest(managed, params);
     }
-    if (method !== "session/request_permission") return {};
+    if (method !== "session/request_permission") {
+      throw new AcpJsonRpcError(-32601, `Unsupported ACP client method: ${method}`);
+    }
     const payload = params as {
       toolCall?: AcpToolCall;
       options?: readonly {
@@ -3832,10 +4112,10 @@ export class AgySessionManager {
       : null;
     const homePath = account?.homePath ?? os.homedir();
 
-    let telemetry = await readLatestAgyStepTelemetry(homePath, sessionId);
+    let telemetry = await readLatestAgyStepTelemetry(homePath, sessionId, managed.profileDir);
     if (!telemetry) {
       await new Promise((resolve) => setTimeout(resolve, 350));
-      telemetry = await readLatestAgyStepTelemetry(homePath, sessionId);
+      telemetry = await readLatestAgyStepTelemetry(homePath, sessionId, managed.profileDir);
     }
 
     const latest = this.db.getContextStats(managed.threadId);
@@ -3985,7 +4265,9 @@ export class AgySessionManager {
           path: targetPath,
           rawInput: call.rawInput,
           locations: call.locations,
-          readPreEditFile: isBeforeCompletion ? readAgyPreEditFile : undefined,
+          readPreEditFile: isBeforeCompletion
+            ? (filePath) => readAgyPreEditFile(filePath, [managed.cwd])
+            : undefined,
         });
         if (typeof patch === "string" && patch.length <= TOOL_TEXT_LIMIT) {
           editPatches.set(toolCallId, patch);
@@ -4109,13 +4391,18 @@ export class AgySessionManager {
   private onProcessExit(managed: ManagedAgySession, reason: string): void {
     this.clearStreamFlushTimer(managed);
     this.clearPendingPermissions(managed);
+    this.managedRuntime.removeProcessTempDir(managed.processTempDir);
     this.db.clearPendingRequestsForThread(managed.threadId);
     this.sessions.delete(managed.threadId);
     const summary = this.db.getThreadSummary(managed.threadId);
     if (!summary) return;
     if (summary.status === "running" || summary.status === "waiting") {
       this.finishTurn(managed, null, reason);
-      this.db.updateThread(managed.threadId, { status: "error", lastError: reason });
+      this.db.updateThread(managed.threadId, { status: "error", isCompacting: false, lastError: reason });
+      this.broadcastShellSnapshot();
+    } else if (summary.isCompacting) {
+      // 自动压缩中途子进程意外退出时必须复位 isCompacting，避免该会话被永久锁死。
+      this.db.updateThread(managed.threadId, { isCompacting: false });
       this.broadcastShellSnapshot();
     }
   }

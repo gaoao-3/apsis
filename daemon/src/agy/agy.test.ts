@@ -2517,3 +2517,119 @@ rl.on("line", (line) => {
     testCtx.cleanup();
   }
 });
+
+test("AgySessionManager 消费 ACP compaction_update/compaction_summary_chunk 并支持托管版摘要历史压缩", async () => {
+  const { manager, db, dir, cleanup } = makeTestManager();
+  try {
+    const thread = db.createThread({
+      projectId: null,
+      title: "compaction compat",
+      cwd: dir,
+      engine: "agy",
+    });
+
+    // 1. ACP 自动压缩通知：started -> summary_chunk -> completed
+    const internals = manager as unknown as {
+      sessions: Map<string, Record<string, unknown>>;
+      onNotification(session: Record<string, unknown>, method: string, params: unknown): void;
+    };
+    const session: Record<string, unknown> = {
+      threadId: thread.id,
+      channelId: "agy",
+      proc: { isClosed: false, notify() {}, kill() {} },
+      sessionId: "s-compact-1",
+      cwd: dir,
+      accountId: null,
+      homePath: null,
+      profileDir: null,
+      modelId: null,
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.sessions.set(thread.id, session);
+
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-compact-1",
+      update: { sessionUpdate: "compaction_update", status: "started" },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.isCompacting, true);
+
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-compact-1",
+      update: { sessionUpdate: "compaction_summary_chunk", content: { type: "text", text: "保留了核心重构结论" } },
+    });
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-compact-1",
+      update: {
+        sessionUpdate: "compaction_update",
+        status: "completed",
+        tokensBefore: 120000,
+        tokensAfter: 18000,
+      },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.isCompacting, false);
+    const afterAuto = db.listMessages(thread.id);
+    assert.equal(afterAuto.length, 1);
+    assert.equal(afterAuto[0]?.role, "system");
+    assert.match(afterAuto[0]?.text ?? "", /上下文已自动压缩/);
+    assert.match(afterAuto[0]?.text ?? "", /保留了核心重构结论/);
+
+    // 2. 托管版手动 compactThread：跳过 CLI，直接浓缩历史消息写入 contextSeed、重置 agySessionId 并落系统提示
+    const runtimeDir = path.join(dir, "antigravity", "runtime", "1.4.5");
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(path.join(runtimeDir, "agy_acp_server.par"), "#!/bin/sh\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(runtimeDir, "localharness_external"), "#!/bin/sh\n", { mode: 0o755 });
+
+    db.updateThread(thread.id, { agySessionId: "s-old-managed" });
+    db.appendMessage({
+      id: "m1",
+      threadId: thread.id,
+      role: "user",
+      text: "请帮我重构 ACP 层",
+      thinking: null,
+      toolCalls: [],
+      attachments: [],
+      usage: null,
+      createdAt: new Date().toISOString(),
+    });
+    db.appendMessage({
+      id: "m2",
+      threadId: thread.id,
+      role: "assistant",
+      text: "已完成协议抽离与单测验证",
+      thinking: null,
+      toolCalls: [],
+      attachments: [],
+      usage: null,
+      createdAt: new Date().toISOString(),
+    });
+
+    const compactRes = await manager.compactThread(thread.id, {
+      buildSummarySeed: (msgs) => `SUMMARY(${msgs.length}): ${msgs.map((m) => m.text).join(" | ")}`,
+      runNativeCompact: async () => {
+        throw new Error("托管版不应调用 CLI nativeCompact");
+      },
+    });
+    assert.equal(compactRes.mode, "summary");
+    assert.equal(db.getThreadSummary(thread.id)?.isCompacting, false);
+    assert.equal(db.getThreadSummary(thread.id)?.agySessionId, null);
+    assert.match(db.getContextSeed(thread.id) ?? "", /SUMMARY\(2\)/);
+    const finalMsgs = db.listMessages(thread.id);
+    assert.equal(finalMsgs[finalMsgs.length - 1]?.role, "system");
+    assert.match(finalMsgs[finalMsgs.length - 1]?.text ?? "", /已浓缩 2 条历史消息/);
+  } finally {
+    cleanup();
+  }
+});

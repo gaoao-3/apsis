@@ -316,8 +316,16 @@ class KeyCodeApi {
     suspend fun compactThread(
         creds: ConnectionCredentials,
         threadId: String,
-    ) {
-        requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/compact", "{}")
+    ): String? {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/compact", "{}")
+        return runCatching {
+            KeyCodeJson.instance
+                .parseToJsonElement(raw)
+                .jsonObject["message"]
+                ?.jsonPrimitive
+                ?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     suspend fun clearThreadContext(

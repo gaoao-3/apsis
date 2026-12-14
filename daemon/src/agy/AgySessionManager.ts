@@ -1186,6 +1186,8 @@ interface ManagedAgySession {
   /** 回合已被外部（看门狗 / 用户中断）强行收尾，后续 promise 回包不应再改状态。 */
   settledExternally: boolean;
   streamFlushTimer: NodeJS.Timeout | null;
+  /** 当前正在进行的 ACP 自动历史压缩缓冲（`compaction_summary_chunk`）。 */
+  compactionSummaryBuffer?: string;
   /** 本会话是否调用过子代理/swarm/workflow 工具（用于空闲后加速回收整棵子进程树）。 */
   hasSubagentActivity: boolean;
   /** 等待当前回合结束后发出的消息队列。 */
@@ -2812,6 +2814,109 @@ export class AgySessionManager {
     this.broadcastShellSnapshot();
   }
 
+  /**
+   * Antigravity 历史上下文压缩（兼容托管版 `agy_acp_server.par` 与本机 `agy` CLI）：
+   * - 托管版或尚无原生会话 ID 时：把历史消息压成紧凑交接摘要写入 `contextSeed`，清空旧会话并重置窗口计数，
+   *   下一轮自动 `session/new` 无缝衔接；
+   * - 本机 `agy` CLI 且存在原生会话 ID 时：先优雅释放热进程落盘再尝试 `nativeCompact`；若原生压缩失败，
+   *   自动回退到应用侧历史摘要压缩，保证手机端任何模式下都能可靠完成历史压缩。
+   */
+  async compactThread(
+    threadId: string,
+    options: {
+      readonly buildSummarySeed: (messages: readonly ThreadMessage[]) => string | null;
+      readonly runNativeCompact?: (input: { readonly homePath: string; readonly sessionId: string }) => Promise<void>;
+    },
+  ): Promise<{ readonly mode: "native" | "summary"; readonly message: string }> {
+    const summary = this.db.getThreadSummary(threadId);
+    if (!summary) throw new Error("会话不存在");
+    if (summary.status === "running") {
+      throw new Error("当前会话正在运行中，请等待本轮结束后再压缩上下文");
+    }
+    if (summary.isCompacting) {
+      throw new Error("当前会话正在压缩中，请稍候");
+    }
+
+    const messages = this.db
+      .listMessages(threadId)
+      .filter((m) => m.role === "user" || m.role === "assistant");
+    const agySid = summary.agySessionId?.trim() || null;
+    const managedInstall = this.managedRuntime.resolveInstallation();
+    const isManagedPar = managedInstall !== null && managedInstall.harnessPath !== null;
+
+    if (messages.length === 0 && !agySid) {
+      throw new Error("当前会话还没有可压缩的历史对话");
+    }
+
+    this.db.updateThread(threadId, { isCompacting: true, lastError: null });
+    this.broadcastShellSnapshot();
+
+    try {
+      // 先优雅释放当前热态子进程，让服务端落盘再改写历史或切换新会话
+      this.disposeSession(threadId);
+
+      let mode: "native" | "summary" = "summary";
+      if (!isManagedPar && agySid && options.runNativeCompact) {
+        const homePath = this.resolveHomePathForAccount(summary.agyAccount ?? null);
+        try {
+          await options.runNativeCompact({ homePath, sessionId: agySid });
+          mode = "native";
+        } catch (err) {
+          console.warn(
+            `[AgySessionManager] 原生 compact 失败，回落应用侧摘要压缩 thread=${threadId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          mode = "summary";
+        }
+      }
+
+      let sysText: string;
+      if (mode === "native") {
+        sysText = "上下文已压缩（Antigravity 原生历史压缩，下轮自动恢复）";
+      } else {
+        const seed = options.buildSummarySeed(messages);
+        if (!seed) {
+          throw new Error("当前会话暂无有效文本消息可供压缩");
+        }
+        this.db.updateThread(threadId, {
+          contextSeed: seed,
+          agySessionId: null,
+          status: "idle",
+          lastError: null,
+        });
+        this.db.clearContextStats(threadId);
+        const stats = this.db.getContextStats(threadId);
+        this.bus.broadcastThread(threadId, {
+          type: "context.updated",
+          payload: { threadId, contextStats: stats },
+        });
+        sysText = `上下文已压缩（已浓缩 ${messages.length} 条历史消息，下一轮自动携带摘要衔接）`;
+      }
+
+      const sysMsg: ThreadMessage = {
+        id: crypto.randomUUID(),
+        threadId,
+        role: "system",
+        text: sysText,
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        usage: null,
+        createdAt: new Date().toISOString(),
+      };
+      this.db.appendMessage(sysMsg);
+      this.bus.broadcastThread(threadId, {
+        type: "message.committed",
+        payload: { threadId, message: sysMsg },
+      });
+      return { mode, message: sysText };
+    } finally {
+      this.db.updateThread(threadId, { isCompacting: false });
+      this.broadcastShellSnapshot();
+    }
+  }
+
   /** ACP 没有上下文压缩；清空上下文 = 丢掉 agy 会话，下一轮重新 session/new。 */
   async clearThreadContext(threadId: string): Promise<void> {
     this.disposeSession(threadId);
@@ -3286,6 +3391,63 @@ export class AgySessionManager {
           this.db.updateThread(managed.threadId, { title: title.slice(0, 200) });
           this.broadcastShellSnapshot();
         }
+      }
+      return;
+    }
+
+    if (kind === "compaction_summary_chunk") {
+      const text = chunkText(update.content ?? update.text);
+      if (text) {
+        managed.compactionSummaryBuffer = `${managed.compactionSummaryBuffer ?? ""}${text}`.slice(-2_000);
+      }
+      return;
+    }
+
+    if (kind === "compaction_update") {
+      const rawPhase = String(update.status ?? update.phase ?? update.state ?? "")
+        .trim()
+        .toLowerCase();
+      if (rawPhase === "started" || rawPhase === "in_progress" || rawPhase === "running" || rawPhase === "pending") {
+        managed.compactionSummaryBuffer = "";
+        this.db.updateThread(managed.threadId, { isCompacting: true });
+        this.broadcastShellSnapshot();
+        return;
+      }
+      if (rawPhase === "completed" || rawPhase === "done" || rawPhase === "finished" || rawPhase === "succeeded") {
+        const before = typeof update.tokensBefore === "number" ? update.tokensBefore : null;
+        const after = typeof update.tokensAfter === "number" ? update.tokensAfter : null;
+        const tokenDetail =
+          before !== null && after !== null
+            ? `（${before.toLocaleString()} → ${after.toLocaleString()} tokens）`
+            : "";
+        const summaryNote = (managed.compactionSummaryBuffer ?? "").trim();
+        managed.compactionSummaryBuffer = "";
+        const sysMsg: ThreadMessage = {
+          id: crypto.randomUUID(),
+          threadId: managed.threadId,
+          role: "system",
+          text: summaryNote
+            ? `上下文已自动压缩${tokenDetail}：${summaryNote.slice(0, 160)}`
+            : `上下文已自动压缩${tokenDetail}`,
+          thinking: null,
+          toolCalls: [],
+          attachments: [],
+          usage: null,
+          createdAt: new Date().toISOString(),
+        };
+        this.db.updateThread(managed.threadId, { isCompacting: false });
+        this.db.appendMessage(sysMsg);
+        this.bus.broadcastThread(managed.threadId, {
+          type: "message.committed",
+          payload: { threadId: managed.threadId, message: sysMsg },
+        });
+        this.broadcastShellSnapshot();
+        return;
+      }
+      if (rawPhase === "failed" || rawPhase === "error" || rawPhase === "cancelled") {
+        managed.compactionSummaryBuffer = "";
+        this.db.updateThread(managed.threadId, { isCompacting: false });
+        this.broadcastShellSnapshot();
       }
       return;
     }

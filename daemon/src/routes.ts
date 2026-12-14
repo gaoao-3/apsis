@@ -1708,8 +1708,12 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.post("/api/threads/:id/compact", async (c) => {
     try {
-      await ctx.engines.compactThread(c.req.param("id"));
-      return c.json({ ok: true });
+      const result = await ctx.engines.compactThread(c.req.param("id"));
+      return c.json({
+        ok: true,
+        ...(result?.mode ? { mode: result.mode } : {}),
+        ...(result?.message ? { message: result.message } : {}),
+      });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "压缩失败" }, 400);
     }

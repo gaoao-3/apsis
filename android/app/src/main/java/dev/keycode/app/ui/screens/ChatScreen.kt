@@ -1892,6 +1892,31 @@ fun ChatScreen(
                         },
                     )
 
+                    if (thread?.isCompacting == true) {
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = palette.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "正在压缩历史上下文，请稍候…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.accent,
+                            )
+                        }
+                    }
+
                     ThreeTierComposer(
                     showPeekSticker = false,
                     textState = inputText,
@@ -2041,7 +2066,12 @@ fun ChatScreen(
                             }
                             scope.launch {
                                 val creds = store.currentCreds() ?: return@launch
+                                Toast.makeText(context, "正在压缩历史上下文…", Toast.LENGTH_SHORT).show()
                                 runCatching { store.api.compactThread(creds, threadId) }
+                                    .onSuccess { msg ->
+                                        Toast.makeText(context, msg ?: "上下文已压缩", Toast.LENGTH_SHORT).show()
+                                        store.openThread(threadId)
+                                    }
                                     .onFailure { Toast.makeText(context, it.message ?: "压缩失败", Toast.LENGTH_SHORT).show() }
                             }
                             return@ThreeTierComposer
@@ -2291,9 +2321,18 @@ fun ChatScreen(
                 if (!canCompact) {
                     Toast.makeText(context, "当前渠道不支持上下文压缩", Toast.LENGTH_SHORT).show()
                 } else {
+                    showContextSheet = false
                     scope.launch {
                         val creds = store.currentCreds() ?: return@launch
+                        Toast.makeText(context, "正在压缩历史上下文…", Toast.LENGTH_SHORT).show()
                         runCatching { store.api.compactThread(creds, threadId) }
+                            .onSuccess { msg ->
+                                Toast.makeText(context, msg ?: "上下文已压缩", Toast.LENGTH_SHORT).show()
+                                store.openThread(threadId)
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "压缩失败", Toast.LENGTH_SHORT).show()
+                            }
                     }
                 }
             },

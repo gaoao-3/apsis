@@ -312,22 +312,18 @@ export class EngineRouter {
     await this.pi.abortThread(threadId);
   }
 
-  async compactThread(threadId: string): Promise<void> {
+  async compactThread(
+    threadId: string,
+  ): Promise<{ readonly mode?: string; readonly message?: string } | void> {
     const engine = this.engineFor(threadId);
     if (engine === "agy") {
-      const summary = this.db.getThreadSummary(threadId);
-      if (!summary) throw new Error("会话不存在");
-      if (summary.status === "running") {
-        throw new Error("当前会话正在运行中，请等待本轮结束后再执行原生压缩");
-      }
-      const agySid = summary.agySessionId?.trim();
-      if (!agySid) {
-        throw new Error("当前会话尚未生成 Antigravity 会话 ID，暂无可压缩历史");
-      }
-      const homePath = this.agy.resolveHomePathForAccount(summary.agyAccount ?? null);
-      const caps = new AgyCapabilitiesService({ hostHome: homePath });
-      await caps.compactConversations({ homePath, sessionIds: [agySid] });
-      return;
+      return this.agy.compactThread(threadId, {
+        buildSummarySeed: (messages) => buildContextSeed(messages),
+        runNativeCompact: async ({ homePath, sessionId }) => {
+          const caps = new AgyCapabilitiesService({ hostHome: homePath });
+          await caps.compactConversations({ homePath, sessionIds: [sessionId] });
+        },
+      });
     }
     if (isCliHarness(engine)) {
       throw new Error("当前引擎不支持手动压缩上下文，可用「清空上下文」重开会话");

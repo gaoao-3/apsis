@@ -1,0 +1,216 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+/**
+ * Antigravity 回合结果静默报错检测器（参考 T3 Code `AntigravityTurnOutcome.ts`）。
+ *
+ * Antigravity 在遇到上游 429 / 配额耗尽 / 5xx 时，经常把错误当成普通回复 + `end_turn`（或 `refusal`）返回，
+ * 而不是 JSON-RPC error。但其本地轨迹库 `conversations/<sessionId>.db` 会把这一轮收尾写成
+ * `step_type = 17`（`CORTEX_STEP_TYPE_ERROR_MESSAGE`）。
+ *
+ * 这里在 `session/prompt` 发出前记录该会话 `.db` 的 `max(idx)`，返回后只读检查本轮新增的最后一步，
+ * 仅在命中错误步或 `stopReason === "refusal"` 时产出结构化失败信息，绝不写入、不阻塞正常回合。
+ */
+
+const ERROR_STEP_TYPE = 17;
+const MAX_ERROR_PAYLOAD_BYTES = 16_384;
+const NATIVE_SESSION_ID_RE = /^[A-Za-z0-9-]+$/;
+
+const API_ERROR_RE = /Error (\d{3}), Message: (.+?), Status: ([A-Z_]+)/s;
+const QUOTA_EXHAUSTED_RE = /\breason:QUOTA_EXHAUSTED\b/;
+const RESET_TIMESTAMP_RE = /\bquotaResetTimeStamp:([^\s\]]+)/;
+const RESET_DELAY_RE = /\bquotaResetDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
+const RETRY_DELAY_RE = /\bretryDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
+const GO_DURATION_PART_RE = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)/g;
+
+const GO_DURATION_UNIT_MS: Readonly<Record<string, number>> = {
+  ns: 1e-6,
+  us: 1e-3,
+  µs: 1e-3,
+  μs: 1e-3,
+  ms: 1,
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+};
+
+/** 兼容 agy CLI (`antigravity-cli`) 与官方托管 ACP (`antigravity-acp`) 两种目录布局。 */
+const CONVERSATION_APP_DIRS = ["antigravity-cli", "antigravity-acp"] as const;
+
+export interface AgyTurnFailure {
+  readonly kind: "usage_limit" | "provider_error";
+  readonly message: string;
+  readonly code: string | null;
+  readonly retryable: boolean;
+  readonly resetAt: string | null;
+}
+
+export interface AgyTurnOutcomeWatcher {
+  check(stopReason: string | undefined, now?: Date): AgyTurnFailure | null;
+}
+
+interface LastStepRow {
+  readonly type: number;
+  readonly payload: Uint8Array | null;
+}
+
+function isRegularFile(filePath: string): boolean {
+  try {
+    return fs.lstatSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function resolveSessionDbCandidates(homePath: string | null, sessionId: string): string[] {
+  const baseHome = homePath?.trim() || os.homedir();
+  if (!baseHome) return [];
+  return CONVERSATION_APP_DIRS.map((appDir) =>
+    path.join(baseHome, ".gemini", appDir, "conversations", `${sessionId}.db`),
+  );
+}
+
+function findExistingSessionDb(candidates: readonly string[]): string | null {
+  for (const candidate of candidates) {
+    if (isRegularFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+function readDb<T>(dbPath: string, reader: (db: DatabaseSync) => T): T | undefined {
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 100");
+    const hasSteps =
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'").get() !== undefined;
+    if (!hasSteps) return undefined;
+    return reader(db);
+  } catch {
+    return undefined;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore close error */
+    }
+  }
+}
+
+function readLastStepIndex(db: DatabaseSync): number {
+  const row = db.prepare("SELECT max(idx) AS idx FROM steps").get() as { idx?: unknown } | undefined;
+  return typeof row?.idx === "number" ? row.idx : -1;
+}
+
+function readLastStepAfter(db: DatabaseSync, afterIndex: number): LastStepRow | undefined {
+  const row = db
+    .prepare(
+      `SELECT step_type AS type, substr(step_payload, 1, ?) AS payload
+       FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
+    )
+    .get(MAX_ERROR_PAYLOAD_BYTES, afterIndex) as { type?: unknown; payload?: unknown } | undefined;
+  if (typeof row?.type !== "number") return undefined;
+  return {
+    type: row.type,
+    payload: row.payload instanceof Uint8Array ? row.payload : null,
+  };
+}
+
+function parseResetAt(text: string, now: Date): string | null {
+  const timestamp = RESET_TIMESTAMP_RE.exec(text)?.[1];
+  if (timestamp) {
+    const parsed = Date.parse(timestamp);
+    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+  }
+  const delay = RESET_DELAY_RE.exec(text)?.[1] ?? RETRY_DELAY_RE.exec(text)?.[1];
+  if (!delay) return null;
+  let delayMs = 0;
+  for (const [, amount, unit] of delay.matchAll(GO_DURATION_PART_RE)) {
+    const factor = unit ? GO_DURATION_UNIT_MS[unit] ?? 0 : 0;
+    delayMs += Number(amount) * factor;
+  }
+  if (!Number.isFinite(delayMs) || delayMs <= 0) return null;
+  return new Date(now.getTime() + delayMs).toISOString();
+}
+
+export function evaluateAgyTurnOutcome(
+  stopReason: string | undefined,
+  step: LastStepRow | undefined,
+  now: Date = new Date(),
+): AgyTurnFailure | null {
+  const errorText =
+    step?.type === ERROR_STEP_TYPE
+      ? new TextDecoder("utf-8", { fatal: false }).decode(step.payload ?? new Uint8Array())
+      : undefined;
+  if (errorText === undefined && stopReason !== "refusal") return null;
+
+  const text = errorText ?? "";
+  const apiError = API_ERROR_RE.exec(text);
+  if (stopReason === "refusal" || QUOTA_EXHAUSTED_RE.test(text)) {
+    return {
+      kind: "usage_limit",
+      message: "Antigravity 当前周期配额已用尽",
+      code: apiError?.[3] ?? "QUOTA_EXHAUSTED",
+      retryable: true,
+      resetAt: parseResetAt(text, now),
+    };
+  }
+  if (!apiError) {
+    return {
+      kind: "provider_error",
+      message: "Antigravity 因上游错误中止了本轮回复",
+      code: null,
+      retryable: false,
+      resetAt: null,
+    };
+  }
+  const [, httpStatus, rawMessage, status] = apiError;
+  const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
+  return {
+    kind: rateLimited ? "usage_limit" : "provider_error",
+    message: (rawMessage ?? "").trim() || "Antigravity 上游请求失败",
+    code: status ?? null,
+    retryable: rateLimited || Number(httpStatus) >= 500,
+    resetAt: parseResetAt(text, now),
+  };
+}
+
+/**
+ * 在发起 `session/prompt` 前调用，返回一个检查器供 prompt 返回后核对本轮是否静默报错。
+ */
+export function watchAgyTurnOutcome(homePath: string | null, sessionId: string): AgyTurnOutcomeWatcher {
+  const typedOnly: AgyTurnOutcomeWatcher = {
+    check: (stopReason, now) => evaluateAgyTurnOutcome(stopReason, undefined, now),
+  };
+  if (!sessionId || !NATIVE_SESSION_ID_RE.test(sessionId)) return typedOnly;
+
+  const candidates = resolveSessionDbCandidates(homePath, sessionId);
+  if (candidates.length === 0) return typedOnly;
+
+  const existingBefore = findExistingSessionDb(candidates);
+  const startIndex = existingBefore ? readDb(existingBefore, readLastStepIndex) : -1;
+  if (existingBefore && startIndex === undefined) {
+    // 已有库但无法安全读取，保守回退为仅靠 stopReason 判断。
+    return typedOnly;
+  }
+
+  return {
+    check(stopReason: string | undefined, now: Date = new Date()): AgyTurnFailure | null {
+      const targetDb = existingBefore && isRegularFile(existingBefore)
+        ? existingBefore
+        : findExistingSessionDb(candidates);
+      const step = targetDb ? readDb(targetDb, (db) => readLastStepAfter(db, startIndex ?? -1)) : undefined;
+      return evaluateAgyTurnOutcome(stopReason, step, now);
+    },
+  };
+}
+
+/** 把结构化失败转成适合写入 lastError 与端上展示的简短文案。 */
+export function formatAgyTurnFailureMessage(failure: AgyTurnFailure): string {
+  const parts = [failure.message];
+  if (failure.code) parts.push(`(${failure.code})`);
+  if (failure.resetAt) parts.push(`· 预计重置时间 ${failure.resetAt}`);
+  return parts.join(" ");
+}

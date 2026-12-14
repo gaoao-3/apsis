@@ -54,6 +54,8 @@ export interface AcpResumeSessionInput {
   readonly cwd: string;
   readonly mcpServers?: readonly Readonly<Record<string, unknown>>[];
   readonly additionalDirectories?: readonly string[];
+  /** 可选：仅用于 provider 构造 `_meta`（resume/fork 时一般为 null，仍会附带固定客户端规则）。 */
+  readonly contextSeed?: string | null;
 }
 
 export interface AcpOpenedSession<TModel = unknown> {
@@ -161,9 +163,8 @@ export class AcpSessionRuntime {
       cwd: input.cwd,
       mcpServers: this.filterMcpServers(input.mcpServers),
       ...this.directoryParams(input.additionalDirectories),
+      ...this.sessionMetaParams(input.contextSeed),
     };
-    const meta = this.profile.sessionMeta?.({ contextSeed: input.contextSeed ?? null });
-    if (meta && Object.keys(meta).length > 0) params._meta = meta;
     const result = await this.transport.request<AcpSessionSetupResult<TModel>>(
       "session/new",
       params,
@@ -176,6 +177,7 @@ export class AcpSessionRuntime {
 
   /**
    * 恢复会话：先试 `session/resume`（保留配置项），失败回落 `session/load`。
+   * `agy` 不会跨进程持久化 `systemPrompt.append`，每次激活都必须重新携带 `_meta`。
    * 两者都失败时抛出最后一次错误，由调用方决定是新建会话还是报错。
    */
   async resumeSession<TModel = unknown>(input: AcpResumeSessionInput): Promise<AcpOpenedSession<TModel>> {
@@ -184,6 +186,7 @@ export class AcpSessionRuntime {
       cwd: input.cwd,
       mcpServers: this.filterMcpServers(input.mcpServers),
       ...this.directoryParams(input.additionalDirectories),
+      ...this.sessionMetaParams(input.contextSeed),
     };
     let lastError: unknown = null;
     const candidates: ReadonlyArray<{ readonly method: "session/resume" | "session/load"; readonly cap: string }> = [
@@ -226,6 +229,7 @@ export class AcpSessionRuntime {
       cwd: input.cwd,
       mcpServers: this.filterMcpServers(input.mcpServers),
       ...this.directoryParams(input.additionalDirectories),
+      ...this.sessionMetaParams(input.contextSeed),
     };
     const result = await this.transport.request<AcpSessionSetupResult<TModel>>(
       "session/fork",
@@ -354,6 +358,11 @@ export class AcpSessionRuntime {
       await this.transport.request("session/set_model", { sessionId, modelId: value }, 30_000);
       return undefined;
     }
+  }
+
+  private sessionMetaParams(contextSeed?: string | null): Record<string, unknown> {
+    const meta = this.profile.sessionMeta?.({ contextSeed: contextSeed ?? null });
+    return meta && Object.keys(meta).length > 0 ? { _meta: meta } : {};
   }
 
   private directoryParams(additionalDirectories: readonly string[] | undefined): Record<string, unknown> {

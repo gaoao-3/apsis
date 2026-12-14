@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { isReplaySessionUpdate, readSessionUpdateSessionId } from "./protocol.ts";
 import { AcpSessionRuntime, buildPromptBlocks, hasAntigravityMeta, type AcpTransport } from "./runtime.ts";
 
 interface Recorded {
@@ -400,4 +401,50 @@ test("AcpSessionRuntime: listSessions 按 nextCursor 翻页、坏 cursor 不成�
   assert.deepEqual(result.sessions?.map((s) => s.sessionId), ["a", "b"]);
   assert.equal(result.nextCursor, "c1");
   assert.equal(calls.filter((c) => c.method === "session/list").length, 2);
+});
+
+test("AcpSessionRuntime: resumeSession / forkSession 每次激活都重新携带 _meta（systemPrompt.append）", async () => {
+  const { transport, calls } = makeTransport({
+    request: (method) => {
+      if (method === "session/resume") throw new Error("resume unsupported");
+      if (method === "session/load") return { sessionId: "s-resumed" };
+      if (method === "session/fork") return { sessionId: "s-forked" };
+      if (method === "session/new") return { sessionId: "s-new" };
+      return {};
+    },
+  });
+  const runtime = new AcpSessionRuntime(transport, {
+    ...PROFILE,
+    sessionMeta: ({ contextSeed }) => ({
+      antigravity: {
+        systemPrompt: { append: contextSeed ? `BASE+${contextSeed}` : "BASE_RULES" },
+      },
+    }),
+  });
+
+  // openSession 恢复成功时应带固定规则（不含跨引擎 contextSeed）
+  const resumed = await runtime.openSession({
+    cwd: "/repo",
+    resumeId: "s-resumed",
+    contextSeed: "HISTORY_SEED",
+  });
+  assert.equal(resumed.method, "session/load");
+  const resumeParams = calls.find((c) => c.method === "session/resume")!.params as Record<string, unknown>;
+  const loadParams = calls.find((c) => c.method === "session/load")!.params as Record<string, unknown>;
+  assert.deepEqual(resumeParams._meta, { antigravity: { systemPrompt: { append: "BASE_RULES" } } });
+  assert.deepEqual(loadParams._meta, { antigravity: { systemPrompt: { append: "BASE_RULES" } } });
+
+  // forkSession 同样携带 _meta
+  const forked = await runtime.forkSession({ sessionId: "s-resumed", cwd: "/repo" });
+  assert.equal(forked.sessionId, "s-forked");
+  const forkParams = calls.find((c) => c.method === "session/fork")!.params as Record<string, unknown>;
+  assert.deepEqual(forkParams._meta, { antigravity: { systemPrompt: { append: "BASE_RULES" } } });
+});
+
+test("protocol: isReplaySessionUpdate 与 readSessionUpdateSessionId 识别重放标记与会话归属", () => {
+  assert.equal(isReplaySessionUpdate({ sessionId: "s1", _meta: { isReplay: true }, update: {} }), true);
+  assert.equal(isReplaySessionUpdate({ sessionId: "s1", update: { _meta: { isReplay: true } } }), true);
+  assert.equal(isReplaySessionUpdate({ sessionId: "s1", update: {} }), false);
+  assert.equal(readSessionUpdateSessionId({ sessionId: "s1", update: {} }), "s1");
+  assert.equal(readSessionUpdateSessionId({ update: {} }), null);
 });

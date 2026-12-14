@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { AgyAcpProcess } from "./AgyAcpProcess.ts";
+import { AcpJsonRpcError, AgyAcpProcess, sanitizeAcpStderrExcerpt } from "./AgyAcpProcess.ts";
 import {
   AgyAccountHealthStore,
   isAccountDisabledError,
@@ -326,6 +326,7 @@ test("reapIdle 不误杀仍有 running 工具的静默长回合，但会收尾�
       configOptions: [],
       availableModes: [],
       currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
       permission: "follow",
       settledExternally: false,
       streamFlushTimer: null,
@@ -358,6 +359,7 @@ test("reapIdle 不误杀仍有 running 工具的静默长回合，但会收尾�
       configOptions: [],
       availableModes: [],
       currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
       permission: "follow",
       settledExternally: false,
       streamFlushTimer: null,
@@ -429,6 +431,7 @@ test("abortThread 后旧 session/prompt 迟到回包不会覆盖状态或伤及�
       configOptions: [],
       availableModes: [],
       currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
       permission: "follow",
       settledExternally: false,
       streamFlushTimer: null,
@@ -1291,7 +1294,7 @@ test("buildAgyPromptPayload 按协商能力封装 image/audio/pdf/video 并在�
       attachments,
       capabilities: { image: true, audio: true, embeddedContext: true },
     });
-    assert.equal(full.media.length, 4);
+    assert.equal(full.media.length, 5);
     assert.deepEqual(full.media[0], {
       type: "image",
       data: Buffer.from("PNGDATA").toString("base64"),
@@ -1303,27 +1306,57 @@ test("buildAgyPromptPayload 按协商能力封装 image/audio/pdf/video 并在�
       mimeType: "audio/wav",
     });
     assert.deepEqual(full.media[2], {
-      type: "resource",
-      resource: {
-        uri: `file://${path.resolve(pdfPath)}`,
-        mimeType: "application/pdf",
-        blob: Buffer.from("%PDF-1.7").toString("base64"),
-      },
+      type: "resource_link",
+      uri: `file://${path.resolve(pdfPath)}`,
+      name: "report.pdf",
+      mimeType: "application/pdf",
+      size: 8,
     });
     assert.deepEqual(full.media[3], {
+      type: "resource_link",
+      uri: `file://${path.resolve(videoPath)}`,
+      name: "demo.mp4",
+      mimeType: "video/mp4",
+      size: 8,
+    });
+    assert.deepEqual(full.media[4], {
       type: "resource",
       resource: {
-        uri: `file://${path.resolve(videoPath)}`,
-        mimeType: "video/mp4",
-        blob: Buffer.from("FTYPMP42").toString("base64"),
+        uri: `file://${path.resolve(txtPath)}`,
+        mimeType: "text/plain",
+        text: "plain text",
       },
     });
     assert.match(full.text, /帮我看下这些附件/);
-    assert.match(full.text, /readme\.txt/);
+    assert.doesNotMatch(full.text, /readme\.txt/);
     assert.match(full.text, /icon\.svg/);
     assert.match(full.text, /empty\.mp3/);
     assert.doesNotMatch(full.text, /voice\.wav/);
     assert.doesNotMatch(full.text, /report\.pdf/);
+
+    // 含 NUL 字节的伪装文本文件安全回退路径，不作为 UTF-8 文本内联
+    const nulPath = path.join(dir, "binary.txt");
+    fs.writeFileSync(nulPath, Buffer.from([0x61, 0x00, 0x62]));
+    const binaryText = buildAgyPromptPayload({
+      text: "",
+      attachments: [{ id: "nul", name: "binary.txt", mimeType: "text/plain", sizeBytes: 3, path: nulPath }],
+      capabilities: { image: true, audio: true, embeddedContext: true },
+    });
+    assert.equal(binaryText.media.length, 0);
+    assert.match(binaryText.text, /binary\.txt/);
+
+    // 非 Gemini 模型（如 Claude）不支持原生视频块，自动降级为路径提示，PDF 仍走 resource_link
+    const nonGemini = buildAgyPromptPayload({
+      text: "Claude 看附件",
+      attachments: [attachments[2]!, attachments[3]!],
+      capabilities: { image: true, audio: true, embeddedContext: true },
+      modelId: "claude-opus-4-6",
+      modelName: "Claude Opus 4.6",
+    });
+    assert.equal(nonGemini.media.length, 1);
+    assert.equal(nonGemini.media[0]?.type, "resource_link");
+    assert.equal(nonGemini.media[0]?.mimeType, "application/pdf");
+    assert.match(nonGemini.text, /demo\.mp4/);
 
     // 旧版 agy（仅支持 image）
     const legacy = buildAgyPromptPayload({
@@ -1351,7 +1384,7 @@ test("buildAgyPromptPayload 按协商能力封装 image/audio/pdf/video 并在�
     });
     assert.equal(bounded.media.length, 2);
     assert.equal(bounded.media[0]?.type, "audio");
-    assert.equal(bounded.media[1]?.type, "resource");
+    assert.equal(bounded.media[1]?.type, "resource_link");
     assert.match(bounded.text, /demo\.mp4/);
   } finally {
     cleanup();
@@ -1457,20 +1490,18 @@ rl.on("line", (line) => {
       mimeType: "audio/ogg",
     });
     assert.deepEqual(captured.prompt[2], {
-      type: "resource",
-      resource: {
-        uri: `file://${path.resolve(pdfFile)}`,
-        mimeType: "application/pdf",
-        blob: Buffer.from("%PDF-1.4").toString("base64"),
-      },
+      type: "resource_link",
+      uri: `file://${path.resolve(pdfFile)}`,
+      name: "doc.pdf",
+      mimeType: "application/pdf",
+      size: 8,
     });
     assert.deepEqual(captured.prompt[3], {
-      type: "resource",
-      resource: {
-        uri: `file://${path.resolve(videoFile)}`,
-        mimeType: "video/mp4",
-        blob: Buffer.from("MP4-video").toString("base64"),
-      },
+      type: "resource_link",
+      uri: `file://${path.resolve(videoFile)}`,
+      name: "clip.mp4",
+      mimeType: "video/mp4",
+      size: 9,
     });
   } finally {
     testCtx.cleanup();
@@ -1931,4 +1962,456 @@ test("buildAgyClientInfo 在 agy 1.5.1 之前伪装 Zed，其余如实上报 Key
   assert.deepEqual(buildAgyClientInfo("1.5.0"), { name: "zed", version: "0.0.0" });
   // 版本探测失败时按最新版本处理，避免误伪装
   assert.equal(buildAgyClientInfo(null).name, "keycode");
+});
+
+test("AgyAcpProcess 保留脱敏 stderr 尾部摘录，并在 onRequest 抛错时回标准 JSON-RPC error", async () => {
+  const excerpt = sanitizeAcpStderrExcerpt(
+    "fatal: Bearer secret_token_12345678 https://auth.example?access_token=abc&code=xyz AIzaSyD12345678901234567890",
+  );
+  assert.doesNotMatch(excerpt, /secret_token_12345678|access_token=abc|code=xyz|AIzaSyD/);
+  assert.match(excerpt, /\[REDACTED\]/);
+
+  const { dir, cleanup } = makeAccountsDir();
+  const capturedPath = path.join(dir, "rpc-error-response.json");
+  const script = path.join(dir, "fake-rpc-err.mjs");
+  fs.writeFileSync(
+    script,
+    `#!/usr/bin/env node
+import fs from "node:fs";
+import readline from "node:readline";
+
+process.stderr.write("boot failed: Bearer super_secret_token_value_999\\n");
+// 主动发两条 Agent -> Client 请求，分别测试自定义错误码和默认 -32603
+process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: "req-1", method: "custom/bad_params", params: {} }) + "\\n");
+process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: "req-2", method: "custom/boom", params: {} }) + "\\n");
+
+const received = [];
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  received.push(JSON.parse(line));
+  if (received.length === 2) {
+    fs.writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify(received));
+    process.exit(2);
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  try {
+    const exitReason = await new Promise<string>((resolve) => {
+      new AgyAcpProcess({
+        bin: script,
+        cwd: dir,
+        onRequest: async (method) => {
+          if (method === "custom/bad_params") {
+            throw new AcpJsonRpcError(-32602, "invalid path");
+          }
+          throw new Error("unexpected handler crash");
+        },
+        onExit: (reason) => resolve(reason),
+      });
+    });
+
+    assert.match(exitReason, /code=2/);
+    assert.match(exitReason, /boot failed: Bearer \[REDACTED\]/);
+    assert.doesNotMatch(exitReason, /super_secret_token_value_999/);
+
+    const responses = JSON.parse(fs.readFileSync(capturedPath, "utf8")) as Array<{
+      id: string;
+      result?: unknown;
+      error?: { code: number; message: string };
+    }>;
+    assert.equal(responses.length, 2);
+    assert.equal(responses[0]?.id, "req-1");
+    assert.equal(responses[0]?.result, undefined);
+    assert.deepEqual(responses[0]?.error, { code: -32602, message: "invalid path" });
+    assert.equal(responses[1]?.id, "req-2");
+    assert.equal(responses[1]?.result, undefined);
+    assert.deepEqual(responses[1]?.error, { code: -32603, message: "unexpected handler crash" });
+  } finally {
+    cleanup();
+  }
+});
+
+test("abortThread 后紧接着 sendMessage 会等待旧 session/prompt 收口后再发新一轮", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  const thread = db.createThread({
+    projectId: null,
+    title: "cancel wait gate",
+    cwd: "/tmp/keycode",
+    engine: "agy",
+  });
+
+  const order: string[] = [];
+  let resolveFirst!: (value: unknown) => void;
+  let resolveSecond!: (value: unknown) => void;
+  let callIndex = 0;
+
+  const fakeProc = {
+    isClosed: false,
+    notify(method: string) {
+      order.push(`notify:${method}`);
+    },
+    kill() {},
+    request(method: string) {
+      callIndex += 1;
+      order.push(`request:${method}#${callIndex}`);
+      if (callIndex === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    },
+  };
+
+  const internals = manager as unknown as {
+    sessions: Map<string, Record<string, unknown>>;
+    startTurn(session: Record<string, unknown>, input: { text: string; images: [] }): void;
+  };
+
+  try {
+    const session: Record<string, unknown> = {
+      threadId: thread.id,
+      channelId: "agy",
+      proc: fakeProc,
+      sessionId: "s-cancel-gate",
+      cwd: "/tmp/keycode",
+      accountId: null,
+      homePath: null,
+      modelId: null,
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      inFlightPrompt: null,
+      cancelWaitPromise: null,
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.sessions.set(thread.id, session);
+
+    internals.startTurn(session, { text: "第一轮", images: [] });
+    await manager.abortThread(thread.id);
+    assert.equal(db.getThreadSummary(thread.id)?.status, "interrupted");
+
+    // 紧接着发起第二轮：在第一轮返回前不应发出第二个 session/prompt
+    const sendPromise = manager.sendMessage({ threadId: thread.id, text: "第二轮", mode: "auto" });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(callIndex, 1, "上一轮被 cancel 的 prompt 尚未收口，不应提前发出第二轮");
+
+    // 第一轮收口后，第二轮立刻发出
+    order.push("first-settled");
+    resolveFirst({ stopReason: "cancelled" });
+    const res = await sendPromise;
+    assert.equal(res.disposition, "started");
+    assert.equal(callIndex, 2);
+    assert.deepEqual(order, [
+      "request:session/prompt#1",
+      "notify:session/cancel",
+      "first-settled",
+      "request:session/prompt#2",
+    ]);
+
+    resolveSecond({ stopReason: "end_turn" });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(db.getThreadSummary(thread.id)?.status, "idle");
+  } finally {
+    cleanup();
+  }
+});
+
+test("session/prompt 返回 stopReason=refusal 时判定为配额失败而非假完成", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  const thread = db.createThread({
+    projectId: null,
+    title: "refusal outcome",
+    cwd: "/tmp/keycode",
+    engine: "agy",
+  });
+
+  const fakeProc = {
+    isClosed: false,
+    notify() {},
+    kill() {},
+    request() {
+      return Promise.resolve({ stopReason: "refusal" });
+    },
+  };
+
+  const internals = manager as unknown as {
+    sessions: Map<string, Record<string, unknown>>;
+    startTurn(session: Record<string, unknown>, input: { text: string; images: [] }): void;
+  };
+
+  try {
+    const session: Record<string, unknown> = {
+      threadId: thread.id,
+      channelId: "agy",
+      proc: fakeProc,
+      sessionId: "s-refusal",
+      cwd: "/tmp/keycode",
+      accountId: null,
+      homePath: null,
+      modelId: null,
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      inFlightPrompt: null,
+      cancelWaitPromise: null,
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.sessions.set(thread.id, session);
+
+    internals.startTurn(session, { text: "触发配额限制", images: [] });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const summary = db.getThreadSummary(thread.id);
+    assert.equal(summary?.status, "error");
+    assert.match(summary?.lastError ?? "", /配额已用尽/);
+    assert.match(summary?.lastError ?? "", /QUOTA_EXHAUSTED/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("AgySessionManager 在 pending 态定位真实行号 Diff 并清洗大载荷，且透传 agy.security.warning", async () => {
+  const { manager, db, dir, cleanup } = makeTestManager();
+  const targetFile = path.join(dir, "sample.ts");
+  fs.writeFileSync(targetFile, "const a = 1;\nconst b = 2;\nconst c = 3;\n", "utf8");
+
+  const thread = db.createThread({
+    projectId: null,
+    title: "diff & payload",
+    cwd: dir,
+    engine: "agy",
+  });
+
+  const fakeProc = {
+    isClosed: false,
+    notify() {},
+    kill() {},
+    request() {
+      return new Promise(() => {});
+    },
+  };
+
+  const internals = manager as unknown as {
+    sessions: Map<string, Record<string, unknown>>;
+    startTurn(session: Record<string, unknown>, input: { text: string; images: [] }): void;
+    onNotification(session: Record<string, unknown>, method: string, params: unknown): void;
+    onAgentRequest(session: Record<string, unknown>, method: string, params: unknown): Promise<unknown>;
+  };
+
+  try {
+    const session: Record<string, unknown> = {
+      threadId: thread.id,
+      channelId: "agy",
+      proc: fakeProc,
+      sessionId: "s-diff-clean",
+      cwd: dir,
+      accountId: null,
+      homePath: null,
+      modelId: null,
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      inFlightPrompt: null,
+      cancelWaitPromise: null,
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "ask",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.sessions.set(thread.id, session);
+    internals.startTurn(session, { text: "修改 sample.ts", images: [] });
+
+    // 1. pending 态趁文件未改前到达，同时混入 data:image/ 脏字段
+    internals.onNotification(session, "session/update", {
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "edit-1",
+        name: "replace_file_content",
+        kind: "edit",
+        status: "pending",
+        rawInput: {
+          TargetFile: targetFile,
+          TargetContent: "const b = 2;",
+          ReplacementContent: "const b = 20;",
+          StartLine: 1,
+          EndLine: 3,
+          screenshot: "data:image/png;base64,HUGEBASE64",
+        },
+        content: [{ type: "diff", path: targetFile, oldText: "const b = 2;", newText: "const b = 20;" }],
+      },
+    });
+
+    // 模拟文件已落盘修改，且 completed 帧不再携带 rawInput
+    fs.writeFileSync(targetFile, "const a = 1;\nconst b = 20;\nconst c = 3;\n", "utf8");
+    internals.onNotification(session, "session/update", {
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "edit-1",
+        status: "completed",
+        content: [{ type: "diff", path: targetFile, oldText: "const b = 2;", newText: "const b = 20;" }],
+      },
+    });
+
+    const activeTurn = session.activeTurn as { toolCalls: Map<string, { argsJson: string; resultText: string | null }> };
+    const record = activeTurn.toolCalls.get("edit-1");
+    assert.ok(record);
+    assert.doesNotMatch(record.argsJson, /HUGEBASE64/, "data:image 应已被清洗掉");
+    assert.match(record.resultText ?? "", /@@ -2 \+2 @@/, "completed 帧仍应保留 pending 态定位的真实行号 diff");
+    assert.match(record.resultText ?? "", /-const b = 2;/);
+    assert.match(record.resultText ?? "", /\+const b = 20;/);
+
+    // 2. 审批请求上的 agy.security.warning 应透传进待确认卡片 message
+    void internals.onAgentRequest(session, "session/request_permission", {
+      toolCall: {
+        toolCallId: "cmd-1",
+        title: "Run command",
+        kind: "execute",
+        rawInput: { CommandLine: "rm -rf /tmp/foo" },
+      },
+      options: [
+        { optionId: "once", name: "Allow once", kind: "allow_once" },
+        {
+          optionId: "always",
+          name: "Allow always",
+          kind: "allow_always",
+          _meta: {
+            "agy.security.warning": {
+              message: "Allows arbitrary shell commands without further prompts",
+            },
+          },
+        },
+      ],
+    });
+    const pending = db.getLatestPendingRequest(thread.id);
+    assert.ok(pending);
+    assert.match(pending.message ?? "", /\[安全提示\] Allows arbitrary shell commands without further prompts/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("onNotification 过滤 isReplay / 串台 sessionId / 握手前重放噪音，且 additionalDirectories 包含 uploadsDir", () => {
+  const { manager, db, dir, cleanup } = makeTestManager();
+  try {
+    const wsDir = path.join(dir, "workspace");
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(path.join(dir, "uploads"), { recursive: true });
+    const thread = db.createThread({
+      projectId: null,
+      title: "新会话",
+      cwd: wsDir,
+      engine: "agy",
+    });
+
+    const internals = manager as unknown as {
+      sessions: Map<string, Record<string, unknown>>;
+      onNotification(session: Record<string, unknown>, method: string, params: unknown): void;
+      resolveAdditionalDirectories(summary: { projectId: string | null }, cwd: string): string[];
+    };
+
+    // 1. additionalDirectories 应包含存在的 uploadsDir
+    const extraDirs = internals.resolveAdditionalDirectories({ projectId: null }, wsDir);
+    assert.ok(
+      extraDirs.some((d) => d.endsWith(`${path.sep}uploads`) || d === path.resolve(dir, "uploads")),
+      `additionalDirectories 应包含 uploadsDir，实际: ${JSON.stringify(extraDirs)}`,
+    );
+
+    const session: Record<string, unknown> = {
+      threadId: thread.id,
+      channelId: "agy",
+      proc: { isClosed: false, notify() {}, kill() {} },
+      sessionId: null,
+      cwd: wsDir,
+      accountId: null,
+      homePath: null,
+      modelId: null,
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [],
+      currentModeId: null,
+      sandboxAvailableAtStart: isAgySandboxAvailable(),
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.sessions.set(thread.id, session);
+
+    // 2. 握手完成前（sessionId === null）的 session_info_update 应被忽略，但 current_mode_update 放行
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-loaded",
+      update: { sessionUpdate: "session_info_update", title: "历史旧标题" },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.title, "新会话");
+
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-loaded",
+      update: { sessionUpdate: "current_mode_update", currentModeId: "plan" },
+    });
+    assert.equal(session.currentModeId, "plan");
+
+    // 3. 握手完成后，带 _meta.isReplay 或不同 sessionId 的更新都必须丢弃
+    session.sessionId = "s-live";
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-live",
+      _meta: { isReplay: true },
+      update: { sessionUpdate: "session_info_update", title: "重放标题" },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.title, "新会话");
+
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-other",
+      update: { sessionUpdate: "session_info_update", title: "别的会话标题" },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.title, "新会话");
+
+    // 4. 正常匹配当前 sessionId 且非 replay 的更新生效
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-live",
+      update: { sessionUpdate: "session_info_update", title: "真实实时标题" },
+    });
+    assert.equal(db.getThreadSummary(thread.id)?.title, "真实实时标题");
+  } finally {
+    cleanup();
+  }
 });

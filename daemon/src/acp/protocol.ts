@@ -65,12 +65,18 @@ export interface AcpToolContent {
   readonly [key: string]: unknown;
 }
 
+export interface AcpToolLocation {
+  readonly path?: string;
+  readonly line?: number;
+}
+
 export interface AcpToolCall {
   readonly toolCallId?: string;
   readonly title?: string;
   readonly name?: string;
   readonly kind?: string;
   readonly status?: string;
+  readonly locations?: readonly AcpToolLocation[];
   readonly rawInput?: unknown;
   readonly rawOutput?: { readonly output?: string } | unknown;
   readonly content?: readonly AcpToolContent[];
@@ -111,17 +117,22 @@ export interface AcpListSessionsResult {
   readonly nextCursor?: string;
 }
 
-/** `session/prompt` 的多模态内容块（agy 支持 image / audio / resource 三种）。 */
+/** `session/prompt` 的多模态内容块（图片/音频内联，文本文件走 `resource.text`，PDF/视频优先走 `resource_link`）。 */
 export type AcpPromptMediaBlock =
   | { readonly type: "image"; readonly data: string; readonly mimeType: string }
   | { readonly type: "audio"; readonly data: string; readonly mimeType: string }
   | {
+      readonly type: "resource_link";
+      readonly uri: string;
+      readonly name: string;
+      readonly mimeType: string;
+      readonly size?: number;
+    }
+  | {
       readonly type: "resource";
-      readonly resource: {
-        readonly uri: string;
-        readonly mimeType: string;
-        readonly blob: string;
-      };
+      readonly resource:
+        | { readonly uri: string; readonly mimeType: string; readonly blob: string }
+        | { readonly uri: string; readonly mimeType: string; readonly text: string };
     };
 
 /** `session/prompt` 的返回体。 */
@@ -134,6 +145,7 @@ export interface AcpPermissionOption {
   readonly optionId: string;
   readonly name: string;
   readonly kind: string;
+  readonly _meta?: Readonly<Record<string, unknown>>;
 }
 
 /** `session/update` 里我们真正消费的字段集合。 */
@@ -164,6 +176,23 @@ export function readSessionUpdate(params: unknown): AcpSessionUpdate | null {
 export function sessionUpdateKind(update: AcpSessionUpdate | null): string | null {
   const kind = update?.sessionUpdate;
   return typeof kind === "string" && kind.length > 0 ? kind : null;
+}
+
+/** 读取 `session/update` 通知的归属 `sessionId`。 */
+export function readSessionUpdateSessionId(params: unknown): string | null {
+  if (!isRecord(params)) return null;
+  const sessionId = params.sessionId;
+  return typeof sessionId === "string" && sessionId.length > 0 ? sessionId : null;
+}
+
+/** 判断 `session/update` 是否为 `session/load` 产生的历史重放通知。 */
+export function isReplaySessionUpdate(params: unknown): boolean {
+  if (!isRecord(params)) return false;
+  if (isRecord(params._meta) && params._meta.isReplay === true) return true;
+  if (isRecord(params.update) && isRecord(params.update._meta) && params.update._meta.isReplay === true) {
+    return true;
+  }
+  return false;
 }
 
 /** `initialize` 协商出的能力集合（agy 同时回驼峰与蛇形两套键）。 */

@@ -9,6 +9,7 @@ import {
   ensureHostSandboxPermissions,
   logShadowHomePluginSync,
   prepareShadowHome,
+  stripAgyHostAuthEnv,
 } from "./shadowHome.ts";
 
 function makeTempPair(): {
@@ -518,4 +519,39 @@ test("logShadowHomePluginSync 仅在确有新增时输出，且带调用方标�
   } finally {
     console.log = original;
   }
+});
+
+test("buildShadowEnv 与 stripAgyHostAuthEnv 剥离宿主机 Google/Vertex/Electron 干扰变量并保留显式 extraEnv", () => {
+  const dirtyHostEnv: NodeJS.ProcessEnv = {
+    PATH: "/usr/bin",
+    GEMINI_API_KEY: "host-gemini-key",
+    GOOGLE_API_KEY: "host-google-key",
+    GOOGLE_APPLICATION_CREDENTIALS: "/tmp/sa.json",
+    GOOGLE_CLOUD_PROJECT: "host-gcp",
+    GOOGLE_GENAI_USE_VERTEXAI: "true",
+    ELECTRON_RUN_AS_NODE: "1",
+    CHROME_CRASHPAD_PIPE_NAME: "/tmp/crashpad",
+    CUSTOM_KEEP: "yes",
+  };
+
+  const stripped = stripAgyHostAuthEnv(dirtyHostEnv, { GOOGLE_CLOUD_PROJECT: "explicit-gcp" });
+  assert.equal(stripped.GEMINI_API_KEY, undefined);
+  assert.equal(stripped.GOOGLE_API_KEY, undefined);
+  assert.equal(stripped.GOOGLE_APPLICATION_CREDENTIALS, undefined);
+  assert.equal(stripped.GOOGLE_GENAI_USE_VERTEXAI, undefined);
+  assert.equal(stripped.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(stripped.CHROME_CRASHPAD_PIPE_NAME, undefined);
+  assert.equal(stripped.GOOGLE_CLOUD_PROJECT, "explicit-gcp");
+  assert.equal(stripped.CUSTOM_KEEP, "yes");
+
+  const shadow = buildShadowEnv("/tmp/shadow-home", {
+    baseEnv: dirtyHostEnv,
+    hostHome: "/tmp/host-home",
+    existsSync: () => false,
+  });
+  assert.equal(shadow.HOME, "/tmp/shadow-home");
+  assert.equal(shadow.GEMINI_API_KEY, undefined);
+  assert.equal(shadow.GOOGLE_APPLICATION_CREDENTIALS, undefined);
+  assert.equal(shadow.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(shadow.CUSTOM_KEEP, "yes");
 });

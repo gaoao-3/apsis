@@ -59,12 +59,51 @@ function isGitAuthShared(
 }
 
 /**
+ * 启动 `agy acp` 前必须从宿主机环境剥离的变量：
+ * - Google / Gemini / Vertex / GCP 凭据变量会覆盖影子 HOME 的个人 OAuth 登录；
+ * - Electron / Crashpad 遗留变量会导致子进程误按 Node 模式启动或向 stderr 狂刷 Crashpad 报错。
+ * 若调用方在 `extraEnv` 中显式传入同名键，仍会按 `extraEnv` 覆盖生效。
+ */
+export const AGY_STRIPPED_HOST_ENV_KEYS: ReadonlySet<string> = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_CLOUD_QUOTA_PROJECT",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CORE_PROJECT",
+  "AGY_ACP_CCPA_PROJECT",
+  "AGY_ACP_ENABLE_OAUTH",
+  "AGY_ACP_FORCE_FILE_STORAGE",
+  "GEMINI_HOME",
+  "ANTIGRAVITY_HARNESS_PATH",
+  "ELECTRON_RUN_AS_NODE",
+  "CHROME_CRASHPAD_PIPE_NAME",
+]);
+
+/** 从宿主机环境剥离会污染 `agy acp` 认证与运行时的变量，并合并显式 `extraEnv`。 */
+export function stripAgyHostAuthEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  extraEnv?: Readonly<Record<string, string>>,
+): NodeJS.ProcessEnv {
+  const cleaned: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (AGY_STRIPPED_HOST_ENV_KEYS.has(key)) continue;
+    cleaned[key] = value;
+  }
+  return extraEnv ? { ...cleaned, ...extraEnv } : cleaned;
+}
+
+/**
  * 为影子 HOME 构造隔离且工具链可用的环境变量：
  * 1. 剥掉 4 个用户级 XDG_* 覆盖，确保 agy 不会顺着它们读回宿主 ~/.config 或 ~/.local；
  *    同时保留 XDG_RUNTIME_DIR，避免影响 systemd --user / dbus 等运行时通信。
- * 2. 将不需按账号隔离的构建缓存、包管理器与（可选）Git/GH 凭据显式桥接回宿主机真实目录，
+ * 2. 剥掉宿主机 Google / Vertex / Electron 干扰变量，防止外部 API Key 覆盖影子账号 OAuth。
+ * 3. 将不需按账号隔离的构建缓存、包管理器与（可选）Git/GH 凭据显式桥接回宿主机真实目录，
  *    避免每个影子 HOME 重复落盘几个 GB 缓存或丢失推送凭据。
- * 3. 强制把 HOME 钉在 shadowHome。
+ * 4. 强制把 HOME 钉在 shadowHome。
  */
 export function buildShadowEnv(
   shadowHome: string,
@@ -76,8 +115,9 @@ export function buildShadowEnv(
     XDG_DATA_HOME: _data,
     XDG_STATE_HOME: _state,
     XDG_CACHE_HOME: _cache,
-    ...rest
+    ...restWithoutXdg
   } = baseEnv;
+  const rest = stripAgyHostAuthEnv(restWithoutXdg);
 
   const extraEnv = options.extraEnv ?? {};
   const hostHome = resolveHostHome(baseEnv, options.hostHome);

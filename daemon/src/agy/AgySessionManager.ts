@@ -42,7 +42,12 @@ import {
   setAgyAccountEnabled,
   updateAgyAccountLabel,
 } from "./accounts.ts";
-import { type AcpPromptMediaBlock, type AcpPromptResult } from "../acp/protocol.ts";
+import {
+  type AcpPromptMediaBlock,
+  type AcpPromptResult,
+  isReplaySessionUpdate,
+  readSessionUpdateSessionId,
+} from "../acp/protocol.ts";
 import { AcpSessionRuntime, buildPromptBlocks } from "../acp/runtime.ts";
 import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./quota.ts";
 import type { AgyToolBridge } from "./toolBridge.ts";
@@ -60,6 +65,23 @@ import {
   estimateContextBreakdownFromMessages,
   readLatestAgyStepTelemetry,
 } from "./telemetryReader.ts";
+import {
+  formatAgyTurnFailureMessage,
+  watchAgyTurnOutcome,
+} from "./turnOutcome.ts";
+import {
+  buildAgyEditPatch,
+  extractAgyEditTargetPath,
+  isAgySnippetPatch,
+  readAgyPreEditFile,
+} from "./editDiffLocator.ts";
+import {
+  boundAgyToolText,
+  extractAgyCommandLine,
+  extractAgySecurityWarnings,
+  extractAgyToolOutputText,
+  sanitizeAgyToolPayload,
+} from "./toolPayload.ts";
 import {
   APSIS_CLIENT_RENDER_INSTRUCTIONS,
   buildArtifactProcessEnv,
@@ -102,6 +124,11 @@ const PROMPT_TIMEOUT_MS =
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
 /** `session/close` 只用于让 agy 落盘会话，拿不到回包也必须继续杀进程。 */
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
+/** `session/cancel` 后下一轮 prompt 发起前的最大等待窗口：避免上一轮未收口时并发撞车。 */
+const CANCEL_WAIT_TIMEOUT_MS = parsePositiveDurationMs(
+  process.env.KEYCODE_AGY_CANCEL_WAIT_MS,
+  3_000,
+);
 /** agy 1.5.1 起对所有客户端开放非 Gemini 模型，早于此版本才需要伪装成 Zed。 */
 const AGY_OPEN_MODEL_ACCESS_VERSION = "1.5.1";
 /** 探测 `agy --version` 的超时：只用于决定 clientInfo，探测失败按最新版本处理。 */
@@ -150,6 +177,7 @@ interface AcpToolCall {
   readonly name?: string;
   readonly kind?: string;
   readonly status?: string;
+  readonly locations?: readonly { readonly path?: string; readonly line?: number }[];
   readonly rawInput?: unknown;
   readonly rawOutput?: { readonly output?: string } | unknown;
   readonly content?: readonly AcpToolContent[];
@@ -163,6 +191,8 @@ interface ActiveTurn {
   readonly toolCalls: Map<string, ToolCallRecord>;
   /** 每个工具调用的开始时刻，用于算出单个工具的真实耗时。 */
   readonly toolStartedAt: Map<string, number>;
+  /** 在编辑工具 pending/首次出现时缓存的行号级 unified diff（避免落盘后失去原文件行号）。 */
+  editPatches?: Map<string, string>;
   readonly startedAt: number;
   usage: ThreadMessage["usage"];
   /** session/prompt 已返回但后台工具尚未结束时，先保存结果并继续等工具。 */
@@ -911,15 +941,60 @@ export function resolveAgyAttachmentMimeType(att: Pick<AttachmentRef, "name" | "
   return inferred ?? (base || "application/octet-stream");
 }
 
+/**
+ * 判断当前模型是否原生接受视频块（仅 Gemini 模型支持；未传模型信息时保守放行以兼容旧调用）。
+ */
+export function agyModelAcceptsVideo(
+  modelId?: string | null,
+  modelName?: string | null,
+): boolean {
+  const id = modelId?.trim() ?? "";
+  const name = modelName?.trim() ?? "";
+  if (!id && !name) return true;
+  return /^gemini-/i.test(id) || /^gemini\b/i.test(name);
+}
+
+const MAX_AGY_INLINE_TEXT_ATTACHMENT_BYTES = 1024 * 1024;
+const INLINE_TEXT_MIME_TYPES = new Set([
+  "application/json",
+  "application/ld+json",
+  "application/javascript",
+  "application/typescript",
+  "application/xml",
+  "application/yaml",
+  "application/x-yaml",
+  "application/x-sh",
+]);
+const INLINE_TEXT_EXTENSIONS = new Set([
+  ".txt", ".md", ".mdx", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml",
+  ".csv", ".tsv", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".html", ".css",
+  ".scss", ".less", ".py", ".rs", ".go", ".java", ".kt", ".swift", ".c", ".h",
+  ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".sh", ".bash", ".zsh", ".sql",
+  ".graphql", ".svelte", ".vue", ".log", ".diff", ".patch", ".ini", ".conf",
+]);
+
+function isInlineTextAttachment(mimeType: string, name: string, filePath: string): boolean {
+  if (mimeType.startsWith("text/") || INLINE_TEXT_MIME_TYPES.has(mimeType)) return true;
+  const ext = path.extname(name || filePath).toLowerCase();
+  return ext.length > 0 && INLINE_TEXT_EXTENSIONS.has(ext);
+}
+
 function classifyInlineMediaKind(
   mimeType: string,
   capabilities: AcpPromptCapabilities,
-): "image" | "audio" | "resource" | null {
+  acceptsVideo: boolean,
+  name: string,
+  filePath: string,
+): "image" | "audio" | "resource_link" | "text_resource" | null {
   // SVG 为矢量 XML 文本，不应按光栅图片内联发送，交由路径回退让模型直接读取源码。
   if (mimeType.startsWith("image/") && mimeType !== "image/svg+xml" && capabilities.image) return "image";
   if (mimeType.startsWith("audio/") && capabilities.audio) return "audio";
-  if ((mimeType === "application/pdf" || mimeType.startsWith("video/")) && capabilities.embeddedContext) {
-    return "resource";
+  if (mimeType === "application/pdf" && capabilities.embeddedContext) return "resource_link";
+  if (mimeType.startsWith("video/") && capabilities.embeddedContext && acceptsVideo) {
+    return "resource_link";
+  }
+  if (capabilities.embeddedContext && isInlineTextAttachment(mimeType, name, filePath)) {
+    return "text_resource";
   }
   return null;
 }
@@ -929,29 +1004,62 @@ function classifyInlineMediaKind(
  *
  * - 图片：`image/*` -> `{ type: "image", data, mimeType }`
  * - 音频：`audio/*`（需 `promptCapabilities.audio`）-> `{ type: "audio", data, mimeType }`
- * - PDF / 视频：`application/pdf` / `video/*`（需 `promptCapabilities.embeddedContext`）
- *   -> `{ type: "resource", resource: { uri, mimeType, blob } }`
- * - 其余类型、空文件、超出单文件或总内联体积上限、或对端未声明能力时，自动回退为文件路径文本提示。
+ * - PDF / 视频：`application/pdf` / `video/*`（需 `promptCapabilities.embeddedContext`，且视频仅限 Gemini）
+ *   -> `{ type: "resource_link", uri, name, mimeType, size }`（避免大文件转 base64 撑爆 stdin）
+ * - 文本 / 代码文件（需 `promptCapabilities.embeddedContext`，<= 1MB 且为合法 UTF-8 无 NUL）
+ *   -> `{ type: "resource", resource: { uri, mimeType, text } }`
+ * - 其余类型、空文件、超出单文件或总体积上限、或对端未声明能力时，自动回退为文件路径文本提示。
  */
 export function buildAgyPromptPayload(input: {
   readonly text: string;
   readonly attachments: readonly AttachmentRef[];
   readonly capabilities: AcpPromptCapabilities;
+  readonly modelId?: string | null;
+  readonly modelName?: string | null;
   readonly maxItemBytes?: number;
   readonly maxTotalBytes?: number;
 }): { readonly text: string; readonly media: readonly AcpPromptMediaBlock[] } {
   const maxItemBytes = input.maxItemBytes ?? MAX_AGY_INLINE_MEDIA_ITEM_BYTES;
   const maxTotalBytes = input.maxTotalBytes ?? MAX_AGY_INLINE_MEDIA_TOTAL_BYTES;
+  const acceptsVideo = agyModelAcceptsVideo(input.modelId, input.modelName);
   const media: AcpPromptMediaBlock[] = [];
   const notes: string[] = [];
-  let totalInlineBytes = 0;
+  let totalMediaBytes = 0;
 
   for (const att of input.attachments) {
     const fallbackNote = `[用户上传文件: ${att.name} | 路径: ${att.path}]`;
     const mimeType = resolveAgyAttachmentMimeType(att);
-    const kind = classifyInlineMediaKind(mimeType, input.capabilities);
+    const kind = classifyInlineMediaKind(mimeType, input.capabilities, acceptsVideo, att.name, att.path);
     if (!kind) {
       notes.push(fallbackNote);
+      continue;
+    }
+
+    if (kind === "resource_link") {
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(att.path);
+      } catch {
+        notes.push(fallbackNote);
+        continue;
+      }
+      if (
+        !stat.isFile() ||
+        stat.size === 0 ||
+        stat.size > maxItemBytes ||
+        totalMediaBytes + stat.size > maxTotalBytes
+      ) {
+        notes.push(fallbackNote);
+        continue;
+      }
+      totalMediaBytes += stat.size;
+      media.push({
+        type: "resource_link",
+        uri: pathToFileURL(path.resolve(att.path)).href,
+        name: att.name,
+        mimeType,
+        size: stat.size,
+      });
       continue;
     }
 
@@ -963,30 +1071,49 @@ export function buildAgyPromptPayload(input: {
       continue;
     }
 
+    const effectiveItemLimit =
+      kind === "text_resource"
+        ? Math.min(maxItemBytes, MAX_AGY_INLINE_TEXT_ATTACHMENT_BYTES)
+        : maxItemBytes;
     if (
       bytes.length === 0 ||
-      bytes.length > maxItemBytes ||
-      totalInlineBytes + bytes.length > maxTotalBytes
+      bytes.length > effectiveItemLimit ||
+      totalMediaBytes + bytes.length > maxTotalBytes
     ) {
       notes.push(fallbackNote);
       continue;
     }
 
-    totalInlineBytes += bytes.length;
-    const base64 = bytes.toString("base64");
-    if (kind === "image") {
-      media.push({ type: "image", data: base64, mimeType });
-    } else if (kind === "audio") {
-      media.push({ type: "audio", data: base64, mimeType });
-    } else {
+    if (kind === "text_resource") {
+      let decoded: string;
+      try {
+        decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        notes.push(fallbackNote);
+        continue;
+      }
+      if (decoded.includes("\0")) {
+        notes.push(fallbackNote);
+        continue;
+      }
+      totalMediaBytes += bytes.length;
       media.push({
         type: "resource",
         resource: {
           uri: pathToFileURL(path.resolve(att.path)).href,
-          mimeType,
-          blob: base64,
+          mimeType: mimeType === "application/octet-stream" ? "text/plain" : mimeType,
+          text: decoded,
         },
       });
+      continue;
+    }
+
+    totalMediaBytes += bytes.length;
+    const base64 = bytes.toString("base64");
+    if (kind === "image") {
+      media.push({ type: "image", data: base64, mimeType });
+    } else {
+      media.push({ type: "audio", data: base64, mimeType });
     }
   }
 
@@ -1030,9 +1157,15 @@ interface ManagedAgySession {
   sessionId: string | null;
   cwd: string;
   accountId: string | null;
+  /** 本进程使用的影子 HOME（null 表示宿主机默认 HOME），供只读轨迹核对定位 `.db`。 */
+  homePath?: string | null;
   modelId: string | null;
   lastActivityAt: number;
   activeTurn: ActiveTurn | null;
+  /** 当前在途的 `session/prompt` Promise，用于 cancel 后等待上一轮收口。 */
+  inFlightPrompt?: Promise<unknown> | null;
+  /** `abortThread` 发完 `session/cancel` 后的短暂收口等待句柄。 */
+  cancelWaitPromise?: Promise<void> | null;
   models: readonly AgyModel[];
   /** `initialize` 协商得到的对端多模态 prompt 能力。 */
   promptCapabilities: AcpPromptCapabilities;
@@ -1594,6 +1727,11 @@ export class AgySessionManager {
     const sourceSessionId = managed?.sessionId;
     if (!managed?.runtime || !sourceSessionId) return null;
     try {
+      const sourceSummary = this.db.getThreadSummary(sourceThreadId);
+      const additionalDirectories = this.resolveAdditionalDirectories(
+        { projectId: sourceSummary?.projectId ?? null },
+        targetCwd,
+      );
       const opened = await managed.runtime.forkSession<AgyModel>({
         sessionId: sourceSessionId,
         cwd: targetCwd,
@@ -1601,6 +1739,7 @@ export class AgySessionManager {
         // 若 fork 会话沿用源 token，agent 回调 keycode_* 工具时会以源线程身份写数据。
         // 新线程稍后 session/resume 时会注入属于自己的 spec。
         mcpServers: [],
+        additionalDirectories,
       });
       console.log(
         `[AgySessionManager] 原生分叉 thread=${sourceThreadId} ${sourceSessionId} -> ${opened.sessionId}`,
@@ -1657,6 +1796,10 @@ export class AgySessionManager {
     if (summary.projectId) {
       const project = this.db.getProject(summary.projectId);
       if (project?.rootPath) roots.add(project.rootPath);
+    }
+    // 附件目录加入额外工作区根，保证沙箱模式下 agy 可读取 `resource_link` 与降级路径附件。
+    if (this.config.uploadsDir) {
+      roots.add(this.config.uploadsDir);
     }
     const resolvedCwd = path.resolve(cwd);
     return [...roots]
@@ -2034,9 +2177,13 @@ export class AgySessionManager {
         ? this.channels.resolveRuntime(channel)
         : { binPath: this.config.agyBin, extraArgs: [], env: {} };
 
-    // 回调只会在子进程启动之后触发，此时 managed 一定已经赋值，所以这里用声明式断言而不是强转。
-    let managed!: ManagedAgySession;
     const procEnv = buildArtifactProcessEnv(this.config, threadId, cwd, runtime.env);
+    // 先探测版本号再起子进程，避免 await 期间子进程提前退出时回调读到未初始化的 managed。
+    const agyVersion = await this.resolveAgyVersion(runtime.binPath, procEnv);
+    assertCurrentEpoch();
+
+    // 回调只会在子进程启动之后的事件循环里触发，此时 managed 已同步赋值。
+    let managed!: ManagedAgySession;
     const proc = new AgyAcpProcess({
       bin: runtime.binPath,
       cwd,
@@ -2047,13 +2194,18 @@ export class AgySessionManager {
         ...(this.config.agyProcessPerSession ? ["--process-per-session"] : []),
       ],
       env: procEnv,
-      onNotification: (method, params) => this.onNotification(managed, method, params),
-      onRequest: (method, params) => this.onAgentRequest(managed, method, params),
-      onExit: (reason) => this.onProcessExit(managed, reason),
+      onNotification: (method, params) => {
+        if (managed) this.onNotification(managed, method, params);
+      },
+      onRequest: (method, params) =>
+        managed ? this.onAgentRequest(managed, method, params) : Promise.resolve({}),
+      onExit: (reason) => {
+        if (managed) this.onProcessExit(managed, reason);
+      },
     });
     // 协议细节交给 AcpSessionRuntime（对齐 T3 的分层：runtime 只认协议，provider 差异在 profile 里）。
     const acpRuntime = new AcpSessionRuntime(proc, {
-      clientInfo: buildAgyClientInfo(await this.resolveAgyVersion(runtime.binPath, procEnv)),
+      clientInfo: buildAgyClientInfo(agyVersion),
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
@@ -2074,9 +2226,12 @@ export class AgySessionManager {
       sessionId: null,
       cwd,
       accountId,
+      homePath: account?.homePath ?? null,
       modelId: null,
       lastActivityAt: Date.now(),
       activeTurn: null,
+      inFlightPrompt: null,
+      cancelWaitPromise: null,
       models: [],
       promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
       configOptions: [],
@@ -2358,13 +2513,27 @@ export class AgySessionManager {
       });
     }
 
-    const managed = await this.ensureSession(threadId);
+    let managed = await this.ensureSession(threadId);
     managed.lastActivityAt = Date.now();
 
+    // 若上一轮刚刚被 `session/cancel`，短暂等待旧 `session/prompt` 收口再发新一轮，避免 agy 内部回合撞车。
+    if (!managed.activeTurn && managed.cancelWaitPromise) {
+      await managed.cancelWaitPromise;
+      if (managed.proc.isClosed || this.sessions.get(threadId) !== managed) {
+        managed = await this.ensureSession(threadId);
+      }
+      managed.lastActivityAt = Date.now();
+    }
+
+    const currentModelName = managed.modelId
+      ? managed.models.find((m) => m.modelId === managed.modelId)?.name ?? null
+      : null;
     const payload = buildAgyPromptPayload({
       text: input.text,
       attachments,
       capabilities: managed.promptCapabilities,
+      modelId: managed.modelId,
+      modelName: currentModelName,
     });
 
     if (managed.activeTurn) {
@@ -2393,6 +2562,7 @@ export class AgySessionManager {
       thinking: "",
       toolCalls: new Map(),
       toolStartedAt: new Map(),
+      editPatches: new Map(),
       startedAt: Date.now(),
       usage: null,
       promptCompleted: false,
@@ -2409,6 +2579,7 @@ export class AgySessionManager {
 
     const promptSessionId = managed.sessionId;
     if (!promptSessionId) throw new Error("会话尚未建立");
+    const turnOutcome = watchAgyTurnOutcome(managed.homePath ?? null, promptSessionId);
     const promptRequest: Promise<AcpPromptResult> = managed.runtime
       ? managed.runtime.prompt({
           sessionId: promptSessionId,
@@ -2429,11 +2600,25 @@ export class AgySessionManager {
           },
           PROMPT_TIMEOUT_MS,
         );
+    managed.inFlightPrompt = promptRequest;
 
     void promptRequest
       .then((result) => {
         // 用 turn 引用身份判定归属：即使外部中断/收尾后立刻起了下一轮，旧回合迟到的回包也不能误伤新回合。
         if (managed.activeTurn !== turn || managed.settledExternally) return;
+        const silentFailure = turnOutcome.check(result?.stopReason);
+        if (silentFailure) {
+          const errorMsg = formatAgyTurnFailureMessage(silentFailure);
+          if (isAccountDisabledError(silentFailure.message) || isAccountDisabledError(turn.text)) {
+            this.health.mark(managed.accountId, "disabled", errorMsg.slice(0, 300));
+          }
+          this.finishTurn(managed, result?.usage ?? null, errorMsg);
+          this.db.updateThread(threadId, { status: "error", lastError: errorMsg });
+          this.broadcastShellSnapshot();
+          this.emitSettled(threadId, "failed", errorMsg);
+          managed.lastActivityAt = Date.now();
+          return;
+        }
         if (isStandaloneDisabledReplyText(turn.text, turn.toolCalls.size)) {
           this.health.mark(managed.accountId, "disabled", turn.text.trim().slice(0, 300));
         } else {
@@ -2457,7 +2642,12 @@ export class AgySessionManager {
         this.emitSettled(threadId, "failed", message);
         managed.lastActivityAt = Date.now();
       })
-      .finally(() => this.drainQueue(managed));
+      .finally(() => {
+        if (managed.inFlightPrompt === promptRequest) {
+          managed.inFlightPrompt = null;
+        }
+        this.drainQueue(managed);
+      });
   }
 
   /** prompt 已返回且所有工具都已终结时才真正完成回合；工具仍运行时保持 running。 */
@@ -2504,9 +2694,29 @@ export class AgySessionManager {
       payload: { threadId, request: null },
     });
     managed.queue.length = 0;
+    const pendingPrompt = managed.inFlightPrompt ?? null;
     if (managed.sessionId) {
       if (managed.runtime) managed.runtime.cancel(managed.sessionId);
       else managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
+    }
+    if (pendingPrompt) {
+      let timer: NodeJS.Timeout | null = null;
+      const waitPromise = Promise.race([
+        pendingPrompt.then(
+          () => undefined,
+          () => undefined,
+        ),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, CANCEL_WAIT_TIMEOUT_MS);
+          timer.unref();
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+        if (managed.cancelWaitPromise === waitPromise) {
+          managed.cancelWaitPromise = null;
+        }
+      });
+      managed.cancelWaitPromise = waitPromise;
     }
     this.finishTurn(managed, null, "已中断");
     this.db.updateThread(threadId, { status: "interrupted" });
@@ -2857,9 +3067,24 @@ export class AgySessionManager {
     // 若按回合起点计时，reapIdle 会在 10 分钟后误杀正在跑测试的回合。
     managed.lastActivityAt = Date.now();
     if (method !== "session/update") return;
+    // 忽略 `session/load` 回放的历史通知，避免旧消息/旧工具/旧用量覆写当前线程状态。
+    if (isReplaySessionUpdate(params)) return;
+    const updateSessionId = readSessionUpdateSessionId(params);
+    if (updateSessionId && managed.sessionId && updateSessionId !== managed.sessionId) return;
     const update = (params as { update?: Record<string, unknown> })?.update;
     if (!update) return;
     const kind = update.sessionUpdate as string | undefined;
+    // 会话尚未完成 new/resume/load 握手前（sessionId === null 且无活跃回合），仅采纳配置与命令快照，
+    // 屏蔽 `session/load` 期间不带 isReplay 标记的历史状态回放。
+    if (
+      !managed.sessionId &&
+      !managed.activeTurn &&
+      kind !== "available_commands_update" &&
+      kind !== "config_option_update" &&
+      kind !== "current_mode_update"
+    ) {
+      return;
+    }
     const turn = managed.activeTurn;
 
     if (kind === "agent_message_chunk") {
@@ -3006,7 +3231,12 @@ export class AgySessionManager {
     if (method !== "session/request_permission") return {};
     const payload = params as {
       toolCall?: AcpToolCall;
-      options?: readonly { optionId?: string; name?: string; kind?: string }[];
+      options?: readonly {
+        optionId?: string;
+        name?: string;
+        kind?: string;
+        _meta?: Readonly<Record<string, unknown>>;
+      }[];
       _meta?: Readonly<Record<string, unknown>>;
     };
     const options = (payload.options ?? [])
@@ -3068,11 +3298,20 @@ export class AgySessionManager {
     const requestId = crypto.randomUUID();
     const requestMethod = isQuestion && options.length > 0 ? "select" : "confirm";
     const requestTitle = `${riskPrefix}${payload.toolCall?.title ?? payload.toolCall?.name ?? "Antigravity 请求权限"}`;
-    const requestMessage = risk.summary
+    const sanitizedInput = payload.toolCall?.rawInput !== undefined
+      ? sanitizeAgyToolPayload(payload.toolCall.rawInput, { maxNodes: 64, maxTotalText: 2_000, stringLimit: 600 })
+      : undefined;
+    const baseMessage = risk.summary
       ? risk.summary.slice(0, 500)
-      : typeof payload.toolCall?.rawInput === "object"
-        ? JSON.stringify(payload.toolCall?.rawInput).slice(0, 400)
+      : typeof sanitizedInput === "object" && sanitizedInput !== null
+        ? JSON.stringify(sanitizedInput).slice(0, 400)
         : null;
+    const securityWarnings = isQuestion ? [] : extractAgySecurityWarnings(payload.options);
+    const warningSuffix =
+      securityWarnings.length > 0
+        ? securityWarnings.map((w) => `[安全提示] ${w}`).join("\n")
+        : null;
+    const requestMessage = [baseMessage, warningSuffix].filter(Boolean).join("\n") || null;
     const pendingReq: PendingUiRequest = {
       id: requestId,
       threadId: managed.threadId,
@@ -3476,9 +3715,36 @@ export class AgySessionManager {
   ): boolean {
     const toolCallId = call.toolCallId ?? call.title ?? crypto.randomUUID();
     const existing = turn.toolCalls.get(toolCallId);
-    const rawOutput = call.rawOutput as { output?: string } | undefined;
-    const contentText = describeToolContent(call.content);
     const status = toolStatus(call.status);
+    const sanitizedInput = sanitizeAgyToolPayload(call.rawInput);
+    const sanitizedOutput = sanitizeAgyToolPayload(call.rawOutput);
+    const sanitizedContent = Array.isArray(call.content)
+      ? (sanitizeAgyToolPayload(call.content, { maxTotalText: 32_000 }) as readonly AcpToolContent[])
+      : undefined;
+
+    // 趁编辑尚未落盘（pending / 首次出现且未终结）读取原文件，为裸片段定位真实行号并缓存 unified diff。
+    const editPatches = (turn.editPatches ??= new Map<string, string>());
+    const isBeforeCompletion = call.status !== "completed" && call.status !== "failed";
+    if (!editPatches.has(toolCallId) && call.rawInput !== undefined) {
+      const targetPath =
+        extractAgyEditTargetPath(call.rawInput, call.locations) ??
+        sanitizedContent?.find((entry) => entry?.type === "diff" && typeof entry.path === "string")?.path;
+      if (targetPath) {
+        const patch = buildAgyEditPatch({
+          path: targetPath,
+          rawInput: call.rawInput,
+          locations: call.locations,
+          readPreEditFile: isBeforeCompletion ? readAgyPreEditFile : undefined,
+        });
+        if (typeof patch === "string" && patch.length <= TOOL_TEXT_LIMIT) {
+          editPatches.set(toolCallId, patch);
+        }
+      }
+    }
+    const cachedPatch = editPatches.get(toolCallId);
+    const enrichedContent = this.enrichToolContentWithEditPatch(sanitizedContent, cachedPatch, call.rawInput, call.locations);
+    const contentText = describeToolContent(enrichedContent);
+    const outputText = extractAgyToolOutputText(sanitizedOutput);
     const task = extractAgyTaskMetadata(call);
     if (task?.taskKind === "subagent") {
       managed.hasSubagentActivity = true;
@@ -3487,15 +3753,23 @@ export class AgySessionManager {
       turn.toolStartedAt.set(toolCallId, Date.now());
     }
     const startedAt = turn.toolStartedAt.get(toolCallId) ?? Date.now();
-    const argsJson = existing?.argsJson ?? JSON.stringify(call.rawInput ?? {}).slice(0, TOOL_ARGS_LIMIT);
+    const argsJson =
+      existing?.argsJson ??
+      JSON.stringify(sanitizedInput ?? {}).slice(0, TOOL_ARGS_LIMIT);
     const toolName = existing?.toolName ?? call.name ?? call.kind ?? "tool";
+    const resolvedResult =
+      outputText ||
+      contentText ||
+      (cachedPatch ? `编辑文件: ${extractAgyEditTargetPath(call.rawInput, call.locations) ?? "(unknown)"}\n${cachedPatch}` : "") ||
+      existing?.resultText ||
+      null;
     turn.toolCalls.set(toolCallId, {
       toolCallId,
       toolName,
-      argsSummary: existing?.argsSummary ?? summarizeArgs(call.rawInput),
+      argsSummary: existing?.argsSummary ?? summarizeArgs(sanitizedInput, sanitizedOutput),
       argsJson,
       status,
-      resultText: boundToolText(rawOutput?.output ?? contentText ?? existing?.resultText ?? null),
+      resultText: boundToolText(resolvedResult),
       durationMs: existing?.durationMs ?? (status === "completed" ? Date.now() - startedAt : null),
       taskKind: task?.taskKind ?? existing?.taskKind ?? null,
       taskId: task?.taskId ?? existing?.taskId ?? null,
@@ -3520,6 +3794,29 @@ export class AgySessionManager {
     }
     // 新工具出现或状态终结时立刻推一帧，避免卡片出现/结束延迟；中间输出走 50ms 合并节流。
     return !existing || existing.status !== status;
+  }
+
+  private enrichToolContentWithEditPatch(
+    content: readonly AcpToolContent[] | undefined,
+    cachedPatch: string | undefined,
+    rawInput: unknown,
+    locations?: readonly { readonly path?: string; readonly line?: number }[],
+  ): readonly AcpToolContent[] | undefined {
+    if (!cachedPatch) return content;
+    const patchObj = isAgySnippetPatch(cachedPatch)
+      ? { format: "snippet", text: cachedPatch }
+      : { text: cachedPatch };
+    if (!content || content.length === 0) {
+      const targetPath = extractAgyEditTargetPath(rawInput, locations);
+      return targetPath ? [{ type: "diff", path: targetPath, patch: patchObj }] : content;
+    }
+    let applied = false;
+    const mapped = content.map((entry) => {
+      if (entry?.type !== "diff" || entry.patch !== undefined) return entry;
+      applied = true;
+      return { ...entry, patch: patchObj };
+    });
+    return applied ? mapped : content;
   }
 
   private applyAgyTodos(threadId: string, todos: readonly TodoItem[]): void {
@@ -3787,7 +4084,7 @@ export function describeToolContent(content: readonly AcpToolContent[] | undefin
 function boundToolText(text: string | null, limit = TOOL_TEXT_LIMIT): string | null {
   if (!text) return null;
   if (text.length <= limit) return text;
-  return `[输出过长已截断，仅保留最后 ${limit} 字符]\n${text.slice(-limit)}`;
+  return boundAgyToolText(text, limit);
 }
 
 function planStatus(value: string | undefined): "pending" | "in_progress" | "completed" {
@@ -3860,14 +4157,26 @@ function chunkText(content: unknown): string {
   return item?.text ?? "";
 }
 
-function summarizeArgs(rawInput: unknown): string {
-  if (!rawInput || typeof rawInput !== "object") return "";
+function summarizeArgs(rawInput: unknown, rawOutput?: unknown): string {
+  if (!rawInput || typeof rawInput !== "object") {
+    const cmd = extractAgyCommandLine(rawInput, rawOutput);
+    return cmd ? cmd.slice(0, 160) : "";
+  }
   const steps = extractAgyStepsTodos(rawInput);
   if (steps !== null) return summarizeStepsArgs(steps);
+  const cmd = extractAgyCommandLine(rawInput, rawOutput);
+  if (cmd) return cmd.slice(0, 160);
   const record = rawInput as Record<string, unknown>;
   const preferred =
-    record.path ?? record.AbsolutePath ?? record.file_path ??
-    record.CommandLine ?? record.command ?? record.toolSummary ?? record.Query;
+    record.path ??
+    record.Path ??
+    record.TargetFile ??
+    record.target_file ??
+    record.AbsolutePath ??
+    record.absolute_path ??
+    record.file_path ??
+    record.toolSummary ??
+    record.Query;
   if (typeof preferred === "string") return preferred.slice(0, 160);
   const first = Object.values(record).find((value) => typeof value === "string");
   return typeof first === "string" ? first.slice(0, 160) : JSON.stringify(record).slice(0, 160);

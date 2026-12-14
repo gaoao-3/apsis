@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { terminateProcessTree } from "../processTree.ts";
-import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome } from "./shadowHome.ts";
+import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome, stripAgyHostAuthEnv } from "./shadowHome.ts";
 
 interface JsonRpcMessage {
   readonly jsonrpc?: string;
@@ -9,6 +9,33 @@ interface JsonRpcMessage {
   readonly params?: unknown;
   readonly result?: unknown;
   readonly error?: { readonly code: number; readonly message: string };
+}
+
+/** 供 `onRequest` 处理器抛出，以标准 JSON-RPC error code 回包。 */
+export class AcpJsonRpcError extends Error {
+  readonly code: number;
+  constructor(code: number, message: string) {
+    super(message);
+    this.name = "AcpJsonRpcError";
+    this.code = code;
+  }
+}
+
+const MAX_STDERR_TAIL_CHARS = 16_384;
+const MAX_STDERR_EXCERPT_CHARS = 600;
+const MAX_RPC_ERROR_MESSAGE_CHARS = 500;
+
+/** 脱敏并裁剪 agy stderr 尾部片段，避免把 OAuth token / API key 暴露到报错信息中。 */
+export function sanitizeAcpStderrExcerpt(raw: string): string {
+  const cleaned = raw
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]")
+    .replace(/\b(AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{12,}|sk-[A-Za-z0-9_-]{16,})\b/g, "[REDACTED]")
+    .replace(/([?&](?:access_token|refresh_token|id_token|api_key|key|code|token)=)[^&\s"'<>]+/gi, "$1[REDACTED]")
+    .replace(/\r\n?/g, "\n")
+    .trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= MAX_STDERR_EXCERPT_CHARS) return cleaned;
+  return `…${cleaned.slice(-MAX_STDERR_EXCERPT_CHARS).trimStart()}`;
 }
 
 interface PendingCall {
@@ -41,6 +68,7 @@ export class AgyAcpProcess {
   private readonly pending = new Map<number | string, PendingCall>();
   private nextId = 1;
   private buffer = "";
+  private stderrTail = "";
   private closed = false;
   private treeReaped = false;
   private readonly options: AgyAcpOptions;
@@ -51,10 +79,8 @@ export class AgyAcpProcess {
     if (options.home) {
       logShadowHomePluginSync(options.home, prepareShadowHome(options.home, { extraEnv: options.env }), "agy acp");
       env = buildShadowEnv(options.home, { extraEnv: options.env });
-    } else if (options.env) {
-      env = { ...process.env, ...options.env };
     } else {
-      env = { ...process.env };
+      env = stripAgyHostAuthEnv(process.env, options.env);
     }
     const args = ["acp", ...(options.extraArgs ?? [])];
     this.detached = process.platform !== "win32";
@@ -68,13 +94,20 @@ export class AgyAcpProcess {
 
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => this.onData(chunk));
-    // agy 把诊断写 stderr，这里丢弃内容但保证不因背压阻塞子进程。
-    this.child.stderr.on("data", () => {});
+    this.child.stderr.setEncoding("utf8");
+    this.child.stderr.on("data", (chunk: string) => {
+      this.stderrTail += chunk;
+      if (this.stderrTail.length > MAX_STDERR_TAIL_CHARS) {
+        this.stderrTail = this.stderrTail.slice(-MAX_STDERR_TAIL_CHARS);
+      }
+    });
     this.child.on("error", (err) => this.fail(`agy acp 启动失败: ${err.message}`));
     this.child.on("exit", (code, signal) => {
       // 主进程已由 libuv 回收：仅兜底清扫 detached 进程组内残留的子代理 / MCP / 子 shell 孤儿进程
       this.reapChildTree(800, true);
-      this.fail(`agy acp 已退出 (code=${code ?? "-"} signal=${signal ?? "-"})`);
+      const excerpt = code !== 0 || signal !== null ? this.stderrExcerpt : "";
+      const suffix = excerpt ? `: ${excerpt}` : "";
+      this.fail(`agy acp 已退出 (code=${code ?? "-"} signal=${signal ?? "-"})${suffix}`);
     });
     this.child.stdin.on("error", () => {});
   }
@@ -85,6 +118,11 @@ export class AgyAcpProcess {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  /** 脱敏后的 stderr 尾部摘录，便于定位子进程崩溃或启动失败原因。 */
+  get stderrExcerpt(): string {
+    return sanitizeAcpStderrExcerpt(this.stderrTail);
   }
 
   request<T = unknown>(method: string, params: unknown, timeoutMs = 60_000): Promise<T> {
@@ -176,12 +214,18 @@ export class AgyAcpProcess {
 
     if (!message.method) return;
 
-    // Agent → Client 请求：需要回一个 result
+    // Agent → Client 请求：正常回 result，抛错回标准 JSON-RPC error。
     if (message.id !== undefined) {
       const id = message.id;
-      Promise.resolve(this.options.onRequest?.(message.method, message.params))
+      Promise.resolve()
+        .then(() => this.options.onRequest?.(message.method!, message.params))
         .then((result) => this.write({ jsonrpc: "2.0", id, result: result ?? {} }))
-        .catch(() => this.write({ jsonrpc: "2.0", id, result: {} }));
+        .catch((err: unknown) => {
+          const code = err instanceof AcpJsonRpcError ? err.code : -32603;
+          const rawMessage = err instanceof Error ? err.message : String(err ?? "Internal error");
+          const safeMessage = (rawMessage.trim() || "Internal error").slice(0, MAX_RPC_ERROR_MESSAGE_CHARS);
+          this.write({ jsonrpc: "2.0", id, error: { code, message: safeMessage } });
+        });
       return;
     }
 

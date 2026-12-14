@@ -358,6 +358,94 @@ if (args.includes("--login")) {
     assert.equal(authService.getStatus().phase, "authenticated");
     assert.equal(authService.getStatus().signedIn, true);
     assert.equal(fs.existsSync(runtimeService.cliTokenPath), true);
+
+    // markAuthRequired 即使磁盘仍有旧 token 文件，getStatus() 也必须返回 signedIn=false 与 phase=error
+    authService.markAuthRequired("token expired");
+    assert.equal(authService.getStatus().phase, "error");
+    assert.equal(authService.getStatus().signedIn, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("managedAuth: --login 跨 chunk 拆分 URL 不误判，且 forceRelogin 校验失败时完整恢复旧 token 备份", async () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const binDir = path.join(dir, "antigravity", "runtime", "1.5.30");
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeCli = path.join(binDir, "antigravity");
+    const codeUrl =
+      "https://accounts.google.com/o/oauth2/auth?client_id=test-cli&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=st-chunked";
+    const half = Math.floor(codeUrl.length / 2);
+
+    fs.writeFileSync(
+      fakeCli,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const args = process.argv.slice(2);
+const geminiDirIdx = args.indexOf("--gemini-dir");
+const geminiDir = geminiDirIdx >= 0 ? args[geminiDirIdx + 1] : process.cwd();
+const rl = readline.createInterface({ input: process.stdin });
+if (args.includes("--login")) {
+  // 故意将长 OAuth URL 拆成两个 stdout chunk，中间隔 30ms
+  process.stdout.write(${JSON.stringify(codeUrl.slice(0, half))});
+  setTimeout(() => {
+    process.stdout.write(${JSON.stringify(codeUrl.slice(half) + "\n")});
+  }, 30);
+  rl.once("line", () => {
+    const tokenDir = path.join(geminiDir, "antigravity-acp");
+    fs.mkdirSync(tokenDir, { recursive: true });
+    fs.writeFileSync(path.join(tokenDir, "antigravity-oauth-token"), JSON.stringify({ account: "broken-new" }));
+    process.exit(0);
+  });
+} else {
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "SUBSCRIPTION_REQUIRED" } }) + "\\n");
+    }
+  });
+}
+`,
+      { mode: 0o755 },
+    );
+
+    const runtimeService = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      userHome: dir,
+      discoverPathCli: () => null,
+    });
+    fs.mkdirSync(runtimeService.acpDir, { recursive: true });
+    fs.writeFileSync(runtimeService.cliTokenPath, JSON.stringify({ account: "good-old" }));
+
+    const authService = new AntigravityManagedAuthService({
+      runtimeService,
+      cwd: dir,
+    });
+
+    const waiting = await authService.startAuth({ forceRelogin: true });
+    assert.equal(waiting.phase, "waiting");
+    assert.equal(waiting.authorizationUrl, codeUrl);
+
+    await authService.submitCallback(waiting.flowId ?? undefined, "4/0AfBrokenNew");
+    const deadline = Date.now() + 5_000;
+    while (authService.getStatus().phase !== "error" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(authService.getStatus().phase, "error");
+    assert.match(authService.getStatus().message ?? "", /SUBSCRIPTION_REQUIRED/);
+    // 旧账号 token 备份必须无条件覆盖还原，不能留下 broken-new
+    assert.equal(
+      JSON.parse(fs.readFileSync(runtimeService.cliTokenPath, "utf8")).account,
+      "good-old",
+    );
   } finally {
     cleanup();
   }

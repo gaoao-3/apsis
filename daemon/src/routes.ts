@@ -603,7 +603,17 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
-  const agyCapabilities = ctx.agyCapabilities ?? new AgyCapabilitiesService();
+  const agyCapabilities =
+    ctx.agyCapabilities ??
+    new AgyCapabilitiesService({
+      resolveAgyBin: () => {
+        const installed = ctx.engines.getAntigravityManagedRuntime().resolveInstallation();
+        if (installed && installed.harnessPath === null) {
+          return installed.executablePath;
+        }
+        return ctx.config.agyBin || "agy";
+      },
+    });
 
   // Antigravity 能力中心：聚合 MCP、插件、工作区/全局 Rules & Skills & Hooks、存储占用与 CLI 版本。
   /** ACP 官方会话清单（session/list），无活动 agy 进程时回落空列表并标出来源。 */
@@ -772,7 +782,8 @@ export function createApiRouter(ctx: AppContext): Hono {
     } catch (err) {
       const raw = err instanceof Error ? err.message : "压缩会话失败";
       const friendly =
-        /ENOENT|spawn agy/i.test(raw) && ctx.engines.getAntigravityManagedRuntime().resolveInstallation()?.harnessPath
+        /ENOENT|spawn (?:agy|antigravity)/i.test(raw) &&
+        ctx.engines.getAntigravityManagedRuntime().resolveInstallation() !== null
           ? "当前为独立托管运行时，未安装 agy CLI 批量压缩工具；请在具体聊天会话中使用 /compact 或上下文面板压缩当前对话"
           : raw;
       return c.json({ error: friendly }, 400);

@@ -277,13 +277,14 @@ test("hasAntigravityMeta 识别 agy 的 _meta.antigravity 扩展", () => {
   assert.equal(hasAntigravityMeta(null), false);
 });
 
-test("AcpSessionRuntime: 解析 initialize 的能力声明（驼峰 / 蛇形别名）", async () => {
+test("AcpSessionRuntime: 解析 initialize 的能力声明（驼峰 / 蛇形别名、顶层 loadSession 与 false/null 忽略）", async () => {
   const { transport } = makeTransport({
     request: () => ({
       agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
       agentCapabilities: {
-        session_capabilities: { resume: {}, close: {}, fork: {} },
-        mcp_capabilities: { http: true },
+        loadSession: true,
+        session_capabilities: { resume: {}, close: {}, fork: null, list: false },
+        mcp_capabilities: { http: true, sse: false },
       },
     }),
   });
@@ -291,11 +292,13 @@ test("AcpSessionRuntime: 解析 initialize 的能力声明（驼峰 / 蛇形别�
   await runtime.initialize();
   assert.equal(runtime.negotiation?.agentVersion, "1.5.29");
   assert.equal(runtime.negotiation?.agentName, "Antigravity ACP Server");
-  assert.equal(runtime.capability("fork"), true);
+  assert.equal(runtime.capability("load"), true);
+  assert.equal(runtime.capability("fork"), false);
   assert.equal(runtime.capability("list"), false);
   assert.equal(runtime.capability("additionalDirectories"), false);
   assert.equal(runtime.capability("resume"), true);
   assert.equal(runtime.negotiation?.mcp.has("http"), true);
+  assert.equal(runtime.negotiation?.mcp.has("sse"), false);
 });
 
 test("AcpSessionRuntime: 未协商时 capability 返回 undefined 并保守放行", () => {

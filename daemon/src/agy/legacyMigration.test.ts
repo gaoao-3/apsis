@@ -166,3 +166,21 @@ test("没有旧影子账号时安全空跑", () => {
   assert.equal(result.conversationsMoved, 0);
   assert.equal(fs.existsSync(path.join(fixture.profileDir, "legacy-account-migration.json")), false);
 });
+
+test("显式登出清空 profile token 后，下次重启不会再次采纳旧影子 HOME 的 token", () => {
+  const fixture = makeFixture();
+  writeToken(path.join(fixture.accountsDir, "acc-default"), "user@example.com", "legacy-token");
+
+  const first = runLegacyAgyMigration(fixture.options);
+  assert.equal(first.tokenAdopted, true);
+  assert.equal(fs.existsSync(path.join(fixture.profileDir, "legacy-account-migration.json")), true);
+
+  // 模拟用户显式登出
+  const target = path.join(fixture.acpDir, "antigravity-oauth-token");
+  fs.rmSync(target, { force: true });
+
+  const afterRestart = runLegacyAgyMigration(fixture.options);
+  assert.equal(afterRestart.tokenAdopted, false);
+  assert.equal(afterRestart.conversationsSkipped, true);
+  assert.equal(fs.existsSync(target), false);
+});

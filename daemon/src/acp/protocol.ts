@@ -237,9 +237,15 @@ export interface AcpNegotiatedCapabilities {
   readonly negotiated: boolean;
 }
 
-function readCapabilityKeys(value: unknown): ReadonlySet<string> {
-  if (!isRecord(value)) return new Set<string>();
-  return new Set(Object.keys(value).filter((key) => key.length > 0));
+function readCapabilityKeys(value: unknown): Set<string> {
+  const keys = new Set<string>();
+  if (!isRecord(value)) return keys;
+  for (const [key, entry] of Object.entries(value)) {
+    if (!key) continue;
+    if (entry === false || entry === null || entry === undefined) continue;
+    keys.add(key);
+  }
+  return keys;
 }
 
 /** 解析 initialize 回包的能力声明；agy 会同时给 `sessionCapabilities` 与 `session_capabilities`。 */
@@ -262,9 +268,15 @@ export function parseInitializeCapabilities(initResult: unknown): AcpNegotiatedC
     : isRecord(initResult.agent_info)
       ? initResult.agent_info
       : null;
+  const session = caps
+    ? readCapabilityKeys(caps.sessionCapabilities ?? caps.session_capabilities)
+    : new Set<string>();
+  if (caps && (caps.loadSession === true || caps.load_session === true)) {
+    session.add("load");
+  }
   return {
     negotiated: true,
-    session: caps ? readCapabilityKeys(caps.sessionCapabilities ?? caps.session_capabilities) : new Set<string>(),
+    session,
     mcp: caps ? readCapabilityKeys(caps.mcpCapabilities ?? caps.mcp_capabilities) : new Set<string>(),
     agentName: info && typeof info.name === "string" ? info.name : null,
     agentVersion: info && typeof info.version === "string" ? info.version : null,

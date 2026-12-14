@@ -160,12 +160,12 @@ function tableExists(db: DatabaseSync, schema: DbSchema, table: string): boolean
   return db.prepare(sql).get(table) !== undefined;
 }
 
-/** 列名签名用于判断两侧结构是否兼容（`INSERT … SELECT *` 要求列完全一致）。 */
+/** 列名签名按列序号 `cid` 排序，确保 `INSERT … SELECT *` 的列位置完全一致。 */
 function columnSignature(db: DatabaseSync, schema: DbSchema, table: string): string {
   const sql =
     schema === "main"
-      ? "SELECT name FROM pragma_table_info(?, 'main') ORDER BY name"
-      : "SELECT name FROM pragma_table_info(?, 'legacy_migrate') ORDER BY name";
+      ? "SELECT name FROM pragma_table_info(?, 'main') ORDER BY cid"
+      : "SELECT name FROM pragma_table_info(?, 'legacy_migrate') ORDER BY cid";
   return (db.prepare(sql).all(table) as { name?: string }[])
     .map((row) => String(row.name ?? ""))
     .join(",");
@@ -180,15 +180,16 @@ function countRows(db: DatabaseSync, schema: DbSchema): number {
   return Number(row?.total ?? 0);
 }
 
-/** 旧库把最近事务留在 WAL 里时先 checkpoint，避免只拷主库文件丢行。 */
-function checkpointLegacyDatabase(legacyPath: string): void {
+/** 旧库把最近事务留在 WAL 里时先 checkpoint，避免只拷主库文件丢行；返回是否干净落盘。 */
+function checkpointLegacyDatabase(legacyPath: string): boolean {
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(legacyPath);
     db.exec("PRAGMA busy_timeout = 5000;");
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    const row = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy?: unknown } | undefined;
+    return Number(row?.busy ?? 0) === 0;
   } catch {
-    /* 只读 / 被占用时忽略，退回直接复制主库文件 */
+    return false;
   } finally {
     try {
       db?.close();
@@ -199,7 +200,7 @@ function checkpointLegacyDatabase(legacyPath: string): void {
 }
 
 function adoptLegacyDatabase(legacyPath: string, targetPath: string): void {
-  checkpointLegacyDatabase(legacyPath);
+  const checkpointed = checkpointLegacyDatabase(legacyPath);
   for (const sidecar of ["-wal", "-shm"]) {
     fs.rmSync(`${targetPath}${sidecar}`, { force: true });
   }
@@ -207,6 +208,19 @@ function adoptLegacyDatabase(legacyPath: string, targetPath: string): void {
   fs.copyFileSync(legacyPath, tmp);
   fs.chmodSync(tmp, 0o600);
   fs.renameSync(tmp, targetPath);
+  // 若旧库被占用导致 WAL 未能完全 checkpoint，附带复制 -wal/-shm 避免丢最近事务
+  if (!checkpointed) {
+    for (const sidecar of ["-wal", "-shm"]) {
+      const srcSidecar = `${legacyPath}${sidecar}`;
+      if (isFile(srcSidecar)) {
+        try {
+          fs.copyFileSync(srcSidecar, `${targetPath}${sidecar}`);
+        } catch {
+          /* best effort */
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -277,13 +291,14 @@ function mergeSummaries(targetPath: string, legacyPath: string): number {
 }
 
 /**
- * 按名合并一个目录（`conversations/<id>.db` 或 `brain/<id>/`）：目标已有同名条目就跳过；
- * 同盘用 rename（瞬时、不额外占盘），跨盘回落到递归复制且保留源目录。
+ * 按名合并一个目录（`conversations/<id>.db|.meta` 或 `brain/<id>/`）：目标已有同名条目就跳过；
+ * 对 `.db` 会先 checkpoint WAL 避免丢事务；同盘用 rename，跨盘经临时路径原子复制。
  */
 function adoptDirectory(
   sourceDir: string,
   targetDir: string,
   accept: (entry: fs.Dirent) => boolean,
+  options?: { readonly checkpointSqlite?: boolean },
 ): number {
   if (!isDirectory(sourceDir)) return 0;
   let adopted = 0;
@@ -292,31 +307,59 @@ function adoptDirectory(
     const source = path.join(sourceDir, entry.name);
     const target = path.join(targetDir, entry.name);
     if (fs.existsSync(target)) continue;
+    if (options?.checkpointSqlite && entry.isFile() && entry.name.endsWith(".db")) {
+      checkpointLegacyDatabase(source);
+    }
     try {
       fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
       fs.renameSync(source, target);
       adopted += 1;
     } catch {
+      const tmpTarget = `${target}.tmp-${process.pid}`;
       try {
-        fs.cpSync(source, target, { recursive: entry.isDirectory(), force: false, errorOnExist: false });
+        fs.rmSync(tmpTarget, { recursive: true, force: true });
+        fs.cpSync(source, tmpTarget, { recursive: entry.isDirectory(), force: true });
+        fs.renameSync(tmpTarget, target);
         adopted += 1;
       } catch {
-        /* 单个条目失败不阻断整体迁移 */
+        try {
+          fs.rmSync(tmpTarget, { recursive: true, force: true });
+        } catch {
+          /* ignore */
+        }
       }
     }
   }
   return adopted;
 }
 
+function writeMarkerAtomic(markerPath: string, payload: Record<string, unknown>): void {
+  fs.mkdirSync(path.dirname(markerPath), { recursive: true, mode: 0o700 });
+  const tmp = `${markerPath}.tmp-${process.pid}`;
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, markerPath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+}
+
 export function runLegacyAgyMigration(options: LegacyAgyMigrationOptions): LegacyAgyMigrationResult {
   const markerPath = path.join(options.profileDir, MARKER_FILE);
+  const alreadyMigrated = isFile(markerPath);
   const result = {
     sourceAccountId: null as string | null,
     tokenAdopted: false,
     conversationsMoved: 0,
     brainsMoved: 0,
     summariesMerged: 0,
-    conversationsSkipped: isFile(markerPath),
+    conversationsSkipped: alreadyMigrated,
     markerPath,
   };
 
@@ -325,11 +368,13 @@ export function runLegacyAgyMigration(options: LegacyAgyMigrationOptions): Legac
     if (!legacy) return result;
     result.sourceAccountId = legacy.id;
 
+    // 一旦已迁移（落盘 marker），不再重复采纳旧 token，避免用户显式登出后重启又被静默重新登录
+    if (alreadyMigrated) return result;
+
     if (adoptCliToken(options, legacy.cliDir)) {
       result.tokenAdopted = true;
       options.log?.(`已采纳旧账号 ${legacy.id} 的 OAuth token 到单实例 profile`);
     }
-    if (result.conversationsSkipped) return result;
 
     const legacySummaries = path.join(legacy.cliDir, "conversation_summaries.db");
     const tracked = { ...result };
@@ -342,7 +387,8 @@ export function runLegacyAgyMigration(options: LegacyAgyMigrationOptions): Legac
     tracked.conversationsMoved = adoptDirectory(
       path.join(legacy.cliDir, "conversations"),
       path.join(options.acpDir, "conversations"),
-      (entry) => entry.isFile() && entry.name.endsWith(".db"),
+      (entry) => entry.isFile() && (entry.name.endsWith(".db") || entry.name.endsWith(".meta")),
+      { checkpointSqlite: true },
     );
     tracked.brainsMoved = adoptDirectory(
       path.join(legacy.cliDir, "brain"),
@@ -350,27 +396,26 @@ export function runLegacyAgyMigration(options: LegacyAgyMigrationOptions): Legac
       (entry) => entry.isDirectory(),
     );
 
-    if (tracked.summariesMerged > 0 || tracked.conversationsMoved > 0 || tracked.brainsMoved > 0) {
-      fs.mkdirSync(options.profileDir, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(
-        markerPath,
-        `${JSON.stringify(
-          {
-            version: MIGRATION_VERSION,
-            migratedAt: new Date().toISOString(),
-            sourceAccountId: legacy.id,
-            summariesMerged: tracked.summariesMerged,
-            conversationsMoved: tracked.conversationsMoved,
-            brainsMoved: tracked.brainsMoved,
-          },
-          null,
-          2,
-        )}\n`,
-        { mode: 0o600 },
-      );
-      options.log?.(
-        `已并入旧账号 ${legacy.id} 的历史：摘要 +${tracked.summariesMerged} 会话 +${tracked.conversationsMoved} brain +${tracked.brainsMoved}`,
-      );
+    if (
+      tracked.tokenAdopted ||
+      tracked.summariesMerged > 0 ||
+      tracked.conversationsMoved > 0 ||
+      tracked.brainsMoved > 0
+    ) {
+      writeMarkerAtomic(markerPath, {
+        version: MIGRATION_VERSION,
+        migratedAt: new Date().toISOString(),
+        sourceAccountId: legacy.id,
+        tokenAdopted: tracked.tokenAdopted,
+        summariesMerged: tracked.summariesMerged,
+        conversationsMoved: tracked.conversationsMoved,
+        brainsMoved: tracked.brainsMoved,
+      });
+      if (tracked.summariesMerged > 0 || tracked.conversationsMoved > 0 || tracked.brainsMoved > 0) {
+        options.log?.(
+          `已并入旧账号 ${legacy.id} 的历史：摘要 +${tracked.summariesMerged} 会话 +${tracked.conversationsMoved} brain +${tracked.brainsMoved}`,
+        );
+      }
       return {
         ...result,
         conversationsSkipped: false,

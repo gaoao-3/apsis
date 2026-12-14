@@ -836,7 +836,6 @@ private fun ChannelEditorSheet(
     var defaultProvider by remember(initial) { mutableStateOf(initial?.config?.defaultProvider ?: "") }
     var defaultModelId by remember(initial) { mutableStateOf(initial?.config?.defaultModelId ?: "") }
     var defaultThinkingLevel by remember(initial) { mutableStateOf(initial?.config?.defaultThinkingLevel ?: "") }
-    var defaultAccountId by remember(initial) { mutableStateOf(initial?.config?.defaultAccountId ?: "") }
     var defaultMode by remember(initial) { mutableStateOf(initial?.config?.defaultMode ?: "") }
     var defaultPermission by remember(initial) { mutableStateOf(initial?.config?.defaultPermission ?: "") }
 
@@ -867,7 +866,7 @@ private fun ChannelEditorSheet(
             defaultThinkingLevel = defaultThinkingLevel.trim().ifBlank { null },
             defaultMode = if (driver == "agy" || driver == "claude" || driver == "codex") defaultMode.trim().ifBlank { null } else null,
             defaultPermission = if (driver == "agy" || driver == "claude" || driver == "codex") defaultPermission.trim().ifBlank { null } else null,
-            defaultAccountId = if (driver == "agy") defaultAccountId.trim().ifBlank { null } else null,
+            defaultAccountId = null,
         )
     }
 

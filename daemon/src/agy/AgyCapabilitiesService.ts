@@ -105,11 +105,12 @@ export type CliRunner = (
   opts?: { readonly homePath?: string; readonly timeoutMs?: number },
 ) => Promise<{ readonly stdout: string; readonly stderr: string }>;
 
-function defaultCliRunner(agyBin: string): CliRunner {
+function defaultCliRunner(resolveBin: string | (() => string)): CliRunner {
   return async (args, opts) => {
+    const bin = typeof resolveBin === "function" ? resolveBin() : resolveBin;
     const env: NodeJS.ProcessEnv = { ...process.env };
     if (opts?.homePath) env.HOME = opts.homePath;
-    const { stdout, stderr } = await execFileAsync(agyBin, [...args], {
+    const { stdout, stderr } = await execFileAsync(bin, [...args], {
       env,
       timeout: opts?.timeoutMs ?? CLI_TIMEOUT_MS,
       maxBuffer: 2 * 1024 * 1024,
@@ -562,9 +563,14 @@ export class AgyCapabilitiesService {
   private versionCache: { readonly value: string | null; readonly at: number } | null = null;
   private pluginsCache: { readonly value: AgyPluginInfo[]; readonly at: number } | null = null;
 
-  constructor(opts?: { readonly hostHome?: string; readonly agyBin?: string; readonly cliRunner?: CliRunner }) {
+  constructor(opts?: {
+    readonly hostHome?: string;
+    readonly agyBin?: string;
+    readonly resolveAgyBin?: () => string;
+    readonly cliRunner?: CliRunner;
+  }) {
     this.hostHome = opts?.hostHome ?? os.homedir();
-    this.runCli = opts?.cliRunner ?? defaultCliRunner(opts?.agyBin ?? "agy");
+    this.runCli = opts?.cliRunner ?? defaultCliRunner(opts?.resolveAgyBin ?? opts?.agyBin ?? "agy");
   }
 
   async getCliVersion(force = false): Promise<string | null> {

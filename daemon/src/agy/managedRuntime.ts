@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -285,7 +285,12 @@ export interface AntigravityManagedRuntimeOptions {
   /** 测试可注入自定义动态清单拉取、fetch 或 tar 解压实现。 */
   readonly fetchLatestRelease?: (signal?: AbortSignal) => Promise<AntigravityCliReleaseAsset | null>;
   readonly fetchImpl?: typeof fetch;
-  readonly extractArchive?: (archivePath: string, destDir: string, format: "tar.gz" | "executable") => Promise<void>;
+  readonly extractArchive?: (
+    archivePath: string,
+    destDir: string,
+    format: "tar.gz" | "executable",
+    signal?: AbortSignal,
+  ) => Promise<void>;
   /** 卸载、升级或修改认证方式前，由调用方停止所有正在运行的 agy 会话与认证进程。 */
   readonly onBeforeRuntimeStop?: () => Promise<void> | void;
 }
@@ -315,6 +320,7 @@ export class AntigravityManagedRuntimeService {
     archivePath: string,
     destDir: string,
     format: "tar.gz" | "executable",
+    signal?: AbortSignal,
   ) => Promise<void>;
   private readonly onBeforeRuntimeStop?: () => Promise<void> | void;
 
@@ -429,26 +435,12 @@ export class AntigravityManagedRuntimeService {
     }
 
     fs.mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(this.configPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-    if (this.platform !== "win32") {
-      try {
-        fs.chmodSync(this.configPath, 0o600);
-      } catch {
-        /* ignore */
-      }
-    }
+    writeJsonAtomicSync(this.configPath, next, this.platform);
 
     if (patch.apiKey !== undefined) {
       const cleanedKey = (patch.apiKey ?? "").trim();
       if (cleanedKey) {
-        fs.writeFileSync(this.secretPath, `${JSON.stringify({ apiKey: cleanedKey })}\n`, { mode: 0o600 });
-        if (this.platform !== "win32") {
-          try {
-            fs.chmodSync(this.secretPath, 0o600);
-          } catch {
-            /* ignore */
-          }
-        }
+        writeJsonAtomicSync(this.secretPath, { apiKey: cleanedKey }, this.platform);
       } else {
         fs.rmSync(this.secretPath, { force: true });
       }
@@ -461,6 +453,15 @@ export class AntigravityManagedRuntimeService {
     fs.rmSync(this.tokenPath, { force: true });
     fs.rmSync(this.cliTokenPath, { force: true });
     fs.rmSync(this.secretPath, { force: true });
+    // agent-platform（Vertex AI）若仅靠 GCP Project/Location 视为已凭据配置，登出时同步清空避免仍报告 signedIn=true
+    const cfg = this.getConfig();
+    if (cfg.authMethod === "agent-platform" && (cfg.gcpProject || cfg.gcpLocation)) {
+      writeJsonAtomicSync(
+        this.configPath,
+        { ...cfg, gcpProject: "", gcpLocation: "" },
+        this.platform,
+      );
+    }
   }
 
   hasSavedCredentials(): boolean {
@@ -470,7 +471,14 @@ export class AntigravityManagedRuntimeService {
     if (config.authMethod === "agent-platform") {
       return apiKey.length > 0 || (config.gcpProject.length > 0 && config.gcpLocation.length > 0);
     }
-    for (const file of this.tokenPaths) {
+    const active = this.resolveInstallation();
+    const pathsToCheck =
+      active === null
+        ? this.tokenPaths
+        : active.harnessPath === null && config.authMethod === "oauth-personal"
+          ? [this.cliTokenPath]
+          : [this.tokenPath];
+    for (const file of pathsToCheck) {
       try {
         const stat = fs.statSync(file);
         if (stat.isFile() && stat.size > 2) return true;
@@ -852,6 +860,10 @@ export class AntigravityManagedRuntimeService {
         bodyStream.pipe(out);
       });
 
+      if (signal.aborted) {
+        throw new Error("安装已取消");
+      }
+
       this.installProgress = {
         phase: "verifying",
         downloadedBytes: downloaded,
@@ -864,6 +876,10 @@ export class AntigravityManagedRuntimeService {
         throw new Error(`SHA-512 校验失败（期望 ${asset.sha512.slice(0, 12)}…，实际 ${digest.slice(0, 12)}…）`);
       }
 
+      if (signal.aborted) {
+        throw new Error("安装已取消");
+      }
+
       this.installProgress = {
         phase: "extracting",
         downloadedBytes: downloaded,
@@ -872,13 +888,21 @@ export class AntigravityManagedRuntimeService {
         message: "正在解压运行时文件...",
       };
       await fsp.mkdir(extractDir, { recursive: true, mode: 0o700 });
-      await this.extractArchiveImpl(archivePath, extractDir, asset.format);
+      await this.extractArchiveImpl(archivePath, extractDir, asset.format, signal);
+
+      if (signal.aborted) {
+        throw new Error("安装已取消");
+      }
 
       const execFile =
         findSafeExtractedFile(extractDir, asset.executable.name) ??
         (asset.format === "tar.gz" ? findSafeExtractedFile(extractDir, "agy") : null);
       if (!execFile) {
         throw new Error(`压缩包缺少可执行文件 (${asset.executable.name})`);
+      }
+
+      if (signal.aborted) {
+        throw new Error("安装已取消");
       }
 
       // 切换版本前先优雅停止正在运行的旧托管进程
@@ -901,7 +925,7 @@ export class AntigravityManagedRuntimeService {
         executableName: asset.executable.name,
         sha512: asset.sha512,
       };
-      await fsp.writeFile(this.activeRecordPath, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+      await writeJsonAtomicAsync(this.activeRecordPath, record, this.platform);
 
       // 清理已被替换的旧托管版本目录（#38740）
       await this.pruneOldManagedVersions(asset.version);
@@ -958,24 +982,30 @@ export class AntigravityManagedRuntimeService {
       }
     }
 
-    const settingsPayload: Record<string, unknown> = {
-      auth: { type: config.authMethod },
-    };
+    // 合并保留 settings.json 中已持久化的 permissions 等字段，仅原子更新 auth / gcp
+    const settingsPath = path.join(this.acpDir, "settings.json");
+    let existingSettings: Record<string, unknown> = {};
+    try {
+      const stat = fs.lstatSync(settingsPath);
+      if (stat.isFile() && !stat.isSymbolicLink()) {
+        const parsed: unknown = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          existingSettings = { ...(parsed as Record<string, unknown>) };
+        }
+      }
+    } catch {
+      /* 不存在或不可读时从空对象起步 */
+    }
+    existingSettings.auth = { type: config.authMethod };
     if (config.gcpProject || config.gcpLocation) {
-      settingsPayload.gcp = {
+      existingSettings.gcp = {
         ...(config.gcpProject ? { project: config.gcpProject } : {}),
         ...(config.gcpLocation ? { location: config.gcpLocation } : {}),
       };
+    } else {
+      delete existingSettings.gcp;
     }
-    const settingsPath = path.join(this.acpDir, "settings.json");
-    fs.writeFileSync(settingsPath, `${JSON.stringify(settingsPayload)}\n`, { mode: 0o600 });
-    if (this.platform !== "win32") {
-      try {
-        fs.chmodSync(settingsPath, 0o600);
-      } catch {
-        /* ignore */
-      }
-    }
+    writeJsonAtomicSync(settingsPath, existingSettings, this.platform);
 
     this.linkUserConfigIntoProfile();
 
@@ -1223,6 +1253,68 @@ export class AntigravityManagedRuntimeService {
   }
 }
 
+function writeJsonAtomicSync(
+  filePath: string,
+  payload: unknown,
+  platform: NodeJS.Platform,
+): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    if (platform !== "win32") {
+      try {
+        fs.chmodSync(tmpPath, 0o600);
+      } catch {
+        /* ignore */
+      }
+    }
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+}
+
+async function writeJsonAtomicAsync(
+  filePath: string,
+  payload: unknown,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  const dir = path.dirname(filePath);
+  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fsp.writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    if (platform !== "win32") {
+      await fsp.chmod(tmpPath, 0o600).catch(() => {});
+    }
+    await fsp.rename(tmpPath, filePath);
+  } catch (err) {
+    await fsp.rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+function probeBinarySemver(executablePath: string): string | null {
+  try {
+    const out = execFileSync(executablePath, ["--version"], {
+      encoding: "utf8",
+      timeout: 2_500,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const match = /\b(\d+\.\d+\.\d+)\b/.exec(out);
+    return match?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function defaultDiscoverPathAgy(
   platform: NodeJS.Platform,
 ): { readonly executablePath: string; readonly version: string | null } | null {
@@ -1233,9 +1325,12 @@ function defaultDiscoverPathAgy(
   for (const dir of dirs) {
     for (const name of names) {
       const candidate = path.join(dir, name);
-      if (isExecutableFile(candidate)) {
-        return { executablePath: candidate, version: null };
+      if (!isExecutableFile(candidate)) continue;
+      const version = probeBinarySemver(candidate);
+      if (!version || compareVersions(version, ANTIGRAVITY_MIN_SUPPORTED_VERSION) < 0) {
+        continue;
       }
+      return { executablePath: candidate, version };
     }
   }
   return null;
@@ -1271,10 +1366,14 @@ async function defaultExtractArchive(
   archivePath: string,
   destDir: string,
   format: "tar.gz" | "executable",
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) {
+    throw new Error("安装已取消");
+  }
   if (format === "executable") {
     await fsp.copyFile(archivePath, path.join(destDir, path.basename(archivePath)));
     return;
   }
-  await execFileAsync("tar", ["-xzf", archivePath, "-C", destDir], { timeout: 180_000 });
+  await execFileAsync("tar", ["-xzf", archivePath, "-C", destDir], { timeout: 180_000, signal });
 }

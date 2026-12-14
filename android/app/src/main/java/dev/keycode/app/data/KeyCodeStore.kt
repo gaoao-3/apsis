@@ -21,6 +21,7 @@ import dev.keycode.app.widget.WidgetSessionsSnapshot
 import dev.keycode.app.widget.WidgetSnapshotStore
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -108,6 +109,22 @@ class KeyCodeStore(private val appContext: Context) {
     val api = KeyCodeApi()
     private val sseClient = ThreadSseClient(api.httpClient)
     val prefs = PreferencesStore(appContext)
+    private val antigravityBusyOps = AtomicInteger(0)
+
+    private inline fun <T> withAntigravityBusy(block: () -> T): T {
+        val count = antigravityBusyOps.incrementAndGet()
+        if (count == 1) {
+            _state.update { it.copy(antigravityRuntimeBusy = true) }
+        }
+        return try {
+            block()
+        } finally {
+            val remaining = antigravityBusyOps.decrementAndGet().coerceAtLeast(0)
+            if (remaining == 0) {
+                _state.update { it.copy(antigravityRuntimeBusy = false) }
+            }
+        }
+    }
     val fluidCloud = FluidCloudLiveUpdates(appContext)
     val appUpdater = AppUpdateController(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -197,6 +214,7 @@ class KeyCodeStore(private val appContext: Context) {
                     stopThreadSse()
                     pingJob?.cancel()
                     clearThreadDetailCache()
+                    antigravityBusyOps.set(0)
                     _state.update {
                         it.copy(
                             connectionState = ConnectionState.DISCONNECTED,
@@ -209,6 +227,9 @@ class KeyCodeStore(private val appContext: Context) {
                             disabledAgyAccounts = emptyList(),
                             defaultAgyAccountId = null,
                             agyAccountBusyIds = emptySet(),
+                            antigravityRuntime = null,
+                            antigravityAuth = null,
+                            antigravityRuntimeBusy = false,
                             agyQuotaRefreshingAll = false,
                             agyQuotaRefreshingIds = emptySet(),
                             channels = emptyList(),
@@ -219,6 +240,14 @@ class KeyCodeStore(private val appContext: Context) {
                         )
                     }
                 } else if (prevCreds != pref.credentials) {
+                    antigravityBusyOps.set(0)
+                    _state.update {
+                        it.copy(
+                            antigravityRuntime = null,
+                            antigravityAuth = null,
+                            antigravityRuntimeBusy = false,
+                        )
+                    }
                     connectAndBootstrap(pref.credentials)
                 }
                 syncKeepAliveService()
@@ -2258,8 +2287,7 @@ class KeyCodeStore(private val appContext: Context) {
 
     suspend fun checkAntigravityRuntimeUpdate(): Result<AntigravityRuntimeResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(antigravityRuntimeBusy = true) }
-        return try {
+        return withAntigravityBusy {
             runCatching {
                 val res = api.checkAntigravityRuntimeUpdate(creds)
                 _state.update {
@@ -2270,17 +2298,17 @@ class KeyCodeStore(private val appContext: Context) {
                 }
                 res
             }
-        } finally {
-            _state.update { it.copy(antigravityRuntimeBusy = false) }
         }
     }
 
     suspend fun installAntigravityRuntime(forceUpdate: Boolean = false): Result<AntigravityRuntimeResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        return runCatching {
-            val res = api.installAntigravityRuntime(creds, forceUpdate = forceUpdate)
-            _state.update { it.copy(antigravityRuntime = res.runtime) }
-            res
+        return withAntigravityBusy {
+            runCatching {
+                val res = api.installAntigravityRuntime(creds, forceUpdate = forceUpdate)
+                _state.update { it.copy(antigravityRuntime = res.runtime) }
+                res
+            }
         }
     }
 
@@ -2295,8 +2323,7 @@ class KeyCodeStore(private val appContext: Context) {
 
     suspend fun uninstallAntigravityRuntime(): Result<AntigravityRuntimeResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(antigravityRuntimeBusy = true) }
-        return try {
+        return withAntigravityBusy {
             runCatching {
                 val res = api.uninstallAntigravityRuntime(creds)
                 _state.update {
@@ -2307,8 +2334,6 @@ class KeyCodeStore(private val appContext: Context) {
                 }
                 res
             }
-        } finally {
-            _state.update { it.copy(antigravityRuntimeBusy = false) }
         }
     }
 
@@ -2321,8 +2346,7 @@ class KeyCodeStore(private val appContext: Context) {
         gcpLocation: String? = null,
     ): Result<AntigravityRuntimeResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(antigravityRuntimeBusy = true) }
-        return try {
+        return withAntigravityBusy {
             runCatching {
                 val res =
                     api.updateAntigravityRuntimeConfig(
@@ -2342,8 +2366,6 @@ class KeyCodeStore(private val appContext: Context) {
                 }
                 res
             }
-        } finally {
-            _state.update { it.copy(antigravityRuntimeBusy = false) }
         }
     }
 
@@ -2363,10 +2385,12 @@ class KeyCodeStore(private val appContext: Context) {
 
     suspend fun startAntigravityAuth(forceRelogin: Boolean = false): Result<AntigravityAuthResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        return runCatching {
-            val res = api.startAntigravityAuth(creds, forceRelogin = forceRelogin)
-            _state.update { it.copy(antigravityAuth = res.auth) }
-            res
+        return withAntigravityBusy {
+            runCatching {
+                val res = api.startAntigravityAuth(creds, forceRelogin = forceRelogin)
+                _state.update { it.copy(antigravityAuth = res.auth) }
+                res
+            }
         }
     }
 
@@ -2393,8 +2417,7 @@ class KeyCodeStore(private val appContext: Context) {
 
     suspend fun logoutAntigravityAuth(): Result<AntigravityAuthResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(antigravityRuntimeBusy = true) }
-        return try {
+        return withAntigravityBusy {
             runCatching {
                 val res = api.logoutAntigravityAuth(creds)
                 _state.update {
@@ -2405,8 +2428,6 @@ class KeyCodeStore(private val appContext: Context) {
                 }
                 res
             }
-        } finally {
-            _state.update { it.copy(antigravityRuntimeBusy = false) }
         }
     }
 

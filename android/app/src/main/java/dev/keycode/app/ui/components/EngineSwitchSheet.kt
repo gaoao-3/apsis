@@ -88,30 +88,7 @@ fun EngineSwitchSheet(
 
     val selectedChannel = displayedChannels.find { it.id == selectedChannelId }
     val selectedDriver = selectedChannel?.driver ?: fallbackEngine
-
-    val usableAccounts =
-        remember(accounts) {
-            accounts
-                .filter { it.healthStatus != "disabled" }
-                .sortedWith(
-                    compareByDescending<AgyAccountInfo> { it.isDefault }
-                        .thenBy { it.displayName().lowercase() },
-                )
-        }
-    var account by remember(currentAccount, usableAccounts) {
-        mutableStateOf(
-            currentAccount?.takeIf { cur -> usableAccounts.any { it.id == cur } }
-                ?: selectedChannel?.config?.defaultAccountId?.takeIf { def -> usableAccounts.any { it.id == def } }
-                ?: usableAccounts.firstOrNull()?.id,
-        )
-    }
     var carryHistory by remember { mutableStateOf(true) }
-
-    LaunchedEffect(selectedDriver, accounts.size) {
-        if (selectedDriver == "agy" && accounts.isNotEmpty() && accounts.all { it.quota == null }) {
-            onLoadQuotas?.invoke()
-        }
-    }
     val sheetReveal = rememberSheetReveal(sheetState)
     ApsisModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -206,14 +183,6 @@ fun EngineSwitchSheet(
                             onClick = {
                                 if (channel.enabled) {
                                     selectedChannelId = channel.id
-                                    if (channel.driver == "agy") {
-                                        val preferred = channel.config.defaultAccountId
-                                        if (account == null || usableAccounts.none { it.id == account }) {
-                                            account =
-                                                preferred?.takeIf { p -> usableAccounts.any { it.id == p } }
-                                                    ?: usableAccounts.firstOrNull()?.id
-                                        }
-                                    }
                                 }
                             },
                         )

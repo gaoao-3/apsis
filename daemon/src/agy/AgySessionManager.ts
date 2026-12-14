@@ -1291,9 +1291,12 @@ export class AgySessionManager {
       dataDir: config.dataDir,
       // 仅在未覆盖自定义 agyBin 且无旧影子账号时自动探测宿主机 PATH 上的 agy CLI，避免干扰测试或旧多账号
       ...(config.agyBin !== "agy" ? { discoverPathCli: () => null } : {}),
-      onBeforeRuntimeStop: () => {
+      onBeforeRuntimeStop: async () => {
         this.managedAuth?.cancelAuth();
-        this.disposeAllSessions();
+        this.modelCache = null;
+        this.modelThinkingCache.clear();
+        this.agyVersionCache.clear();
+        await this.disposeAllSessions();
       },
     });
     // 启动时后台清理上次残留的 PyInstaller 临时解压目录，避免磁盘堆积
@@ -1301,7 +1304,9 @@ export class AgySessionManager {
     this.managedAuth = new AntigravityManagedAuthService({
       runtimeService: this.managedRuntime,
       cwd: config.dataDir,
-      onBeforeAuthOrLogout: () => this.disposeAllSessions(),
+      onBeforeAuthOrLogout: async () => {
+        await this.disposeAllSessions();
+      },
       onAuthenticated: () => {
         this.modelCache = null;
       },
@@ -1313,10 +1318,22 @@ export class AgySessionManager {
     this.reaper.unref();
   }
 
-  /** 回收当前所有活跃的 Antigravity 会话进程（用于卸载运行时、切换认证方式或登出前释放锁）。 */
-  disposeAllSessions(): void {
-    for (const threadId of [...this.sessions.keys()]) {
-      this.disposeSession(threadId);
+  /** 回收当前所有活跃与正在拉起的 Antigravity 会话进程（等待优雅关闭完成后再释放锁）。 */
+  async disposeAllSessions(): Promise<void> {
+    const threadIds = new Set<string>([
+      ...this.sessions.keys(),
+      ...this.ensureInFlight.keys(),
+    ]);
+    const closing: Promise<void>[] = [];
+    for (const threadId of threadIds) {
+      this.bumpEpoch(threadId);
+      const managed = this.sessions.get(threadId);
+      if (managed) {
+        closing.push(this.killSessionResources(managed));
+      }
+    }
+    if (closing.length > 0) {
+      await Promise.allSettled(closing);
     }
   }
 
@@ -2541,6 +2558,9 @@ export class AgySessionManager {
             additionalDirectories,
           });
         } catch (resumeErr) {
+          if (isAcpSignInRequiredError(resumeErr)) {
+            throw resumeErr;
+          }
           console.warn(
             `[AgySessionManager] 恢复会话失败，回落新建并携带历史摘要 thread=${threadId}: ${
               resumeErr instanceof Error ? resumeErr.message : String(resumeErr)
@@ -2582,6 +2602,9 @@ export class AgySessionManager {
       return managed;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error ?? "");
+      if (managedSpec && isAcpSignInRequiredError(error)) {
+        this.managedAuth.markAuthRequired(msg);
+      }
       if (isAccountDisabledError(msg)) {
         this.health.mark(managed.accountId, "disabled", msg.slice(0, 300));
       }
@@ -2980,6 +3003,9 @@ export class AgySessionManager {
       .catch((error: unknown) => {
         if (managed.activeTurn !== turn || managed.settledExternally) return;
         const message = error instanceof Error ? error.message : String(error);
+        if (managed.profileDir && isAcpSignInRequiredError(error)) {
+          this.managedAuth.markAuthRequired(message);
+        }
         if (isAccountDisabledError(message)) {
           this.health.mark(managed.accountId, "disabled", message);
         }
@@ -3328,7 +3354,8 @@ export class AgySessionManager {
     if (!managed.sessionId) return false;
     try {
       const homePath = this.resolveSubagentHomePath(managed.accountId);
-      const subs = listAgySubagents({ homePath, parentId: managed.sessionId });
+      const profileDir = this.resolveProfileDirForThread(managed);
+      const subs = listAgySubagents({ homePath, parentId: managed.sessionId, profileDir });
       const staleCutoff = Date.now() - LIVE_SUBAGENT_STALE_MS;
       return subs.some((s) => {
         if (s.status !== "running") return false;
@@ -4389,6 +4416,13 @@ export class AgySessionManager {
   }
 
   private onProcessExit(managed: ManagedAgySession, reason: string): void {
+    // 若该会话已被新进程替换（如旧进程仍在 5s session/close 窗口中退出），绝不误删新会话或污染线程状态
+    if (this.sessions.get(managed.threadId) !== managed) {
+      this.clearStreamFlushTimer(managed);
+      this.clearPendingPermissions(managed);
+      this.managedRuntime.removeProcessTempDir(managed.processTempDir);
+      return;
+    }
     this.clearStreamFlushTimer(managed);
     this.clearPendingPermissions(managed);
     this.managedRuntime.removeProcessTempDir(managed.processTempDir);

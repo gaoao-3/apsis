@@ -462,8 +462,8 @@ fun ChatScreen(
         runCatching { store.api.fetchAgyModels(creds) }.onSuccess { models ->
             agyModels = models.map { it.toModelDescriptor() }
         }
-        if (agyAccountInfo?.quota == null) {
-            store.loadAgyQuotas(accountId = thread?.agyAccount, force = false)
+        if (agyAccountInfo != null && agyAccountInfo.quota == null) {
+            store.loadAgyQuotas(accountId = agyAccountInfo.id, force = false)
         }
     }
 
@@ -1971,7 +1971,7 @@ fun ChatScreen(
                     driver = currentDriver,
                     agyQuota = agyAccountInfo?.quota,
                     onOpenAgyQuota =
-                        if (isAgyThread) {
+                        if (isAgyThread && agyAccountInfo != null) {
                             {
                                 val next =
                                     if (expandedCapsuleDrawer == ExpandedCapsuleDrawer.QUOTA) {
@@ -1980,9 +1980,9 @@ fun ChatScreen(
                                         ExpandedCapsuleDrawer.QUOTA
                                     }
                                 expandedCapsuleDrawer = next
-                                if (next == ExpandedCapsuleDrawer.QUOTA && agyAccountInfo?.quota == null) {
+                                if (next == ExpandedCapsuleDrawer.QUOTA && agyAccountInfo.quota == null) {
                                     scope.launch {
-                                        store.loadAgyQuotas(accountId = agyAccountInfo?.id ?: thread?.agyAccount, force = false)
+                                        store.loadAgyQuotas(accountId = agyAccountInfo.id, force = false)
                                     }
                                 }
                             }

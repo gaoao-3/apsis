@@ -379,6 +379,29 @@ test("managedRuntime: syncUserConfigIntoProfile 同步宿主 plugins、config.js
     ) as { id?: string; permissionGrants?: { permissionGrants?: { allow?: string[] } } };
     assert.equal(defaultProj.id, "default-cli-project");
     assert.ok(defaultProj.permissionGrants?.permissionGrants?.allow?.includes("read_url(github.com)"));
+
+    // 4. prepareSpawnSpec 保留 settings.json 里已持久化的自定义权限，不整文件覆盖
+    const fakeCli = path.join(service.runtimeDir, "1.5.30", "antigravity");
+    fs.mkdirSync(path.dirname(fakeCli), { recursive: true });
+    fs.writeFileSync(fakeCli, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const settingsPath = path.join(service.acpDir, "settings.json");
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        permissions: { allow: ["custom_allow_always(foo)"], deny: ["custom_deny(bar)"] },
+        customFlag: "keep-me",
+      }),
+    );
+    service.prepareSpawnSpec(dir);
+    const updatedSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as {
+      auth?: { type?: string };
+      customFlag?: string;
+      permissions?: { allow?: string[]; deny?: string[] };
+    };
+    assert.equal(updatedSettings.auth?.type, "oauth-personal");
+    assert.equal(updatedSettings.customFlag, "keep-me");
+    assert.ok(updatedSettings.permissions?.allow?.includes("custom_allow_always(foo)"));
+    assert.ok(updatedSettings.permissions?.deny?.includes("custom_deny(bar)"));
   } finally {
     cleanup();
   }

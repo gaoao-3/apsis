@@ -1217,35 +1217,10 @@ internal fun NewThreadSheet(
     var fallbackEngine by remember { mutableStateOf("pi") }
     val selectedChannel = enabledChannels.find { it.id == selectedChannelId }
     val effectiveEngine = selectedChannel?.driver ?: fallbackEngine
-    var agyAccountId by remember(defaultChannel?.id, preferencesState.agyAccounts, preferencesState.defaultAgyAccountId) {
-        mutableStateOf(
-            defaultChannel?.config?.defaultAccountId?.takeIf { defId ->
-                preferencesState.agyAccounts.any { it.id == defId && it.healthStatus != "disabled" }
-            }
-                ?: preferencesState.defaultAgyAccountId?.takeIf { defId ->
-                    preferencesState.agyAccounts.any { it.id == defId && it.healthStatus != "disabled" }
-                }
-                ?: preferencesState.agyAccounts
-                    .firstOrNull { it.isDefault && it.healthStatus != "disabled" }
-                    ?.id
-                ?: preferencesState.agyAccounts
-                    .firstOrNull { it.healthStatus != "disabled" }
-                    ?.id,
-        )
-    }
     val isDefaultWorktree = preferencesState.preferences.defaultWorkspaceMode == "worktree"
     var worktreeBranch by remember { mutableStateOf(if (isDefaultWorktree) "feat-${(System.currentTimeMillis() / 1000) % 10000}" else "") }
     var creating by remember { mutableStateOf(false) }
     val palette = LocalKeyCodePalette.current
-
-    LaunchedEffect(effectiveEngine, preferencesState.agyAccounts.size) {
-        if (effectiveEngine == "agy" &&
-            preferencesState.agyAccounts.isNotEmpty() &&
-            preferencesState.agyAccounts.all { it.quota == null }
-        ) {
-            store.loadAgyQuotas(force = false)
-        }
-    }
 
     val sheetReveal = rememberSheetReveal(sheetState)
     ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -1307,13 +1282,6 @@ internal fun NewThreadSheet(
                             selected = selectedChannelId == channel.id,
                             onClick = {
                                 selectedChannelId = channel.id
-                                val defAcc = channel.config.defaultAccountId
-                                if (channel.driver == "agy" &&
-                                    !defAcc.isNullOrBlank() &&
-                                    preferencesState.agyAccounts.any { it.id == defAcc && it.healthStatus != "disabled" }
-                                ) {
-                                    agyAccountId = defAcc
-                                }
                             },
                             label = {
                                 Text(if (channel.isDefault) "${channel.name} · 默认" else channel.name)

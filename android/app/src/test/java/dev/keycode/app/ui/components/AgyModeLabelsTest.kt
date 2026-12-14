@@ -13,6 +13,7 @@ class AgyModeLabelsTest {
         assertEquals("自动", agyModeLabel("auto", "Auto"))
         assertEquals("全放行", agyModeLabel("yolo", "YOLO"))
         assertEquals("快速", agyModeLabel("fast", "Fast"))
+        assertEquals("规划只读", agyModeLabel("plan", "Plan"))
     }
 
     @Test

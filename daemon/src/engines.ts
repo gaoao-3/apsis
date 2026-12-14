@@ -97,8 +97,8 @@ export class EngineRouter {
     const targetEngine: ThreadEngine = resolvedChannel?.driver ?? input.engine ?? summary.engine;
     const targetChannelId = resolvedChannel?.id ?? input.channelId?.trim() ?? targetEngine;
 
-    if (targetEngine === "agy" && this.agy.listAccounts().length === 0) {
-      throw new Error("宿主机没有可用的 Antigravity 账号");
+    if (targetEngine === "agy" && !this.agy.isAvailable()) {
+      throw new Error("宿主机没有可用的 Antigravity 运行时或账号");
     }
 
     const sameEngine = summary.engine === targetEngine;

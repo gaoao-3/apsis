@@ -15,6 +15,8 @@ internal val AGY_MODE_LABELS: Map<String, String> =
         "auto" to "自动",
         "yolo" to "全放行",
         "fast" to "快速",
+        // Claude / Codex 渠道设置共用本映射，保留 plan 中文文案避免回退成裸英文
+        "plan" to "规划只读",
     )
 
 internal val AGY_MODE_DESCRIPTIONS: Map<String, String> =
@@ -25,6 +27,7 @@ internal val AGY_MODE_DESCRIPTIONS: Map<String, String> =
         "auto" to "自动批准编辑与安全命令（不可逆操作仍询问）",
         "yolo" to "自动批准所有工具与命令执行（高风险操作仍受全局权限约束）",
         "fast" to "精简流程、优先速度的执行模式",
+        "plan" to "只读分析与规划方案，不修改工作区文件",
     )
 
 /** 已知 id 用中文名；未知 id 才回退到 daemon/agy 给的名字，最后退到 id 本身。 */

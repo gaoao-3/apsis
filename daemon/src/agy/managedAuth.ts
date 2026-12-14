@@ -321,8 +321,11 @@ export class AntigravityManagedAuthService {
 
   getStatus(): AntigravityAuthStatusSnapshot {
     const cfg = this.runtimeService.getConfig();
-    const signedIn = this.runtimeService.hasSavedCredentials();
+    const hasSaved = this.runtimeService.hasSavedCredentials();
     if (!this.activeFlow) {
+      // 运行期已明确判定 token 失效（markAuthRequired）时，不被磁盘上尚未删除的过期文件反向覆盖为 signedIn=true
+      const signedIn =
+        this.status.phase === "error" && this.status.signedIn === false ? false : hasSaved;
       return {
         ...this.status,
         authMethod: cfg.authMethod,
@@ -336,7 +339,7 @@ export class AntigravityManagedAuthService {
               : "idle",
       };
     }
-    return { ...this.status, signedIn };
+    return { ...this.status, signedIn: hasSaved };
   }
 
   /** 启动单实例 ACP 认证流程；并发调用共享同一次启动，避免孤儿进程泄漏。 */
@@ -395,12 +398,21 @@ export class AntigravityManagedAuthService {
 
     const tokenBackups = forceRelogin && usesBrowser ? this.backupExistingTokens(flowId) : [];
 
-    // 1.5.x 单二进制 `oauth-personal` 走 `--login` 授权码流（浏览器直出授权码，无需不可达的 127.0.0.1 死页）
-    if (spec.isCli && spec.authMethod === "oauth-personal") {
-      return this.startCliCodeLoginFlow(spec, setupCwd, flowId, expiresAt, tokenBackups);
-    }
+    try {
+      // 1.5.x 单二进制 `oauth-personal` 走 `--login` 授权码流（浏览器直出授权码，无需不可达的 127.0.0.1 死页）
+      if (spec.isCli && spec.authMethod === "oauth-personal") {
+        return await this.startCliCodeLoginFlow(spec, setupCwd, flowId, expiresAt, tokenBackups);
+      }
 
-    return this.startAcpAuthenticateFlow(spec, setupCwd, flowId, expiresAt, usesBrowser, tokenBackups);
+      return await this.startAcpAuthenticateFlow(spec, setupCwd, flowId, expiresAt, usesBrowser, tokenBackups);
+    } catch (err) {
+      if (!this.activeFlow || this.activeFlow.flowId !== flowId) {
+        this.restoreTokenBackups(tokenBackups);
+        this.runtimeService.removeProcessTempDir(setupCwd);
+        this.runtimeService.removeProcessTempDir(spec.processTempDir);
+      }
+      throw err;
+    }
   }
 
   /** `1.5.x` 单二进制 Google 个人号登录：`antigravity acp --gemini-dir <profile> --app-data-dir antigravity-acp --login`。 */
@@ -424,6 +436,8 @@ export class AntigravityManagedAuthService {
       detached,
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
+    // 防止登录子进程提前退出时写入 stdin 触发未捕获 EPIPE 导致守护进程崩溃
+    child.stdin.on("error", () => {});
 
     let verifyProc: AgyAcpProcess | null = null;
     const stopAll = () => {
@@ -452,7 +466,14 @@ export class AntigravityManagedAuthService {
       setupCwd,
       stopProcess: stopAll,
       submitCode: (value: string) => {
-        child.stdin.write(`${value}\n`);
+        if (child.stdin.destroyed || !child.stdin.writable) {
+          throw new Error("Antigravity 登录进程已关闭，请重新发起登录。");
+        }
+        child.stdin.write(`${value}\n`, (err) => {
+          if (err && !flow.cancelled && this.activeFlow === flow) {
+            this.failFlow(flowId, `提交授权码失败: ${err.message}`);
+          }
+        });
       },
       probeSessionId: null,
       pendingUrl: null,
@@ -472,13 +493,17 @@ export class AntigravityManagedAuthService {
       message: "正在向 Antigravity 请求 Google 登录链接...",
     };
 
-    let outputBuf = "";
-    const handleOutput = (chunk: string) => {
+    // stdout/stderr 各自按行缓冲，避免长 OAuth URL 跨 chunk 被提前截断误判
+    const tailLines: string[] = [];
+    const processCompleteLine = (line: string) => {
       if (flow.cancelled || this.activeFlow !== flow) return;
-      outputBuf += chunk;
-      if (outputBuf.length > 32_768) outputBuf = outputBuf.slice(-16_384);
+      const trimmed = line.trim();
+      if (trimmed) {
+        tailLines.push(trimmed);
+        if (tailLines.length > 20) tailLines.shift();
+      }
       if (flow.pendingUrl) return;
-      const match = GOOGLE_AUTH_URL_IN_TEXT_RE.exec(outputBuf);
+      const match = GOOGLE_AUTH_URL_IN_TEXT_RE.exec(line);
       if (!match?.[0]) return;
       try {
         const parsed = parseAntigravityAuthorizationUrl(match[0], "code");
@@ -500,10 +525,28 @@ export class AntigravityManagedAuthService {
       }
     };
 
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", handleOutput);
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", handleOutput);
+    const attachLineReader = (stream: NodeJS.ReadableStream) => {
+      let pending = "";
+      stream.setEncoding("utf8");
+      stream.on("data", (chunk: string) => {
+        pending += chunk;
+        if (pending.length > 32_768) pending = pending.slice(-16_384);
+        const lines = pending.split(/\r?\n/);
+        pending = lines.pop() ?? "";
+        for (const line of lines) {
+          processCompleteLine(line);
+        }
+      });
+      stream.on("end", () => {
+        if (pending) {
+          const rest = pending;
+          pending = "";
+          processCompleteLine(rest);
+        }
+      });
+    };
+    attachLineReader(child.stdout);
+    attachLineReader(child.stderr);
 
     const loginDone = new Promise<void>((resolve, reject) => {
       child.on("error", (err) => reject(new Error(`启动 Antigravity 登录进程失败: ${err.message}`)));
@@ -511,7 +554,7 @@ export class AntigravityManagedAuthService {
         if (code === 0) {
           resolve();
         } else {
-          const tail = outputBuf.trim().split(/\r?\n/).slice(-3).join(" ").trim();
+          const tail = tailLines.slice(-3).join(" ").trim();
           reject(new Error(tail || `Antigravity 登录进程异常退出 (code=${code ?? "-"} signal=${signal ?? "-"})`));
         }
       });
@@ -857,10 +900,12 @@ export class AntigravityManagedAuthService {
   private restoreTokenBackups(backups: readonly TokenBackupEntry[]): void {
     for (const entry of backups) {
       try {
-        if (!fs.existsSync(entry.originalPath) && fs.existsSync(entry.backupPath)) {
+        if (fs.existsSync(entry.backupPath)) {
+          // 无论失败的新登录是否已写出坏 token，回滚时都无条件覆盖还原旧账号备份
+          if (process.platform === "win32") {
+            fs.rmSync(entry.originalPath, { force: true });
+          }
           fs.renameSync(entry.backupPath, entry.originalPath);
-        } else {
-          fs.rmSync(entry.backupPath, { force: true });
         }
       } catch {
         /* best effort */

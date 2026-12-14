@@ -446,7 +446,9 @@ internal fun AntigravityManagedPanel(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val signedIn = auth?.signedIn == true || runtime?.signedIn == true
+            val signedIn = auth?.signedIn ?: (runtime?.signedIn == true)
+            val activeAuthMethod = auth?.authMethod ?: runtime?.config?.authMethod
+            val activeOption = AUTH_METHOD_OPTIONS.find { it.id == activeAuthMethod } ?: AUTH_METHOD_OPTIONS.first()
             val selectedOption = AUTH_METHOD_OPTIONS.find { it.id == authMethodDraft } ?: AUTH_METHOD_OPTIONS.first()
 
             Row(
@@ -465,7 +467,7 @@ internal fun AntigravityManagedPanel(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = if (signedIn) "已登录 · ${selectedOption.label}" else "未登录 · 请选择认证方式",
+                        text = if (signedIn) "已登录 · ${activeOption.label}" else "未登录 · 请选择认证方式",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = if (signedIn) MaterialTheme.colorScheme.onSurface else palette.secondaryText,
                     )
@@ -721,7 +723,7 @@ internal fun AntigravityManagedPanel(
             auth = auth,
             onDismiss = {
                 showAuthDialog = false
-                if (auth.phase in setOf("starting", "waiting")) {
+                if (auth.phase in setOf("starting", "waiting", "verifying")) {
                     scope.launch { store.cancelAntigravityAuth() }
                 }
             },
@@ -795,15 +797,17 @@ private fun AntigravityManagedAuthDialog(
 
                 val url = auth.authorizationUrl
                 if (url.isNullOrBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = auth.message ?: "正在向托管运行时请求登录链接…",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                    if (auth.phase != "error") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = auth.message ?: "正在向托管运行时请求登录链接…",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 } else {
                     Row(
@@ -817,6 +821,9 @@ private fun AntigravityManagedAuthDialog(
                                     parsed != null &&
                                         parsed.scheme.equals("https", ignoreCase = true) &&
                                         parsed.host.equals("accounts.google.com", ignoreCase = true) &&
+                                        parsed.userInfo.isNullOrEmpty() &&
+                                        parsed.port == -1 &&
+                                        parsed.fragment.isNullOrEmpty() &&
                                         (parsed.path == "/o/oauth2/v2/auth" || parsed.path == "/o/oauth2/auth")
                                 if (!isTrustedGoogleOAuth) {
                                     Toast.makeText(context, "登录链接未通过安全域名校验，已拒绝打开", Toast.LENGTH_SHORT).show()
@@ -877,9 +884,10 @@ private fun AntigravityManagedAuthDialog(
                     }
                 }
 
-                if (!errorText.isNullOrBlank()) {
+                val displayError = errorText ?: auth.message?.takeIf { auth.phase == "error" }
+                if (!displayError.isNullOrBlank()) {
                     Text(
-                        text = errorText.orEmpty(),
+                        text = displayError,
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.danger,
                     )

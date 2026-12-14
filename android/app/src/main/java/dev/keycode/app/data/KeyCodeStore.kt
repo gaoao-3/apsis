@@ -66,6 +66,10 @@ data class KeyCodeUiState(
     val disabledAgyAccounts: List<AgyAccountInfo> = emptyList(),
     val defaultAgyAccountId: String? = null,
     val agyAccountBusyIds: Set<String> = emptySet(),
+    /** 单实例 Antigravity 托管运行时状态与 ACP 认证状态。 */
+    val antigravityRuntime: AntigravityRuntimeStatus? = null,
+    val antigravityAuth: AntigravityAuthStatus? = null,
+    val antigravityRuntimeBusy: Boolean = false,
     val agyQuotaRefreshingAll: Boolean = false,
     val agyQuotaRefreshingIds: Set<String> = emptySet(),
     val agyQuotaRefreshIntervalMinutes: Int = 30,
@@ -2233,6 +2237,152 @@ class KeyCodeStore(private val appContext: Context) {
                     ?: cur.agyQuotaRefreshIntervalMinutes,
                 channels = res.channels ?: cur.channels,
             )
+        }
+    }
+
+    // ── 单实例 Antigravity 托管运行时与 ACP 原生认证 ──
+
+    suspend fun refreshAntigravityRuntime(): Result<AntigravityRuntimeResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.getAntigravityRuntime(creds)
+            _state.update {
+                it.copy(
+                    antigravityRuntime = res.runtime,
+                    antigravityAuth = res.auth ?: it.antigravityAuth,
+                )
+            }
+            res
+        }
+    }
+
+    suspend fun installAntigravityRuntime(): Result<AntigravityRuntimeResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.installAntigravityRuntime(creds)
+            _state.update { it.copy(antigravityRuntime = res.runtime) }
+            res
+        }
+    }
+
+    suspend fun cancelAntigravityRuntimeInstall(): Result<AntigravityCancelInstallResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.cancelAntigravityRuntimeInstall(creds)
+            _state.update { it.copy(antigravityRuntime = res.runtime) }
+            res
+        }
+    }
+
+    suspend fun uninstallAntigravityRuntime(): Result<AntigravityRuntimeResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(antigravityRuntimeBusy = true) }
+        return try {
+            runCatching {
+                val res = api.uninstallAntigravityRuntime(creds)
+                _state.update { it.copy(antigravityRuntime = res.runtime) }
+                res
+            }
+        } finally {
+            _state.update { it.copy(antigravityRuntimeBusy = false) }
+        }
+    }
+
+    suspend fun updateAntigravityRuntimeConfig(
+        binaryPath: String? = null,
+        authMethod: String? = null,
+        apiKey: String? = null,
+        clearApiKey: Boolean = false,
+        gcpProject: String? = null,
+        gcpLocation: String? = null,
+    ): Result<AntigravityRuntimeResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(antigravityRuntimeBusy = true) }
+        return try {
+            runCatching {
+                val res =
+                    api.updateAntigravityRuntimeConfig(
+                        creds = creds,
+                        binaryPath = binaryPath,
+                        authMethod = authMethod,
+                        apiKey = apiKey,
+                        clearApiKey = clearApiKey,
+                        gcpProject = gcpProject,
+                        gcpLocation = gcpLocation,
+                    )
+                _state.update {
+                    it.copy(
+                        antigravityRuntime = res.runtime,
+                        antigravityAuth = res.auth ?: it.antigravityAuth,
+                    )
+                }
+                res
+            }
+        } finally {
+            _state.update { it.copy(antigravityRuntimeBusy = false) }
+        }
+    }
+
+    suspend fun refreshAntigravityAuthStatus(): Result<AntigravityAuthResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.getAntigravityAuthStatus(creds)
+            _state.update {
+                it.copy(
+                    antigravityAuth = res.auth,
+                    antigravityRuntime = res.runtime ?: it.antigravityRuntime,
+                )
+            }
+            res
+        }
+    }
+
+    suspend fun startAntigravityAuth(): Result<AntigravityAuthResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.startAntigravityAuth(creds)
+            _state.update { it.copy(antigravityAuth = res.auth) }
+            res
+        }
+    }
+
+    suspend fun submitAntigravityAuthCallback(
+        flowId: String?,
+        callbackUrl: String,
+    ): Result<AntigravityAuthResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.submitAntigravityAuthCallback(creds, flowId, callbackUrl)
+            _state.update { it.copy(antigravityAuth = res.auth) }
+            res
+        }
+    }
+
+    suspend fun cancelAntigravityAuth(): Result<AntigravityAuthResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.cancelAntigravityAuth(creds)
+            _state.update { it.copy(antigravityAuth = res.auth) }
+            res
+        }
+    }
+
+    suspend fun logoutAntigravityAuth(): Result<AntigravityAuthResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        _state.update { it.copy(antigravityRuntimeBusy = true) }
+        return try {
+            runCatching {
+                val res = api.logoutAntigravityAuth(creds)
+                _state.update {
+                    it.copy(
+                        antigravityAuth = res.auth,
+                        antigravityRuntime = res.runtime ?: it.antigravityRuntime,
+                    )
+                }
+                res
+            }
+        } finally {
+            _state.update { it.copy(antigravityRuntimeBusy = false) }
         }
     }
 

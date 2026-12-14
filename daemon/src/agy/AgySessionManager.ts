@@ -70,6 +70,11 @@ import {
   watchAgyTurnOutcome,
 } from "./turnOutcome.ts";
 import {
+  antigravityNeedsDisableRunWorkflow,
+  AntigravityManagedRuntimeService,
+} from "./managedRuntime.ts";
+import { AntigravityManagedAuthService } from "./managedAuth.ts";
+import {
   buildAgyEditPatch,
   extractAgyEditTargetPath,
   isAgySnippetPatch,
@@ -1159,6 +1164,8 @@ interface ManagedAgySession {
   accountId: string | null;
   /** 本进程使用的影子 HOME（null 表示宿主机默认 HOME），供只读轨迹核对定位 `.db`。 */
   homePath?: string | null;
+  /** 托管运行时独立 `GEMINI_HOME`（非空时轨迹库位于 `<profileDir>/antigravity-acp/conversations/`）。 */
+  profileDir?: string | null;
   modelId: string | null;
   lastActivityAt: number;
   activeTurn: ActiveTurn | null;
@@ -1206,6 +1213,10 @@ export class AgySessionManager {
   private readonly health: AgyAccountHealthStore;
   private readonly meta: AgyAccountMetaStore;
   private readonly quota: AgyQuotaService;
+  /** 单实例 Antigravity 托管运行时服务（默认优先使用官方 `agy_acp_server.par`，支持自定义二进制）。 */
+  readonly managedRuntime: AntigravityManagedRuntimeService;
+  /** 单实例 Antigravity ACP 原生认证服务（支持 OAuth 远程回跳、API Key、Vertex AI、Enterprise）。 */
+  readonly managedAuth: AntigravityManagedAuthService;
   private quotaRefreshTimer: NodeJS.Timeout | null = null;
   private quotaInitialTimer: NodeJS.Timeout | null = null;
   private quotaAutoRefreshStarted = false;
@@ -1239,8 +1250,30 @@ export class AgySessionManager {
       dataDir: config.dataDir,
       resolveRuntime: () => this.resolveAgyRuntime(),
     });
+    this.managedRuntime = new AntigravityManagedRuntimeService({
+      dataDir: config.dataDir,
+      onBeforeRuntimeStop: () => this.disposeAllSessions(),
+    });
+    this.managedAuth = new AntigravityManagedAuthService({
+      runtimeService: this.managedRuntime,
+      cwd: config.dataDir,
+      onBeforeAuthOrLogout: () => this.disposeAllSessions(),
+      onAuthenticated: () => {
+        this.modelCache = null;
+      },
+      onSignedOut: () => {
+        this.modelCache = null;
+      },
+    });
     this.reaper = setInterval(() => this.reapIdle(), 60_000);
     this.reaper.unref();
+  }
+
+  /** 回收当前所有活跃的 Antigravity 会话进程（用于卸载运行时、切换认证方式或登出前释放锁）。 */
+  disposeAllSessions(): void {
+    for (const threadId of [...this.sessions.keys()]) {
+      this.disposeSession(threadId);
+    }
   }
 
   private isAccountBlocked(accountId: string): boolean {
@@ -2157,52 +2190,90 @@ export class AgySessionManager {
       this.killSessionResources(existing);
     }
 
-    const accountId =
-      summary.agyAccount?.trim() ||
-      channel?.config.defaultAccountId?.trim() ||
-      this.config.agyDefaultAccount?.trim() ||
-      this.getDefaultAccountId() ||
-      null;
-    const account = accountId ? findAgyAccount(this.config.agyAccountsDir, accountId) : null;
-    if (accountId && !account) {
-      const disabled = findAgyAccount(this.config.agyDisabledAccountsDir, accountId);
-      if (disabled) {
-        throw new Error(`Antigravity 账号已停用: ${disabled.email}，请先在渠道设置中启用或切换账号`);
+    const managedInstallation = this.managedRuntime.resolveInstallation();
+    const useManagedRuntime = managedInstallation !== null;
+    const managedSpec = useManagedRuntime
+      ? this.managedRuntime.prepareSpawnSpec(
+          cwd,
+          buildArtifactProcessEnv(this.config, threadId, cwd, {}),
+        )
+      : null;
+
+    let accountId: string | null = null;
+    let account: ReturnType<typeof findAgyAccount> = null;
+    let runtime = { binPath: this.config.agyBin, extraArgs: [] as string[], env: {} as Record<string, string> };
+
+    if (!useManagedRuntime) {
+      accountId =
+        summary.agyAccount?.trim() ||
+        channel?.config.defaultAccountId?.trim() ||
+        this.config.agyDefaultAccount?.trim() ||
+        this.getDefaultAccountId() ||
+        null;
+      account = accountId ? findAgyAccount(this.config.agyAccountsDir, accountId) : null;
+      if (accountId && !account) {
+        const disabled = findAgyAccount(this.config.agyDisabledAccountsDir, accountId);
+        if (disabled) {
+          throw new Error(`Antigravity 账号已停用: ${disabled.email}，请先在渠道设置中启用或切换账号`);
+        }
+        throw new Error(`Antigravity 账号不存在: ${accountId}`);
       }
-      throw new Error(`Antigravity 账号不存在: ${accountId}`);
+      if (channel && this.channels) {
+        const resolved = this.channels.resolveRuntime(channel);
+        runtime = {
+          binPath: resolved.binPath,
+          extraArgs: [...resolved.extraArgs],
+          env: { ...resolved.env },
+        };
+      }
     }
 
-    const runtime =
-      channel && this.channels
-        ? this.channels.resolveRuntime(channel)
-        : { binPath: this.config.agyBin, extraArgs: [], env: {} };
-
-    const procEnv = buildArtifactProcessEnv(this.config, threadId, cwd, runtime.env);
+    const legacyProcEnv = managedSpec
+      ? null
+      : buildArtifactProcessEnv(this.config, threadId, cwd, runtime.env);
+    const procEnv: NodeJS.ProcessEnv = managedSpec ? managedSpec.env : legacyProcEnv!;
     // 先探测版本号再起子进程，避免 await 期间子进程提前退出时回调读到未初始化的 managed。
-    const agyVersion = await this.resolveAgyVersion(runtime.binPath, procEnv);
+    const agyVersion = managedSpec
+      ? managedSpec.version ?? (managedSpec.isCli ? await this.resolveAgyVersion(managedSpec.bin, procEnv) : null)
+      : await this.resolveAgyVersion(runtime.binPath, procEnv);
     assertCurrentEpoch();
 
     // 回调只会在子进程启动之后的事件循环里触发，此时 managed 已同步赋值。
     let managed!: ManagedAgySession;
-    const proc = new AgyAcpProcess({
-      bin: runtime.binPath,
-      cwd,
-      home: account?.homePath ?? null,
-      extraArgs: [
-        ...runtime.extraArgs,
-        // 可选：会话级 worker 隔离，单个会话崩掉不连坐其它会话。
-        ...(this.config.agyProcessPerSession ? ["--process-per-session"] : []),
-      ],
-      env: procEnv,
-      onNotification: (method, params) => {
-        if (managed) this.onNotification(managed, method, params);
-      },
-      onRequest: (method, params) =>
-        managed ? this.onAgentRequest(managed, method, params) : Promise.resolve({}),
-      onExit: (reason) => {
-        if (managed) this.onProcessExit(managed, reason);
-      },
-    });
+    const proc = managedSpec
+      ? new AgyAcpProcess({
+          bin: managedSpec.bin,
+          cwd,
+          args: managedSpec.args,
+          rawEnv: managedSpec.env,
+          onNotification: (method, params) => {
+            if (managed) this.onNotification(managed, method, params);
+          },
+          onRequest: (method, params) =>
+            managed ? this.onAgentRequest(managed, method, params) : Promise.resolve({}),
+          onExit: (reason) => {
+            if (managed) this.onProcessExit(managed, reason);
+          },
+        })
+      : new AgyAcpProcess({
+          bin: runtime.binPath,
+          cwd,
+          home: account?.homePath ?? null,
+          extraArgs: [
+            ...runtime.extraArgs,
+            // 可选：会话级 worker 隔离，单个会话崩掉不连坐其它会话。
+            ...(this.config.agyProcessPerSession ? ["--process-per-session"] : []),
+          ],
+          env: legacyProcEnv ?? undefined,
+          onNotification: (method, params) => {
+            if (managed) this.onNotification(managed, method, params);
+          },
+          onRequest: (method, params) =>
+            managed ? this.onAgentRequest(managed, method, params) : Promise.resolve({}),
+          onExit: (reason) => {
+            if (managed) this.onProcessExit(managed, reason);
+          },
+        });
     // 协议细节交给 AcpSessionRuntime（对齐 T3 的分层：runtime 只认协议，provider 差异在 profile 里）。
     const acpRuntime = new AcpSessionRuntime(proc, {
       clientInfo: buildAgyClientInfo(agyVersion),
@@ -2211,9 +2282,17 @@ export class AgySessionManager {
         terminal: false,
         elicitation: { form: {} },
       },
-      sessionMeta: ({ contextSeed }) => ({
-        antigravity: { systemPrompt: { append: buildAgySystemPromptAppend(contextSeed) } },
-      }),
+      sessionMeta: ({ contextSeed, initResult }) => {
+        const effectiveVersion = initResult?.agentInfo?.version ?? agyVersion;
+        return {
+          antigravity: {
+            ...(antigravityNeedsDisableRunWorkflow(effectiveVersion)
+              ? { disabledTools: ["run_workflow"] }
+              : {}),
+            systemPrompt: { append: buildAgySystemPromptAppend(contextSeed) },
+          },
+        };
+      },
       promptTimeoutMs: PROMPT_TIMEOUT_MS,
       onWarn: (message) => console.warn(`[AgySessionManager] ${message}`),
     });
@@ -2226,7 +2305,8 @@ export class AgySessionManager {
       sessionId: null,
       cwd,
       accountId,
-      homePath: account?.homePath ?? null,
+      homePath: managedSpec ? null : (account?.homePath ?? null),
+      profileDir: managedSpec ? managedSpec.profileDir : null,
       modelId: null,
       lastActivityAt: Date.now(),
       activeTurn: null,
@@ -2251,6 +2331,11 @@ export class AgySessionManager {
     try {
       await acpRuntime.initialize();
       assertCurrentEpoch();
+      // 托管版 `agy_acp_server.par` 需要先发 ACP `authenticate` 选定凭据源（对应 T3 authenticateEagerly）。
+      if (managedSpec && !managedSpec.isCli) {
+        await acpRuntime.authenticate(managedSpec.authMethod, 30_000);
+        assertCurrentEpoch();
+      }
       managed.promptCapabilities = acpRuntime.capabilities;
 
       // 恢复优先（resume → load 回落），两者都失败时 runtime 会新建会话。
@@ -2579,7 +2664,11 @@ export class AgySessionManager {
 
     const promptSessionId = managed.sessionId;
     if (!promptSessionId) throw new Error("会话尚未建立");
-    const turnOutcome = watchAgyTurnOutcome(managed.homePath ?? null, promptSessionId);
+    const turnOutcome = watchAgyTurnOutcome(
+      managed.homePath ?? null,
+      promptSessionId,
+      managed.profileDir ?? null,
+    );
     const promptRequest: Promise<AcpPromptResult> = managed.runtime
       ? managed.runtime.prompt({
           sessionId: promptSessionId,

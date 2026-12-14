@@ -1838,12 +1838,6 @@ private fun GeminiWelcomeCanvas(
                 return@launch
             }
             val effectiveEngine = defaultChannel?.driver ?: "pi"
-            val agyAccount =
-                if (effectiveEngine == "agy") {
-                    defaultChannel?.config?.defaultAccountId ?: state.defaultAgyAccountId
-                } else {
-                    null
-                }
             runCatching {
                 store.api.createThread(
                     creds = creds,
@@ -1851,7 +1845,7 @@ private fun GeminiWelcomeCanvas(
                     title = trimmed.take(32),
                     engine = effectiveEngine,
                     channelId = defaultChannel?.id,
-                    agyAccount = agyAccount,
+                    agyAccount = null,
                 )
             }.onSuccess { created ->
                 heroText = ""

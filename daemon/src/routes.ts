@@ -412,6 +412,101 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json(ctx.engines.getCachedCatalog());
   });
 
+  // ── 单实例 Antigravity 托管运行时与 ACP 原生认证（T3 风格，脱离多账号影子 HOME） ──
+
+  app.get("/api/antigravity/runtime", (c) => {
+    return c.json({
+      runtime: ctx.engines.getAntigravityManagedRuntime().getStatus(),
+      auth: ctx.engines.getAntigravityManagedAuth().getStatus(),
+    });
+  });
+
+  app.post("/api/antigravity/runtime/install", (c) => {
+    const rt = ctx.engines.getAntigravityManagedRuntime();
+    try {
+      // 下载 100~320MB 属于长任务，异步启动并立即返回进度快照，前端轮询 GET /api/antigravity/runtime。
+      void rt.startInstall().catch(() => {});
+      return c.json({ runtime: rt.getStatus() }, 202);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "启动托管运行时安装失败" }, 400);
+    }
+  });
+
+  app.post("/api/antigravity/runtime/install/cancel", (c) => {
+    const rt = ctx.engines.getAntigravityManagedRuntime();
+    const cancelled = rt.cancelInstall();
+    return c.json({ cancelled, runtime: rt.getStatus() });
+  });
+
+  app.delete("/api/antigravity/runtime", async (c) => {
+    const rt = ctx.engines.getAntigravityManagedRuntime();
+    const status = await rt.uninstallManaged();
+    return c.json({ runtime: status });
+  });
+
+  app.put("/api/antigravity/runtime/config", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      binaryPath?: string;
+      authMethod?: "oauth-personal" | "oauth-business" | "gemini-api-key" | "agent-platform";
+      apiKey?: string | null;
+      gcpProject?: string;
+      gcpLocation?: string;
+    };
+    const rt = ctx.engines.getAntigravityManagedRuntime();
+    try {
+      const runtime = await rt.updateConfig(body);
+      return c.json({
+        runtime,
+        auth: ctx.engines.getAntigravityManagedAuth().getStatus(),
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "更新 Antigravity 运行时配置失败" }, 400);
+    }
+  });
+
+  app.get("/api/antigravity/auth", (c) => {
+    return c.json({ auth: ctx.engines.getAntigravityManagedAuth().getStatus() });
+  });
+
+  app.post("/api/antigravity/auth/start", async (c) => {
+    try {
+      const auth = await ctx.engines.getAntigravityManagedAuth().startAuth();
+      return c.json({ auth });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "启动 Antigravity 认证失败" }, 400);
+    }
+  });
+
+  app.post("/api/antigravity/auth/callback", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { flowId?: string; callbackUrl?: string };
+    const callbackUrl = typeof body.callbackUrl === "string" ? body.callbackUrl.trim() : "";
+    if (!callbackUrl) {
+      return c.json({ error: "请粘贴完整的 127.0.0.1 登录回跳链接" }, 400);
+    }
+    try {
+      const auth = await ctx.engines
+        .getAntigravityManagedAuth()
+        .submitCallback(body.flowId?.trim() || undefined, callbackUrl);
+      return c.json({ auth });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "提交登录回调失败" }, 400);
+    }
+  });
+
+  app.post("/api/antigravity/auth/cancel", (c) => {
+    const auth = ctx.engines.getAntigravityManagedAuth().cancelAuth();
+    return c.json({ auth });
+  });
+
+  app.post("/api/antigravity/auth/logout", async (c) => {
+    const auth = await ctx.engines.getAntigravityManagedAuth().logout();
+    return c.json({
+      auth,
+      runtime: ctx.engines.getAntigravityManagedRuntime().getStatus(),
+    });
+  });
+
+  // ── 兼容旧版多账号接口（第二步清理 Android 多账号 UI 时再统一移除） ──
   app.get("/api/antigravity/accounts", (c) => {
     return c.json(buildAgyAccountsPayload(ctx));
   });

@@ -239,82 +239,11 @@ fun EngineSwitchSheet(
             }
 
             if (selectedDriver == "agy") {
-                if (usableAccounts.isEmpty()) {
-                    Text(
-                        text = "宿主机没有可用的 Antigravity 账号。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.danger,
-                    )
-                } else {
-                    Text(
-                        text = "使用的 Antigravity 账号",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 210.dp)
-                                .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        for (item in usableAccounts) {
-                            val quotaSummary = summarizeAgyAccountQuota(item.quota)
-                            val minFraction = minAgyQuotaFraction(item.quota)
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .selectable(selected = account == item.id) { account = item.id }
-                                        .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(
-                                    selected = account == item.id,
-                                    onClick = { account = item.id },
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text =
-                                            buildString {
-                                                if (item.healthStatus == "ok") append("✓ ")
-                                                append(item.displayName())
-                                                if (item.isDefault) append(" · 默认")
-                                            },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (!item.label.isNullOrBlank() && item.label.trim() != item.email) {
-                                        Text(
-                                            text = item.email,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (quotaSummary != null) {
-                                        Text(
-                                            text = quotaSummary,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color =
-                                                if (minFraction != null) {
-                                                    quotaLevelColor(minFraction, palette)
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                Text(
+                    text = "使用单实例 Antigravity 托管运行时（可在设置 → Antigravity 中管理运行时与登录）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             if (selectedDriver != currentEngine) {
@@ -355,14 +284,11 @@ fun EngineSwitchSheet(
                     onSwitch(
                         selectedChannel?.id,
                         selectedDriver,
-                        if (selectedDriver == "agy") account else null,
+                        null,
                         carryHistory,
                     )
                 },
-                enabled =
-                    !isBusy &&
-                        (selectedChannel?.enabled ?: true) &&
-                        !(selectedDriver == "agy" && usableAccounts.isEmpty()),
+                enabled = !isBusy && (selectedChannel?.enabled ?: true),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().springPress(targetScale = 0.96f),
             ) {

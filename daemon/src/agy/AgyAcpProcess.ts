@@ -44,16 +44,26 @@ interface PendingCall {
   readonly timer: NodeJS.Timeout;
 }
 
+export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
+  "Open the following link to authenticate the ACP server: ";
+export const ANTIGRAVITY_AUTH_BROWSER_MARKER = "__KEYCODE_ANTIGRAVITY_AUTH_URL__";
+
 export interface AgyAcpOptions {
   readonly bin: string;
   readonly cwd: string;
   /** 影子 HOME；不传则沿用守护进程自己的 HOME。 */
   readonly home?: string | null;
+  /** 若提供则完整覆盖子进程参数（如托管版 `["--uid="]` / `[]`）；不传则走 `["acp", ...extraArgs]`。 */
+  readonly args?: readonly string[];
   readonly extraArgs?: readonly string[];
+  /** 若提供则作为完整隔离环境变量直传（托管模式）；否则基于宿主机清洗并合并 `env`。 */
+  readonly rawEnv?: NodeJS.ProcessEnv;
   readonly env?: Readonly<Record<string, string>>;
   readonly onNotification?: (method: string, params: unknown) => void;
   /** Agent → Client 请求（如 `session/request_permission`），返回值作为 JSON-RPC result。 */
   readonly onRequest?: (method: string, params: unknown) => Promise<unknown>;
+  /** 认证流程捕获到 Google OAuth 授权链接（来自 stdout 前缀或 BROWSER helper 的 stderr 标记）。 */
+  readonly onAuthorizationUrl?: (url: string) => void;
   readonly onExit?: (reason: string) => void;
 }
 
@@ -68,6 +78,7 @@ export class AgyAcpProcess {
   private readonly pending = new Map<number | string, PendingCall>();
   private nextId = 1;
   private buffer = "";
+  private stderrLineBuffer = "";
   private stderrTail = "";
   private closed = false;
   private treeReaped = false;
@@ -76,13 +87,15 @@ export class AgyAcpProcess {
   constructor(options: AgyAcpOptions) {
     this.options = options;
     let env: NodeJS.ProcessEnv;
-    if (options.home) {
+    if (options.rawEnv) {
+      env = { ...options.rawEnv };
+    } else if (options.home) {
       logShadowHomePluginSync(options.home, prepareShadowHome(options.home, { extraEnv: options.env }), "agy acp");
       env = buildShadowEnv(options.home, { extraEnv: options.env });
     } else {
       env = stripAgyHostAuthEnv(process.env, options.env);
     }
-    const args = ["acp", ...(options.extraArgs ?? [])];
+    const args = options.args ? [...options.args] : ["acp", ...(options.extraArgs ?? [])];
     this.detached = process.platform !== "win32";
 
     this.child = spawn(options.bin, args, {
@@ -96,6 +109,7 @@ export class AgyAcpProcess {
     this.child.stdout.on("data", (chunk: string) => this.onData(chunk));
     this.child.stderr.setEncoding("utf8");
     this.child.stderr.on("data", (chunk: string) => {
+      this.scanStderrForAuthUrl(chunk);
       this.stderrTail += chunk;
       if (this.stderrTail.length > MAX_STDERR_TAIL_CHARS) {
         this.stderrTail = this.stderrTail.slice(-MAX_STDERR_TAIL_CHARS);
@@ -190,7 +204,47 @@ export class AgyAcpProcess {
     }
   }
 
+  private scanStderrForAuthUrl(chunk: string): void {
+    if (!this.options.onAuthorizationUrl) return;
+    this.stderrLineBuffer += chunk;
+    let start = 0;
+    let idx: number;
+    while ((idx = this.stderrLineBuffer.indexOf("\n", start)) >= 0) {
+      const line = this.stderrLineBuffer.slice(start, idx).trim();
+      start = idx + 1;
+      this.tryEmitAuthUrlLine(line);
+    }
+    if (start > 0) {
+      this.stderrLineBuffer = this.stderrLineBuffer.slice(start);
+    } else if (this.stderrLineBuffer.length > 32_768) {
+      this.stderrLineBuffer = this.stderrLineBuffer.slice(-16_384);
+    }
+  }
+
+  private tryEmitAuthUrlLine(line: string): boolean {
+    if (!this.options.onAuthorizationUrl || !line) return false;
+    if (line.startsWith(ANTIGRAVITY_AUTH_STDOUT_PREFIX)) {
+      const url = line.slice(ANTIGRAVITY_AUTH_STDOUT_PREFIX.length).trim();
+      if (url) this.options.onAuthorizationUrl(url);
+      return true;
+    }
+    if (line.startsWith(ANTIGRAVITY_AUTH_BROWSER_MARKER)) {
+      const raw = line.slice(ANTIGRAVITY_AUTH_BROWSER_MARKER.length).trim();
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (typeof parsed === "string" && parsed.trim()) {
+          this.options.onAuthorizationUrl(parsed.trim());
+        }
+      } catch {
+        /* ignore malformed marker */
+      }
+      return true;
+    }
+    return false;
+  }
+
   private dispatch(line: string): void {
+    if (this.tryEmitAuthUrlLine(line)) return;
     let message: JsonRpcMessage;
     try {
       message = JSON.parse(line) as JsonRpcMessage;

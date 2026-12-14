@@ -1718,3 +1718,75 @@ data class AgentUpdateAllResponse(
     val results: List<AgentUpdateActionResult> = emptyList(),
     val overview: AgentUpdatesOverview = AgentUpdatesOverview(),
 )
+
+// ── 单实例 Antigravity 托管运行时与 ACP 原生认证 ──
+
+@Immutable
+@Serializable
+data class AntigravityManagedConfig(
+    val binaryPath: String = "",
+    val authMethod: String = "oauth-personal",
+    val gcpProject: String = "",
+    val gcpLocation: String = "",
+    val hasApiKey: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class AntigravityInstallProgress(
+    val phase: String = "idle",
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val percent: Int = 0,
+    val message: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AntigravityRuntimeStatus(
+    val source: String = "uninstalled",
+    val installed: Boolean = false,
+    val managedInstalled: Boolean = false,
+    val managedVersion: String = "1.4.5",
+    val activeVersion: String? = null,
+    val executablePath: String? = null,
+    val harnessPath: String? = null,
+    val profileDir: String = "",
+    val signedIn: Boolean = false,
+    val platformSupported: Boolean = true,
+    val downloadBytes: Long? = null,
+    val config: AntigravityManagedConfig = AntigravityManagedConfig(),
+    val install: AntigravityInstallProgress = AntigravityInstallProgress(),
+    val configIssue: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AntigravityAuthStatus(
+    val phase: String = "idle",
+    val flowId: String? = null,
+    val authMethod: String = "oauth-personal",
+    val usesBrowser: Boolean = true,
+    val signedIn: Boolean = false,
+    val authorizationUrl: String? = null,
+    val expiresAt: String? = null,
+    val message: String? = null,
+)
+
+@Serializable
+data class AntigravityRuntimeResponse(
+    val runtime: AntigravityRuntimeStatus = AntigravityRuntimeStatus(),
+    val auth: AntigravityAuthStatus? = null,
+)
+
+@Serializable
+data class AntigravityCancelInstallResponse(
+    val cancelled: Boolean = false,
+    val runtime: AntigravityRuntimeStatus = AntigravityRuntimeStatus(),
+)
+
+@Serializable
+data class AntigravityAuthResponse(
+    val auth: AntigravityAuthStatus = AntigravityAuthStatus(),
+    val runtime: AntigravityRuntimeStatus? = null,
+)

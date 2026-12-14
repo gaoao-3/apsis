@@ -2415,3 +2415,105 @@ test("onNotification 过滤 isReplay / 串台 sessionId / 握手前重放噪音�
     cleanup();
   }
 });
+
+test("AgySessionManager 默认优先使用已安装的托管版 agy_acp_server.par，自动 authenticate 并禁用 run_workflow", async () => {
+  const testCtx = makeTestManager();
+  try {
+    const capturedPath = path.join(testCtx.dir, "managed-e2e.json");
+    const runtimeDir = path.join(testCtx.dir, "antigravity", "runtime", "1.4.5");
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    const fakePar = path.join(runtimeDir, "agy_acp_server.par");
+    const fakeParScript = path.join(runtimeDir, "fake-managed.mjs");
+    const fakeHarness = path.join(runtimeDir, "localharness_external");
+    fs.writeFileSync(fakeHarness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(
+      fakePar,
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeParScript)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      fakeParScript,
+      `import fs from "node:fs";
+import readline from "node:readline";
+
+const seen = { argv: process.argv.slice(2), geminiHome: process.env.GEMINI_HOME, harness: process.env.ANTIGRAVITY_HARNESS_PATH, requests: [] };
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  seen.requests.push({ method: msg.method, params: msg.params });
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { protocolVersion: 1, agentInfo: { name: "antigravity-acp", version: "1.4.5" } },
+    }) + "\\n");
+    return;
+  }
+  if (msg.method === "authenticate") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-managed-1" } }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    fs.writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify(seen));
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const ws = path.join(testCtx.dir, "ws");
+    fs.mkdirSync(ws, { recursive: true });
+    const thread = testCtx.db.createThread({
+      projectId: null,
+      title: "managed e2e",
+      cwd: ws,
+      engine: "agy",
+    });
+
+    const res = await testCtx.manager.sendMessage({
+      threadId: thread.id,
+      text: "hello managed runtime",
+      mode: "auto",
+    });
+    assert.equal(res.disposition, "started");
+
+    const deadline = Date.now() + 5_000;
+    while (!fs.existsSync(capturedPath) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(fs.existsSync(capturedPath), "应启动托管版 agy_acp_server.par 并完成 prompt");
+
+    const seen = JSON.parse(fs.readFileSync(capturedPath, "utf8")) as {
+      argv: string[];
+      geminiHome: string;
+      harness: string;
+      requests: Array<{ method: string; params: Record<string, unknown> }>;
+    };
+    if (process.platform === "linux") {
+      assert.deepEqual(seen.argv, ["--uid="]);
+    }
+    assert.equal(seen.geminiHome, testCtx.manager.managedRuntime.profileDir);
+    assert.equal(seen.harness, fakeHarness);
+
+    const methods = seen.requests.map((r) => r.method);
+    assert.deepEqual(methods, ["initialize", "authenticate", "session/new", "session/prompt"]);
+    assert.deepEqual((seen.requests[0]!.params.clientInfo as Record<string, unknown>), {
+      name: "zed",
+      version: "0.0.0",
+    });
+    assert.deepEqual(seen.requests[1]!.params, { methodId: "oauth-personal" });
+    const meta = seen.requests[2]!.params._meta as {
+      antigravity?: { disabledTools?: string[]; systemPrompt?: { append?: string } };
+    };
+    assert.deepEqual(meta?.antigravity?.disabledTools, ["run_workflow"]);
+    assert.ok(meta?.antigravity?.systemPrompt?.append);
+  } finally {
+    testCtx.cleanup();
+  }
+});

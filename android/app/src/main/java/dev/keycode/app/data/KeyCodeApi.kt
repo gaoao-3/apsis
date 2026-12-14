@@ -327,6 +327,87 @@ class KeyCodeApi {
         requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/clear", "{}")
     }
 
+    // ── 单实例 Antigravity 托管运行时与 ACP 原生认证 ──
+
+    suspend fun getAntigravityRuntime(creds: ConnectionCredentials): AntigravityRuntimeResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/runtime")
+        return KeyCodeJson.instance.decodeFromString(AntigravityRuntimeResponse.serializer(), raw)
+    }
+
+    suspend fun installAntigravityRuntime(creds: ConnectionCredentials): AntigravityRuntimeResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/runtime/install", "{}")
+        return KeyCodeJson.instance.decodeFromString(AntigravityRuntimeResponse.serializer(), raw)
+    }
+
+    suspend fun cancelAntigravityRuntimeInstall(creds: ConnectionCredentials): AntigravityCancelInstallResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/runtime/install/cancel", "{}")
+        return KeyCodeJson.instance.decodeFromString(AntigravityCancelInstallResponse.serializer(), raw)
+    }
+
+    suspend fun uninstallAntigravityRuntime(creds: ConnectionCredentials): AntigravityRuntimeResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/antigravity/runtime")
+        return KeyCodeJson.instance.decodeFromString(AntigravityRuntimeResponse.serializer(), raw)
+    }
+
+    suspend fun updateAntigravityRuntimeConfig(
+        creds: ConnectionCredentials,
+        binaryPath: String? = null,
+        authMethod: String? = null,
+        apiKey: String? = null,
+        clearApiKey: Boolean = false,
+        gcpProject: String? = null,
+        gcpLocation: String? = null,
+    ): AntigravityRuntimeResponse {
+        val body =
+            buildJsonObject {
+                if (binaryPath != null) put("binaryPath", JsonPrimitive(binaryPath))
+                if (authMethod != null) put("authMethod", JsonPrimitive(authMethod))
+                if (clearApiKey) {
+                    put("apiKey", JsonPrimitive(""))
+                } else if (apiKey != null) {
+                    put("apiKey", JsonPrimitive(apiKey))
+                }
+                if (gcpProject != null) put("gcpProject", JsonPrimitive(gcpProject))
+                if (gcpLocation != null) put("gcpLocation", JsonPrimitive(gcpLocation))
+            }
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "PUT", "/api/antigravity/runtime/config", body.toString())
+        return KeyCodeJson.instance.decodeFromString(AntigravityRuntimeResponse.serializer(), raw)
+    }
+
+    suspend fun getAntigravityAuthStatus(creds: ConnectionCredentials): AntigravityAuthResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/auth")
+        return KeyCodeJson.instance.decodeFromString(AntigravityAuthResponse.serializer(), raw)
+    }
+
+    suspend fun startAntigravityAuth(creds: ConnectionCredentials): AntigravityAuthResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/auth/start", "{}")
+        return KeyCodeJson.instance.decodeFromString(AntigravityAuthResponse.serializer(), raw)
+    }
+
+    suspend fun submitAntigravityAuthCallback(
+        creds: ConnectionCredentials,
+        flowId: String?,
+        callbackUrl: String,
+    ): AntigravityAuthResponse {
+        val body =
+            buildJsonObject {
+                if (!flowId.isNullOrBlank()) put("flowId", JsonPrimitive(flowId))
+                put("callbackUrl", JsonPrimitive(callbackUrl))
+            }
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/auth/callback", body.toString())
+        return KeyCodeJson.instance.decodeFromString(AntigravityAuthResponse.serializer(), raw)
+    }
+
+    suspend fun cancelAntigravityAuth(creds: ConnectionCredentials): AntigravityAuthResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/auth/cancel", "{}")
+        return KeyCodeJson.instance.decodeFromString(AntigravityAuthResponse.serializer(), raw)
+    }
+
+    suspend fun logoutAntigravityAuth(creds: ConnectionCredentials): AntigravityAuthResponse {
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/auth/logout", "{}")
+        return KeyCodeJson.instance.decodeFromString(AntigravityAuthResponse.serializer(), raw)
+    }
+
     suspend fun fetchAgyAccountInventory(creds: ConnectionCredentials): AgyAccountsResponse {
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/accounts")
         return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)

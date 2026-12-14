@@ -1354,101 +1354,11 @@ internal fun NewThreadSheet(
             }
 
             if (effectiveEngine == "agy") {
-                if (preferencesState.agyAccounts.isEmpty()) {
-                    Text(
-                        text = "宿主机上还没发现 Antigravity 账号（影子 HOME 为空）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                } else {
-                    Text(
-                        "使用的 Antigravity 账号",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    val usableAccounts =
-                        preferencesState.agyAccounts
-                            .filter { it.healthStatus != "disabled" }
-                            .sortedWith(
-                                compareByDescending<AgyAccountInfo> { it.isDefault }
-                                    .thenBy { it.displayName().lowercase() },
-                            )
-                    val blockedCount = preferencesState.agyAccounts.size - usableAccounts.size
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 200.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (account in usableAccounts) {
-                            val selected = agyAccountId == account.id
-                            val quotaSummary = summarizeAgyAccountQuota(account.quota)
-                            val minFraction = minAgyQuotaFraction(account.quota)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) palette.accentSoft else palette.cardAlt.copy(alpha = 0.5f))
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (selected) palette.accent else palette.separator,
-                                        shape = RoundedCornerShape(10.dp),
-                                    )
-                                    .clickable { agyAccountId = account.id }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text =
-                                        buildString {
-                                            if (account.healthStatus == "ok") append("✓ ")
-                                            append(account.displayName())
-                                            if (account.isDefault) append(" · 默认")
-                                        },
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                                    color = if (selected) palette.accent else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (!account.label.isNullOrBlank() && account.label.trim() != account.email) {
-                                    Text(
-                                        text = account.email,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (quotaSummary != null) {
-                                    Text(
-                                        text = quotaSummary,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (minFraction != null) {
-                                            quotaLevelColor(minFraction, palette)
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Text(
-                        buildString {
-                            append("每个账号一份独立登录态，互不踢线；会话绑定创建时的账号。")
-                            if (blockedCount > 0) {
-                                append("\n已隐藏 $blockedCount 个被 Google 停用的账号。")
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = "将使用单实例 Antigravity 托管运行时；如需安装或切换登录方式，请前往 设置 → Antigravity。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             OutlinedTextField(
@@ -1477,7 +1387,7 @@ internal fun NewThreadSheet(
                                 createWorktreeBranch = worktreeBranch.trim().ifBlank { null },
                                 engine = effectiveEngine,
                                 channelId = selectedChannel?.id,
-                                agyAccount = if (effectiveEngine == "agy") agyAccountId else null,
+                                agyAccount = null,
                             )
                         }.onSuccess { created ->
                             creating = false

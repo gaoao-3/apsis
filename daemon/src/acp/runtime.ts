@@ -37,6 +37,7 @@ export interface AcpRuntimeProfile {
   /** provider 专有 `_meta`，例如 agy 的 `{antigravity:{systemPrompt:{append}}}`。 */
   readonly sessionMeta?: (input: {
     readonly contextSeed: string | null;
+    readonly initResult?: AcpInitializeResult | null;
   }) => Readonly<Record<string, unknown>> | undefined;
   /** 非致命错误的留痕出口（默认 console.warn）。 */
   readonly onWarn?: (message: string) => void;
@@ -93,6 +94,7 @@ export class AcpSessionRuntime {
   private readonly transport: AcpTransport;
   private readonly profile: AcpRuntimeProfile;
   private initializePromise: Promise<AcpInitializeResult> | null = null;
+  private initResult: AcpInitializeResult | null = null;
   private promptCapabilities: AcpPromptCapabilities = {
     image: false,
     audio: false,
@@ -145,9 +147,11 @@ export class AcpSessionRuntime {
         this.profile.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS,
       )
       .then((result) => {
-        this.promptCapabilities = parsePromptCapabilities(result);
-        this.negotiatedCapabilities = parseInitializeCapabilities(result);
-        return result ?? {};
+        const normalized = result ?? {};
+        this.initResult = normalized;
+        this.promptCapabilities = parsePromptCapabilities(normalized);
+        this.negotiatedCapabilities = parseInitializeCapabilities(normalized);
+        return normalized;
       })
       .catch((err: unknown) => {
         // 失败不缓存，允许重试（例如进程刚起、pty 还没就绪）。
@@ -155,6 +159,14 @@ export class AcpSessionRuntime {
         throw err;
       });
     return this.initializePromise;
+  }
+
+  /**
+   * 发起 ACP 标准 `authenticate` 握手（用于托管版 `agy_acp_server.par` 选择凭据源或触发 OAuth 流程）。
+   */
+  async authenticate(methodId: string, timeoutMs = 300_000): Promise<unknown> {
+    if (!methodId.trim()) throw new Error("ACP authenticate 缺少有效的 methodId");
+    return this.transport.request("authenticate", { methodId }, timeoutMs);
   }
 
   /** 新建会话；`_meta` 由 profile 注入。 */
@@ -361,7 +373,10 @@ export class AcpSessionRuntime {
   }
 
   private sessionMetaParams(contextSeed?: string | null): Record<string, unknown> {
-    const meta = this.profile.sessionMeta?.({ contextSeed: contextSeed ?? null });
+    const meta = this.profile.sessionMeta?.({
+      contextSeed: contextSeed ?? null,
+      initResult: this.initResult,
+    });
     return meta && Object.keys(meta).length > 0 ? { _meta: meta } : {};
   }
 

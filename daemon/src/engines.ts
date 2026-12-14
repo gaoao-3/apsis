@@ -608,7 +608,17 @@ export class EngineRouter {
     };
   }
 
+  getAntigravityManagedRuntime() {
+    return this.agy.managedRuntime;
+  }
+
+  getAntigravityManagedAuth() {
+    return this.agy.managedAuth;
+  }
+
   shutdown(): void {
+    this.agy.managedAuth.cancelAuth();
+    this.agy.managedRuntime.cancelInstall();
     this.harness.shutdown();
     this.agy.shutdown();
     this.pi.shutdown();

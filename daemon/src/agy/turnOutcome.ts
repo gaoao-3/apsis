@@ -64,12 +64,24 @@ function isRegularFile(filePath: string): boolean {
   }
 }
 
-function resolveSessionDbCandidates(homePath: string | null, sessionId: string): string[] {
+function resolveSessionDbCandidates(
+  homePath: string | null,
+  sessionId: string,
+  profileDir?: string | null,
+): string[] {
+  const candidates: string[] = [];
+  if (profileDir?.trim()) {
+    candidates.push(
+      path.join(profileDir.trim(), "antigravity-acp", "conversations", `${sessionId}.db`),
+    );
+  }
   const baseHome = homePath?.trim() || os.homedir();
-  if (!baseHome) return [];
-  return CONVERSATION_APP_DIRS.map((appDir) =>
-    path.join(baseHome, ".gemini", appDir, "conversations", `${sessionId}.db`),
-  );
+  if (baseHome) {
+    for (const appDir of CONVERSATION_APP_DIRS) {
+      candidates.push(path.join(baseHome, ".gemini", appDir, "conversations", `${sessionId}.db`));
+    }
+  }
+  return candidates;
 }
 
 function findExistingSessionDb(candidates: readonly string[]): string | null {
@@ -180,13 +192,17 @@ export function evaluateAgyTurnOutcome(
 /**
  * 在发起 `session/prompt` 前调用，返回一个检查器供 prompt 返回后核对本轮是否静默报错。
  */
-export function watchAgyTurnOutcome(homePath: string | null, sessionId: string): AgyTurnOutcomeWatcher {
+export function watchAgyTurnOutcome(
+  homePath: string | null,
+  sessionId: string,
+  profileDir?: string | null,
+): AgyTurnOutcomeWatcher {
   const typedOnly: AgyTurnOutcomeWatcher = {
     check: (stopReason, now) => evaluateAgyTurnOutcome(stopReason, undefined, now),
   };
   if (!sessionId || !NATIVE_SESSION_ID_RE.test(sessionId)) return typedOnly;
 
-  const candidates = resolveSessionDbCandidates(homePath, sessionId);
+  const candidates = resolveSessionDbCandidates(homePath, sessionId, profileDir);
   if (candidates.length === 0) return typedOnly;
 
   const existingBefore = findExistingSessionDb(candidates);

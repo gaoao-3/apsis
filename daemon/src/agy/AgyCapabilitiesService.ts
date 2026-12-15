@@ -69,6 +69,7 @@ export interface AgyStoredConversationInfo {
 }
 
 export interface AgyStorageSummary {
+  readonly dataDir: string;
   readonly totalBytes: number;
   readonly conversationCount: number;
   readonly subagentCount: number;
@@ -576,6 +577,7 @@ export function scanAgyStorageSummary(
   }
   list.sort((a, b) => b.sizeBytes - a.sizeBytes);
   return {
+    dataDir: cliRoot,
     totalBytes,
     conversationCount: list.length,
     subagentCount,

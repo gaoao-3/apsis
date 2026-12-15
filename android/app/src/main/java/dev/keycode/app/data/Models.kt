@@ -1612,6 +1612,7 @@ data class AgyStoredConversationInfo(
 @Immutable
 @Serializable
 data class AgyStorageSummary(
+    val dataDir: String? = null,
     val totalBytes: Long = 0L,
     val conversationCount: Int = 0,
     val subagentCount: Int = 0,

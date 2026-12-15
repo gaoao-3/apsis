@@ -434,12 +434,25 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
+  const refreshAgyChannelsInBackground = (): void => {
+    const agyChannels = ctx.channels.listChannels().filter((ch) => ch.driver === "agy");
+    if (agyChannels.length === 0) return;
+    void Promise.all(agyChannels.map((ch) => ctx.channels.probeChannel(ch.id).catch(() => null)))
+      .then(() => {
+        ctx.wsHub.broadcastAll({ type: "channels.updated", payload: { channels: ctx.channels.listChannels() } });
+      })
+      .catch(() => null);
+  };
+
   app.post("/api/antigravity/runtime/install", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { forceUpdate?: unknown };
     const rt = ctx.engines.getAntigravityManagedRuntime();
     try {
       // 下载 ~112MB 官方单二进制属于长任务，异步启动并立即返回进度快照，前端轮询 GET /api/antigravity/runtime。
-      void rt.startInstall({ forceUpdate: body?.forceUpdate === true }).catch(() => {});
+      void rt
+        .startInstall({ forceUpdate: body?.forceUpdate === true })
+        .then(() => refreshAgyChannelsInBackground())
+        .catch(() => {});
       return c.json({ runtime: rt.getStatus() }, 202);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "启动托管运行时安装失败" }, 400);
@@ -456,6 +469,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const rt = ctx.engines.getAntigravityManagedRuntime();
     try {
       const status = await rt.uninstallManaged();
+      refreshAgyChannelsInBackground();
       return c.json({
         runtime: status,
         auth: ctx.engines.getAntigravityManagedAuth().getStatus(),
@@ -476,6 +490,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const rt = ctx.engines.getAntigravityManagedRuntime();
     try {
       const runtime = await rt.updateConfig(body);
+      refreshAgyChannelsInBackground();
       return c.json({
         runtime,
         auth: ctx.engines.getAntigravityManagedAuth().getStatus(),
@@ -511,6 +526,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       const auth = await ctx.engines
         .getAntigravityManagedAuth()
         .submitCallback(body.flowId?.trim() || undefined, callbackUrl);
+      refreshAgyChannelsInBackground();
       return c.json({ auth });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "提交登录回调失败" }, 400);
@@ -524,6 +540,7 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.post("/api/antigravity/auth/logout", async (c) => {
     const auth = await ctx.engines.getAntigravityManagedAuth().logout();
+    refreshAgyChannelsInBackground();
     return c.json({
       auth,
       runtime: ctx.engines.getAntigravityManagedRuntime().getStatus(),

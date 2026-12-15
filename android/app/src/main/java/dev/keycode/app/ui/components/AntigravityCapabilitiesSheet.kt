@@ -32,7 +32,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -1049,11 +1051,29 @@ private fun AgyMcpTabContent(
                                 )
                             }
                         }
-                        Switch(
-                            checked = server.enabled,
-                            onCheckedChange = { next -> onToggleServer(server, next) },
-                            enabled = !server.readOnly && !busy,
-                        )
+                        if (isPluginProvided) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                AgyCapPill(
+                                    text = if (server.enabled) "已启用" else "已停用",
+                                    color = if (server.enabled) palette.success else palette.mutedText,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "前往插件页管理",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else {
+                            Switch(
+                                checked = server.enabled,
+                                onCheckedChange = { next -> onToggleServer(server, next) },
+                                enabled = !server.readOnly && !busy,
+                            )
+                        }
                     }
                     if (isPluginProvided) {
                         Text(
@@ -1792,9 +1812,18 @@ private fun AgyStorageTabContent(
                     StorageMetricItem("会话总数", "${storage.conversationCount}", palette.foreground)
                     StorageMetricItem("子代理", "${storage.subagentCount}", palette.secondaryText)
                 }
-                if (homePath.isNotBlank()) {
+                val resolvedDataDir = storage.dataDir?.takeIf { it.isNotBlank() }
+                    ?: homePath.takeIf { it.isNotBlank() }?.let { base ->
+                        val normalized = base.trimEnd('/')
+                        if (normalized.endsWith("/antigravity/profile")) {
+                            "$normalized/antigravity-acp"
+                        } else {
+                            "$normalized/.gemini/antigravity-cli"
+                        }
+                    }
+                if (!resolvedDataDir.isNullOrBlank()) {
                     Text(
-                        text = "数据目录：$homePath/.gemini/antigravity-cli",
+                        text = "数据目录：$resolvedDataDir",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = palette.mutedText,
                         maxLines = 1,
@@ -1808,6 +1837,7 @@ private fun AgyStorageTabContent(
                     OutlinedButton(
                         onClick = onDryRunAll,
                         enabled = !compactingAll,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.foreground),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(if (compactingAll) "执行中…" else "预演全部", maxLines = 1)
@@ -1820,17 +1850,19 @@ private fun AgyStorageTabContent(
                         Text(if (compactingAll) "压缩中…" else "压缩全部闲置", maxLines = 1)
                     }
                 }
-                Row(
+                OutlinedButton(
+                    onClick = onUndoCompact,
+                    enabled = !compactingAll,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.secondaryText),
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
                 ) {
-                    TextButton(
-                        onClick = onUndoCompact,
-                        enabled = !compactingAll,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text("撤销上次压缩 (--undo)", style = MaterialTheme.typography.labelSmall)
-                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("撤销上次压缩 (--undo)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
                 if (!compactOutput.isNullOrBlank()) {
                     Box(

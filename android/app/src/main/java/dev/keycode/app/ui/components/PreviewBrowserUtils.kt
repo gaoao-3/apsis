@@ -45,20 +45,35 @@ private val LOCAL_PREVIEW_URL_RE = Regex(
     "https?://(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0):(\\d{4,5})(?:/[^\\s\"'<>`\\)\\]）】，。；;]*)?",
     RegexOption.IGNORE_CASE,
 )
+/** 常见本机代理、数据库、LLM 中转与 KeyCode Daemon 自身端口：禁止被聊天自动预览小窗误抓取。 */
+private val IGNORED_AUTO_PREVIEW_PORTS = setOf(
+    1080, 1081, 1087, 1088, 1089, 2080,
+    3425, 3888, // 本地 API 中转 / KeyCode Daemon 默认端口
+    5432, 6379, // PostgreSQL / Redis
+    7890, 7891, 7892, 7893, // Clash / Mihomo 代理端口
+    9050, 9090, 10808, 10809, // Tor / Clash UI / v2ray
+    11434, // Ollama
+    20170, 20171, 20172, // v2rayA
+    27017, // MongoDB
+)
+private val NON_PREVIEW_PATH_PREFIXES = listOf("/api/preview/proxy/", "/api/", "/v1/", "/mcp")
 
 /**
  * 从 Agent 回复或终端输出中提取本机开发服务器 URL（`localhost:5173`、`127.0.0.1:3000` 等），
  * 供聊天页自动弹出迷你预览小窗或终端一键打开预览。
+ * 自动过滤代理/基础设施/Daemon 自身端口以及 API/反代路径，避免误弹错误小窗。
  */
 internal fun extractLocalPreviewUrls(text: String): List<String> {
     if (text.isBlank()) return emptyList()
     val seen = LinkedHashSet<String>()
     LOCAL_PREVIEW_URL_RE.findAll(text).forEach { m ->
         val port = m.groupValues[1].toIntOrNull() ?: return@forEach
-        if (port !in 1024..65535) return@forEach
+        if (port !in 1024..65535 || port in IGNORED_AUTO_PREVIEW_PORTS) return@forEach
         val cleaned = m.value
             .trimEnd('.', ',', ';', ':', ')', ']', '>', '`', '"', '\'')
             .replace(Regex("^(https?://)(?:127\\.0\\.0\\.1|0\\.0\\.0\\.0):", RegexOption.IGNORE_CASE), "$1localhost:")
+        val path = runCatching { URI(cleaned).rawPath.orEmpty().lowercase() }.getOrDefault("")
+        if (NON_PREVIEW_PATH_PREFIXES.any { path.startsWith(it) }) return@forEach
         seen.add(cleaned)
     }
     return seen.toList()
@@ -127,6 +142,19 @@ internal fun toWebViewLoadUrl(
     if (port !in 1024..65535) return displayUrl
 
     val rawPath = parsed.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+    // 防止反代自套娃：已经是 `/api/preview/proxy/...` 路径，或目标端口就是 daemon 自身端口（如 adb reverse 127.0.0.1:3888）时直接原样加载
+    if (rawPath.startsWith("/api/preview/proxy/")) return displayUrl
+    val baseUri = runCatching { URI(base) }.getOrNull()
+    val daemonPort = baseUri?.port?.takeIf { it > 0 }
+        ?: when (baseUri?.scheme?.lowercase()) {
+            "https" -> 443
+            "http" -> 80
+            else -> -1
+        }
+    if (baseUri != null && isLoopbackHostname(baseUri.host) && port == daemonPort) {
+        return displayUrl
+    }
+
     val existingQuery = parsed.rawQuery?.takeIf { it.isNotEmpty() }
     val tokenParam = accessToken?.trim()?.takeIf { it.isNotEmpty() }
         ?.let { "token=${URLEncoder.encode(it, "UTF-8")}" }

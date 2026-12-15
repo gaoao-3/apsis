@@ -228,6 +228,7 @@ test("AgyCapabilitiesService 区分 plugin/builtin 只读域、安全读写规�
     fs.mkdirSync(acpConv, { recursive: true });
     fs.writeFileSync(path.join(acpConv, "12345678-1234-4123-8123-1234567890ab.db"), Buffer.alloc(1024));
     const managedStorage = scanAgyStorageSummary(home, 12, managedProfile);
+    assert.equal(managedStorage.dataDir, path.join(managedProfile, "antigravity-acp"));
     assert.equal(managedStorage.conversationCount, 1);
     assert.equal(managedStorage.totalBytes, 1024);
 

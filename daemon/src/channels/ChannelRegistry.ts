@@ -418,8 +418,8 @@ export class ChannelRegistry {
           if (driver === "agy") {
             const sandboxOk = isAgySandboxAvailable();
             const sandboxHint = sandboxOk
-              ? "沙盒可用（auto 就绪）"
-              : "沙盒不可用（auto 受限，请检查 userns 或改用 accept-edits）";
+              ? "沙盒就绪"
+              : "沙盒不可用（auto 受限）";
             const managed = this.agyRuntimeProvider?.().getStatus() ?? null;
             if (managed) {
               const sourceText =

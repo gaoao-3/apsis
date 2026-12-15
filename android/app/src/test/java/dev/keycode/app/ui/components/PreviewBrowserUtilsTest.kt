@@ -86,4 +86,37 @@ class PreviewBrowserUtilsTest {
             extractLocalPreviewUrls(sample),
         )
     }
+
+    @Test
+    fun ignoresProxyDaemonAndApiUrlsAndPreventsRecursiveProxyWrapping() {
+        val noisy = """
+            Environment=HTTP_PROXY=http://127.0.0.1:7890
+            Environment=HTTPS_PROXY=http://127.0.0.1:7891
+            Daemon=http://127.0.0.1:3888/api/preview/proxy/5173/
+            Relay=http://127.0.0.1:3425/v1/chat/completions
+            Ollama=http://localhost:11434/api/tags
+            RealDev=http://127.0.0.1:5174/preview
+        """.trimIndent()
+        assertEquals(
+            listOf("http://localhost:5174/preview"),
+            extractLocalPreviewUrls(noisy),
+        )
+
+        // 已带 /api/preview/proxy/ 或指向 daemon 自身端口（如 adb reverse 127.0.0.1:3888）时绝不再套娃包装
+        val alreadyProxied = "http://127.0.0.1:3888/api/preview/proxy/5173/dashboard"
+        assertEquals(
+            alreadyProxied,
+            toWebViewLoadUrl(alreadyProxied, "http://127.0.0.1:3888", "pv_token"),
+        )
+        val daemonSelf = "http://127.0.0.1:3888/health"
+        assertEquals(
+            daemonSelf,
+            toWebViewLoadUrl(daemonSelf, "http://127.0.0.1:3888", "pv_token"),
+        )
+        // 普通本地开发端口仍正常走反代
+        assertEquals(
+            "http://127.0.0.1:3888/api/preview/proxy/5173/app?token=pv_token",
+            toWebViewLoadUrl("http://localhost:5173/app", "http://127.0.0.1:3888", "pv_token"),
+        )
+    }
 }

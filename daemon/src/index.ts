@@ -257,6 +257,13 @@ function main(): void {
       }
       // Warm model/command catalog in background so clients see models immediately.
       void pi.warmCatalog(os.homedir());
+      // 启动后后台重探一次全部 Agent 渠道，确保托管运行时升级或重启后版本/路径实时同步到客户端
+      void channels
+        .probeAll()
+        .then((list) => {
+          eventBus.broadcastAll({ type: "channels.updated", payload: { channels: list } });
+        })
+        .catch(() => null);
       // 后台增量同步本机 Antigravity（CLI/IDE/多账号）会话日志至 usage_ledger
       agyLogSync.startBackground();
       // 后台增量同步本机 Claude Code / Codex 会话用量至 usage_ledger

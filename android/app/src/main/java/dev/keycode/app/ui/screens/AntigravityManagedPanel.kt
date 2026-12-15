@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -344,6 +345,8 @@ internal fun AntigravityManagedPanel(
                                 }
                             },
                             enabled = !state.antigravityRuntimeBusy,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.foreground),
+                            border = BorderStroke(1.dp, palette.border),
                             modifier = Modifier.weight(1f),
                         ) {
                             Text("检查更新", maxLines = 1)
@@ -694,6 +697,8 @@ internal fun AntigravityManagedPanel(
                     OutlinedButton(
                         onClick = onAuthTrigger,
                         enabled = authButtonEnabled,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.foreground),
+                        border = BorderStroke(1.dp, palette.border),
                         modifier = Modifier.weight(1f),
                     ) {
                         if (authActionBusy) {
@@ -719,6 +724,8 @@ internal fun AntigravityManagedPanel(
                             }
                         },
                         enabled = !state.antigravityRuntimeBusy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.secondaryText),
+                        border = BorderStroke(1.dp, palette.border),
                     ) {
                         Text("登出", maxLines = 1)
                     }
@@ -732,6 +739,11 @@ internal fun AntigravityManagedPanel(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onOpenCapabilities()
                 },
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = palette.accent.copy(alpha = 0.12f),
+                    contentColor = palette.accent,
+                ),
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))

@@ -526,7 +526,7 @@ export function isAgySandboxAvailable(options?: {
  */
 const AGY_MODE_LABELS: Readonly<Record<string, { readonly name: string; readonly description: string }>> =
   {
-    default: { name: "默认", description: "执行前先询问，按权限设置放行" },
+    default: { name: "监督询问", description: "执行命令与编辑文件前先询问确认" },
     "accept-edits": {
       name: "自动接受编辑",
       description: "自动批准工作区文件编辑，其它操作仍会询问",
@@ -537,11 +537,11 @@ const AGY_MODE_LABELS: Readonly<Record<string, { readonly name: string; readonly
     },
     auto: {
       name: "自动",
-      description: "自动批准编辑与安全命令（不可逆操作仍询问）",
+      description: "自动批准编辑与安全命令（高风险或不可逆操作仍询问）",
     },
     yolo: {
       name: "全放行",
-      description: "自动批准所有工具与命令执行（高风险操作仍受全局权限约束）",
+      description: "自动批准所有命令与编辑，不再弹窗询问（相当于 skip-permissions）",
     },
     fast: { name: "快速", description: "精简流程、优先速度的执行模式" },
   };
@@ -553,6 +553,19 @@ export function localizeAgyMode(mode: AcpMode): AcpMode {
 
 export function localizeAgyModes(modes: readonly AcpMode[]): AcpMode[] {
   return modes.filter((mode) => mode.id !== "plan").map(localizeAgyMode);
+}
+
+/**
+ * 统一 Antigravity 4 档运行模式目录（监督询问 / 自动接受编辑 / 自动 / 全放行）：
+ * agy 1.5.x CLI 原生不暴露 yolo，但 daemon 会以「CLI 保持 default + permission=auto」提供等价的全放行能力，
+ * 因此对客户端统一补齐末尾的 `yolo`（全放行）选项，消除前端双胶囊冲突。
+ */
+export function buildUnifiedAgyModes(modes: readonly AcpMode[]): AcpMode[] {
+  const localized = localizeAgyModes(modes);
+  if (!localized.some((mode) => mode.id === "yolo")) {
+    localized.push(localizeAgyMode({ id: "yolo", name: "YOLO" }));
+  }
+  return localized;
 }
 
 const AGY_AUTO_REVIEW_TRIGGER_LABELS: Readonly<Record<string, string>> = {
@@ -639,8 +652,8 @@ export function shouldAutoApproveAgyPermission(input: AgyPermissionDecisionInput
   if (input.currentModeId === "yolo") return true;
   if (input.currentModeId === "auto") return false;
   const editsOnly = (input.toolKind ?? "").toLowerCase().includes("edit");
-  if ((input.currentModeId === "accept-edits" || input.currentModeId === "auto_edit") && editsOnly) {
-    return true;
+  if (input.currentModeId === "accept-edits" || input.currentModeId === "auto_edit") {
+    return editsOnly;
   }
   return input.globalAutoApprove;
 }
@@ -735,21 +748,21 @@ export function getFallbackAgyModes(
   managedMode = false,
 ): readonly AcpMode[] {
   if (managedMode) {
-    return localizeAgyModes([
-      { id: "default", name: "Default", description: "执行前询问（按权限设置）" },
+    return buildUnifiedAgyModes([
+      { id: "default", name: "Default", description: "执行命令与编辑文件前先询问确认" },
       { id: "auto_edit", name: "Auto edit", description: "自动批准工作区文件编辑" },
-      { id: "yolo", name: "YOLO", description: "自动批准所有工具与命令执行" },
+      { id: "yolo", name: "YOLO", description: "自动批准所有命令与编辑" },
     ]);
   }
-  return localizeAgyModes([
-    { id: "default", name: "Default", description: "执行前询问（按权限设置）" },
+  return buildUnifiedAgyModes([
+    { id: "default", name: "Default", description: "执行命令与编辑文件前先询问确认" },
     { id: "accept-edits", name: "Accept edits", description: "自动批准工作区文件编辑" },
     ...(sandboxAvailable
       ? [
           {
             id: "auto",
             name: "Auto",
-            description: "自动批准编辑与安全命令（不可逆操作仍询问）",
+            description: "自动批准编辑与安全命令（高风险或不可逆操作仍询问）",
           },
         ]
       : []),
@@ -1799,7 +1812,7 @@ export class AgySessionManager {
         session.availableModes.length > 0 &&
         (session.activeTurn !== null || session.sandboxAvailableAtStart === sandboxNow)
       ) {
-        return localizeAgyModes(session.availableModes);
+        return buildUnifiedAgyModes(session.availableModes);
       }
     }
     const managedInstall = this.managedRuntime.resolveInstallation();
@@ -2694,17 +2707,23 @@ export class AgySessionManager {
     const savedMode = summary.agyMode;
     if (savedMode && savedMode !== "plan") {
       const hasMode = (id: string) => managed.availableModes.some((candidate) => candidate.id === id);
-      const resolvedMode = hasMode(savedMode)
-        ? savedMode
-        : savedMode === "accept-edits" && hasMode("auto_edit")
-          ? "auto_edit"
-          : savedMode === "auto_edit" && hasMode("accept-edits")
-            ? "accept-edits"
-            : savedMode === "yolo" && hasMode("auto")
-              ? "auto"
+      if (savedMode === "yolo") {
+        managed.permission = "auto";
+        const cliTarget = hasMode("yolo") ? "yolo" : hasMode("default") ? "default" : null;
+        if (cliTarget && managed.currentModeId !== cliTarget) {
+          await this.setSessionMode(managed, cliTarget).catch(() => {});
+        }
+      } else {
+        const resolvedMode = hasMode(savedMode)
+          ? savedMode
+          : savedMode === "accept-edits" && hasMode("auto_edit")
+            ? "auto_edit"
+            : savedMode === "auto_edit" && hasMode("accept-edits")
+              ? "accept-edits"
               : null;
-      if (resolvedMode && managed.currentModeId !== resolvedMode) {
-        await this.setSessionMode(managed, resolvedMode).catch(() => {});
+        if (resolvedMode && managed.currentModeId !== resolvedMode) {
+          await this.setSessionMode(managed, resolvedMode).catch(() => {});
+        }
       }
     }
   }
@@ -2759,10 +2778,36 @@ export class AgySessionManager {
       throw new Error("Antigravity 已移除 plan 模式");
     }
     const managed = await this.ensureSession(threadId);
-    if (
-      managed.availableModes.length > 0 &&
-      !managed.availableModes.some((candidate) => candidate.id === modeId)
-    ) {
+    const hasMode = (id: string) => managed.availableModes.some((candidate) => candidate.id === id);
+
+    // 统一运行模式「全放行 (yolo)」：
+    // - 支持原生 yolo 的运行时直接切 yolo；
+    // - agy 1.5.x CLI 拒绝 yolo 时参考 T3 Code：CLI 停在 default，由 daemon permission="auto" 即时放行。
+    if (modeId === "yolo") {
+      if (hasMode("yolo")) {
+        await this.setSessionMode(managed, "yolo");
+      } else if (
+        (managed.availableModes.length === 0 || hasMode("default")) &&
+        managed.currentModeId !== "default"
+      ) {
+        await this.setSessionMode(managed, "default");
+      }
+      managed.permission = "auto";
+      this.db.updateThread(threadId, { agyMode: "yolo", agyPermission: "auto" });
+      this.broadcastShellSnapshot();
+      return;
+    }
+
+    const effectiveCliMode =
+      managed.availableModes.length === 0 || hasMode(modeId)
+        ? modeId
+        : modeId === "accept-edits" && hasMode("auto_edit")
+          ? "auto_edit"
+          : modeId === "auto_edit" && hasMode("accept-edits")
+            ? "accept-edits"
+            : null;
+
+    if (!effectiveCliMode) {
       if (modeId === "auto" && !isAgySandboxAvailable()) {
         throw new Error("当前宿主机未启用非特权 userns 沙盒，无法开启 auto 模式（可使用 accept-edits）");
       }
@@ -2774,8 +2819,12 @@ export class AgySessionManager {
       }
       throw new Error(`当前 Antigravity 会话不支持模式: ${modeId}`);
     }
-    await this.setSessionMode(managed, modeId);
-    this.db.updateThread(threadId, { agyMode: modeId });
+
+    await this.setSessionMode(managed, effectiveCliMode);
+    // 统一 4 档策略联动权限：default=监督询问(ask)，accept-edits/auto=按模式自主决策(follow)
+    const nextPermission: "follow" | "ask" = effectiveCliMode === "default" ? "ask" : "follow";
+    managed.permission = nextPermission;
+    this.db.updateThread(threadId, { agyMode: effectiveCliMode, agyPermission: nextPermission });
     this.broadcastShellSnapshot();
   }
 
@@ -3642,7 +3691,8 @@ export class AgySessionManager {
       if (typeof modeId === "string" && modeId) {
         const changed = managed.currentModeId !== modeId;
         managed.currentModeId = modeId;
-        if (modeId !== "plan") {
+        const keepVirtualYolo = modeId === "default" && managed.permission === "auto";
+        if (modeId !== "plan" && !keepVirtualYolo) {
           this.db.updateThread(managed.threadId, { agyMode: modeId });
           if (changed) this.broadcastShellSnapshot();
         }

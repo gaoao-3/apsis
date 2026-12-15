@@ -12,6 +12,7 @@ import dev.keycode.app.voice.VoicePhase
 import dev.keycode.app.voice.VoiceTextMerger
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +20,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -124,6 +127,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -132,6 +136,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AgyAccountQuota
 import dev.keycode.app.data.AgyModeInfo
@@ -787,9 +793,12 @@ fun ThreeTierComposer(
                                 tint = if (showAttachMenu) palette.onAccentSoft else palette.secondaryText,
                             )
                         }
-                        DropdownMenu(
+                        ComposerGlassDropdownMenu(
                             expanded = showAttachMenu,
                             onDismissRequest = { showAttachMenu = false },
+                            minWidth = 204.dp,
+                            maxWidth = 264.dp,
+                            title = "添加与快捷工具",
                         ) {
                             DropdownMenuItem(
                                 text = { Text("相册图片 / 截图") },
@@ -982,23 +991,18 @@ fun ThreeTierComposer(
                                     maxLines = 1,
                                 )
                             }
-                            DropdownMenu(
+                            ComposerGlassDropdownMenu(
                                 expanded = showThinkingMenu,
                                 onDismissRequest = { showThinkingMenu = false },
+                                minWidth = 176.dp,
+                                maxWidth = 224.dp,
+                                title = "思考深度",
                             ) {
                                 for (lv in availableThinkingLevels) {
                                     val selected = lv == thinkingLevel
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "思考 · ${THINKING_LABELS[lv] ?: lv}",
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (selected) palette.accent else palette.foreground,
-                                            )
-                                        },
-                                        trailingIcon = if (selected) {
-                                            { Icon(Icons.Rounded.Check, null, tint = palette.accent, modifier = Modifier.size(16.dp)) }
-                                        } else null,
+                                    ComposerSelectableMenuOption(
+                                        title = "思考 · ${THINKING_LABELS[lv] ?: lv}",
+                                        selected = selected,
                                         onClick = {
                                             showThinkingMenu = false
                                             onSelectThinking(lv)
@@ -1014,52 +1018,80 @@ fun ThreeTierComposer(
                         val isModePending = pendingAgyMode != null && pendingAgyMode != agyMode
                         val currentMode = agyModes.firstOrNull { it.id == effectiveModeId }
                         val baseModeLabel =
-                            currentMode?.let { agyModeLabel(it.id, it.name) }
+                            currentMode?.let { agyModeChipLabel(it.id, it.name) }
                                 ?: effectiveModeId?.takeIf { it.isNotBlank() }?.let { id ->
-                                    val label = agyModeLabel(id)
+                                    val label = agyModeChipLabel(id)
                                     if (id == "auto" && !agySandboxAvailable) "$label（受限）" else label
                                 }
-                                ?: agyModes.first().let { agyModeLabel(it.id, it.name) }
+                                ?: agyModes.first().let { agyModeChipLabel(it.id, it.name) }
                         val modeLabel = if (isModePending) "切换中·$baseModeLabel" else baseModeLabel
+                        val resolvedModeId =
+                            effectiveModeId?.takeIf { it.isNotBlank() } ?: agyModes.firstOrNull()?.id
+                        val isUnifiedModeChip = onSelectAgyPermission == null
                         val modeColor =
                             when {
                                 isModePending -> palette.warning
-                                effectiveModeId == "auto" && !agySandboxAvailable -> palette.warning
+                                resolvedModeId == "auto" && !agySandboxAvailable -> palette.warning
+                                resolvedModeId == "yolo" -> palette.success
+                                isUnifiedModeChip && (resolvedModeId == "accept-edits" || resolvedModeId == "auto_edit" || resolvedModeId == "auto") ->
+                                    palette.accent
                                 else -> palette.foreground
+                            }
+                        val modeContainerColor =
+                            when {
+                                isModePending -> palette.warning.copy(alpha = 0.16f)
+                                resolvedModeId == "auto" && !agySandboxAvailable -> palette.warning.copy(alpha = 0.15f)
+                                resolvedModeId == "yolo" -> palette.success.copy(alpha = if (dark) 0.16f else 0.12f)
+                                isUnifiedModeChip && (resolvedModeId == "accept-edits" || resolvedModeId == "auto_edit" || resolvedModeId == "auto") ->
+                                    palette.accent.copy(alpha = if (dark) 0.14f else 0.10f)
+                                else -> palette.cardAlt.copy(alpha = 0.72f)
+                            }
+                        val modeBorderColor =
+                            when {
+                                isModePending -> palette.warning.copy(alpha = 0.35f)
+                                resolvedModeId == "auto" && !agySandboxAvailable -> palette.warning.copy(alpha = 0.32f)
+                                resolvedModeId == "yolo" -> palette.success.copy(alpha = 0.34f)
+                                isUnifiedModeChip && (resolvedModeId == "accept-edits" || resolvedModeId == "auto_edit" || resolvedModeId == "auto") ->
+                                    palette.accent.copy(alpha = 0.28f)
+                                else -> palette.separator.copy(alpha = 0.40f)
                             }
                         Box {
                             ComposerMetaChip(
                                 prefix = if (isModePending) null else "模式",
                                 text = modeLabel,
                                 textColor = modeColor,
-                                containerColor = if (isModePending) palette.warning.copy(alpha = 0.16f) else palette.cardAlt.copy(alpha = 0.72f),
-                                borderColor = if (isModePending) palette.warning.copy(alpha = 0.35f) else palette.separator.copy(alpha = 0.40f),
+                                containerColor = modeContainerColor,
+                                borderColor = modeBorderColor,
                                 showDropdownArrow = !isModePending,
                                 onClick = { showModeMenu = true },
                             )
-                            DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
+                            ComposerGlassDropdownMenu(
+                                expanded = showModeMenu,
+                                onDismissRequest = { showModeMenu = false },
+                                minWidth = 264.dp,
+                                maxWidth = 316.dp,
+                                title = if (isUnifiedModeChip) "运行模式" else "会话模式",
+                            ) {
                                 for (mode in agyModes) {
                                     val modeDisabled = mode.id == "auto" && !agySandboxAvailable
-                                    DropdownMenuItem(
+                                    val selected = mode.id == resolvedModeId
+                                    val itemAccent =
+                                        when (mode.id) {
+                                            "yolo" -> palette.success
+                                            "default" -> if (isUnifiedModeChip) palette.warning else palette.accent
+                                            else -> palette.accent
+                                        }
+                                    ComposerSelectableMenuOption(
+                                        title =
+                                            if (modeDisabled) {
+                                                "${agyModeLabel(mode.id, mode.name)}（需开启沙盒）"
+                                            } else {
+                                                agyModeLabel(mode.id, mode.name)
+                                            },
+                                        description = agyModeDescription(mode.id, mode.description),
+                                        selected = selected,
                                         enabled = !modeDisabled,
-                                        text = {
-                                            Column {
-                                                Text(
-                                                    if (modeDisabled) {
-                                                        "${agyModeLabel(mode.id, mode.name)}（需开启沙盒）"
-                                                    } else {
-                                                        agyModeLabel(mode.id, mode.name)
-                                                    },
-                                                )
-                                                agyModeDescription(mode.id, mode.description)?.let {
-                                                    Text(
-                                                        text = it,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = palette.mutedText,
-                                                    )
-                                                }
-                                            }
-                                        },
+                                        accentColor = itemAccent,
                                         onClick = {
                                             showModeMenu = false
                                             onSelectAgyMode(mode.id)
@@ -1068,19 +1100,14 @@ fun ThreeTierComposer(
                                 }
                                 if (
                                     !agySandboxAvailable &&
-                                    agyModes.none { it.id == "auto" || it.id == "yolo" } &&
+                                    agyModes.none { it.id == "auto" } &&
                                     agyModes.any { it.id == "accept-edits" }
                                 ) {
-                                    DropdownMenuItem(
-                                        enabled = false,
-                                        text = {
-                                            Text(
-                                                text = "Auto 模式不可用：宿主机未启用 userns 沙盒",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.mutedText,
-                                            )
-                                        },
-                                        onClick = {},
+                                    Text(
+                                        text = "Auto 模式不可用：宿主机未启用 userns 沙盒",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        color = palette.mutedText,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                                     )
                                 }
                             }
@@ -1128,26 +1155,32 @@ fun ThreeTierComposer(
                                 showDropdownArrow = !isPermPending,
                                 onClick = { showPermissionMenu = true },
                             )
-                            DropdownMenu(
+                            val resolvedPerm =
+                                effectivePerm?.takeIf { it.isNotBlank() } ?: "follow"
+                            ComposerGlassDropdownMenu(
                                 expanded = showPermissionMenu,
                                 onDismissRequest = { showPermissionMenu = false },
+                                minWidth = 256.dp,
+                                maxWidth = 312.dp,
+                                title = "工具权限策略",
                             ) {
                                 listOf(
-                                    Triple("follow", "跟随全局", "用宿主机 daemon 的默认策略"),
+                                    Triple("follow", "跟随全局", "使用宿主机 daemon 的默认策略"),
                                     Triple("auto", "全部自动批准", "不再询问（相当于 skip-permissions）"),
-                                    Triple("ask", "全部询问", "每个工具调用都先问我"),
+                                    Triple("ask", "全部询问", "每个工具调用执行前先问我"),
                                 ).forEach { (value, label, desc) ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(label)
-                                                Text(
-                                                    text = desc,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = palette.mutedText,
-                                                )
-                                            }
-                                        },
+                                    val selected = value == resolvedPerm
+                                    val itemAccent =
+                                        when (value) {
+                                            "auto" -> palette.success
+                                            "ask" -> palette.warning
+                                            else -> palette.accent
+                                        }
+                                    ComposerSelectableMenuOption(
+                                        title = label,
+                                        description = desc,
+                                        selected = selected,
+                                        accentColor = itemAccent,
                                         onClick = {
                                             showPermissionMenu = false
                                             onSelectAgyPermission(value)
@@ -1364,6 +1397,137 @@ private fun QuickChip(
             modifier = Modifier.size(16.dp),
             tint = palette.secondaryText,
         )
+    }
+}
+
+@Composable
+private fun ComposerGlassDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    minWidth: Dp = 220.dp,
+    maxWidth: Dp = 304.dp,
+    title: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        offset = DpOffset(0.dp, (-8).dp),
+        shape = RoundedCornerShape(20.dp),
+        containerColor = palette.card.copy(alpha = if (dark) 0.95f else 0.96f),
+        tonalElevation = 0.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(
+            width = 0.9.dp,
+            color = if (dark) Color.White.copy(alpha = 0.13f) else palette.accent.copy(alpha = 0.18f),
+        ),
+        modifier = Modifier.widthIn(min = minWidth, max = maxWidth),
+    ) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.2.sp,
+                ),
+                color = palette.mutedText,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 7.dp),
+            )
+            HorizontalDivider(
+                color = palette.separator.copy(alpha = if (dark) 0.45f else 0.35f),
+                modifier = Modifier.padding(horizontal = 10.dp),
+            )
+            Spacer(Modifier.height(4.dp))
+        }
+        content()
+        Spacer(Modifier.height(2.dp))
+    }
+}
+
+@Composable
+private fun ComposerSelectableMenuOption(
+    title: String,
+    description: String? = null,
+    selected: Boolean,
+    enabled: Boolean = true,
+    accentColor: Color = LocalKeyCodePalette.current.accent,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val haptic = LocalHapticFeedback.current
+    val rowShape = RoundedCornerShape(13.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .clip(rowShape)
+            .then(
+                if (selected) {
+                    Modifier
+                        .background(accentColor.copy(alpha = if (dark) 0.18f else 0.11f))
+                        .border(
+                            width = 0.75.dp,
+                            color = accentColor.copy(alpha = if (dark) 0.36f else 0.24f),
+                            shape = rowShape,
+                        )
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(enabled = enabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .alpha(if (enabled) 1f else 0.45f)
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (selected) accentColor else palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!description.isNullOrBlank()) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    ),
+                    color = if (selected) palette.secondaryText else palette.mutedText,
+                )
+            }
+        }
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = if (dark) 0.24f else 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "已选中",
+                    tint = accentColor,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
     }
 }
 

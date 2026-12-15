@@ -17,6 +17,7 @@ import {
   buildAgyPromptPayload,
   buildAgySystemPromptAppend,
   buildElicitationAcceptContent,
+  buildUnifiedAgyModes,
   classifyAgyPermissionRisk,
   DEFAULT_ACP_PROMPT_CAPABILITIES,
   AgySessionManager,
@@ -568,7 +569,7 @@ test("agy 模式名与描述统一汉化，过滤 plan、支持托管模式并�
   assert.deepEqual(
     localized.map((mode) => [mode.id, mode.name]),
     [
-      ["default", "默认"],
+      ["default", "监督询问"],
       ["accept-edits", "自动接受编辑"],
       ["auto_edit", "自动接受编辑"],
       ["auto", "自动"],
@@ -577,20 +578,42 @@ test("agy 模式名与描述统一汉化，过滤 plan、支持托管模式并�
       ["brand-new-mode", "Brand new"],
     ],
   );
-  assert.equal(localized[0]?.description, "执行前先询问，按权限设置放行");
+  assert.equal(localized[0]?.description, "执行命令与编辑文件前先询问确认");
   assert.equal(localized[6]?.description, "Keep me");
 
-  // 兜底列表同样汉化且不含 plan（区分 CLI 与托管版）。
+  // 统一 4 档列表在 CLI 未暴露 yolo 时自动补齐「全放行」且剔除 plan。
+  const unifiedFromCli = buildUnifiedAgyModes([
+    { id: "default", name: "Default" },
+    { id: "accept-edits", name: "Accept edits" },
+    { id: "auto", name: "Auto" },
+    { id: "plan", name: "Plan" },
+  ]);
+  assert.deepEqual(
+    unifiedFromCli.map((mode) => [mode.id, mode.name]),
+    [
+      ["default", "监督询问"],
+      ["accept-edits", "自动接受编辑"],
+      ["auto", "自动"],
+      ["yolo", "全放行"],
+    ],
+  );
+
+  // 兜底列表同样汉化、不含 plan 且始终携带全放行。
   const fallbackCli = getFallbackAgyModes(true, false);
   assert.deepEqual(
-    fallbackCli.map((mode) => mode.name),
-    ["默认", "自动接受编辑", "自动"],
+    fallbackCli.map((mode) => [mode.id, mode.name]),
+    [
+      ["default", "监督询问"],
+      ["accept-edits", "自动接受编辑"],
+      ["auto", "自动"],
+      ["yolo", "全放行"],
+    ],
   );
   const fallbackManaged = getFallbackAgyModes(false, true);
   assert.deepEqual(
     fallbackManaged.map((mode) => [mode.id, mode.name]),
     [
-      ["default", "默认"],
+      ["default", "监督询问"],
       ["auto_edit", "自动接受编辑"],
       ["yolo", "全放行"],
     ],
@@ -874,7 +897,7 @@ test("shouldAutoApproveAgyPermission 在原生 auto 模式下尊重 agy 升级�
     }),
     true,
   );
-  // 托管版 auto_edit 仅自动放行编辑；yolo 自动放行（除非 permission=ask 或触发升级审查）
+  // 托管版 auto_edit / accept-edits 仅自动放行编辑，命令仍询问；yolo 自动放行（除非 permission=ask 或触发升级审查）
   assert.equal(
     shouldAutoApproveAgyPermission({
       permission: "follow",
@@ -884,6 +907,16 @@ test("shouldAutoApproveAgyPermission 在原生 auto 模式下尊重 agy 升级�
       toolKind: "edit",
     }),
     true,
+  );
+  assert.equal(
+    shouldAutoApproveAgyPermission({
+      permission: "follow",
+      globalAutoApprove: true,
+      currentModeId: "accept-edits",
+      isQuestion: false,
+      toolKind: "command",
+    }),
+    false,
   );
   assert.equal(
     shouldAutoApproveAgyPermission({

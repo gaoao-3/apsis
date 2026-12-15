@@ -1,5 +1,7 @@
 package dev.keycode.app.ui.components
 
+import dev.keycode.app.data.AgyModeInfo
+
 /**
  * agy 的模式 id → 中文文案。
  *
@@ -9,7 +11,7 @@ package dev.keycode.app.ui.components
  */
 internal val AGY_MODE_LABELS: Map<String, String> =
     mapOf(
-        "default" to "默认",
+        "default" to "监督询问",
         "accept-edits" to "自动接受编辑",
         "acceptEdits" to "自动接受编辑",
         "auto_edit" to "自动接受编辑",
@@ -22,11 +24,11 @@ internal val AGY_MODE_LABELS: Map<String, String> =
 
 internal val AGY_MODE_DESCRIPTIONS: Map<String, String> =
     mapOf(
-        "default" to "执行前先询问，按权限设置放行",
+        "default" to "执行命令与编辑文件前先询问确认",
         "accept-edits" to "自动批准工作区文件编辑，其它操作仍会询问",
         "auto_edit" to "自动批准工作区文件编辑，其它操作仍会询问",
-        "auto" to "自动批准编辑与安全命令（不可逆操作仍询问）",
-        "yolo" to "自动批准所有工具与命令执行（高风险操作仍受全局权限约束）",
+        "auto" to "自动批准编辑与安全命令（高风险或不可逆操作仍询问）",
+        "yolo" to "自动批准所有命令与编辑，不再弹窗询问（相当于 skip-permissions）",
         "fast" to "精简流程、优先速度的执行模式",
         "plan" to "只读分析与规划方案，不修改工作区文件",
     )
@@ -41,6 +43,48 @@ internal fun agyModeLabel(
     val name = fallbackName?.trim().orEmpty()
     if (name.isNotEmpty()) return name
     return key
+}
+
+/** 输入栏紧凑胶囊文案：避免「自动接受编辑」在窄屏上挤占过多宽度。 */
+internal fun agyModeChipLabel(
+    id: String?,
+    fallbackName: String? = null,
+): String =
+    when (id?.trim().orEmpty()) {
+        "accept-edits", "acceptEdits", "auto_edit" -> "自动编辑"
+        else -> agyModeLabel(id, fallbackName)
+    }
+
+/**
+ * Antigravity 统一 4 档运行模式目录（监督询问 / 自动接受编辑 / 自动 / 全放行）：
+ * 过滤掉 plan，并在连接尚未升级的旧 daemon 时自动在末尾补齐 `yolo`（全放行）。
+ */
+internal fun normalizeUnifiedAgyModes(modes: List<AgyModeInfo>): List<AgyModeInfo> {
+    if (modes.isEmpty()) return emptyList()
+    val filtered = modes.filter { it.id != "plan" }
+    if (filtered.any { it.id == "yolo" }) return filtered
+    return filtered + AgyModeInfo(
+        id = "yolo",
+        name = AGY_MODE_LABELS.getValue("yolo"),
+        description = AGY_MODE_DESCRIPTIONS.getValue("yolo"),
+    )
+}
+
+/**
+ * 把线程里的 `agyMode` 与旧版 `agyPermission` 归并为单一有效运行模式 ID：
+ * `agyMode == "yolo"` 或 `agyPermission == "auto"` 均映射到 `yolo`（全放行），
+ * 避免旧线程同时出现「模式=默认 + 权限=放行」的冲突展示。
+ */
+internal fun resolveUnifiedAgyModeId(
+    agyMode: String?,
+    agyPermission: String?,
+    modes: List<AgyModeInfo>,
+): String? {
+    val mode = agyMode?.trim().orEmpty()
+    val perm = agyPermission?.trim().orEmpty()
+    if (mode == "yolo" || perm == "auto") return "yolo"
+    if (mode.isNotEmpty() && mode != "plan") return mode
+    return modes.firstOrNull()?.id
 }
 
 /** 模式说明同理：已知 id 用中文，未知 id 才用对端给的说明。 */

@@ -1,5 +1,6 @@
 package dev.keycode.app.ui.components
 
+import dev.keycode.app.data.AgyModeInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -7,7 +8,7 @@ import org.junit.Test
 class AgyModeLabelsTest {
     @Test
     fun `known agy mode ids render in Chinese`() {
-        assertEquals("默认", agyModeLabel("default", "Default"))
+        assertEquals("监督询问", agyModeLabel("default", "Default"))
         assertEquals("自动接受编辑", agyModeLabel("accept-edits", "Accept edits"))
         assertEquals("自动接受编辑", agyModeLabel("acceptEdits", "Accept edits"))
         assertEquals("自动接受编辑", agyModeLabel("auto_edit", "Auto edit"))
@@ -15,6 +16,8 @@ class AgyModeLabelsTest {
         assertEquals("全放行", agyModeLabel("yolo", "YOLO"))
         assertEquals("快速", agyModeLabel("fast", "Fast"))
         assertEquals("规划只读", agyModeLabel("plan", "Plan"))
+        assertEquals("自动编辑", agyModeChipLabel("accept-edits", "Accept edits"))
+        assertEquals("全放行", agyModeChipLabel("yolo", "YOLO"))
     }
 
     @Test
@@ -26,9 +29,24 @@ class AgyModeLabelsTest {
 
     @Test
     fun `descriptions prefer the localised text for known ids`() {
-        assertEquals("自动批准编辑与安全命令（不可逆操作仍询问）", agyModeDescription("auto", "Auto-approve all"))
+        assertEquals("自动批准编辑与安全命令（高风险或不可逆操作仍询问）", agyModeDescription("auto", "Auto-approve all"))
         assertEquals("Keep me", agyModeDescription("brand-new-mode", "Keep me"))
         assertNull(agyModeDescription("brand-new-mode", "  "))
+    }
+
+    @Test
+    fun `unified agy modes filter plan and always append yolo`() {
+        val raw = listOf(
+            AgyModeInfo("default", "Default"),
+            AgyModeInfo("accept-edits", "Accept edits"),
+            AgyModeInfo("auto", "Auto"),
+            AgyModeInfo("plan", "Plan"),
+        )
+        val unified = normalizeUnifiedAgyModes(raw)
+        assertEquals(listOf("default", "accept-edits", "auto", "yolo"), unified.map { it.id })
+        assertEquals("yolo", resolveUnifiedAgyModeId("default", "auto", unified))
+        assertEquals("auto", resolveUnifiedAgyModeId("auto", "follow", unified))
+        assertEquals("default", resolveUnifiedAgyModeId(null, "follow", unified))
     }
 
     @Test

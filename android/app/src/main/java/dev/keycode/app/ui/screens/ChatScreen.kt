@@ -1838,8 +1838,26 @@ fun ChatScreen(
 
                     var pendingAgyMode by remember(threadId) { mutableStateOf<String?>(null) }
                     var pendingAgyPermission by remember(threadId) { mutableStateOf<String?>(null) }
-                    LaunchedEffect(thread?.agyMode) {
-                        if (pendingAgyMode != null && thread?.agyMode == pendingAgyMode) pendingAgyMode = null
+                    val composerModes =
+                        if (!supportsHarnessModes) {
+                            emptyList()
+                        } else if (isAgyThread) {
+                            dev.keycode.app.ui.components.normalizeUnifiedAgyModes(agyModes)
+                        } else {
+                            agyModes
+                        }
+                    val resolvedComposerMode =
+                        if (isAgyThread) {
+                            dev.keycode.app.ui.components.resolveUnifiedAgyModeId(
+                                agyMode = thread?.agyMode,
+                                agyPermission = thread?.agyPermission,
+                                modes = composerModes,
+                            )
+                        } else {
+                            thread?.agyMode
+                        }
+                    LaunchedEffect(resolvedComposerMode) {
+                        if (pendingAgyMode != null && resolvedComposerMode == pendingAgyMode) pendingAgyMode = null
                     }
                     LaunchedEffect(thread?.agyPermission) {
                         if (pendingAgyPermission != null && thread?.agyPermission == pendingAgyPermission) pendingAgyPermission = null
@@ -1932,9 +1950,9 @@ fun ChatScreen(
                         else -> state.models
                     },
                     commands = if (isAgyThread && state.agyCommands.isNotEmpty()) state.agyCommands else state.commands,
-                    agyModes = if (supportsHarnessModes) agyModes else emptyList(),
+                    agyModes = composerModes,
                     agySandboxAvailable = agySandboxAvailable,
-                    agyMode = thread?.agyMode,
+                    agyMode = resolvedComposerMode,
                     pendingAgyMode = pendingAgyMode,
                     onSelectAgyMode = { modeId ->
                         pendingAgyMode = modeId
@@ -1943,7 +1961,25 @@ fun ChatScreen(
                                 pendingAgyMode = null
                                 return@launch
                             }
-                            runCatching { store.api.updateAgyMode(creds, threadId, modeId) }
+                            runCatching {
+                                if (isAgyThread) {
+                                    if (modeId == "yolo") {
+                                        val modeRes = runCatching { store.api.updateAgyMode(creds, threadId, "yolo") }
+                                        if (modeRes.isFailure) {
+                                            // 兼容未重启前的旧 daemon：不支持直接切 yolo 时走 permission=auto
+                                            store.api.updateAgyPermission(creds, threadId, "auto")
+                                        }
+                                    } else {
+                                        store.api.updateAgyMode(creds, threadId, modeId)
+                                        val desiredPerm = if (modeId == "default") "ask" else "follow"
+                                        if (thread?.agyPermission != desiredPerm) {
+                                            runCatching { store.api.updateAgyPermission(creds, threadId, desiredPerm) }
+                                        }
+                                    }
+                                } else {
+                                    store.api.updateAgyMode(creds, threadId, modeId)
+                                }
+                            }
                                 .onSuccess { store.openThread(threadId) }
                                 .onFailure {
                                     pendingAgyMode = null
@@ -1953,21 +1989,26 @@ fun ChatScreen(
                     },
                     agyPermission = thread?.agyPermission ?: "follow",
                     pendingAgyPermission = pendingAgyPermission,
-                    onSelectAgyPermission = { policy ->
-                        pendingAgyPermission = policy
-                        scope.launch {
-                            val creds = store.currentCreds() ?: run {
-                                pendingAgyPermission = null
-                                return@launch
-                            }
-                            runCatching { store.api.updateAgyPermission(creds, threadId, policy) }
-                                .onSuccess { store.openThread(threadId) }
-                                .onFailure {
-                                    pendingAgyPermission = null
-                                    Toast.makeText(context, it.message ?: "更新权限策略失败", Toast.LENGTH_SHORT).show()
+                    onSelectAgyPermission =
+                        if (isAgyThread) {
+                            null
+                        } else {
+                            { policy ->
+                                pendingAgyPermission = policy
+                                scope.launch {
+                                    val creds = store.currentCreds() ?: run {
+                                        pendingAgyPermission = null
+                                        return@launch
+                                    }
+                                    runCatching { store.api.updateAgyPermission(creds, threadId, policy) }
+                                        .onSuccess { store.openThread(threadId) }
+                                        .onFailure {
+                                            pendingAgyPermission = null
+                                            Toast.makeText(context, it.message ?: "更新权限策略失败", Toast.LENGTH_SHORT).show()
+                                        }
                                 }
-                        }
-                    },
+                            }
+                        },
                     driver = currentDriver,
                     agyQuota = agyAccountInfo?.quota,
                     onOpenAgyQuota =

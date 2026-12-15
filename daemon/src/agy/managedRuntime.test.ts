@@ -8,7 +8,9 @@ import test from "node:test";
 import {
   antigravityCliTarget,
   antigravityNeedsDisableRunWorkflow,
+  antigravitySupportsEagerMcpServers,
   AntigravityManagedRuntimeService,
+  buildAntigravitySessionMeta,
   isAgyCliBinaryName,
   parseAntigravityCliRelease,
 } from "./managedRuntime.ts";
@@ -465,4 +467,51 @@ test("managedRuntime 下载后二进制冒烟校验失败时保留原有可用�
   } finally {
     cleanup();
   }
+});
+
+test("antigravitySupportsEagerMcpServers 与 buildAntigravitySessionMeta 按版本控制 eagerMcpServers 与 disabledTools", () => {
+  assert.equal(antigravitySupportsEagerMcpServers(null), false);
+  assert.equal(antigravitySupportsEagerMcpServers("dev"), false);
+  assert.equal(antigravitySupportsEagerMcpServers("1.5.25"), false);
+  assert.equal(antigravitySupportsEagerMcpServers("1.5.26"), true);
+  assert.equal(antigravitySupportsEagerMcpServers("1.5.31"), true);
+
+  assert.deepEqual(
+    buildAntigravitySessionMeta({
+      version: "1.5.31",
+      systemPromptAppend: "rules",
+      eagerMcpServers: ["keycode", "keycode", " "],
+    }),
+    {
+      antigravity: {
+        eagerMcpServers: ["keycode"],
+        systemPrompt: { append: "rules" },
+      },
+    },
+  );
+
+  assert.deepEqual(
+    buildAntigravitySessionMeta({
+      version: "1.5.25",
+      systemPromptAppend: "rules",
+      eagerMcpServers: ["keycode"],
+    }),
+    {
+      antigravity: {
+        systemPrompt: { append: "rules" },
+      },
+    },
+  );
+
+  assert.deepEqual(
+    buildAntigravitySessionMeta({
+      version: "1.4.4",
+      eagerMcpServers: ["keycode"],
+    }),
+    {
+      antigravity: {
+        disabledTools: ["run_workflow"],
+      },
+    },
+  );
 });

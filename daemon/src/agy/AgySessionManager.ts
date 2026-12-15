@@ -77,7 +77,7 @@ import {
   watchAgyTurnOutcome,
 } from "./turnOutcome.ts";
 import {
-  antigravityNeedsDisableRunWorkflow,
+  buildAntigravitySessionMeta,
   AntigravityManagedRuntimeService,
 } from "./managedRuntime.ts";
 import { type LegacyAgyMigrationResult, runLegacyAgyMigration } from "./legacyMigration.ts";
@@ -2611,16 +2611,16 @@ export class AgySessionManager {
         terminal: false,
         elicitation: { form: {} },
       },
-      sessionMeta: ({ contextSeed, initResult }) => {
+      sessionMeta: ({ contextSeed, initResult, mcpServers }) => {
         const effectiveVersion = initResult?.agentInfo?.version ?? agyVersion;
-        return {
-          antigravity: {
-            ...(antigravityNeedsDisableRunWorkflow(effectiveVersion)
-              ? { disabledTools: ["run_workflow"] }
-              : {}),
-            systemPrompt: { append: buildAgySystemPromptAppend(contextSeed) },
-          },
-        };
+        const eagerMcpServers = (mcpServers ?? [])
+          .map((server) => (typeof server.name === "string" ? server.name.trim() : ""))
+          .filter((name) => name === "keycode");
+        return buildAntigravitySessionMeta({
+          version: effectiveVersion,
+          systemPromptAppend: buildAgySystemPromptAppend(contextSeed),
+          eagerMcpServers,
+        });
       },
       promptTimeoutMs: PROMPT_TIMEOUT_MS,
       onWarn: (message) => console.warn(`[AgySessionManager] ${message}`),

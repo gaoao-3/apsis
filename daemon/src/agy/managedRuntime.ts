@@ -36,6 +36,8 @@ const execFileAsync = promisify(execFile);
 export const ANTIGRAVITY_CLI_MANIFEST_BASE =
   "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 export const ANTIGRAVITY_MIN_SUPPORTED_VERSION = "1.5.1";
+/** `agy` 1.5.26+ 默认将客户端注入的 MCP Server 懒加载，需在 `_meta.antigravity.eagerMcpServers` 显式声明。 */
+export const ANTIGRAVITY_EAGER_MCP_MIN_VERSION = "1.5.26";
 /** 尚未在线拉取 manifest 时的离线展示基线版本（不写死下载 URL/哈希，安装时始终拉官方 manifest）。 */
 export const ANTIGRAVITY_MANAGED_VERSION = "1.5.30";
 
@@ -126,8 +128,34 @@ export function parseAntigravityCliRelease(
 
 /** 1.4.2~1.4.5 会在工作区写入 `skills/system/run-workflow/SKILL.md`，除非显式禁用 `run_workflow`。 */
 export function antigravityNeedsDisableRunWorkflow(version: string | null | undefined): boolean {
-  if (!version) return false;
+  if (!version || !/\d+\.\d+\.\d+/.test(version)) return false;
   return compareVersions(version, "1.4.2") >= 0 && compareVersions(version, "1.4.5") <= 0;
+}
+
+/** 1.5.26+ 起支持通过 `_meta.antigravity.eagerMcpServers` 预加载指定客户端 MCP 工具为顶层工具。 */
+export function antigravitySupportsEagerMcpServers(version: string | null | undefined): boolean {
+  if (!version || !/\d+\.\d+\.\d+/.test(version)) return false;
+  return compareVersions(version, ANTIGRAVITY_EAGER_MCP_MIN_VERSION) >= 0;
+}
+
+/** 构造 `session/new` / `session/resume` / `session/fork` 的 `_meta.antigravity` 扩展载荷。 */
+export function buildAntigravitySessionMeta(input: {
+  readonly version: string | null | undefined;
+  readonly systemPromptAppend?: string;
+  readonly eagerMcpServers?: readonly string[];
+}): { readonly antigravity: Record<string, unknown> } | undefined {
+  const antigravity: Record<string, unknown> = {};
+  if (antigravityNeedsDisableRunWorkflow(input.version)) {
+    antigravity.disabledTools = ["run_workflow"];
+  }
+  const eagerList = [...new Set((input.eagerMcpServers ?? []).map((s) => s.trim()).filter(Boolean))];
+  if (eagerList.length > 0 && antigravitySupportsEagerMcpServers(input.version)) {
+    antigravity.eagerMcpServers = eagerList;
+  }
+  if (input.systemPromptAppend !== undefined) {
+    antigravity.systemPrompt = { append: input.systemPromptAppend };
+  }
+  return Object.keys(antigravity).length > 0 ? { antigravity } : undefined;
 }
 
 /** 判断二进制路径是否是 `agy` / `antigravity` CLI（单二进制，用 `acp` 启动）。 */

@@ -362,6 +362,40 @@ export function scanAgyCustomizations(homePath: string, workspacePath?: string |
     }
   };
 
+  const scanSkillsJson = (skillsJsonPath: string, baseDir: string, scope: AgyCustomizationScope) => {
+    try {
+      if (!fs.existsSync(skillsJsonPath)) return;
+      const parsed = JSON.parse(fs.readFileSync(skillsJsonPath, "utf8")) as unknown;
+      const rawDirs: unknown[] = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object"
+          ? (
+              (parsed as Record<string, unknown>).directories ??
+              (parsed as Record<string, unknown>).paths ??
+              (parsed as Record<string, unknown>).skills ??
+              []
+            ) as unknown[]
+          : [];
+      if (!Array.isArray(rawDirs)) return;
+      for (const entry of rawDirs) {
+        if (typeof entry !== "string") continue;
+        const trimmed = entry.trim();
+        if (!trimmed) continue;
+        const expanded =
+          trimmed === "~"
+            ? homePath
+            : trimmed.startsWith("~/") || trimmed.startsWith("~\\")
+              ? path.join(homePath, trimmed.slice(2))
+              : path.isAbsolute(trimmed)
+                ? trimmed
+                : path.resolve(baseDir, trimmed);
+        scanSkillDir(expanded, scope);
+      }
+    } catch {
+      /* ignore malformed skills.json */
+    }
+  };
+
   // 1. 工作区发现（从 cwd 向上到 git 根）
   if (workspacePath && fs.existsSync(workspacePath)) {
     const startDir = path.resolve(workspacePath);
@@ -375,6 +409,7 @@ export function scanAgyCustomizations(homePath: string, workspacePath?: string |
         if (!fs.existsSync(base)) continue;
         scanMarkdownDir(path.join(base, "rules"), "rule", "workspace", "项目规则");
         scanSkillDir(path.join(base, "skills"), "workspace");
+        scanSkillsJson(path.join(base, "skills.json"), base, "workspace");
         scanMarkdownDir(path.join(base, "agents"), "agent", "workspace", "自定义代理");
         scanMarkdownDir(path.join(base, "commands"), "command", "workspace", "自定义命令");
         pushFile("hook", "workspace", path.join(base, "hooks.json"), "hooks.json", "工作区生命周期 Hook");
@@ -389,9 +424,12 @@ export function scanAgyCustomizations(homePath: string, workspacePath?: string |
   // 2. 全局发现（~/.gemini）
   const gemini = path.join(homePath, ".gemini");
   pushFile("rule", "global", path.join(gemini, "GEMINI.md"), "GEMINI.md", "全局规则");
+  pushFile("rule", "global", path.join(gemini, "AGENTS.md"), "AGENTS.md", "全局代理规范");
   scanMarkdownDir(path.join(gemini, "rules"), "rule", "global", "全局规则");
+  scanMarkdownDir(path.join(gemini, "config", "rules"), "rule", "global", "全局规则");
   scanSkillDir(path.join(gemini, "skills"), "global");
   scanSkillDir(path.join(gemini, "config", "skills"), "global");
+  scanSkillsJson(path.join(gemini, "config", "skills.json"), path.join(gemini, "config"), "global");
   scanSkillDir(path.join(gemini, "antigravity-cli", "skills"), "global");
   scanMarkdownDir(path.join(gemini, "antigravity-cli", "rules"), "rule", "global", "全局规则");
   scanMarkdownDir(path.join(gemini, "antigravity-cli", "agents"), "agent", "global", "全局自定义代理");
@@ -716,6 +754,7 @@ export class AgyCapabilitiesService {
     const allowedParents: Array<{ readonly dir: string; readonly allowAnyMd: boolean }> = [
       { dir: path.resolve(this.hostHome, ".gemini"), allowAnyMd: false },
       { dir: path.resolve(this.hostHome, ".gemini", "rules"), allowAnyMd: true },
+      { dir: path.resolve(this.hostHome, ".gemini", "config", "rules"), allowAnyMd: true },
     ];
     if (opts.workspacePath && fs.existsSync(opts.workspacePath)) {
       const wsRoot = path.resolve(opts.workspacePath);

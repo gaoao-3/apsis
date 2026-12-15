@@ -34,10 +34,11 @@ export interface AcpRuntimeProfile {
   readonly sessionTimeoutMs?: number;
   readonly promptTimeoutMs?: number;
   readonly closeTimeoutMs?: number;
-  /** provider 专有 `_meta`，例如 agy 的 `{antigravity:{systemPrompt:{append}}}`。 */
+  /** provider 专有 `_meta`，例如 agy 的 `{antigravity:{systemPrompt:{append}, eagerMcpServers}}`。 */
   readonly sessionMeta?: (input: {
     readonly contextSeed: string | null;
     readonly initResult?: AcpInitializeResult | null;
+    readonly mcpServers?: readonly Readonly<Record<string, unknown>>[];
   }) => Readonly<Record<string, unknown>> | undefined;
   /** 非致命错误的留痕出口（默认 console.warn）。 */
   readonly onWarn?: (message: string) => void;
@@ -171,11 +172,12 @@ export class AcpSessionRuntime {
 
   /** 新建会话；`_meta` 由 profile 注入。 */
   async createSession<TModel = unknown>(input: AcpCreateSessionInput): Promise<AcpOpenedSession<TModel>> {
+    const mcpServers = this.filterMcpServers(input.mcpServers);
     const params: Record<string, unknown> = {
       cwd: input.cwd,
-      mcpServers: this.filterMcpServers(input.mcpServers),
+      mcpServers,
       ...this.directoryParams(input.additionalDirectories),
-      ...this.sessionMetaParams(input.contextSeed),
+      ...this.sessionMetaParams(input.contextSeed, mcpServers),
     };
     const result = await this.transport.request<AcpSessionSetupResult<TModel>>(
       "session/new",
@@ -193,12 +195,13 @@ export class AcpSessionRuntime {
    * 两者都失败时抛出最后一次错误，由调用方决定是新建会话还是报错。
    */
   async resumeSession<TModel = unknown>(input: AcpResumeSessionInput): Promise<AcpOpenedSession<TModel>> {
+    const mcpServers = this.filterMcpServers(input.mcpServers);
     const base: Record<string, unknown> = {
       sessionId: input.sessionId,
       cwd: input.cwd,
-      mcpServers: this.filterMcpServers(input.mcpServers),
+      mcpServers,
       ...this.directoryParams(input.additionalDirectories),
-      ...this.sessionMetaParams(input.contextSeed),
+      ...this.sessionMetaParams(input.contextSeed, mcpServers),
     };
     let lastError: unknown = null;
     const candidates: ReadonlyArray<{ readonly method: "session/resume" | "session/load"; readonly cap: string }> = [
@@ -236,12 +239,13 @@ export class AcpSessionRuntime {
     input: AcpResumeSessionInput,
   ): Promise<AcpOpenedSession<TModel>> {
     if (this.capability("fork") === false) throw new AcpCapabilityError("fork");
+    const mcpServers = this.filterMcpServers(input.mcpServers);
     const params: Record<string, unknown> = {
       sessionId: input.sessionId,
       cwd: input.cwd,
-      mcpServers: this.filterMcpServers(input.mcpServers),
+      mcpServers,
       ...this.directoryParams(input.additionalDirectories),
-      ...this.sessionMetaParams(input.contextSeed),
+      ...this.sessionMetaParams(input.contextSeed, mcpServers),
     };
     const result = await this.transport.request<AcpSessionSetupResult<TModel>>(
       "session/fork",
@@ -393,10 +397,14 @@ export class AcpSessionRuntime {
     }
   }
 
-  private sessionMetaParams(contextSeed?: string | null): Record<string, unknown> {
+  private sessionMetaParams(
+    contextSeed?: string | null,
+    mcpServers?: readonly Readonly<Record<string, unknown>>[],
+  ): Record<string, unknown> {
     const meta = this.profile.sessionMeta?.({
       contextSeed: contextSeed ?? null,
       initResult: this.initResult,
+      mcpServers,
     });
     return meta && Object.keys(meta).length > 0 ? { _meta: meta } : {};
   }

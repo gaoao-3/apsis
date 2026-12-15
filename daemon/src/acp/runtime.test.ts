@@ -526,3 +526,56 @@ test("AcpSessionRuntime: 显式 mcpCapabilities.http=false 时剔除 HTTP MCP，
     "agy.security.warning": { message: "Allows arbitrary shell commands" },
   });
 });
+
+test("AcpSessionRuntime: sessionMeta 接收过滤后的 mcpServers，支持按实际注入结果附带 eagerMcpServers", async () => {
+  const { transport, calls } = makeTransport({
+    request: (method) => {
+      if (method === "initialize") {
+        return {
+          agentInfo: { name: "antigravity", version: "1.5.31" },
+          agentCapabilities: {
+            mcpCapabilities: { http: true },
+            sessionCapabilities: { resume: {}, fork: {} },
+          },
+        };
+      }
+      if (method === "session/new") return { sessionId: "s-eager-1" };
+      if (method === "session/resume") return { sessionId: "s-eager-1" };
+      if (method === "session/fork") return { sessionId: "s-eager-2" };
+      return {};
+    },
+  });
+  const runtime = new AcpSessionRuntime(transport, {
+    ...PROFILE,
+    sessionMeta: ({ initResult, mcpServers }) => {
+      const eager = (mcpServers ?? [])
+        .map((s) => (typeof s.name === "string" ? s.name : ""))
+        .filter((n) => n === "keycode");
+      return {
+        antigravity: {
+          version: initResult?.agentInfo?.version,
+          ...(eager.length > 0 ? { eagerMcpServers: eager } : {}),
+        },
+      };
+    },
+  });
+  await runtime.initialize();
+  await runtime.createSession({
+    cwd: "/repo",
+    mcpServers: [{ type: "http", name: "keycode", url: "http://127.0.0.1:9/mcp" }],
+  });
+  await runtime.forkSession({
+    sessionId: "s-eager-1",
+    cwd: "/repo",
+    mcpServers: [],
+  });
+
+  const newParams = calls.find((c) => c.method === "session/new")!.params as {
+    _meta?: { antigravity?: Record<string, unknown> };
+  };
+  const forkParams = calls.find((c) => c.method === "session/fork")!.params as {
+    _meta?: { antigravity?: Record<string, unknown> };
+  };
+  assert.deepEqual(newParams._meta?.antigravity?.eagerMcpServers, ["keycode"]);
+  assert.equal(forkParams._meta?.antigravity?.eagerMcpServers, undefined);
+});

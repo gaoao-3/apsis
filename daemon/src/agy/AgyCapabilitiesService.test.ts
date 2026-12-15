@@ -274,6 +274,39 @@ test("AgyCapabilitiesService 区分 plugin/builtin 只读域、安全读写规�
       source: "host-marketplace",
     });
     assert.deepEqual(updatedProfileCfg.plugins.swarm, { enabled: true });
+
+    // 7. 扫描并支持编辑全局 ~/.gemini/AGENTS.md、~/.gemini/config/rules/*.md 以及 skills.json 的 ~/ 展开
+    fs.writeFileSync(path.join(home, ".gemini", "AGENTS.md"), "# Global Agents\n", "utf8");
+    const cfgRulesDir = path.join(home, ".gemini", "config", "rules");
+    fs.mkdirSync(cfgRulesDir, { recursive: true });
+    const cfgRulePath = path.join(cfgRulesDir, "coding-style.md");
+    fs.writeFileSync(cfgRulePath, "# Style\n", "utf8");
+    const extraSkillsDir = path.join(home, "custom-skills", "my-skill");
+    fs.mkdirSync(extraSkillsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extraSkillsDir, "SKILL.md"),
+      "---\nname: tilde-skill\ndescription: Loaded via skills.json\n---\nBody\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(home, ".gemini", "config", "skills.json"),
+      JSON.stringify(["~/custom-skills"]),
+      "utf8",
+    );
+
+    const updatedItems = scanAgyCustomizations(home, workspace);
+    assert.ok(updatedItems.some((i) => i.scope === "global" && i.kind === "rule" && i.name === "AGENTS.md"));
+    assert.ok(updatedItems.some((i) => i.scope === "global" && i.kind === "rule" && i.path === cfgRulePath));
+    assert.ok(updatedItems.some((i) => i.scope === "global" && i.kind === "skill" && i.name === "tilde-skill"));
+
+    const newCfgRule = path.join(cfgRulesDir, "new-rule.md");
+    const wroteCfgRule = svc.writeCustomizationFile({
+      filePath: newCfgRule,
+      content: "# New Global Config Rule\n",
+      workspacePath: workspace,
+    });
+    assert.equal(wroteCfgRule.ok, true);
+    assert.equal(fs.readFileSync(newCfgRule, "utf8"), "# New Global Config Rule\n");
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

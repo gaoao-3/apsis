@@ -2158,7 +2158,7 @@ private fun ArtifactHtmlWebView(
         runCatching { callback.onReceiveValue(uris) }
     }
 
-    val webAlpha by animateFloatAsState(
+    val webAlphaState = animateFloatAsState(
         targetValue = if (pageLoaded || loadProgress >= 90) 1f else 0f,
         animationSpec = tween(durationMillis = 160),
         label = "artifact-web-reveal",
@@ -2237,7 +2237,7 @@ private fun ArtifactHtmlWebView(
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(webAlpha),
+                .graphicsLayer { alpha = webAlphaState.value },
             factory = { ctx ->
                 WebView(ctx).apply {
                     layoutParams = ViewGroup.LayoutParams(

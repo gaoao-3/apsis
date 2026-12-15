@@ -2,6 +2,7 @@ package dev.keycode.app.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -19,6 +20,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -133,6 +136,9 @@ import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ProjectRecord
 import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.ui.components.BottomDockRoundedMask
+import dev.keycode.app.ui.components.colorOsPredictiveBackdropScrim
+import dev.keycode.app.ui.components.colorOsPredictiveCardLayer
+import dev.keycode.app.ui.components.rememberColorOsPredictiveBackState
 import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.GlassMotion
@@ -260,14 +266,47 @@ fun MainShellScreen(
         }
     }
 
-    // 分层返回状态机：抽屉打开 -> 关抽屉；会话中 -> 顺滑返回主页欢迎画布；主页 -> 2 秒内再滑一次退出 App
-    BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
+    // 分层预测性返回状态机（ColorOS 17 极光流体跟手物理）：
+    // 抽屉打开 -> 预测跟手收合抽屉；会话中 -> 整页缩为圆角景深卡片返回主页；主页 -> 2 秒内再滑一次退出
+    val drawerBackProgress = remember { Animatable(0f) }
+    val chatBackState = rememberColorOsPredictiveBackState()
+    val viewportHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp.toPx()
     }
-    BackHandler(enabled = !drawerState.isOpen && activeThreadId != null) {
-        lastVisitedThreadId = activeThreadId
-        activeThreadId = null
-        allowHomeExit = false
+    LaunchedEffect(drawerState.isClosed) {
+        if (drawerState.isClosed && drawerBackProgress.value != 0f) {
+            drawerBackProgress.snapTo(0f)
+        }
+    }
+    PredictiveBackHandler(enabled = drawerState.isOpen) { progressFlow ->
+        GlassMotion.gestureActive.value = true
+        val lease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
+        try {
+            progressFlow.collect { event ->
+                drawerBackProgress.snapTo(event.progress)
+            }
+            drawerState.close()
+            drawerBackProgress.snapTo(0f)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            drawerBackProgress.animateTo(0f, animationSpec = MotionTokens.ColorOsFluidBackSpring)
+            throw e
+        } finally {
+            lease.close()
+            GlassMotion.gestureActive.value = false
+        }
+    }
+    PredictiveBackHandler(enabled = !drawerState.isOpen && activeThreadId != null) { progressFlow ->
+        chatBackState.handleGesture(
+            progressFlow = progressFlow,
+            viewportHeightPx = viewportHeightPx,
+            scheduler = motionScheduler,
+            resetAfterCommit = true,
+            onCommit = {
+                lastVisitedThreadId = activeThreadId
+                activeThreadId = null
+                allowHomeExit = false
+            },
+        )
     }
     BackHandler(enabled = !drawerState.isOpen && activeThreadId == null && !allowHomeExit) {
         allowHomeExit = true
@@ -307,6 +346,18 @@ fun MainShellScreen(
         drawerState = drawerState,
         scrimColor = Color.Black.copy(alpha = if (dark) 0.56f else 0.28f),
         drawerContent = {
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    val p = dev.keycode.app.ui.theme.ColorOsPredictivePhysics.silkProgress(drawerBackProgress.value)
+                    if (p > 0.001f) {
+                        translationX = -44.dp.toPx() * p
+                        val s = 1f - 0.055f * p
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - 0.28f * p
+                    }
+                },
+            ) {
             GeminiFloatingDrawerContent(
                 store = store,
                 projects = state.projects,
@@ -369,6 +420,7 @@ fun MainShellScreen(
                     onOpenSettings()
                 },
             )
+            }
         },
     ) {
         Box(
@@ -383,19 +435,31 @@ fun MainShellScreen(
                     val enteringChat = targetState
                     if (enteringChat) {
                         (
-                            fadeIn(MotionTokens.ContentEnterFadeTween) +
-                                scaleIn(initialScale = 0.985f, animationSpec = MotionTokens.PageDepthSpring)
+                            slideInHorizontally(
+                                initialOffsetX = { (it * 0.16f).toInt() },
+                                animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                            ) + fadeIn(MotionTokens.ContentEnterFadeTween) +
+                                scaleIn(initialScale = 0.955f, animationSpec = MotionTokens.ColorOsPageDepthSpring)
                         ) togetherWith (
-                            fadeOut(MotionTokens.ContentExitFadeTween) +
-                                scaleOut(targetScale = 0.97f, animationSpec = MotionTokens.PageDepthSpring)
+                            slideOutHorizontally(
+                                targetOffsetX = { -(it * 0.06f).toInt() },
+                                animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                            ) + fadeOut(MotionTokens.ContentExitFadeTween) +
+                                scaleOut(targetScale = 0.935f, animationSpec = MotionTokens.ColorOsPageDepthSpring)
                         )
                     } else {
                         (
-                            fadeIn(MotionTokens.ContentEnterFadeTween) +
-                                scaleIn(initialScale = 0.97f, animationSpec = MotionTokens.PageDepthSpring)
+                            slideInHorizontally(
+                                initialOffsetX = { -(it * 0.06f).toInt() },
+                                animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                            ) + fadeIn(MotionTokens.ContentEnterFadeTween) +
+                                scaleIn(initialScale = 0.935f, animationSpec = MotionTokens.ColorOsPageDepthSpring)
                         ) togetherWith (
-                            fadeOut(MotionTokens.ContentExitFadeTween) +
-                                scaleOut(targetScale = 0.985f, animationSpec = MotionTokens.PageDepthSpring)
+                            slideOutHorizontally(
+                                targetOffsetX = { (it * 0.18f).toInt() },
+                                animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                            ) + fadeOut(MotionTokens.ContentExitFadeTween) +
+                                scaleOut(targetScale = 0.95f, animationSpec = MotionTokens.ColorOsPageDepthSpring)
                         )
                     }
                 },
@@ -406,6 +470,8 @@ fun MainShellScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .colorOsPredictiveBackdropScrim(chatBackState)
+                            .colorOsPredictiveCardLayer(chatBackState)
                             .graphicsLayer {
                                 val p = threadSwitchReveal.value.coerceIn(0f, 1f)
                                 if (p < 0.999f) {
@@ -993,7 +1059,7 @@ private fun GeminiFloatingDrawerContent(
                                     .fillMaxWidth()
                                     .animateItem(placementSpec = MotionTokens.PlacementSpring),
                             ) {
-                                val chevronRot by animateFloatAsState(
+                                val chevronRotState = animateFloatAsState(
                                     targetValue = if (!isCollapsed && hasThreads) 90f else 0f,
                                     animationSpec = MotionTokens.MicroSpring,
                                     label = "proj-chevron-${proj.id}",
@@ -1028,7 +1094,7 @@ private fun GeminiFloatingDrawerContent(
                                             tint = if (hasThreads) palette.mutedText else palette.mutedText.copy(alpha = 0.28f),
                                             modifier = Modifier
                                                 .size(15.dp)
-                                                .graphicsLayer { rotationZ = chevronRot },
+                                                .graphicsLayer { rotationZ = chevronRotState.value },
                                         )
                                         Box(
                                             modifier = Modifier
@@ -1213,7 +1279,7 @@ private fun GeminiFloatingDrawerContent(
                     // 可折叠「已归档」入口（仅存在归档会话时出现，不污染空列表）
                     if (filteredArchived.isNotEmpty()) {
                         item(key = "archived_section", contentType = "archived_section") {
-                            val archRot by animateFloatAsState(
+                            val archRotState = animateFloatAsState(
                                 targetValue = if (archivedExpanded) 90f else 0f,
                                 animationSpec = MotionTokens.MicroSpring,
                                 label = "archived-chevron",
@@ -1237,7 +1303,7 @@ private fun GeminiFloatingDrawerContent(
                                         tint = palette.mutedText,
                                         modifier = Modifier
                                             .size(14.dp)
-                                            .graphicsLayer { rotationZ = archRot },
+                                            .graphicsLayer { rotationZ = archRotState.value },
                                     )
                                     Icon(
                                         imageVector = Icons.Rounded.Archive,

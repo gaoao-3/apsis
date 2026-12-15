@@ -59,13 +59,20 @@ import dev.keycode.app.R
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionFidelity
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -119,9 +126,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -158,6 +166,8 @@ import dev.keycode.app.data.ModelDescriptor
 import dev.keycode.app.data.SlashCommandDescriptor
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -449,7 +459,7 @@ fun ThreeTierComposer(
         val showTopTelemetryHeader =
             !voiceState.isActive &&
                 (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0)
-        var composerTopInWindowPx by remember { mutableIntStateOf(0) }
+        var composerBoundsInWindow by remember { mutableStateOf(IntRect.Zero) }
         val menuHorizontalEdgeMargin = if (composerHorizontalMargin > 12.dp) composerHorizontalMargin else 12.dp
         Column(modifier = Modifier.fillMaxWidth()) {
             if (showPeekSticker && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
@@ -461,7 +471,13 @@ fun ThreeTierComposer(
             modifier = Modifier
                 .fillMaxWidth()
                 .onGloballyPositioned { coords ->
-                    composerTopInWindowPx = coords.positionInWindow().y.roundToInt()
+                    val pos = coords.positionInWindow()
+                    val left = pos.x.roundToInt()
+                    val top = pos.y.roundToInt()
+                    val next = IntRect(left, top, left + coords.size.width, top + coords.size.height)
+                    if (next != composerBoundsInWindow) {
+                        composerBoundsInWindow = next
+                    }
                 }
                 .liquidGlassComposer(
                     shape = composerShape,
@@ -812,10 +828,10 @@ fun ThreeTierComposer(
                         ComposerGlassDropdownMenu(
                             expanded = showAttachMenu,
                             onDismissRequest = { showAttachMenu = false },
-                            minWidth = 204.dp,
-                            maxWidth = 264.dp,
+                            minWidth = 212.dp,
+                            maxWidth = 268.dp,
                             title = "添加与快捷工具",
-                            anchorTopPx = composerTopInWindowPx,
+                            composerBounds = composerBoundsInWindow,
                             horizontalEdgeMargin = menuHorizontalEdgeMargin,
                         ) {
                             DropdownMenuItem(
@@ -1012,10 +1028,10 @@ fun ThreeTierComposer(
                             ComposerGlassDropdownMenu(
                                 expanded = showThinkingMenu,
                                 onDismissRequest = { showThinkingMenu = false },
-                                minWidth = 176.dp,
-                                maxWidth = 224.dp,
+                                minWidth = 180.dp,
+                                maxWidth = 228.dp,
                                 title = "思考深度",
-                                anchorTopPx = composerTopInWindowPx,
+                                composerBounds = composerBoundsInWindow,
                                 horizontalEdgeMargin = menuHorizontalEdgeMargin,
                             ) {
                                 for (lv in availableThinkingLevels) {
@@ -1089,10 +1105,11 @@ fun ThreeTierComposer(
                                 expanded = showModeMenu,
                                 onDismissRequest = { showModeMenu = false },
                                 minWidth = 268.dp,
-                                maxWidth = 324.dp,
+                                maxWidth = 420.dp,
                                 title = if (isUnifiedModeChip) "运行模式" else "会话模式",
-                                anchorTopPx = composerTopInWindowPx,
+                                composerBounds = composerBoundsInWindow,
                                 horizontalEdgeMargin = menuHorizontalEdgeMargin,
+                                matchComposerWidth = true,
                             ) {
                                 for (mode in agyModes) {
                                     val modeDisabled = mode.id == "auto" && !agySandboxAvailable
@@ -1182,11 +1199,12 @@ fun ThreeTierComposer(
                             ComposerGlassDropdownMenu(
                                 expanded = showPermissionMenu,
                                 onDismissRequest = { showPermissionMenu = false },
-                                minWidth = 264.dp,
-                                maxWidth = 316.dp,
+                                minWidth = 268.dp,
+                                maxWidth = 420.dp,
                                 title = "工具权限策略",
-                                anchorTopPx = composerTopInWindowPx,
+                                composerBounds = composerBoundsInWindow,
                                 horizontalEdgeMargin = menuHorizontalEdgeMargin,
+                                matchComposerWidth = true,
                             ) {
                                 listOf(
                                     Triple("follow", "跟随全局", "使用宿主机 daemon 的默认策略"),
@@ -1431,18 +1449,67 @@ private fun ComposerGlassDropdownMenu(
     minWidth: Dp = 220.dp,
     maxWidth: Dp = 304.dp,
     title: String? = null,
-    anchorTopPx: Int = 0,
+    composerBounds: IntRect = IntRect.Zero,
     horizontalEdgeMargin: Dp = 12.dp,
+    matchComposerWidth: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (!expanded) return
+    val visibleState = remember { MutableTransitionState(false) }
+    visibleState.targetState = expanded
+    if (!visibleState.currentState && !visibleState.targetState) return
+
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val density = LocalDensity.current
+    val motionScheduler = LocalMotionScheduler.current
+    val fidelity by motionScheduler.fidelity.collectAsState()
+    LaunchedEffect(expanded) {
+        motionScheduler.pulseAutoAnimation(
+            level = MotionPriority.INTERACTIVE,
+            durationNanos = if (expanded) 260_000_000L else 140_000_000L,
+        )
+    }
     val edgeMarginPx = with(density) { horizontalEdgeMargin.roundToPx() }
     val verticalGapPx = with(density) { 8.dp.roundToPx() }
     val topSafePx = with(density) { 48.dp.roundToPx() }
-    val positionProvider = remember(anchorTopPx, edgeMarginPx, verticalGapPx, topSafePx) {
+    val liftPx = with(density) { 10.dp.toPx() }
+
+    val transition = rememberTransition(visibleState, label = "composerMenu")
+    // 保留 State<Float> 引用并仅在 graphicsLayer 绘制阶段读取，实现真正 0 重组 GPU 合成动效
+    val alphaState = transition.animateFloat(
+        transitionSpec = {
+            if (targetState) tween(durationMillis = 120, easing = FastOutSlowInEasing)
+            else tween(durationMillis = 95, easing = FastOutLinearInEasing)
+        },
+        label = "composerMenuAlpha",
+    ) { isVisible -> if (isVisible) 1f else 0f }
+    val scaleState = transition.animateFloat(
+        transitionSpec = {
+            if (targetState) MotionTokens.ScaleRevealSpring
+            else tween(durationMillis = 100, easing = FastOutLinearInEasing)
+        },
+        label = "composerMenuScale",
+    ) { isVisible -> if (isVisible) 1f else 0.95f }
+    val translateYState = transition.animateFloat(
+        transitionSpec = {
+            if (targetState) MotionTokens.ScaleRevealSpring
+            else tween(durationMillis = 100, easing = FastOutLinearInEasing)
+        },
+        label = "composerMenuOffsetY",
+    ) { isVisible -> if (isVisible) 0f else liftPx }
+
+    // 用 FloatArray 引用存缩放原点，calculatePosition 写入、graphicsLayer 绘制期读取，全程零重组
+    val pivotFractionX = remember { floatArrayOf(0.5f) }
+    val hasComposerBounds = composerBounds.width > 0 && composerBounds.top > 0
+    val resolvedWidthModifier =
+        if (matchComposerWidth && hasComposerBounds) {
+            val composerWidthDp = with(density) { composerBounds.width.toDp() }.coerceAtMost(maxWidth)
+            Modifier.width(composerWidthDp)
+        } else {
+            Modifier.widthIn(min = minWidth, max = maxWidth)
+        }
+
+    val positionProvider = remember(composerBounds, edgeMarginPx, verticalGapPx, topSafePx, matchComposerWidth) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -1450,13 +1517,30 @@ private fun ComposerGlassDropdownMenu(
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
             ): IntOffset {
-                // 水平以触发胶囊为中心对齐，并严格保留左右安全边距（绝不贴死屏幕左/右边缘）
-                val desiredX = anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2
-                val maxX = (windowSize.width - popupContentSize.width - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                val x = desiredX.coerceIn(edgeMarginPx, maxX)
+                val leftBound = if (hasComposerBounds) composerBounds.left else edgeMarginPx
+                val rightBound = if (hasComposerBounds) composerBounds.right else (windowSize.width - edgeMarginPx)
+                val maxX = (rightBound - popupContentSize.width).coerceAtLeast(leftBound)
+                val x =
+                    if (matchComposerWidth && hasComposerBounds) {
+                        // 宽菜单与底部输入胶囊左右严格水平对齐（平板超宽时居中于输入胶囊）
+                        val centered = composerBounds.left + (composerBounds.width - popupContentSize.width) / 2
+                        centered.coerceIn(leftBound, maxX)
+                    } else {
+                        // 紧凑菜单沿触发胶囊左缘对齐并夹紧在输入胶囊左右边界内
+                        anchorBounds.left.coerceIn(leftBound, maxX)
+                    }
 
-                // 垂直悬浮在整张输入胶囊卡片上方 8dp，避免遮挡输入文字与顶部遥测条
-                val baseTop = if (anchorTopPx > 0) anchorTopPx else anchorBounds.top
+                // 让绽放缩放原点对准触发胶囊中心，动画自然从按钮上方“生长”出来
+                val anchorCenterX = anchorBounds.left + anchorBounds.width / 2f
+                pivotFractionX[0] =
+                    if (popupContentSize.width > 0) {
+                        ((anchorCenterX - x) / popupContentSize.width).coerceIn(0.12f, 0.88f)
+                    } else {
+                        0.5f
+                    }
+
+                // 垂直悬浮在整张输入胶囊卡片上方 8dp，绝不遮挡遥测条与输入框
+                val baseTop = if (hasComposerBounds) composerBounds.top else anchorBounds.top
                 val desiredY = baseTop - popupContentSize.height - verticalGapPx
                 val maxY = (windowSize.height - popupContentSize.height - edgeMarginPx).coerceAtLeast(topSafePx)
                 val y = desiredY.coerceIn(topSafePx, maxY)
@@ -1471,20 +1555,27 @@ private fun ComposerGlassDropdownMenu(
             focusable = true,
             dismissOnBackPress = true,
             dismissOnClickOutside = true,
+            clippingEnabled = false,
         ),
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = palette.card.copy(alpha = if (dark) 0.96f else 0.97f),
             tonalElevation = 0.dp,
-            shadowElevation = 10.dp,
+            shadowElevation = if (fidelity == MotionFidelity.PERFORMANCE) 0.dp else 6.dp,
             border = BorderStroke(
                 width = 0.9.dp,
                 color = if (dark) Color.White.copy(alpha = 0.14f) else palette.accent.copy(alpha = 0.18f),
             ),
-            modifier = Modifier
-                .widthIn(min = minWidth, max = maxWidth)
-                .heightIn(max = 420.dp),
+            modifier = resolvedWidthModifier
+                .heightIn(max = 420.dp)
+                .graphicsLayer {
+                    alpha = alphaState.value
+                    scaleX = scaleState.value
+                    scaleY = scaleState.value
+                    translationY = translateYState.value
+                    transformOrigin = TransformOrigin(pivotFractionX[0], 1f)
+                },
         ) {
             Column(
                 modifier = Modifier
@@ -1531,6 +1622,7 @@ private fun ComposerSelectableMenuOption(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp, vertical = 2.dp)
+            .springPress(targetScale = 0.98f)
             .clip(rowShape)
             .then(
                 if (selected) {

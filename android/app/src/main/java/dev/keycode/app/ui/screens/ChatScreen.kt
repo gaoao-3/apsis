@@ -131,6 +131,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -224,6 +225,7 @@ import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionPriority
+import dev.keycode.app.ui.theme.rememberMotionLease
 import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
@@ -253,17 +255,12 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val listState = rememberLazyListState()
-    val motionScheduler = LocalMotionScheduler.current
 
-    // 列表滚动期间向帧调度器声明 INTERACTIVE 租约，锁定 120Hz 并避免低优后台任务抢帧
-    DisposableEffect(listState.isScrollInProgress) {
-        if (!listState.isScrollInProgress) {
-            onDispose {}
-        } else {
-            val lease = motionScheduler.beginMotion(MotionPriority.INTERACTIVE)
-            onDispose { lease.close() }
-        }
-    }
+    // 列表滚动期间向帧调度器声明 INTERACTIVE 租约，锁定 120Hz、暂停昂贵 lens 折射并放宽流式合帧
+    rememberMotionLease(
+        active = listState.isScrollInProgress,
+        level = MotionPriority.INTERACTIVE,
+    )
 
     // Never read through `value` during composition: keystrokes must stay inside the composer.
     val inputText = remember(threadId) { mutableStateOf("") }
@@ -790,7 +787,7 @@ fun ChatScreen(
     val isRightThumbRail = chatLayoutTokens?.useRightThumbRail == true
     val isZenManuscript = hasChatPackWallpaper && chatLayoutTokens?.useZenManuscript == true
     var rightRailCollapsed by rememberSaveable(threadId) { mutableStateOf(false) }
-    val animatedFolioTopSafe by animateDpAsState(
+    val animatedFolioTopSafeState = animateDpAsState(
         targetValue = if (!isFolioStage) {
             0.dp
         } else if (imeBottom > 0) {
@@ -858,7 +855,23 @@ fun ChatScreen(
                 modifier = if (isFolioStage) {
                     Modifier
                         .fillMaxSize()
-                        .padding(top = topBarHeightDp + animatedFolioTopSafe, start = 8.dp, end = 8.dp)
+                        .layout { measurable, constraints ->
+                            val topPx = (topBarHeightDp + animatedFolioTopSafeState.value).roundToPx().coerceAtLeast(0)
+                            val sidePx = 8.dp.roundToPx()
+                            val innerMaxW = (constraints.maxWidth - sidePx * 2).coerceAtLeast(0)
+                            val innerMaxH = (constraints.maxHeight - topPx).coerceAtLeast(0)
+                            val placeable = measurable.measure(
+                                constraints.copy(
+                                    minWidth = constraints.minWidth.coerceAtMost(innerMaxW),
+                                    maxWidth = innerMaxW,
+                                    minHeight = constraints.minHeight.coerceAtMost(innerMaxH),
+                                    maxHeight = innerMaxH,
+                                ),
+                            )
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                placeable.placeRelative(sidePx, topPx)
+                            }
+                        }
                         .clip(folioStageShape)
                         .background(palette.card.copy(alpha = folioStageAlpha))
                         .border(0.9.dp, palette.border.copy(alpha = 0.72f), folioStageShape)
@@ -1243,10 +1256,22 @@ fun ChatScreen(
                     Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                        .padding(
-                            top = if (isFolioStage) topBarHeightDp + animatedFolioTopSafe else topBarHeightDp,
-                            bottom = bottomBarHeightDp,
-                        ),
+                        .layout { measurable, constraints ->
+                            val topPx = (
+                                if (isFolioStage) topBarHeightDp + animatedFolioTopSafeState.value else topBarHeightDp
+                            ).roundToPx().coerceAtLeast(0)
+                            val bottomPx = bottomBarHeightDp.roundToPx().coerceAtLeast(0)
+                            val innerMaxH = (constraints.maxHeight - topPx - bottomPx).coerceAtLeast(0)
+                            val placeable = measurable.measure(
+                                constraints.copy(
+                                    minHeight = constraints.minHeight.coerceAtMost(innerMaxH),
+                                    maxHeight = innerMaxH,
+                                ),
+                            )
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                placeable.placeRelative(0, topPx)
+                            }
+                        },
             )
 
             Column(

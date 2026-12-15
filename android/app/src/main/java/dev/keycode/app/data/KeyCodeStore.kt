@@ -14,6 +14,10 @@ import dev.keycode.app.service.KeepAlivePolicy
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.share.SharedDraftPayload
 import dev.keycode.app.ui.components.QueuedMessageItem
+import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
+import dev.keycode.app.ui.theme.KeyCodeThreadScheduler
+import dev.keycode.app.ui.theme.KeyedAdaptiveCoalescer
+import dev.keycode.app.ui.theme.SingleAdaptiveCoalescer
 import dev.keycode.app.widget.WidgetQuotaEntry
 import dev.keycode.app.widget.WidgetQuotaSnapshot
 import dev.keycode.app.widget.WidgetSessionItem
@@ -131,6 +135,47 @@ class KeyCodeStore(private val appContext: Context) {
 
     private val _state = MutableStateFlow(KeyCodeUiState())
     val state: StateFlow<KeyCodeUiState> = _state.asStateFlow()
+
+    /** 高频流式增量按调度器帧预算自适应合帧（首包/结束帧 0ms 直通，动画与拥塞期间自动拉宽合帧）。 */
+    private val streamDeltaCoalescer = KeyedAdaptiveCoalescer<String, LiveStreamState?>(
+        scheduler = KeyCodeMotionScheduler.Global,
+        scope = scope,
+        baseWindowMs = 16L,
+    ) { tid, live ->
+        val liveChanged = fluidCloud.updateLiveStream(tid, live)
+        _state.update { st ->
+            val cur = st.activeThreadDetail
+            if (cur?.thread?.id == tid) {
+                st.copy(activeThreadDetail = cur.copy(liveStream = live))
+            } else {
+                st
+            }
+        }
+        if (liveChanged) {
+            syncKeepAliveService()
+        }
+    }
+
+    /** 列表快照自适应合帧，避免流式心跳与侧栏/转场动画争抢主线程重组预算。 */
+    private val shellSnapshotCoalescer = SingleAdaptiveCoalescer<List<ThreadSummary>>(
+        scheduler = KeyCodeMotionScheduler.Global,
+        scope = scope,
+        baseWindowMs = 32L,
+    ) { list ->
+        _state.update { st ->
+            val activeDetail = st.activeThreadDetail
+            val updatedThread = activeDetail?.let { d -> list.find { it.id == d.thread.id } }
+            st.copy(
+                threads = list.filter { it.archivedAt == null },
+                activeThreadDetail = if (activeDetail != null && updatedThread != null) {
+                    activeDetail.copy(thread = updatedThread)
+                } else {
+                    activeDetail
+                },
+            )
+        }
+        syncKeepAliveService()
+    }
 
     /** Mode ("auto"/"steer"/"follow_up") used for each optimistic bubble, so a retry resends the same way. */
     private val localModes = mutableMapOf<String, String>()
@@ -780,9 +825,9 @@ class KeyCodeStore(private val appContext: Context) {
             syncKeepAliveService()
             openWebSocket(creds)
             drainOfflineOutbox()
-            // 非关键状态数据放到后台异步拉取，不阻塞首屏和会话恢复。
+            // 非关键状态数据放到最低优后台 IO 泳道拉取，不阻塞首屏、会话恢复与 UI 帧渲染。
             backgroundMetaJob?.cancel()
-            backgroundMetaJob = scope.launch(Dispatchers.IO) {
+            backgroundMetaJob = scope.launch(KeyCodeThreadScheduler.Global.backgroundIoDispatcher) {
                 val hostStatus = runCatching { api.getHostStatus(creds) }.getOrNull()
                 val activityFeed = runCatching { api.getActivityFeed(creds) }.getOrNull()
                 val currentScope = _state.value.usageScope
@@ -881,7 +926,7 @@ class KeyCodeStore(private val appContext: Context) {
         }
         _state.update { it.copy(usageDays = clampedDays, usageScope = normalizedScope, usageLoading = true) }
         usageFetchJob?.cancel()
-        usageFetchJob = scope.launch(Dispatchers.IO) {
+        usageFetchJob = scope.launch(KeyCodeThreadScheduler.Global.backgroundIoDispatcher) {
             val stats = runCatching { api.getUsage(creds, clampedDays, normalizedScope, forceSync) }.getOrNull()
             val home30d = if (clampedDays == 30) stats else null
             _state.update { cur ->
@@ -925,7 +970,7 @@ class KeyCodeStore(private val appContext: Context) {
 
     private fun startPingLoop() {
         pingJob?.cancel()
-        pingJob = scope.launch(Dispatchers.IO) {
+        pingJob = scope.launch(KeyCodeThreadScheduler.Global.backgroundIoDispatcher) {
             var consecutiveFailures = 0
             while (isActive) {
                 delay(12_000L)
@@ -1252,21 +1297,10 @@ class KeyCodeStore(private val appContext: Context) {
                 val list = threadsArr.map {
                     KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), it)
                 }
-                scope.launch {
-                    _state.update { st ->
-                        val activeDetail = st.activeThreadDetail
-                        val updatedThread = activeDetail?.let { d -> list.find { it.id == d.thread.id } }
-                        st.copy(
-                            threads = list.filter { it.archivedAt == null },
-                            activeThreadDetail = if (activeDetail != null && updatedThread != null) {
-                                activeDetail.copy(thread = updatedThread)
-                            } else {
-                                activeDetail
-                            },
-                        )
-                    }
-                    syncKeepAliveService()
-                }
+                shellSnapshotCoalescer.submit(
+                    value = list,
+                    immediate = _state.value.threads.isEmpty(),
+                )
             }
 
             "stream.delta",
@@ -1530,26 +1564,20 @@ class KeyCodeStore(private val appContext: Context) {
                 } else {
                     runCatching { KeyCodeJson.instance.decodeFromJsonElement(LiveStreamState.serializer(), liveEl) }.getOrNull()
                 }
-                scope.launch {
-                    val liveChanged = fluidCloud.updateLiveStream(tid, live)
-                    _state.update { st ->
-                        val cur = st.activeThreadDetail
-                        if (cur?.thread?.id == tid) {
-                            st.copy(activeThreadDetail = cur.copy(liveStream = live))
-                        } else {
-                            st
-                        }
-                    }
-                    if (liveChanged) {
-                        syncKeepAliveService()
-                    }
-                }
+                val activeDetail = _state.value.activeThreadDetail
+                val isFirstToken = live != null && activeDetail?.thread?.id == tid && activeDetail.liveStream == null
+                streamDeltaCoalescer.submit(
+                    key = tid,
+                    value = live,
+                    immediate = (live == null) || isFirstToken,
+                )
             }
 
             "message.committed" -> {
                 val tid = payload["threadId"]?.jsonPrimitive?.content ?: return
                 val msgEl = payload["message"] ?: return
                 val msg = runCatching { KeyCodeJson.instance.decodeFromJsonElement(ThreadMessage.serializer(), msgEl) }.getOrNull() ?: return
+                streamDeltaCoalescer.cancel(tid)
                 scope.launch {
                     reconcileOptimisticMessages(tid, msg)
                     if (msg.role == "user") {
@@ -1635,6 +1663,7 @@ class KeyCodeStore(private val appContext: Context) {
 
             "thread.reset" -> {
                 val tid = payload["threadId"]?.jsonPrimitive?.content ?: return
+                streamDeltaCoalescer.cancel(tid)
                 scope.launch {
                     if (_state.value.activeThreadDetail?.thread?.id == tid) {
                         openThread(tid)
@@ -1666,6 +1695,7 @@ class KeyCodeStore(private val appContext: Context) {
         threadId: String,
         detail: ThreadDetail,
     ) {
+        streamDeltaCoalescer.cancel(threadId)
         // Keep bubbles the daemon hasn't acknowledged yet, so a reload doesn't lose them. A "sending"
         // bubble older than 5 minutes is a dead request, so it's dropped instead of lingering forever.
         val cutoff = java.time.Instant.now().minusSeconds(300).toString()

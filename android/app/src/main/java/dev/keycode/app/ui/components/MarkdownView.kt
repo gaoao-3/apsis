@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.runtime.rememberCoroutineScope
 import dev.keycode.app.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -92,7 +93,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import dev.keycode.app.ui.theme.KeyCodeThreadScheduler
+import dev.keycode.app.ui.theme.KeyCodeWorkLane
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
@@ -831,17 +835,31 @@ internal fun getCachedOrSplitBlocks(markdown: String): List<MdBlock> {
 }
 
 @Composable
-private fun rememberMarkdownBlocks(text: String): List<MdBlock>? {
+private fun rememberMarkdownBlocks(
+    text: String,
+    isStreaming: Boolean = false,
+): List<MdBlock>? {
+    val motionScheduler = LocalMotionScheduler.current
     val cached = remember(text) { peekCachedBlocks(text) }
     var parsedText by remember { mutableStateOf(if (cached != null) text else "") }
     var parsedBlocks by remember { mutableStateOf(cached) }
 
-    LaunchedEffect(text) {
+    LaunchedEffect(text, isStreaming) {
         if (cached != null) {
             parsedText = text
             parsedBlocks = cached
         } else {
-            val next = withContext(Dispatchers.Default) { getCachedOrSplitBlocks(text) }
+            // 流式追加且已有前缀块兜底展示时，按调度器帧预算自适应防抖，避免每 token 全量重算 AST 与 GC 抖动
+            if (isStreaming && parsedBlocks != null && parsedText.isNotEmpty() && text.startsWith(parsedText)) {
+                val parseDelayMs = motionScheduler.recommendedMarkdownParseDelayMs(isStreaming = true)
+                if (parseDelayMs > 0L) delay(parseDelayMs)
+            }
+            val lane = if (isStreaming) {
+                KeyCodeWorkLane.INTERACTIVE_COMPUTE
+            } else {
+                KeyCodeWorkLane.BACKGROUND_COMPUTE
+            }
+            val next = KeyCodeThreadScheduler.Global.withLane(lane) { getCachedOrSplitBlocks(text) }
             parsedText = text
             parsedBlocks = next
         }
@@ -1042,7 +1060,7 @@ fun MarkdownView(
     selectable: Boolean = false,
     isStreaming: Boolean = false,
 ) {
-    val blocks = rememberMarkdownBlocks(text)
+    val blocks = rememberMarkdownBlocks(text, isStreaming = isStreaming)
     val palette = LocalKeyCodePalette.current
     val onSurface = MaterialTheme.colorScheme.onSurface
     val codeFont = LocalCodeFontFamily.current

@@ -38,14 +38,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
 import dev.keycode.app.ui.theme.LocalActiveThemePack
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionFidelity
 import dev.keycode.app.ui.theme.ThemePackAtmosphereKind
 import dev.keycode.app.ui.theme.ThemePackEnvironmentLevel
 import dev.keycode.app.ui.theme.ThemePackManifest
 import dev.keycode.app.ui.theme.matchThemePackEasterEgg
 import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.pow
@@ -223,13 +227,20 @@ fun ThemePackGyroSensorHost(
                 val ax = event.values.getOrNull(0) ?: return
                 val ay = event.values.getOrNull(1) ?: return
                 if (!ax.isFinite() || !ay.isFinite()) return
+                // 高优转场/拥塞期间暂停陀螺仪状态写入，避免全屏气泡因微小传感器抖动重复重绘
+                if (KeyCodeMotionScheduler.Global.currentFidelity == MotionFidelity.PERFORMANCE) return
                 // 正常竖屏握持倾角约 30~40°（ay ≈ 5.5 m/s²），以此为中心归一化至 [-1, 1]
                 val normX = (ax / 4.2f).coerceIn(-1f, 1f)
                 val normY = ((ay - 5.4f) / 4.2f).coerceIn(-1f, 1f)
                 smoothX += (normX - smoothX) * 0.14f
                 smoothY += (normY - smoothY) * 0.14f
-                controller.gyroX = smoothX
-                controller.gyroY = smoothY
+                // 死区滤波：手机静止时的微抖不触发 Compose 状态写入与气泡高光重绘
+                if (abs(smoothX - controller.gyroX) >= 0.004f) {
+                    controller.gyroX = smoothX
+                }
+                if (abs(smoothY - controller.gyroY) >= 0.004f) {
+                    controller.gyroY = smoothY
+                }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -340,6 +351,7 @@ fun ThemePackEnvironmentOverlay(
     if (level == ThemePackEnvironmentLevel.OFF || kind == ThemePackAtmosphereKind.NONE) return
 
     val palette = LocalKeyCodePalette.current
+    val motionScheduler = LocalMotionScheduler.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var isResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -494,13 +506,19 @@ fun ThemePackEnvironmentOverlay(
         }
     }
 
-    LaunchedEffect(kind, level, isResumed) {
+    LaunchedEffect(kind, level, isResumed, motionScheduler) {
         if (!isResumed) return@LaunchedEffect
         particles.clear()
         var lastNanos = 0L
         while (true) {
             withFrameNanos { now ->
-                val dtSec = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                val minIntervalNs = motionScheduler.recommendedAmbientFrameIntervalNs()
+                val hasImmediateEffect = controller.pendingRipple != null || controller.burstSeq != handledBurstSeq
+                if (!hasImmediateEffect && lastNanos != 0L && (now - lastNanos) < minIntervalNs) {
+                    motionScheduler.recordAmbientFrameSkipped()
+                    return@withFrameNanos
+                }
+                val dtSec = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
                 lastNanos = now
                 val step = dtSec * 60f
                 val w = stageSize[0]

@@ -561,7 +561,7 @@ private fun FloatingCapsulePill(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
-        val chevronRotation by animateFloatAsState(
+        val chevronRotationState = animateFloatAsState(
             targetValue = if (selected) 180f else 0f,
             animationSpec = MotionTokens.MicroSpring,
             label = "capsule-pill-chevron",
@@ -573,7 +573,7 @@ private fun FloatingCapsulePill(
             modifier =
                 Modifier
                     .size(14.dp)
-                    .graphicsLayer { rotationZ = chevronRotation },
+                    .graphicsLayer { rotationZ = chevronRotationState.value },
         )
     }
 }

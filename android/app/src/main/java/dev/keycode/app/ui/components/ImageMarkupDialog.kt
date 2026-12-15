@@ -326,7 +326,9 @@ fun ImageMarkupDialog(
             loading = false
             return@LaunchedEffect
         }
-        val bmp = withContext(Dispatchers.Default) {
+        val bmp = dev.keycode.app.ui.theme.KeyCodeThreadScheduler.Global.withLane(
+            dev.keycode.app.ui.theme.KeyCodeWorkLane.BACKGROUND_COMPUTE,
+        ) {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         }
         if (bmp == null) {
@@ -437,7 +439,9 @@ fun ImageMarkupDialog(
                                 saving = true
                                 scope.launch {
                                     try {
-                                        val encoded = withContext(Dispatchers.Default) {
+                                        val encoded = dev.keycode.app.ui.theme.KeyCodeThreadScheduler.Global.withLane(
+                                            dev.keycode.app.ui.theme.KeyCodeWorkLane.BACKGROUND_COMPUTE,
+                                        ) {
                                             val merged = if (strokes.isEmpty()) bmp else renderAnnotatedBitmap(bmp, strokes.toList())
                                             val baos = ByteArrayOutputStream()
                                             merged.compress(Bitmap.CompressFormat.PNG, 100, baos)

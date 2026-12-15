@@ -42,7 +42,7 @@ import dev.keycode.app.ui.theme.LocalKeyCodePalette
 fun HomePreloadSkeleton(modifier: Modifier = Modifier) {
     val palette = LocalKeyCodePalette.current
     val transition = rememberInfiniteTransition(label = "home-preload")
-    val breathe by transition.animateFloat(
+    val breatheState = transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 0.80f,
         animationSpec =
@@ -61,7 +61,7 @@ fun HomePreloadSkeleton(modifier: Modifier = Modifier) {
     ): Modifier =
         width
             .height(height.dp)
-            .graphicsLayer { alpha = breathe * weight }
+            .graphicsLayer { alpha = breatheState.value * weight }
             .clip(RoundedCornerShape(height / 2))
             .background(color)
 
@@ -80,7 +80,7 @@ fun HomePreloadSkeleton(modifier: Modifier = Modifier) {
                         modifier =
                             Modifier
                                 .size(14.dp)
-                                .graphicsLayer { alpha = breathe * 0.25f }
+                                .graphicsLayer { alpha = breatheState.value * 0.25f }
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(palette.foreground),
                     )
@@ -96,7 +96,7 @@ fun HomePreloadSkeleton(modifier: Modifier = Modifier) {
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .graphicsLayer { alpha = breathe * 0.9f }
+                            .graphicsLayer { alpha = breatheState.value * 0.9f }
                             .clip(RoundedCornerShape(12.dp))
                             .background(palette.foreground.copy(alpha = 0.06f))
                             .padding(13.dp),

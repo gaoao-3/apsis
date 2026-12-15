@@ -237,7 +237,7 @@ internal fun ThinkingCollapseBox(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "thinking-chevron-rotation",
@@ -300,7 +300,7 @@ internal fun ThinkingCollapseBox(
                 contentDescription = if (expanded) "收起思考" else "展开思考",
                 modifier = Modifier
                     .size(16.dp)
-                    .graphicsLayer { rotationZ = chevronRotation },
+                    .graphicsLayer { rotationZ = chevronRotationState.value },
                 tint = palette.mutedText,
             )
         }

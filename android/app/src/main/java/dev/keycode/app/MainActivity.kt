@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.view.FrameMetrics
 import android.view.MotionEvent
 import android.view.Window
@@ -38,6 +39,7 @@ import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import dev.keycode.app.service.DisplayFrameRateController
+import dev.keycode.app.service.FramePerformanceHintController
 import dev.keycode.app.service.FrameRateMode
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.ui.components.AppUpdateDialog
@@ -69,6 +71,7 @@ class MainActivity : ComponentActivity() {
 
     private val pendingDeepLink = mutableStateOf<String?>(null)
     private lateinit var frameRateController: DisplayFrameRateController
+    private val frameHintController = FramePerformanceHintController()
     private var frameMetricsThread: HandlerThread? = null
     private var frameMetricsListener: Window.OnFrameMetricsAvailableListener? = null
 
@@ -438,14 +441,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun attachFrameMetricsMonitor() {
-        val thread = HandlerThread("keycode-frame-metrics").apply { start() }
+        val thread = HandlerThread("keycode-frame-metrics", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
         frameMetricsThread = thread
         val peakHz = DisplayFrameRateController.detectMaxRefreshRateHz(this).coerceAtLeast(60f)
         val targetBudgetNs = (1_000_000_000.0 / peakHz.toDouble()).toLong()
+        frameHintController.attachMainThread(this, peakHz)
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
             val totalNs = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
             if (totalNs > 0L) {
                 KeyCodeMotionScheduler.Global.recordFrameDurationNs(totalNs, targetBudgetNs)
+                frameHintController.reportActualWorkDurationNs(totalNs)
             }
         }
         frameMetricsListener = listener
@@ -499,6 +504,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        frameHintController.close()
         frameMetricsListener?.let { runCatching { window.removeOnFrameMetricsAvailableListener(it) } }
         frameMetricsListener = null
         frameMetricsThread?.quitSafely()

@@ -284,7 +284,7 @@ internal fun SingleToolItem(
     val toolIconSpec = resolveToolIconSpec(tc)
     val toolTitle = resolveToolTitle(tc)
     val actionLabel = resolveTaskActionLabel(tc.taskAction)
-    val chevronRot by animateFloatAsState(
+    val chevronRotState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "single-tool-chevron",
@@ -388,7 +388,7 @@ internal fun SingleToolItem(
                     tint = palette.mutedText,
                     modifier = Modifier
                         .size(16.dp)
-                        .graphicsLayer { rotationZ = chevronRot },
+                        .graphicsLayer { rotationZ = chevronRotState.value },
                 )
             }
         }

@@ -580,7 +580,7 @@ fun HomeScreen(
                         item(key = "proj-header-$groupKey") {
                             val searchHighlightColor = palette.accent
                             val searchHighlightBackground = palette.accentSoft
-                            val chevronRotation by animateFloatAsState(
+                            val chevronRotationState = animateFloatAsState(
                                 targetValue = if (isCollapsed) -90f else 0f,
                                 animationSpec = MotionTokens.MicroSpring,
                                 label = "project-chevron",
@@ -665,7 +665,7 @@ fun HomeScreen(
                                     tint = palette.mutedText,
                                     modifier = Modifier
                                         .size(18.dp)
-                                        .graphicsLayer { rotationZ = chevronRotation },
+                                        .graphicsLayer { rotationZ = chevronRotationState.value },
                                 )
                             }
                         }

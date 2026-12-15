@@ -190,8 +190,10 @@ fun GitScreen(
                 val statusVal = s.await()
                 val diffVal = d.await()
                 val stashVal = st.await()
-                // 在后台线程预先解析全部 Unified Diff，避免 UI 线程首帧同步解析引发掉帧
-                val parsedMap = withContext(Dispatchers.Default) {
+                // 在小核后台计算泳道预先解析全部 Unified Diff，避免抢占 UI/RenderThread 大核
+                val parsedMap = dev.keycode.app.ui.theme.KeyCodeThreadScheduler.Global.withLane(
+                    dev.keycode.app.ui.theme.KeyCodeWorkLane.BACKGROUND_COMPUTE,
+                ) {
                     diffVal.files.associate { f -> f.path to UnifiedDiffParser.parse(f.patch) }
                 }
                 Triple(Triple(statusVal, diffVal, stashVal), parsedMap, startedAt)
@@ -1278,7 +1280,7 @@ private fun DiffFileCard(
         animationSpec = tween(durationMillis = 160),
         label = "diff-card-border",
     )
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "diff-card-chevron",
@@ -1442,7 +1444,7 @@ private fun DiffFileCard(
                 imageVector = Icons.Rounded.ExpandMore,
                 contentDescription = null,
                 tint = palette.mutedText,
-                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevronRotation },
+                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevronRotationState.value },
             )
         }
 

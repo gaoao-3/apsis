@@ -317,16 +317,20 @@ fun ReconnectionBanner(
     ) {
         val palette = LocalKeyCodePalette.current
         val isConnecting = connectionState == ConnectionState.CONNECTING
-        val infiniteTransition = rememberInfiniteTransition(label = "reconnect-spinner")
-        val rotation by infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1100, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "reconnect-rotation",
-        )
+        val rotationState = if (isConnecting) {
+            val infiniteTransition = rememberInfiniteTransition(label = "reconnect-spinner")
+            infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1100, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "reconnect-rotation",
+            )
+        } else {
+            null
+        }
         val bannerBg = if (isConnecting) palette.accentSoft else palette.dangerSoft
         val contentColor = if (isConnecting) palette.accent else palette.danger
 
@@ -351,7 +355,7 @@ fun ReconnectionBanner(
                         tint = contentColor,
                         modifier = Modifier
                             .size(15.dp)
-                            .graphicsLayer { rotationZ = rotation },
+                            .graphicsLayer { rotationZ = rotationState?.value ?: 0f },
                     )
                 } else {
                     Icon(

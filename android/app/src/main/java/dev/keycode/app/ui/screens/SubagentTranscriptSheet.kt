@@ -1342,7 +1342,9 @@ private fun SubagentInlineImagePreview(
         }
         val result = runCatching {
             val bytes = store.api.downloadAgySubagentAssetBytes(creds, threadId, childId, assetPath)
-            withContext(Dispatchers.Default) {
+            dev.keycode.app.ui.theme.KeyCodeThreadScheduler.Global.withLane(
+                dev.keycode.app.ui.theme.KeyCodeWorkLane.BACKGROUND_COMPUTE,
+            ) {
                 decodeSampledImageBitmap(bytes, maxDimPx = 640)
             } ?: error("图片解码失败")
         }
@@ -1520,7 +1522,9 @@ private fun SubagentImageLightboxDialog(
         }
         runCatching {
             val bytes = store.api.downloadAgySubagentAssetBytes(creds, threadId, childId, assetPath)
-            withContext(Dispatchers.Default) {
+            dev.keycode.app.ui.theme.KeyCodeThreadScheduler.Global.withLane(
+                dev.keycode.app.ui.theme.KeyCodeWorkLane.BACKGROUND_COMPUTE,
+            ) {
                 decodeSampledImageBitmap(bytes, maxDimPx = 1800)
             } ?: error("图片解码失败")
         }.onSuccess { decoded ->

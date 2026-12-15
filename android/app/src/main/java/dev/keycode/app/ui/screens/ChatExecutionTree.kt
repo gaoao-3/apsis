@@ -1336,7 +1336,7 @@ private fun TreeThinkingBranchRow(
     val expanded = manualExpanded ?: isLive
     var fullExpand by remember(stepId) { mutableStateOf(false) }
 
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "tree-think-chevron",
@@ -1398,7 +1398,7 @@ private fun TreeThinkingBranchRow(
                 modifier =
                     Modifier
                         .size(15.dp)
-                        .graphicsLayer { rotationZ = chevronRotation },
+                        .graphicsLayer { rotationZ = chevronRotationState.value },
             )
         }
 
@@ -1561,7 +1561,7 @@ internal fun TreeToolCallNode(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "tree-tool-chevron",
@@ -1704,7 +1704,7 @@ internal fun TreeToolCallNode(
                     modifier =
                         Modifier
                             .size(15.dp)
-                            .graphicsLayer { rotationZ = chevronRotation },
+                            .graphicsLayer { rotationZ = chevronRotationState.value },
                 )
             }
         }

@@ -1,12 +1,19 @@
 package dev.keycode.app.ui.components
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import dev.keycode.app.ui.theme.ColorOsPredictivePhysics
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -158,9 +165,29 @@ fun ChatWorkspaceExtensionOverlay(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val motionScheduler = LocalMotionScheduler.current
+    val backProgress = remember { Animatable(0f) }
 
-    BackHandler(enabled = visible) {
-        onDismiss()
+    LaunchedEffect(visible) {
+        if (visible && backProgress.value != 0f) {
+            backProgress.snapTo(0f)
+        }
+    }
+
+    PredictiveBackHandler(enabled = visible) { progressFlow ->
+        val lease = motionScheduler.beginMotion(MotionPriority.INTERACTIVE)
+        try {
+            progressFlow.collect { event ->
+                backProgress.snapTo(event.progress)
+            }
+            onDismiss()
+            backProgress.snapTo(0f)
+        } catch (e: CancellationException) {
+            backProgress.animateTo(0f, animationSpec = MotionTokens.ColorOsFluidBackSpring)
+            throw e
+        } finally {
+            lease.close()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -181,15 +208,27 @@ fun ChatWorkspaceExtensionOverlay(
             visible = visible,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = topOffsetDp, end = 12.dp),
+                .padding(top = topOffsetDp, end = 12.dp)
+                .graphicsLayer {
+                    val p = ColorOsPredictivePhysics.silkProgress(backProgress.value)
+                    if (p > 0.001f) {
+                        val s = 1f - 0.11f * p
+                        scaleX = s
+                        scaleY = s
+                        translationX = 12.dp.toPx() * p
+                        translationY = -8.dp.toPx() * p
+                        alpha = 1f - 0.34f * p
+                        transformOrigin = TransformOrigin(0.92f, 0f)
+                    }
+                },
             enter = fadeIn(MotionTokens.FadeTween) + scaleIn(
-                animationSpec = spring(dampingRatio = 0.84f, stiffness = 520f),
-                initialScale = 0.90f,
+                animationSpec = MotionTokens.ColorOsPopoverRevealSpring,
+                initialScale = 0.88f,
                 transformOrigin = TransformOrigin(0.92f, 0f),
             ),
             exit = fadeOut(MotionTokens.ExitFadeTween) + scaleOut(
-                animationSpec = spring(dampingRatio = 0.92f, stiffness = 560f),
-                targetScale = 0.92f,
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 540f),
+                targetScale = 0.90f,
                 transformOrigin = TransformOrigin(0.92f, 0f),
             ),
         ) {

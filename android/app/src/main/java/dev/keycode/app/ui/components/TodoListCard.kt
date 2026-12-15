@@ -207,7 +207,7 @@ fun TodoListCard(
                     color = accentColor,
                 )
                 Spacer(Modifier.width(4.dp))
-                val chevronRotation by animateFloatAsState(
+                val chevronRotationState = animateFloatAsState(
                     targetValue = if (floatingGlass) 0f else if (expanded) 180f else 0f,
                     animationSpec = MotionTokens.MicroSpring,
                     label = "todo-chevron",
@@ -219,20 +219,20 @@ fun TodoListCard(
                     modifier =
                         Modifier
                             .size(18.dp)
-                            .graphicsLayer { rotationZ = chevronRotation },
+                            .graphicsLayer { rotationZ = chevronRotationState.value },
                 )
             }
         }
 
         val targetProgress = completedCount.toFloat() / todos.size.toFloat()
-        val animatedProgress by animateFloatAsState(
+        val animatedProgressState = animateFloatAsState(
             targetValue = targetProgress,
             animationSpec = MotionTokens.ContainerSpring,
             label = "todo-progress",
         )
         if (!allDone) {
             LinearProgressIndicator(
-                progress = { animatedProgress },
+                progress = { animatedProgressState.value },
                 modifier =
                     Modifier
                         .fillMaxWidth()
@@ -264,7 +264,7 @@ fun TodoListCard(
                 }
 
                 if (doneTodos.isNotEmpty()) {
-                    val doneChevron by animateFloatAsState(
+                    val doneChevronState = animateFloatAsState(
                         targetValue = if (showDone) 180f else 0f,
                         animationSpec = MotionTokens.MicroSpring,
                         label = "todo-done-chevron",
@@ -298,7 +298,7 @@ fun TodoListCard(
                             modifier =
                                 Modifier
                                     .size(16.dp)
-                                    .graphicsLayer { rotationZ = doneChevron },
+                                    .graphicsLayer { rotationZ = doneChevronState.value },
                         )
                     }
                     AnimatedVisibility(

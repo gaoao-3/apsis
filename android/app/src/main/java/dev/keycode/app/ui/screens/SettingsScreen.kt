@@ -5,9 +5,18 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import dev.keycode.app.ui.components.ColorOsPredictiveBackContainer
+import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -547,33 +556,80 @@ fun SettingsScreen(
     onOpenUsage: (() -> Unit)? = null,
 ) {
     var activeSection by remember { mutableStateOf<String?>(null) }
-    val current = activeSection
-    BackHandler(enabled = current != null) {
-        activeSection = null
-    }
-    if (current != null) {
-        SettingsSubPageScreen(
-            store = store,
-            section = current,
-            onBack = { activeSection = null },
-            onNavigateToWorktrees = onNavigateToWorktrees,
-            onNavigateToSection = { next -> activeSection = next },
-            onOpenThread = onOpenThread,
-            onOpenUsage = onOpenUsage,
-        )
-    } else {
-        SettingsRootScreen(
-            store = store,
-            onOpenAppearance = { activeSection = "appearance" },
-            onOpenFonts = { activeSection = "fonts" },
-            onOpenChat = { activeSection = "chat" },
-            onOpenVoice = { activeSection = "voice" },
-            onOpenChannels = { activeSection = "channels" },
-            onOpenHost = { activeSection = "host" },
-            onOpenNotifications = { activeSection = "notifications" },
-            onOpenUpdates = { activeSection = "updates" },
-            onNavigateToWorktrees = onNavigateToWorktrees,
-            onBack = onBack,
-        )
+    ColorOsPredictiveBackContainer(
+        enabled = activeSection != null,
+        onBackCommit = { activeSection = null },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        AnimatedContent(
+            targetState = activeSection,
+            transitionSpec = {
+                val enteringSub = targetState != null
+                if (enteringSub) {
+                    (
+                        slideInHorizontally(
+                            initialOffsetX = { (it * 0.22f).toInt() },
+                            animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                        ) + scaleIn(
+                            initialScale = 0.955f,
+                            animationSpec = MotionTokens.ColorOsPageDepthSpring,
+                        ) + fadeIn(MotionTokens.ContentEnterFadeTween)
+                    ) togetherWith (
+                        slideOutHorizontally(
+                            targetOffsetX = { -(it * 0.08f).toInt() },
+                            animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                        ) + scaleOut(
+                            targetScale = 0.935f,
+                            animationSpec = MotionTokens.ColorOsPageDepthSpring,
+                        ) + fadeOut(MotionTokens.ContentExitFadeTween)
+                    )
+                } else {
+                    (
+                        slideInHorizontally(
+                            initialOffsetX = { -(it * 0.08f).toInt() },
+                            animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                        ) + scaleIn(
+                            initialScale = 0.935f,
+                            animationSpec = MotionTokens.ColorOsPageDepthSpring,
+                        ) + fadeIn(MotionTokens.ContentEnterFadeTween)
+                    ) togetherWith (
+                        slideOutHorizontally(
+                            targetOffsetX = { (it * 0.24f).toInt() },
+                            animationSpec = MotionTokens.ColorOsPageSlideSpring,
+                        ) + scaleOut(
+                            targetScale = 0.95f,
+                            animationSpec = MotionTokens.ColorOsPageDepthSpring,
+                        ) + fadeOut(MotionTokens.ContentExitFadeTween)
+                    )
+                }
+            },
+            label = "settings-coloros-subpage",
+        ) { current ->
+            if (current != null) {
+                SettingsSubPageScreen(
+                    store = store,
+                    section = current,
+                    onBack = { activeSection = null },
+                    onNavigateToWorktrees = onNavigateToWorktrees,
+                    onNavigateToSection = { next -> activeSection = next },
+                    onOpenThread = onOpenThread,
+                    onOpenUsage = onOpenUsage,
+                )
+            } else {
+                SettingsRootScreen(
+                    store = store,
+                    onOpenAppearance = { activeSection = "appearance" },
+                    onOpenFonts = { activeSection = "fonts" },
+                    onOpenChat = { activeSection = "chat" },
+                    onOpenVoice = { activeSection = "voice" },
+                    onOpenChannels = { activeSection = "channels" },
+                    onOpenHost = { activeSection = "host" },
+                    onOpenNotifications = { activeSection = "notifications" },
+                    onOpenUpdates = { activeSection = "updates" },
+                    onNavigateToWorktrees = onNavigateToWorktrees,
+                    onBack = onBack,
+                )
+            }
+        }
     }
 }

@@ -29,8 +29,10 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
@@ -42,7 +44,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import dev.keycode.app.ui.theme.ActiveThemePackState
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ThemePackLayoutArchetype
@@ -113,17 +118,33 @@ fun Modifier.livingUserBubble(
         label = "bubble-press-scale",
     )
     val clipOutlinePath = remember { Path() }
+    val drawCache = remember(shape, accentColor, isDark) {
+        object {
+            var lastSize: Size = Size.Unspecified
+            var lastLayoutDirection: LayoutDirection? = null
+            var cachedOutline: Outline? = null
+            var lastRimWidth: Float = -1f
+            var lastQuantizedShift: Int = Int.MIN_VALUE
+            var cachedRimBrush: Brush? = null
+            var lastCenterX: Float = Float.NaN
+            var lastCenterY: Float = Float.NaN
+        }
+    }
 
     this
         .onGloballyPositioned { coords ->
             if (onCenterChanged != null && coords.isAttached) {
                 val pos = coords.positionInRoot()
-                onCenterChanged(
-                    Offset(
-                        pos.x + coords.size.width * 0.5f,
-                        pos.y + coords.size.height * 0.5f,
-                    ),
-                )
+                val cx = pos.x + coords.size.width * 0.5f
+                val cy = pos.y + coords.size.height * 0.5f
+                if (drawCache.lastCenterX.isNaN() ||
+                    abs(cx - drawCache.lastCenterX) >= 1f ||
+                    abs(cy - drawCache.lastCenterY) >= 1f
+                ) {
+                    drawCache.lastCenterX = cx
+                    drawCache.lastCenterY = cy
+                    onCenterChanged(Offset(cx, cy))
+                }
             }
         }
         .graphicsLayer {
@@ -143,22 +164,45 @@ fun Modifier.livingUserBubble(
             val h = size.height
             if (w <= 1f || h <= 1f) return@drawWithContent
 
-            val outline = shape.createOutline(size, layoutDirection, this)
+            val outline = if (drawCache.cachedOutline != null &&
+                drawCache.lastSize == size &&
+                drawCache.lastLayoutDirection == layoutDirection
+            ) {
+                drawCache.cachedOutline!!
+            } else {
+                shape.createOutline(size, layoutDirection, this).also {
+                    drawCache.lastSize = size
+                    drawCache.lastLayoutDirection = layoutDirection
+                    drawCache.cachedOutline = it
+                }
+            }
 
-            // 1. 顶部镜面高光棱边（严格贴合气泡实际非对称轮廓，随 2.5D 陀螺仪倾角平滑移位）
+            // 1. 顶部镜面高光棱边（按 1px 量化缓存 Brush，零帧分配）
             val gyroShift = (env?.gyroX ?: 0f) * w * 0.24f
-            val rimAlpha = if (isDark) 0.34f else 0.52f
-            val rimBrush = Brush.horizontalGradient(
-                colorStops = arrayOf(
-                    0.0f to Color.Transparent,
-                    0.26f to Color.White.copy(alpha = rimAlpha * 0.55f),
-                    0.50f to Color.White.copy(alpha = rimAlpha),
-                    0.74f to accentColor.copy(alpha = rimAlpha * 0.60f),
-                    1.0f to Color.Transparent,
-                ),
-                startX = -w * 0.15f + gyroShift,
-                endX = w * 1.15f + gyroShift,
-            )
+            val quantizedShift = gyroShift.roundToInt()
+            val rimBrush = if (drawCache.cachedRimBrush != null &&
+                drawCache.lastRimWidth == w &&
+                drawCache.lastQuantizedShift == quantizedShift
+            ) {
+                drawCache.cachedRimBrush!!
+            } else {
+                val rimAlpha = if (isDark) 0.34f else 0.52f
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.26f to Color.White.copy(alpha = rimAlpha * 0.55f),
+                        0.50f to Color.White.copy(alpha = rimAlpha),
+                        0.74f to accentColor.copy(alpha = rimAlpha * 0.60f),
+                        1.0f to Color.Transparent,
+                    ),
+                    startX = -w * 0.15f + quantizedShift,
+                    endX = w * 1.15f + quantizedShift,
+                ).also {
+                    drawCache.lastRimWidth = w
+                    drawCache.lastQuantizedShift = quantizedShift
+                    drawCache.cachedRimBrush = it
+                }
+            }
             drawOutline(
                 outline = outline,
                 brush = rimBrush,

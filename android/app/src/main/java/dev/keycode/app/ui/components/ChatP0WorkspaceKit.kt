@@ -304,7 +304,7 @@ internal fun TurnChangedFilesStrip(
     val haptic = LocalHapticFeedback.current
     val monoFont = LocalCodeFontFamily.current
     var expanded by remember(files) { mutableStateOf(files.size <= 3) }
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "changed-files-chevron",
@@ -348,7 +348,7 @@ internal fun TurnChangedFilesStrip(
                     imageVector = Icons.Rounded.ExpandMore,
                     contentDescription = if (expanded) "收起" else "展开",
                     tint = palette.mutedText,
-                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = chevronRotation },
+                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = chevronRotationState.value },
                 )
             }
             Row(

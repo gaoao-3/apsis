@@ -574,7 +574,7 @@ fun QueuedMessagesStrip(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     var expanded by remember { mutableStateOf(true) }
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "queue-chevron-rot",
@@ -641,7 +641,7 @@ fun QueuedMessagesStrip(
                         imageVector = Icons.Rounded.ExpandMore,
                         contentDescription = null,
                         tint = palette.mutedText,
-                        modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = chevronRotation },
+                        modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = chevronRotationState.value },
                     )
                 }
             }
@@ -823,17 +823,21 @@ fun DoctorHealthCard(
     val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val spinTransition = rememberInfiniteTransition(label = "doctor-spin")
-    val spinAngle by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec =
-            infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-        label = "doctor-spin-angle",
-    )
+    val spinAngleState = if (loading) {
+        val spinTransition = rememberInfiniteTransition(label = "doctor-spin")
+        spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(durationMillis = 900, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+            label = "doctor-spin-angle",
+        )
+    } else {
+        null
+    }
 
     Column(
         modifier =
@@ -897,7 +901,7 @@ fun DoctorHealthCard(
                     modifier =
                         Modifier
                             .size(15.dp)
-                            .graphicsLayer { rotationZ = if (loading) spinAngle else 0f },
+                            .graphicsLayer { rotationZ = spinAngleState?.value ?: 0f },
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(if (loading) "体检中" else "一键体检", style = MaterialTheme.typography.labelMedium)

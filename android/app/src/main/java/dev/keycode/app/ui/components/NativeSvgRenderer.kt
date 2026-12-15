@@ -192,7 +192,9 @@ internal object NativeSvgRenderer {
         foregroundHex: String,
         dpr: Float,
         maxBitmapSide: Int = 1680,
-    ): Result<RenderedDiagram> = withContext(Dispatchers.Default) {
+    ): Result<RenderedDiagram> = dev.keycode.app.ui.theme.KeyCodeThreadScheduler.Global.withLane(
+        dev.keycode.app.ui.theme.KeyCodeWorkLane.BACKGROUND_COMPUTE,
+    ) {
         runCatching {
             val cleanXml = adaptSvgForTheme(rawSvg, isDark = isDark, foregroundHex = foregroundHex)
             if (!cleanXml.contains("<svg", ignoreCase = true)) {

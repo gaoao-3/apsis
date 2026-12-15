@@ -49,10 +49,13 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionFidelity
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -106,10 +109,15 @@ fun Modifier.liquidGlass(
     highlightAlpha: Float? = null,
 ): Modifier {
     val backdrop = LocalLiquidBackdrop.current
-    val reduced = GlassMotion.isReduced
+    val motionScheduler = LocalMotionScheduler.current
+    val fidelity by motionScheduler.fidelity.collectAsState()
+    // 任何活跃滚动、菜单展开、手势转场或负载升高（BALANCED / PERFORMANCE）期间自动跳过 3 采样色散 lens，
+    // 仅保留通透毛玻璃 blur；静默稳态（FULL）无缝恢复完整折射。
+    val skipLens = GlassMotion.isReduced || fidelity != MotionFidelity.FULL
+    val blurScale = motionScheduler.recommendedBlurScale()
     if (backdrop != null) {
         val targetAlpha = surfaceAlpha ?: if (dark) 0.20f else 0.14f
-        val resolvedBlur = blurRadius ?: if (shadowElevation > 3.dp) 10.dp else 5.dp
+        val resolvedBlur = (blurRadius ?: if (shadowElevation > 3.dp) 10.dp else 5.dp) * blurScale
         val resolvedHighlightAlpha = highlightAlpha ?: if (dark) 0.55f else 0.82f
         return this.drawBackdrop(
             backdrop = backdrop,
@@ -118,8 +126,8 @@ fun Modifier.liquidGlass(
                 vibrancy()
                 blur(resolvedBlur.toPx())
                 // The lens pass (three colour samples + aberration) dominates the cost while the
-                // screen is sliding, so it only runs once the UI is still.
-                if (enableLens && !reduced) {
+                // screen is sliding or scrolling, so it only runs once the UI is still.
+                if (enableLens && !skipLens) {
                     lens(
                         if (shadowElevation > 3.dp) 10.dp.toPx() else 5.dp.toPx(),
                         if (shadowElevation > 3.dp) 16.dp.toPx() else 8.dp.toPx(),
@@ -384,7 +392,7 @@ fun Modifier.springPress(
     val pressed by source.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
         targetValue = if (pressed) targetScale else 1f,
-        animationSpec = MotionTokens.MicroSpring,
+        animationSpec = MotionTokens.ColorOsPressSpring,
         label = "spring-press-scale",
     )
     return this.graphicsLayer {

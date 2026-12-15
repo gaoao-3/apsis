@@ -38,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -102,7 +103,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.ui.unit.sp
@@ -121,6 +121,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -130,15 +131,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import kotlin.math.roundToInt
 import dev.keycode.app.data.AgyAccountQuota
 import dev.keycode.app.data.AgyModeInfo
 import dev.keycode.app.data.AttachmentRef
@@ -438,6 +449,8 @@ fun ThreeTierComposer(
         val showTopTelemetryHeader =
             !voiceState.isActive &&
                 (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0)
+        var composerTopInWindowPx by remember { mutableIntStateOf(0) }
+        val menuHorizontalEdgeMargin = if (composerHorizontalMargin > 12.dp) composerHorizontalMargin else 12.dp
         Column(modifier = Modifier.fillMaxWidth()) {
             if (showPeekSticker && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
                 ThemePackComposerPeekSticker(
@@ -447,6 +460,9 @@ fun ThreeTierComposer(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { coords ->
+                    composerTopInWindowPx = coords.positionInWindow().y.roundToInt()
+                }
                 .liquidGlassComposer(
                     shape = composerShape,
                     focused = isInputFocused || voiceState.isActive,
@@ -799,6 +815,8 @@ fun ThreeTierComposer(
                             minWidth = 204.dp,
                             maxWidth = 264.dp,
                             title = "添加与快捷工具",
+                            anchorTopPx = composerTopInWindowPx,
+                            horizontalEdgeMargin = menuHorizontalEdgeMargin,
                         ) {
                             DropdownMenuItem(
                                 text = { Text("相册图片 / 截图") },
@@ -997,6 +1015,8 @@ fun ThreeTierComposer(
                                 minWidth = 176.dp,
                                 maxWidth = 224.dp,
                                 title = "思考深度",
+                                anchorTopPx = composerTopInWindowPx,
+                                horizontalEdgeMargin = menuHorizontalEdgeMargin,
                             ) {
                                 for (lv in availableThinkingLevels) {
                                     val selected = lv == thinkingLevel
@@ -1068,9 +1088,11 @@ fun ThreeTierComposer(
                             ComposerGlassDropdownMenu(
                                 expanded = showModeMenu,
                                 onDismissRequest = { showModeMenu = false },
-                                minWidth = 264.dp,
-                                maxWidth = 316.dp,
+                                minWidth = 268.dp,
+                                maxWidth = 324.dp,
                                 title = if (isUnifiedModeChip) "运行模式" else "会话模式",
+                                anchorTopPx = composerTopInWindowPx,
+                                horizontalEdgeMargin = menuHorizontalEdgeMargin,
                             ) {
                                 for (mode in agyModes) {
                                     val modeDisabled = mode.id == "auto" && !agySandboxAvailable
@@ -1160,9 +1182,11 @@ fun ThreeTierComposer(
                             ComposerGlassDropdownMenu(
                                 expanded = showPermissionMenu,
                                 onDismissRequest = { showPermissionMenu = false },
-                                minWidth = 256.dp,
-                                maxWidth = 312.dp,
+                                minWidth = 264.dp,
+                                maxWidth = 316.dp,
                                 title = "工具权限策略",
+                                anchorTopPx = composerTopInWindowPx,
+                                horizontalEdgeMargin = menuHorizontalEdgeMargin,
                             ) {
                                 listOf(
                                     Triple("follow", "跟随全局", "使用宿主机 daemon 的默认策略"),
@@ -1407,43 +1431,86 @@ private fun ComposerGlassDropdownMenu(
     minWidth: Dp = 220.dp,
     maxWidth: Dp = 304.dp,
     title: String? = null,
+    anchorTopPx: Int = 0,
+    horizontalEdgeMargin: Dp = 12.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (!expanded) return
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        offset = DpOffset(0.dp, (-8).dp),
-        shape = RoundedCornerShape(20.dp),
-        containerColor = palette.card.copy(alpha = if (dark) 0.95f else 0.96f),
-        tonalElevation = 0.dp,
-        shadowElevation = 10.dp,
-        border = BorderStroke(
-            width = 0.9.dp,
-            color = if (dark) Color.White.copy(alpha = 0.13f) else palette.accent.copy(alpha = 0.18f),
-        ),
-        modifier = Modifier.widthIn(min = minWidth, max = maxWidth),
-    ) {
-        if (!title.isNullOrBlank()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.2.sp,
-                ),
-                color = palette.mutedText,
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 7.dp),
-            )
-            HorizontalDivider(
-                color = palette.separator.copy(alpha = if (dark) 0.45f else 0.35f),
-                modifier = Modifier.padding(horizontal = 10.dp),
-            )
-            Spacer(Modifier.height(4.dp))
+    val density = LocalDensity.current
+    val edgeMarginPx = with(density) { horizontalEdgeMargin.roundToPx() }
+    val verticalGapPx = with(density) { 8.dp.roundToPx() }
+    val topSafePx = with(density) { 48.dp.roundToPx() }
+    val positionProvider = remember(anchorTopPx, edgeMarginPx, verticalGapPx, topSafePx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                // 水平以触发胶囊为中心对齐，并严格保留左右安全边距（绝不贴死屏幕左/右边缘）
+                val desiredX = anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2
+                val maxX = (windowSize.width - popupContentSize.width - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+                val x = desiredX.coerceIn(edgeMarginPx, maxX)
+
+                // 垂直悬浮在整张输入胶囊卡片上方 8dp，避免遮挡输入文字与顶部遥测条
+                val baseTop = if (anchorTopPx > 0) anchorTopPx else anchorBounds.top
+                val desiredY = baseTop - popupContentSize.height - verticalGapPx
+                val maxY = (windowSize.height - popupContentSize.height - edgeMarginPx).coerceAtLeast(topSafePx)
+                val y = desiredY.coerceIn(topSafePx, maxY)
+                return IntOffset(x, y)
+            }
         }
-        content()
-        Spacer(Modifier.height(2.dp))
+    }
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(
+            focusable = true,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+        ),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = palette.card.copy(alpha = if (dark) 0.96f else 0.97f),
+            tonalElevation = 0.dp,
+            shadowElevation = 10.dp,
+            border = BorderStroke(
+                width = 0.9.dp,
+                color = if (dark) Color.White.copy(alpha = 0.14f) else palette.accent.copy(alpha = 0.18f),
+            ),
+            modifier = Modifier
+                .widthIn(min = minWidth, max = maxWidth)
+                .heightIn(max = 420.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+            ) {
+                if (!title.isNullOrBlank()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.2.sp,
+                        ),
+                        color = palette.mutedText,
+                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 7.dp),
+                    )
+                    HorizontalDivider(
+                        color = palette.separator.copy(alpha = if (dark) 0.45f else 0.35f),
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                content()
+            }
+        }
     }
 }
 

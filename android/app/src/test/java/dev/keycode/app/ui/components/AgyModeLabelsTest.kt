@@ -9,6 +9,7 @@ class AgyModeLabelsTest {
     fun `known agy mode ids render in Chinese`() {
         assertEquals("默认", agyModeLabel("default", "Default"))
         assertEquals("自动接受编辑", agyModeLabel("accept-edits", "Accept edits"))
+        assertEquals("自动接受编辑", agyModeLabel("acceptEdits", "Accept edits"))
         assertEquals("自动接受编辑", agyModeLabel("auto_edit", "Auto edit"))
         assertEquals("自动", agyModeLabel("auto", "Auto"))
         assertEquals("全放行", agyModeLabel("yolo", "YOLO"))

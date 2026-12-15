@@ -1755,6 +1755,7 @@ data class AntigravityRuntimeStatus(
     val harnessPath: String? = null,
     val profileDir: String = "",
     val signedIn: Boolean = false,
+    val signedInEmail: String? = null,
     val platformSupported: Boolean = true,
     val downloadBytes: Long? = null,
     val config: AntigravityManagedConfig = AntigravityManagedConfig(),

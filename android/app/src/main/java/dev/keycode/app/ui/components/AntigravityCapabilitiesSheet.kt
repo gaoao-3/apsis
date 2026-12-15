@@ -385,49 +385,6 @@ fun AntigravityCapabilitiesSheet(
                 }
             }
 
-            // 多账号影子 HOME 切换条（宿主机存在多账号时展示）
-            if (orderedAccounts.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "账号",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.mutedText,
-                    )
-                    AccountChip(
-                        label = "默认宿主",
-                        selected = selectedAccountId == null,
-                        onClick = {
-                            if (selectedAccountId != null) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                compactOutput = null
-                                selectedAccountId = null
-                            }
-                        },
-                    )
-                    orderedAccounts.forEach { acc ->
-                        val active = selectedAccountId == acc.id
-                        AccountChip(
-                            label = acc.displayName(),
-                            selected = active,
-                            onClick = {
-                                if (!active) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    compactOutput = null
-                                    selectedAccountId = acc.id
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-
             Spacer(Modifier.height(10.dp))
 
             // 4-Tab selector

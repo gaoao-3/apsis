@@ -2,8 +2,8 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import type { DaemonConfig } from "../config.ts";
 import type { KeyCodeDatabase } from "../db.ts";
-import { listAgyAccounts } from "../agy/accounts.ts";
 import { isAgySandboxAvailable } from "../agy/AgySessionManager.ts";
+import type { AntigravityManagedRuntimeService } from "../agy/managedRuntime.ts";
 import type {
   ChannelCapabilities,
   ChannelConfig,
@@ -18,7 +18,7 @@ export function getDriverCapabilities(driver: ChannelDriverId): ChannelCapabilit
       streaming: true,
       steering: false,
       compact: true,
-      multiAccount: true,
+      multiAccount: false,
       apiProviders: false,
       modes: true,
       permissions: true,
@@ -67,7 +67,7 @@ export function buildBuiltinChannels(now = new Date().toISOString()): ChannelRec
       id: "agy",
       driver: "agy",
       name: "Antigravity",
-      description: "本机 agy ACP 引擎：多账号调度、内置 Gemini / Claude / GPT-OSS",
+      description: "Antigravity ACP 引擎：单实例托管运行时，内置 Gemini / Claude / GPT-OSS",
       enabled: true,
       isDefault: false,
       isBuiltin: true,
@@ -171,11 +171,17 @@ export interface UpdateChannelInput {
 export class ChannelRegistry {
   private readonly config: DaemonConfig;
   private readonly db: KeyCodeDatabase;
+  private agyRuntimeProvider: (() => AntigravityManagedRuntimeService) | null = null;
 
   constructor(config: DaemonConfig, db: KeyCodeDatabase) {
     this.config = config;
     this.db = db;
     this.db.seedBuiltinChannels(buildBuiltinChannels());
+  }
+
+  /** 绑定单实例 Antigravity 托管运行时服务，供渠道探测展示真实来源、版本与登录态。 */
+  setAntigravityRuntimeProvider(provider: () => AntigravityManagedRuntimeService): void {
+    this.agyRuntimeProvider = provider;
   }
 
   listChannels(): ChannelRecord[] {
@@ -336,6 +342,17 @@ export class ChannelRegistry {
     if (!channel) throw new Error("渠道不存在");
 
     const runtime = this.resolveRuntime(channel);
+    if (channel.driver === "agy" && !channel.config.binPath?.trim() && this.agyRuntimeProvider) {
+      const managedStatus = this.agyRuntimeProvider().getStatus();
+      if (managedStatus.installed && managedStatus.executablePath) {
+        const probe = await this.probeBinary(channel.driver, managedStatus.executablePath, runtime.env);
+        this.db.updateChannelProbe(id, probe);
+        return {
+          channel: this.db.getChannel(id) ?? channel,
+          probe,
+        };
+      }
+    }
     const probe = await this.probeBinary(channel.driver, runtime.binPath, runtime.env);
     this.db.updateChannelProbe(id, probe);
     return {
@@ -399,16 +416,29 @@ export class ChannelRegistry {
           const rawVer = stdout.trim().split(/\r?\n/)[0]?.trim() || null;
           let detail: string | null = null;
           if (driver === "agy") {
-            const accounts = listAgyAccounts(this.config.agyAccountsDir);
             const sandboxOk = isAgySandboxAvailable();
-            const accountHint =
-              accounts.length > 0
-                ? `已发现 ${accounts.length} 个影子账号`
-                : "未发现影子账号，将使用默认 HOME";
             const sandboxHint = sandboxOk
               ? "沙盒可用（auto 就绪）"
               : "沙盒不可用（auto 受限，请检查 userns 或改用 accept-edits）";
-            detail = `${accountHint} · ${sandboxHint}`;
+            const managed = this.agyRuntimeProvider?.().getStatus() ?? null;
+            if (managed) {
+              const sourceText =
+                managed.source === "managed"
+                  ? "托管单二进制"
+                  : managed.source === "path"
+                    ? "宿主机 PATH agy"
+                    : managed.source === "custom"
+                      ? "自定义二进制"
+                      : "未安装托管运行时";
+              const authText = managed.signedIn
+                ? managed.signedInEmail
+                  ? `已登录 ${managed.signedInEmail}`
+                  : "已登录"
+                : "未登录";
+              detail = `${sourceText} · ${authText} · ${sandboxHint}`;
+            } else {
+              detail = `单实例托管运行时就绪 · ${sandboxHint}`;
+            }
           } else if (driver === "claude") {
             detail = "Claude Code CLI 就绪（stream-json）";
           } else if (driver === "codex") {

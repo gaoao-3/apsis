@@ -151,6 +151,7 @@ function main(): void {
     }),
   );
   const agy = new AgySessionManager(runtimeConfig, db, eventBus, channels, agyToolBridge);
+  channels.setAntigravityRuntimeProvider(() => agy.managedRuntime);
   // 单实例托管 profile 接管旧影子账号的 token / 历史会话（幂等），必须在任何 agy 子进程启动前完成。
   agy.migrateLegacyAccountState();
   const harness = new CliHarnessSessionManager(runtimeConfig, db, eventBus, channels);

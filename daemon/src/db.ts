@@ -200,8 +200,8 @@ function mapChannelRow(row: ChannelRow): ChannelRecord {
     capabilities: parseJsonSafe<ChannelCapabilities>(row.capabilities_json, {
       streaming: true,
       steering: driver === "pi",
-      compact: driver === "pi",
-      multiAccount: driver === "agy",
+      compact: driver === "pi" || driver === "agy",
+      multiAccount: false,
       apiProviders: driver === "pi",
       modes: driver === "agy" || driver === "claude" || driver === "codex",
       permissions: driver === "agy" || driver === "claude" || driver === "codex",
@@ -2200,10 +2200,21 @@ export class KeyCodeDatabase {
         config_json, capabilities_json, last_probe_json, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    const existsStmt = this.sqlite.prepare("SELECT id FROM channels WHERE id = ?");
+    const existsStmt = this.sqlite.prepare(
+      "SELECT id, description, is_builtin FROM channels WHERE id = ?",
+    );
+    const syncBuiltinCapsStmt = this.sqlite.prepare(
+      "UPDATE channels SET capabilities_json = ? WHERE id = ? AND is_builtin = 1",
+    );
+    const syncBuiltinDescStmt = this.sqlite.prepare(
+      "UPDATE channels SET description = ? WHERE id = ? AND is_builtin = 1",
+    );
+    const LEGACY_AGY_DESC = "本机 agy ACP 引擎：多账号调度、内置 Gemini / Claude / GPT-OSS";
 
     for (const ch of defaults) {
-      const exists = existsStmt.get(ch.id) as { id: string } | undefined;
+      const exists = existsStmt.get(ch.id) as
+        | { id: string; description: string; is_builtin: number }
+        | undefined;
       if (!exists) {
         insertStmt.run(
           ch.id,
@@ -2220,6 +2231,12 @@ export class KeyCodeDatabase {
           ch.createdAt,
           ch.updatedAt,
         );
+      } else if (exists.is_builtin === 1) {
+        // 内置渠道能力由驱动代码定义，升级后自动同步（避免旧库滞留过时的 multiAccount/compact 标记）
+        syncBuiltinCapsStmt.run(JSON.stringify(ch.capabilities), ch.id);
+        if (ch.id === "agy" && exists.description === LEGACY_AGY_DESC) {
+          syncBuiltinDescStmt.run(ch.description, ch.id);
+        }
       }
     }
 

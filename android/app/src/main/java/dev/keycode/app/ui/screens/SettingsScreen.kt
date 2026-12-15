@@ -332,8 +332,8 @@ fun SettingsRootScreen(
                 SectionCard("引擎与主机") {
                     EditorialNavigationRow(
                         icon = Icons.Rounded.Tune,
-                        title = "模型渠道与账号",
-                        subtitle = "Agent 渠道、Antigravity 额度与 Pi API",
+                        title = "模型与 Agent 渠道",
+                        subtitle = "Agent 渠道、Antigravity 托管与 Pi API",
                         trailingValue = "${state.channels.size} 个",
                         iconTint = indigoTint,
                         iconContainer = indigoTint.copy(alpha = badgeAlpha),
@@ -407,7 +407,7 @@ internal fun resolveSettingsSectionTitle(section: String): String = when (sectio
     "fonts" -> "字体与排版"
     "chat" -> "对话与工作区"
     "voice" -> "语音输入与转写"
-    "channels" -> "模型渠道与账号"
+    "channels" -> "模型与 Agent 渠道"
     "host" -> "主机与隧道"
     "notifications" -> "通知与流体云实况"
     "updates" -> "更新中心"

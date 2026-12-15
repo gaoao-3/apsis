@@ -872,6 +872,7 @@ fun DoctorHealthCard(
                     Text(
                         text = "全引擎与宿主机体检 (Doctor)",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text =
@@ -986,6 +987,7 @@ private fun DoctorCheckRow(
             Text(
                 text = item.name,
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
             if (!item.version.isNullOrBlank()) {

@@ -11,6 +11,7 @@ internal val AGY_MODE_LABELS: Map<String, String> =
     mapOf(
         "default" to "默认",
         "accept-edits" to "自动接受编辑",
+        "acceptEdits" to "自动接受编辑",
         "auto_edit" to "自动接受编辑",
         "auto" to "自动",
         "yolo" to "全放行",

@@ -199,6 +199,15 @@ internal fun AntigravityManagedPanel(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (runtime?.source == "path") {
+                            Text(
+                                text = "已复用宿主机 CLI（无需安装即可用）；也可切独立托管版本",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 TextButton(
@@ -261,24 +270,28 @@ internal fun AntigravityManagedPanel(
                         Text("取消下载")
                     }
                 } else {
+                    val onStartInstall: (Boolean) -> Unit = { force ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch {
+                            store
+                                .installAntigravityRuntime(forceUpdate = force)
+                                .onSuccess {
+                                    val msg =
+                                        if (force) {
+                                            "正在升级托管运行时至 v${runtime?.latestVersion ?: runtime?.managedVersion}"
+                                        } else {
+                                            "已开始后台下载 Antigravity 托管运行时"
+                                        }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "启动安装失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    }
+
                     if (runtime?.updateAvailable == true && runtime.platformSupported) {
                         Button(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch {
-                                    store
-                                        .installAntigravityRuntime(forceUpdate = true)
-                                        .onSuccess {
-                                            Toast.makeText(
-                                                context,
-                                                "正在升级托管运行时至 v${runtime.latestVersion ?: runtime.managedVersion}",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }.onFailure { err ->
-                                            Toast.makeText(context, err.message ?: "启动升级失败", Toast.LENGTH_SHORT).show()
-                                        }
-                                }
-                            },
+                            onClick = { onStartInstall(true) },
                             enabled = !state.antigravityRuntimeBusy,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -287,28 +300,30 @@ internal fun AntigravityManagedPanel(
                             Text("升级至 v${runtime.latestVersion ?: runtime.managedVersion}", maxLines = 1)
                         }
                     } else if (runtime?.managedInstalled != true && runtime?.platformSupported != false) {
-                        Button(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                scope.launch {
-                                    store
-                                        .installAntigravityRuntime()
-                                        .onSuccess {
-                                            Toast.makeText(context, "已开始后台下载 Antigravity 托管运行时", Toast.LENGTH_SHORT).show()
-                                        }.onFailure { err ->
-                                            Toast.makeText(context, err.message ?: "启动安装失败", Toast.LENGTH_SHORT).show()
-                                        }
-                                }
-                            },
-                            enabled = !state.antigravityRuntimeBusy,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("安装托管运行时", maxLines = 1)
+                        if (runtime?.installed == true) {
+                            // 已复用宿主机 PATH / 自定义二进制时，切独立托管降级为次级按钮，避免视觉喧宾夺主
+                            OutlinedButton(
+                                onClick = { onStartInstall(false) },
+                                enabled = !state.antigravityRuntimeBusy,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("切换独立托管", maxLines = 1)
+                            }
+                        } else {
+                            Button(
+                                onClick = { onStartInstall(false) },
+                                enabled = !state.antigravityRuntimeBusy,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("安装托管运行时", maxLines = 1)
+                            }
                         }
                     }
-                    if (runtime?.platformSupported == true && runtime.managedInstalled && !runtime.updateAvailable) {
+                    if (runtime?.platformSupported == true && runtime.installed && !runtime.updateAvailable) {
                         OutlinedButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -458,7 +473,7 @@ internal fun AntigravityManagedPanel(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
@@ -466,27 +481,50 @@ internal fun AntigravityManagedPanel(
                         tint = if (signedIn) palette.success else palette.mutedText,
                         modifier = Modifier.size(18.dp),
                     )
-                    Text(
-                        text = if (signedIn) "已登录 · ${activeOption.label}" else "未登录 · 请选择认证方式",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (signedIn) MaterialTheme.colorScheme.onSurface else palette.secondaryText,
-                    )
+                    Column {
+                        Text(
+                            text = if (signedIn) "已登录 · ${activeOption.label}" else "未登录 · 请选择认证方式",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (signedIn) MaterialTheme.colorScheme.onSurface else palette.secondaryText,
+                        )
+                        val email = runtime?.signedInEmail?.takeIf { signedIn && it.isNotBlank() }
+                        if (email != null) {
+                            Text(
+                                text = email,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                AUTH_METHOD_OPTIONS.forEach { option ->
-                    FilterChip(
-                        selected = authMethodDraft == option.id,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            authMethodDraft = option.id
-                        },
-                        label = { Text(option.label) },
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AUTH_METHOD_OPTIONS.chunked(2).forEach { rowOptions ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowOptions.forEach { option ->
+                            FilterChip(
+                                selected = authMethodDraft == option.id,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    authMethodDraft = option.id
+                                },
+                                label = {
+                                    Text(
+                                        text = option.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -586,9 +624,8 @@ internal fun AntigravityManagedPanel(
                     }
                 }
 
-                Button(
-                    onClick = {
-                        if (authActionBusy) return@Button
+                val onAuthTrigger: () -> Unit = {
+                    if (!authActionBusy) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         authActionBusy = true
                         scope.launch {
@@ -630,23 +667,41 @@ internal fun AntigravityManagedPanel(
                                 }
                             authActionBusy = false
                         }
-                    },
-                    enabled = !authActionBusy && !state.antigravityRuntimeBusy && runtime?.installed == true,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (authActionBusy) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
                     }
-                    Text(
-                        text =
-                            if (authMethodDraft == "oauth-personal" || authMethodDraft == "oauth-business") {
-                                if (signedIn) "重新登录" else "浏览器登录"
-                            } else {
-                                "验证并连接"
-                            },
-                        maxLines = 1,
-                    )
+                }
+                val authButtonEnabled = !authActionBusy && !state.antigravityRuntimeBusy && runtime?.installed == true
+                val authButtonLabel =
+                    if (authMethodDraft == "oauth-personal" || authMethodDraft == "oauth-business") {
+                        if (signedIn) "重新登录" else "浏览器登录"
+                    } else {
+                        if (signedIn && !configDirty) "重新验证" else "验证并连接"
+                    }
+
+                // 仅在未登录或修改了认证配置时使用实心主按钮；已就绪态下「重新登录」降级为次级描边按钮
+                if (!signedIn || configDirty) {
+                    Button(
+                        onClick = onAuthTrigger,
+                        enabled = authButtonEnabled,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (authActionBusy) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(text = authButtonLabel, maxLines = 1)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onAuthTrigger,
+                        enabled = authButtonEnabled,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (authActionBusy) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(text = authButtonLabel, maxLines = 1)
+                    }
                 }
 
                 if (signedIn) {

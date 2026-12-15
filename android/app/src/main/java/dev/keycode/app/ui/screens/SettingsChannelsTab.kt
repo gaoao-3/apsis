@@ -165,19 +165,29 @@ internal fun ChannelsTab(
         )
     }
 
-    Column(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        SettingsSegmentedBar(
-            items = segmentLabels,
-            selectedIndex = selectedSegment,
-            onSelect = { selectedSegment = it },
-        )
+    Column(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            SettingsSegmentedBar(
+                items = segmentLabels,
+                selectedIndex = selectedSegment,
+                onSelect = { selectedSegment = it },
+            )
+        }
+
+        Column(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
 
         if (selectedSegment == 0) {
             // P2-3: 全引擎与宿主机环境一键体检卡片
@@ -414,6 +424,7 @@ internal fun ChannelsTab(
                     )
                 }
             }
+        }
         }
         }
     }

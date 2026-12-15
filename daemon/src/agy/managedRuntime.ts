@@ -186,6 +186,8 @@ export interface AntigravityRuntimeStatusSnapshot {
   readonly harnessPath: string | null;
   readonly profileDir: string;
   readonly signedIn: boolean;
+  /** 从本地 OAuth token 解析出的当前登录邮箱（非 OAuth 或缺失时为 null，不暴露凭据）。 */
+  readonly signedInEmail: string | null;
   readonly platformSupported: boolean;
   readonly downloadBytes: number | null;
   readonly config: AntigravityPublicConfig;
@@ -489,6 +491,36 @@ export class AntigravityManagedRuntimeService {
     return false;
   }
 
+  /** 安全读取当前已保存 OAuth token 中的邮箱（绝不返回 token 本体）。 */
+  readSignedInEmail(): string | null {
+    const config = this.getConfig();
+    if (config.authMethod !== "oauth-personal" && config.authMethod !== "oauth-business") {
+      return null;
+    }
+    const active = this.resolveInstallation();
+    const pathsToCheck =
+      active === null
+        ? this.tokenPaths
+        : active.harnessPath === null && config.authMethod === "oauth-personal"
+          ? [this.cliTokenPath]
+          : [this.tokenPath];
+    for (const file of pathsToCheck) {
+      try {
+        const raw = fs.readFileSync(file, "utf8");
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        for (const key of ["id_token_email", "email", "user_email", "account_email"] as const) {
+          const val = parsed[key];
+          if (typeof val === "string" && val.includes("@") && val.trim().length <= 160) {
+            return val.trim();
+          }
+        }
+      } catch {
+        /* try next */
+      }
+    }
+    return null;
+  }
+
   private readActiveRecord(): ActiveManagedRecord | null {
     try {
       const raw = JSON.parse(fs.readFileSync(this.activeRecordPath, "utf8")) as Record<string, unknown>;
@@ -667,6 +699,7 @@ export class AntigravityManagedRuntimeService {
       latestVersion && (!compareBase || compareVersions(latestVersion, compareBase) > 0),
     );
 
+    const signedIn = this.hasSavedCredentials();
     return {
       source: active ? active.source : "uninstalled",
       installed: active !== null,
@@ -678,7 +711,8 @@ export class AntigravityManagedRuntimeService {
       executablePath: active?.executablePath ?? null,
       harnessPath: active?.harnessPath ?? null,
       profileDir: this.profileDir,
-      signedIn: this.hasSavedCredentials(),
+      signedIn,
+      signedInEmail: signedIn ? this.readSignedInEmail() : null,
       platformSupported: target !== null,
       downloadBytes: latestAsset?.archiveBytes ?? null,
       config: publicConfig,

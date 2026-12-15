@@ -406,3 +406,63 @@ test("managedRuntime: syncUserConfigIntoProfile 同步宿主 plugins、config.js
     cleanup();
   }
 });
+
+test("managedRuntime 下载后二进制冒烟校验失败时保留原有可用版本与 active.json", async () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const archiveGood = Buffer.from("GOOD_ARCHIVE_1530");
+    const shaGood = crypto.createHash("sha512").update(archiveGood).digest("hex");
+    const archiveBroken = Buffer.from("BROKEN_ARCHIVE_1531");
+    const shaBroken = crypto.createHash("sha512").update(archiveBroken).digest("hex");
+    let target: "1.5.30" | "1.5.31" = "1.5.30";
+
+    const service = new AntigravityManagedRuntimeService({
+      dataDir: dir,
+      platform: "linux",
+      arch: "x64",
+      musl: false,
+      userHome: path.join(dir, "home"),
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () =>
+        target === "1.5.30"
+          ? {
+              version: "1.5.30",
+              url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-1/linux-x64/cli_linux_x64.tar.gz",
+              sha512: shaGood,
+              archiveBytes: archiveGood.length,
+              executable: { name: "antigravity" },
+              format: "tar.gz",
+            }
+          : {
+              version: "1.5.31",
+              url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.31-1/linux-x64/cli_linux_x64.tar.gz",
+              sha512: shaBroken,
+              archiveBytes: archiveBroken.length,
+              executable: { name: "antigravity" },
+              format: "tar.gz",
+            },
+      fetchImpl: (async (input: string | URL | Request) => {
+        const body = String(input).includes("1.5.31") ? archiveBroken : archiveGood;
+        return new Response(body, { status: 200, headers: { "content-length": String(body.length) } });
+      }) as typeof fetch,
+      extractArchive: async (_archivePath, destDir) => {
+        const script =
+          target === "1.5.31" ? "#!/bin/sh\necho bad-glibc >&2\nexit 127\n" : "#!/bin/sh\necho 1.5.30\n";
+        fs.writeFileSync(path.join(destDir, "antigravity"), script);
+      },
+    });
+
+    const v1 = await service.startInstall();
+    assert.equal(v1.activeVersion, "1.5.30");
+    assert.equal(fs.existsSync(path.join(service.runtimeDir, "1.5.30", "antigravity")), true);
+
+    target = "1.5.31";
+    await assert.rejects(() => service.startInstall({ forceUpdate: true }), /二进制校验失败/);
+    // 原有 1.5.30 必须毫发无损，且 activeVersion 保持 1.5.30
+    assert.equal(service.getStatus().activeVersion, "1.5.30");
+    assert.equal(fs.existsSync(path.join(service.runtimeDir, "1.5.30", "antigravity")), true);
+    assert.equal(fs.existsSync(path.join(service.runtimeDir, "1.5.31")), false);
+  } finally {
+    cleanup();
+  }
+});

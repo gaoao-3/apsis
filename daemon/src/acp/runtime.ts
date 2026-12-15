@@ -349,25 +349,46 @@ export class AcpSessionRuntime {
     await this.transport.request("session/set_mode", { sessionId, modeId }, 30_000);
   }
 
+  /** 发起 ACP 标准 `logout`（仅当对端 initialize 宣告 `agentCapabilities.auth.logout`）。 */
+  async logout(timeoutMs = 5_000): Promise<boolean> {
+    if (this.transport.isClosed) return false;
+    if (!this.negotiatedCapabilities?.authLogout) return false;
+    try {
+      await this.transport.request("logout", {}, timeoutMs);
+      return true;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      if (!/method not found|-32601/i.test(detail)) {
+        this.warn(`ACP logout 失败: ${detail}`);
+      }
+      return false;
+    }
+  }
+
   /**
-   * 设置配置项（model / thought_level …）。
-   * 老版本没有 `session/set_config_option`，model 回落 `session/set_model`。
+   * 设置配置项（model / thought_level / mode …）。
+   * 仅当老版本明确不认识 `session/set_config_option`（-32601）且为 `model` 时回落 `session/set_model`，
+   * 避免 `-32602`（模型不可用等业务错误）被二次报错覆盖。
    */
   async setConfigOption(
     sessionId: string,
     configId: string,
     value: string,
+    timeoutMs = 30_000,
   ): Promise<readonly AcpConfigOption[] | undefined> {
     try {
       const result = await this.transport.request<{ configOptions?: readonly AcpConfigOption[] }>(
         "session/set_config_option",
         { sessionId, configId, value },
-        30_000,
+        timeoutMs,
       );
       return result?.configOptions;
     } catch (err) {
-      if (configId !== "model") throw err;
-      await this.transport.request("session/set_model", { sessionId, modelId: value }, 30_000);
+      const code = (err as { code?: unknown } | null)?.code;
+      const detail = err instanceof Error ? err.message : String(err);
+      const isMethodNotFound = code === -32601 || /method not found|-32601/i.test(detail);
+      if (configId !== "model" || !isMethodNotFound) throw err;
+      await this.transport.request("session/set_model", { sessionId, modelId: value }, timeoutMs);
       return undefined;
     }
   }
@@ -395,7 +416,7 @@ export class AcpSessionRuntime {
   ): Array<Record<string, unknown>> {
     const list = (servers ?? []).map((server) => ({ ...server }));
     const negotiated = this.negotiatedCapabilities;
-    if (!negotiated || negotiated.mcp.size === 0 || negotiated.mcp.has("http")) return list;
+    if (!negotiated || !negotiated.mcpDeclared || negotiated.mcp.has("http")) return list;
     const kept = list.filter((server) => server.type !== "http");
     if (kept.length !== list.length) {
       this.warn("对端未宣告 mcpCapabilities.http，已跳过 HTTP 类型的 mcpServers");

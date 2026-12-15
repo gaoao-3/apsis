@@ -5,6 +5,7 @@ import http from "node:http";
 import path from "node:path";
 
 import { AcpSessionRuntime } from "../acp/runtime.ts";
+import { compareVersions } from "../update.ts";
 import { terminateProcessTree } from "../processTree.ts";
 import { AgyAcpProcess } from "./AgyAcpProcess.ts";
 import {
@@ -682,7 +683,7 @@ export class AntigravityManagedAuthService {
 
     const runtime = new AcpSessionRuntime(proc, {
       clientInfo:
-        spec.version && spec.version.startsWith("1.4.")
+        !spec.version || compareVersions(spec.version, "1.5.1") < 0
           ? { name: "zed", version: "0.0.0" }
           : { name: "keycode", title: "KeyCode", version: "0.9.60" },
       clientCapabilities: {
@@ -829,6 +830,10 @@ export class AntigravityManagedAuthService {
   async logout(): Promise<AntigravityAuthStatusSnapshot> {
     this.cancelAuth();
     await this.onBeforeAuthOrLogout?.();
+    // 对齐 T3 Code：若已安装运行时且仍在登录态，尽力通知对端执行 ACP `logout` 撤销服务端/本机凭据，失败静默兜底清本地文件。
+    if (this.runtimeService.hasSavedCredentials() && this.runtimeService.resolveInstallation()) {
+      await this.tryAcpLogout();
+    }
     this.runtimeService.clearCredentials();
     this.onSignedOut?.();
     const cfg = this.runtimeService.getConfig();
@@ -844,6 +849,41 @@ export class AntigravityManagedAuthService {
       message: "已退出 Antigravity 登录",
     };
     return this.getStatus();
+  }
+
+  private async tryAcpLogout(): Promise<void> {
+    let spec: AntigravitySpawnSpec | null = null;
+    let logoutCwd: string | null = null;
+    let proc: AgyAcpProcess | null = null;
+    try {
+      logoutCwd = fs.mkdtempSync(path.join(this.runtimeService.tempDir, "logout-cwd-"));
+      spec = this.runtimeService.prepareSpawnSpec(logoutCwd);
+      proc = new AgyAcpProcess({
+        bin: spec.bin,
+        cwd: logoutCwd,
+        args: spec.args,
+        rawEnv: spec.env,
+      });
+      const runtime = new AcpSessionRuntime(proc, {
+        clientInfo:
+          !spec.version || compareVersions(spec.version, "1.5.1") < 0
+            ? { name: "zed", version: "0.0.0" }
+            : { name: "keycode", title: "KeyCode", version: "0.9.60" },
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+        },
+        initTimeoutMs: 5_000,
+      });
+      await runtime.initialize();
+      await runtime.logout(4_000);
+    } catch {
+      /* best effort: 本地 clearCredentials 仍会彻底删除凭据文件 */
+    } finally {
+      proc?.kill();
+      this.runtimeService.removeProcessTempDir(logoutCwd);
+      this.runtimeService.removeProcessTempDir(spec?.processTempDir);
+    }
   }
 
   private completeFlow(flowId: string, authMethod: AntigravityAuthMethod, usesBrowser: boolean): void {

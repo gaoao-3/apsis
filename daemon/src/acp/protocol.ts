@@ -32,6 +32,7 @@ export interface AcpInitializeResult {
     readonly loadSession?: boolean;
     readonly sessionCapabilities?: Readonly<Record<string, unknown>>;
     readonly mcpCapabilities?: Readonly<Record<string, unknown>>;
+    readonly auth?: Readonly<Record<string, unknown>>;
     readonly _meta?: Readonly<Record<string, unknown>>;
   };
   readonly agentInfo?: { readonly name?: string; readonly version?: string };
@@ -229,8 +230,12 @@ export function isReplaySessionUpdate(params: unknown): boolean {
 export interface AcpNegotiatedCapabilities {
   /** agentCapabilities.sessionCapabilities 中出现的键，如 resume/close/load/list/fork/additionalDirectories。 */
   readonly session: ReadonlySet<string>;
-  /** agentCapabilities.mcpCapabilities，如 http/stdio/sse。 */
+  /** agentCapabilities.mcpCapabilities 中为真值的传输类型，如 http/stdio/sse。 */
   readonly mcp: ReadonlySet<string>;
+  /** 对端是否显式返回了 mcpCapabilities 字段（用于区分「未声明」与「显式 `{ http: false }`」）。 */
+  readonly mcpDeclared: boolean;
+  /** 对端是否声明了 `agentCapabilities.auth.logout`。 */
+  readonly authLogout: boolean;
   readonly agentName: string | null;
   readonly agentVersion: string | null;
   /** initialize 确实回包了（哪怕没有能力字段）—— 用来区分「未协商」与「协商但没声明」。 */
@@ -253,6 +258,8 @@ export function parseInitializeCapabilities(initResult: unknown): AcpNegotiatedC
   const empty: AcpNegotiatedCapabilities = {
     session: new Set<string>(),
     mcp: new Set<string>(),
+    mcpDeclared: false,
+    authLogout: false,
     agentName: null,
     agentVersion: null,
     negotiated: false,
@@ -274,10 +281,20 @@ export function parseInitializeCapabilities(initResult: unknown): AcpNegotiatedC
   if (caps && (caps.loadSession === true || caps.load_session === true)) {
     session.add("load");
   }
+  const rawMcpCaps = caps ? (caps.mcpCapabilities ?? caps.mcp_capabilities) : undefined;
+  const mcpDeclared = isRecord(rawMcpCaps);
+  const rawAuthCaps = caps ? caps.auth : undefined;
+  const authLogout =
+    isRecord(rawAuthCaps) &&
+    rawAuthCaps.logout !== undefined &&
+    rawAuthCaps.logout !== null &&
+    rawAuthCaps.logout !== false;
   return {
     negotiated: true,
     session,
-    mcp: caps ? readCapabilityKeys(caps.mcpCapabilities ?? caps.mcp_capabilities) : new Set<string>(),
+    mcp: mcpDeclared ? readCapabilityKeys(rawMcpCaps) : new Set<string>(),
+    mcpDeclared,
+    authLogout,
     agentName: info && typeof info.name === "string" ? info.name : null,
     agentVersion: info && typeof info.version === "string" ? info.version : null,
   };
@@ -318,6 +335,7 @@ export function parsePermissionOptions(raw: unknown): AcpPermissionOption[] {
       optionId,
       name: typeof item.name === "string" && item.name ? item.name : optionId,
       kind: typeof item.kind === "string" ? item.kind : "",
+      ...(isRecord(item._meta) ? { _meta: item._meta } : {}),
     });
   }
   return out;

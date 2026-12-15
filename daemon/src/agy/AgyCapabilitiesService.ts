@@ -370,7 +370,7 @@ export function scanAgyCustomizations(homePath: string, workspacePath?: string |
     for (let i = 0; i < 8; i++) {
       pushFile("rule", "workspace", path.join(cur, "GEMINI.md"), "GEMINI.md", "项目级规则");
       pushFile("rule", "workspace", path.join(cur, "AGENTS.md"), "AGENTS.md", "项目级代理规范");
-      for (const dotDir of [".agents", ".agent"]) {
+      for (const dotDir of [".agents", ".agent", ".gemini"]) {
         const base = path.join(cur, dotDir);
         if (!fs.existsSync(base)) continue;
         scanMarkdownDir(path.join(base, "rules"), "rule", "workspace", "项目规则");

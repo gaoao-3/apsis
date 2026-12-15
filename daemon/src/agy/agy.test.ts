@@ -374,9 +374,9 @@ test("reapIdle 不误杀仍有 running 工具的静默长回合，但会收尾�
     // 跑着长工具的回合必须保留
     assert.equal(db.getThreadSummary(runningThread.id)?.status, "running");
     assert.ok(internals.sessions.get(runningThread.id)?.activeTurn);
-    // 没有任何运行中工具且静默超 10 分钟的回合才被收尾
+    // 没有任何运行中工具且静默超 10 分钟的回合被收尾，并从 sessions 中摘除回收卡死进程
     assert.equal(db.getThreadSummary(stalledThread.id)?.status, "error");
-    assert.equal(internals.sessions.get(stalledThread.id)?.activeTurn, null);
+    assert.equal(internals.sessions.get(stalledThread.id), undefined);
   } finally {
     cleanup();
   }
@@ -2026,8 +2026,8 @@ test("buildAgyClientInfo 在 agy 1.5.1 之前伪装 Zed，其余如实上报 Key
   // 早于 1.5.1 只放行 Zed 之类白名单客户端
   assert.deepEqual(buildAgyClientInfo("1.4.9"), { name: "zed", version: "0.0.0" });
   assert.deepEqual(buildAgyClientInfo("1.5.0"), { name: "zed", version: "0.0.0" });
-  // 版本探测失败时按最新版本处理，避免误伪装
-  assert.equal(buildAgyClientInfo(null).name, "keycode");
+  // 版本探测失败时保守伪装 Zed，防止老版本自定义二进制把模型锁死为仅 Gemini
+  assert.equal(buildAgyClientInfo(null).name, "zed");
 });
 
 test("AgyAcpProcess 保留脱敏 stderr 尾部摘录，并在 onRequest 抛错时回标准 JSON-RPC error", async () => {
@@ -2789,6 +2789,19 @@ rl.on("line", (line) => {
         ],
       },
     }) + "\\n");
+  } else if (msg.method === "session/set_config_option") {
+    const val = msg.params?.value;
+    const thoughtOpts = val === "claude-sonnet-5" ? [{ value: "medium" }, { value: "max" }] : [{ value: "low" }, { value: "high" }];
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        configOptions: [
+          { id: "model", category: "model", currentValue: val },
+          { id: "thought_level", category: "thought_level", currentValue: thoughtOpts[0].value, options: thoughtOpts },
+        ],
+      },
+    }) + "\\n");
   } else if (msg.method === "session/close") {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
   }
@@ -2890,6 +2903,134 @@ test("config_option_update 校验思考档位并更新分组模型缓存，curre
       update: { sessionUpdate: "current_mode_update", currentModeId: "auto_edit" },
     });
     assert.equal(db.getThreadSummary(thread.id)?.agyMode, "auto_edit");
+  } finally {
+    cleanup();
+  }
+});
+
+test("stopReason=cancelled/error 与失败回合清空队列，且 session/request_permission 合并 toolRawMeta", async () => {
+  const { manager, db, cleanup } = makeTestManager();
+  try {
+    const thread = db.createThread({
+      projectId: null,
+      title: "ACP 边界回归",
+      cwd: "/tmp/keycode",
+      engine: "agy",
+    });
+    let resolvePrompt!: (value: unknown) => void;
+    const fakeProc = {
+      isClosed: false,
+      notify() {},
+      kill() {},
+      request() {
+        return new Promise((resolve) => {
+          resolvePrompt = resolve;
+        });
+      },
+    };
+    const internals = manager as unknown as {
+      sessions: Map<string, Record<string, unknown>>;
+      startTurn(s: Record<string, unknown>, input: { text: string; images: [] }): void;
+      onNotification(s: Record<string, unknown>, method: string, params: unknown): void;
+      onAgentRequest(s: Record<string, unknown>, method: string, params: unknown): Promise<unknown>;
+    };
+    const session: Record<string, unknown> = {
+      threadId: thread.id,
+      channelId: "agy",
+      proc: fakeProc,
+      sessionId: "s-edge-1",
+      cwd: "/tmp/keycode",
+      accountId: null,
+      modelId: "gemini-4-neon",
+      lastActivityAt: Date.now(),
+      activeTurn: null,
+      models: [],
+      promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
+      configOptions: [],
+      availableModes: [],
+      currentModeId: "accept-edits",
+      sandboxAvailableAtStart: true,
+      permission: "follow",
+      settledExternally: false,
+      streamFlushTimer: null,
+      queue: [{ text: "排队消息不应被失败吞掉后继续跑" }],
+      pendingPermissions: new Map(),
+      pendingElicitations: new Map(),
+    };
+    internals.sessions.set(thread.id, session);
+
+    // 1. startTurn 启动后，tool_call 带 kind=edit，但随后的 request_permission 省略 kind -> 合并后应自动放行
+    internals.startTurn(session, { text: "测试", images: [] });
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-edge-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-edit-1",
+        name: "edit_file",
+        kind: "edit",
+        status: "pending",
+        rawInput: { Path: "/tmp/keycode/a.ts" },
+      },
+    });
+    const permRes = await internals.onAgentRequest(session, "session/request_permission", {
+      toolCall: { toolCallId: "tc-edit-1" },
+      options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+    });
+    assert.deepEqual(permRes, { outcome: { outcome: "selected", optionId: "allow-once" } });
+
+    // 2. elicitation mode=url 应立即 decline；v1 session/elicitation 应嵌套返回
+    const urlDecline = await internals.onAgentRequest(session, "elicitation/create", {
+      mode: "url",
+      message: "Open browser",
+    });
+    assert.deepEqual(urlDecline, { action: "decline" });
+    const v1UrlDecline = await internals.onAgentRequest(session, "session/elicitation", {
+      mode: "url",
+      message: "Open browser",
+    });
+    assert.deepEqual(v1UrlDecline, { action: { action: "decline" } });
+
+    // 3. stopReason=cancelled 标为 interrupted 且清空排队，不把下一条消息发出
+    resolvePrompt({ stopReason: "cancelled" });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(db.getThreadSummary(thread.id)?.status, "interrupted");
+    assert.equal((session.queue as unknown[]).length, 0);
+    assert.equal(session.activeTurn, null);
+
+    // 4. extractAgyTaskMetadata 识别标题式调用与批量 Subagents[]，并忽略 MCP 工具
+    const titleSub = extractAgyTaskMetadata({
+      title: "Running invoke_subagent",
+      kind: "other",
+      rawInput: { Subagents: [{ Role: "Auditor", Prompt: "Check" }, { Role: "Tester", Prompt: "Test" }] },
+    });
+    assert.equal(titleSub?.taskKind, "subagent");
+    assert.equal(titleSub?.taskLabel, "Auditor, Tester");
+    const mcpIgnored = extractAgyTaskMetadata({
+      name: "invoke_subagent",
+      _meta: { is_mcp_tool_call: true },
+      rawInput: { Role: "Fake" },
+    });
+    assert.equal(mcpIgnored, null);
+
+    // 5. buildElicitationAcceptContent 防原型污染并截断整数
+    const parsedForm = parseElicitationRequest({
+      requestedSchema: {
+        properties: {
+          count: { type: "integer", title: "数量" },
+        },
+      },
+    });
+    const accepted = buildElicitationAcceptContent(
+      parsedForm.fields,
+      parsedForm.numericFieldIds,
+      '{"count":3.9,"__proto__":{"polluted":true},"extra":"ok"}',
+      true,
+      { integerFieldIds: parsedForm.integerFieldIds, arrayBounds: parsedForm.arrayBounds },
+    );
+    assert.equal(accepted.count, 3);
+    assert.equal(accepted.extra, "ok");
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
   } finally {
     cleanup();
   }

@@ -8,18 +8,23 @@ interface JsonRpcMessage {
   readonly method?: string;
   readonly params?: unknown;
   readonly result?: unknown;
-  readonly error?: { readonly code: number; readonly message: string };
+  readonly error?: { readonly code: number; readonly message: string; readonly data?: unknown };
 }
 
-/** 供 `onRequest` 处理器抛出，以标准 JSON-RPC error code 回包。 */
+/** 供 `onRequest` 处理器抛出，或承接对端回传的标准 JSON-RPC error（保留 `data` 便于诊断）。 */
 export class AcpJsonRpcError extends Error {
   readonly code: number;
-  constructor(code: number, message: string) {
+  readonly data?: unknown;
+  constructor(code: number, message: string, data?: unknown) {
     super(message);
     this.name = "AcpJsonRpcError";
     this.code = code;
+    if (data !== undefined) this.data = data;
   }
 }
+
+export const ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE =
+  "Antigravity 需要登录认证，请先完成授权登录";
 
 const MAX_STDERR_TAIL_CHARS = 16_384;
 const MAX_STDERR_EXCERPT_CHARS = 600;
@@ -211,7 +216,6 @@ export class AgyAcpProcess {
   }
 
   private scanStderrForAuthUrl(chunk: string): void {
-    if (!this.options.onAuthorizationUrl) return;
     this.stderrLineBuffer += chunk;
     let start = 0;
     let idx: number;
@@ -228,25 +232,31 @@ export class AgyAcpProcess {
   }
 
   private tryEmitAuthUrlLine(line: string): boolean {
-    if (!this.options.onAuthorizationUrl || !line) return false;
+    if (!line) return false;
+    let detectedUrl: string | null = null;
     if (line.startsWith(ANTIGRAVITY_AUTH_STDOUT_PREFIX)) {
       const url = line.slice(ANTIGRAVITY_AUTH_STDOUT_PREFIX.length).trim();
-      if (url) this.options.onAuthorizationUrl(url);
-      return true;
-    }
-    if (line.startsWith(ANTIGRAVITY_AUTH_BROWSER_MARKER)) {
+      if (url) detectedUrl = url;
+    } else if (line.startsWith(ANTIGRAVITY_AUTH_BROWSER_MARKER)) {
       const raw = line.slice(ANTIGRAVITY_AUTH_BROWSER_MARKER.length).trim();
       try {
         const parsed = JSON.parse(raw) as unknown;
         if (typeof parsed === "string" && parsed.trim()) {
-          this.options.onAuthorizationUrl(parsed.trim());
+          detectedUrl = parsed.trim();
         }
       } catch {
         /* ignore malformed marker */
       }
-      return true;
     }
-    return false;
+    if (!detectedUrl) return false;
+    if (this.options.onAuthorizationUrl) {
+      this.options.onAuthorizationUrl(detectedUrl);
+    } else {
+      // 非登录流程中若 agy 输出 OAuth 授权链接，立即中断避免干等 30s 超时并让上层精确触发 markAuthRequired。
+      this.fail(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE);
+      this.reapChildTree(500);
+    }
+    return true;
   }
 
   private dispatch(line: string): void {
@@ -266,7 +276,15 @@ export class AgyAcpProcess {
       clearTimeout(call.timer);
       if (message.error) {
         const code = typeof message.error.code === "number" ? message.error.code : -32000;
-        call.reject(new AcpJsonRpcError(code, message.error.message || "ACP JSON-RPC error"));
+        const baseMsg = message.error.message || "ACP JSON-RPC error";
+        const detailsRaw =
+          message.error.data &&
+          typeof message.error.data === "object" &&
+          typeof (message.error.data as { details?: unknown }).details === "string"
+            ? sanitizeAcpStderrExcerpt((message.error.data as { details: string }).details)
+            : "";
+        const fullMsg = detailsRaw && !baseMsg.includes(detailsRaw) ? `${baseMsg}: ${detailsRaw}` : baseMsg;
+        call.reject(new AcpJsonRpcError(code, fullMsg, message.error.data));
       } else {
         call.resolve(message.result ?? {});
       }

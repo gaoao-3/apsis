@@ -293,6 +293,8 @@ export interface AntigravityManagedRuntimeOptions {
     format: "tar.gz" | "executable",
     signal?: AbortSignal,
   ) => Promise<void>;
+  /** 可选：自定义下载后二进制冒烟校验（默认执行 `<binary> --version` 验证可执行性，测试可注入桩）。 */
+  readonly validateBinary?: (executablePath: string, signal?: AbortSignal) => Promise<void>;
   /** 卸载、升级或修改认证方式前，由调用方停止所有正在运行的 agy 会话与认证进程。 */
   readonly onBeforeRuntimeStop?: () => Promise<void> | void;
 }
@@ -324,6 +326,7 @@ export class AntigravityManagedRuntimeService {
     format: "tar.gz" | "executable",
     signal?: AbortSignal,
   ) => Promise<void>;
+  private readonly validateBinaryImpl: (executablePath: string, signal?: AbortSignal) => Promise<void>;
   private readonly onBeforeRuntimeStop?: () => Promise<void> | void;
 
   private installAbort: AbortController | null = null;
@@ -358,6 +361,7 @@ export class AntigravityManagedRuntimeService {
     this.fetchLatestReleaseImpl = options.fetchLatestRelease;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.extractArchiveImpl = options.extractArchive ?? defaultExtractArchive;
+    this.validateBinaryImpl = options.validateBinary ?? defaultValidateExtractedBinary;
     this.onBeforeRuntimeStop = options.onBeforeRuntimeStop;
   }
 
@@ -939,9 +943,6 @@ export class AntigravityManagedRuntimeService {
         throw new Error("安装已取消");
       }
 
-      // 切换版本前先优雅停止正在运行的旧托管进程
-      await this.onBeforeRuntimeStop?.();
-
       const finalDir = path.join(this.runtimeDir, asset.version);
       const readyDir = path.join(stageDir, "ready");
       await fsp.mkdir(readyDir, { recursive: true, mode: 0o755 });
@@ -950,6 +951,21 @@ export class AntigravityManagedRuntimeService {
       if (this.platform !== "win32") {
         await fsp.chmod(stagedExec, 0o755);
       }
+
+      // 切换 active.json 与清理旧版本前，先在暂存目录做可执行冒烟校验；失败时不破坏既有可用版本。
+      this.installProgress = {
+        ...this.installProgress,
+        phase: "verifying",
+        message: `正在校验 Antigravity ${asset.version} 可执行性...`,
+      };
+      await this.validateBinaryImpl(stagedExec, signal);
+
+      if (signal.aborted) {
+        throw new Error("安装已取消");
+      }
+
+      // 校验通过后再优雅停止正在运行的旧托管进程并原子切换版本
+      await this.onBeforeRuntimeStop?.();
 
       await fsp.rm(finalDir, { recursive: true, force: true });
       await fsp.rename(readyDir, finalDir);
@@ -1410,4 +1426,23 @@ async function defaultExtractArchive(
     return;
   }
   await execFileAsync("tar", ["-xzf", archivePath, "-C", destDir], { timeout: 180_000, signal });
+}
+
+async function defaultValidateExtractedBinary(
+  executablePath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) {
+    throw new Error("安装已取消");
+  }
+  try {
+    await execFileAsync(executablePath, ["--version"], {
+      timeout: 15_000,
+      signal,
+      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err ?? "");
+    throw new Error(`下载的 Antigravity 二进制校验失败（已保留原有版本）: ${detail}`);
+  }
 }

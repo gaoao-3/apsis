@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isReplaySessionUpdate, readSessionUpdateSessionId } from "./protocol.ts";
+import {
+  isReplaySessionUpdate,
+  parsePermissionOptions,
+  readSessionUpdateSessionId,
+} from "./protocol.ts";
 import { AcpSessionRuntime, buildPromptBlocks, hasAntigravityMeta, type AcpTransport } from "./runtime.ts";
 
 interface Recorded {
@@ -176,10 +180,14 @@ test("AcpSessionRuntime: prompt 透传 timeoutMs 与 usage 回包", async () => 
   assert.equal(calls[0]!.method, "session/prompt");
 });
 
-test("AcpSessionRuntime: setConfigOption 失败时 model 回落 set_model，其它配置直接抛错", async () => {
+test("AcpSessionRuntime: setConfigOption 仅在 -32601 时 model 回落 set_model，业务错误与其它配置直接抛错", async () => {
   const { transport, calls } = makeTransport({
     request: (method) => {
-      if (method === "session/set_config_option") throw new Error("unsupported");
+      if (method === "session/set_config_option") {
+        const err = new Error("Method not found: session/set_config_option") as Error & { code?: number };
+        err.code = -32601;
+        throw err;
+      }
       if (method === "session/set_model") return {};
       return {};
     },
@@ -189,7 +197,21 @@ test("AcpSessionRuntime: setConfigOption 失败时 model 回落 set_model，其�
   assert.deepEqual(calls.map((c) => c.method), ["session/set_config_option", "session/set_model"]);
   assert.deepEqual(calls[1]!.params, { sessionId: "s", modelId: "gemini-3.8-flash" });
 
-  await assert.rejects(() => runtime.setConfigOption("s", "thought_level", "high"), /unsupported/);
+  await assert.rejects(() => runtime.setConfigOption("s", "thought_level", "high"), /Method not found/);
+
+  // -32602 业务错误（如模型不可用）绝不盲目回落 set_model 覆盖原始报错
+  const biz = makeTransport({
+    request: () => {
+      const err = new Error("Unknown model: bad-model") as Error & { code?: number };
+      err.code = -32602;
+      throw err;
+    },
+  });
+  await assert.rejects(
+    () => new AcpSessionRuntime(biz.transport, PROFILE).setConfigOption("s", "model", "bad-model"),
+    /Unknown model: bad-model/,
+  );
+  assert.deepEqual(biz.calls.map((c) => c.method), ["session/set_config_option"]);
 });
 
 test("AcpSessionRuntime: close 成功返回 true，老版本不认该方法时静默，其它错误留痕", async () => {
@@ -450,4 +472,57 @@ test("protocol: isReplaySessionUpdate 与 readSessionUpdateSessionId 识别重�
   assert.equal(isReplaySessionUpdate({ sessionId: "s1", update: {} }), false);
   assert.equal(readSessionUpdateSessionId({ sessionId: "s1", update: {} }), "s1");
   assert.equal(readSessionUpdateSessionId({ update: {} }), null);
+});
+
+test("AcpSessionRuntime: 显式 mcpCapabilities.http=false 时剔除 HTTP MCP，并支持 auth.logout 与保留 option._meta", async () => {
+  const { transport, calls } = makeTransport({
+    request: (method) => {
+      if (method === "initialize") {
+        return {
+          protocolVersion: 1,
+          agentCapabilities: {
+            mcpCapabilities: { http: false },
+            auth: { logout: {} },
+          },
+        };
+      }
+      if (method === "session/new") return { sessionId: "s-mcp" };
+      if (method === "logout") return {};
+      return {};
+    },
+  });
+  const warnings: string[] = [];
+  const runtime = new AcpSessionRuntime(transport, { ...PROFILE, onWarn: (m) => warnings.push(m) });
+  await runtime.initialize();
+  assert.equal(runtime.negotiation?.mcpDeclared, true);
+  assert.equal(runtime.negotiation?.mcp.has("http"), false);
+  assert.equal(runtime.negotiation?.authLogout, true);
+
+  await runtime.createSession({
+    cwd: "/repo",
+    mcpServers: [
+      { name: "local", command: "node" },
+      { name: "remote", type: "http", url: "http://127.0.0.1:9999/mcp" },
+    ],
+  });
+  const createParams = calls.find((c) => c.method === "session/new")!.params as {
+    mcpServers: Array<{ name: string }>;
+  };
+  assert.deepEqual(createParams.mcpServers.map((s) => s.name), ["local"]);
+  assert.equal(warnings.length, 1);
+
+  assert.equal(await runtime.logout(), true);
+  assert.ok(calls.some((c) => c.method === "logout"));
+
+  const parsedOpts = parsePermissionOptions([
+    {
+      optionId: "allow-always",
+      name: "Allow always",
+      kind: "allow_always",
+      _meta: { "agy.security.warning": { message: "Allows arbitrary shell commands" } },
+    },
+  ]);
+  assert.deepEqual(parsedOpts[0]?._meta, {
+    "agy.security.warning": { message: "Allows arbitrary shell commands" },
+  });
 });

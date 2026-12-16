@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -15,7 +16,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import dev.keycode.app.ui.components.ColorOsPredictiveBackContainer
 import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -556,13 +556,12 @@ fun SettingsScreen(
     onOpenUsage: (() -> Unit)? = null,
 ) {
     var activeSection by remember { mutableStateOf<String?>(null) }
-    ColorOsPredictiveBackContainer(
-        enabled = activeSection != null,
-        onBackCommit = { activeSection = null },
+    BackHandler(enabled = activeSection != null) {
+        activeSection = null
+    }
+    AnimatedContent(
+        targetState = activeSection,
         modifier = Modifier.fillMaxSize(),
-    ) {
-        AnimatedContent(
-            targetState = activeSection,
             transitionSpec = {
                 val enteringSub = targetState != null
                 if (enteringSub) {
@@ -631,5 +630,4 @@ fun SettingsScreen(
                 )
             }
         }
-    }
 }

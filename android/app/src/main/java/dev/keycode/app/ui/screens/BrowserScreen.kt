@@ -8,9 +8,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.BackEventCompat
-import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.core.Animatable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -59,7 +57,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -74,8 +71,6 @@ import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.springPress
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
-import dev.keycode.app.ui.theme.MotionTokens
-import kotlinx.coroutines.CancellationException
 
 private const val DEFAULT_BROWSER_URL = "http://127.0.0.1:3888"
 
@@ -95,8 +90,6 @@ fun BrowserScreen(onBack: () -> Unit) {
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
 
-    val backProgress = remember { Animatable(0f) }
-    var backEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     val keyboard = LocalSoftwareKeyboardController.current
 
     fun navigate(raw: String) {
@@ -118,31 +111,14 @@ fun BrowserScreen(onBack: () -> Unit) {
         webView?.loadUrl(pendingUrl)
     }
 
-    PredictiveBackHandler(enabled = canGoBack) { events ->
-        try {
-            events.collect { event ->
-                backEdge = event.swipeEdge
-                backProgress.snapTo(event.progress)
-            }
-            webView?.goBack()
-        } catch (e: CancellationException) {
-            backProgress.animateTo(0f, MotionTokens.BackSpring)
-            throw e
-        }
+    BackHandler(enabled = canGoBack) {
+        webView?.goBack()
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.canvas)
-            .graphicsLayer {
-                val p = backProgress.value
-                val direction = if (backEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-                scaleX = 1f - p * 0.06f
-                scaleY = 1f - p * 0.06f
-                translationX = direction * 20.dp.toPx() * p
-                alpha = 1f - p * 0.10f
-            },
+            .background(palette.canvas),
     ) {
         // Top Floating Liquid Glass URL Bar + Back Orb + External Open Orb
         Column(

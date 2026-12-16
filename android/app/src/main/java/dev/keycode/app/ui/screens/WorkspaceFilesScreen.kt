@@ -500,7 +500,7 @@ fun WorkspaceFilesScreen(
                                     singleLine = true,
                                     textStyle = MaterialTheme.typography.bodySmall.copy(
                                         color = palette.foreground,
-                                        fontFamily = if (mode == WorkspaceFilesMode.GREP_CODE) codeFont else FontFamily.Default,
+                                        fontFamily = if (mode == WorkspaceFilesMode.GREP_CODE) codeFont else MaterialTheme.typography.bodySmall.fontFamily,
                                     ),
                                     cursorBrush = SolidColor(palette.accent),
                                     modifier = Modifier.fillMaxWidth(),

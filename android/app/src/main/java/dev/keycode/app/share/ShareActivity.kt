@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,11 +60,15 @@ import androidx.lifecycle.viewModelScope
 import dev.keycode.app.KeyCodeApp
 import dev.keycode.app.MainActivity
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.ui.theme.ActiveThemePackState
 import dev.keycode.app.ui.theme.KeyCodeFontConfig
 import dev.keycode.app.ui.theme.KeyCodeTheme
 import dev.keycode.app.ui.theme.KeyCodeThemeOptions
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.ThemePackOverrides
+import dev.keycode.app.ui.theme.ThemePackRepository
 import dev.keycode.app.ui.theme.UiFontPreset
+import dev.keycode.app.ui.theme.resolveEffectiveFontConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -90,6 +95,48 @@ class ShareActivity : ComponentActivity() {
             val ui by store.state.collectAsState()
             val copies by copiesModel.copies.collectAsState()
             val prefs = ui.preferences
+            val installedPacks by ThemePackRepository.packs.collectAsState()
+            LaunchedEffect(Unit) {
+                ThemePackRepository.refresh(applicationContext)
+            }
+            val activeThemePack = remember(
+                installedPacks,
+                prefs.activeThemePackId,
+                prefs.themePackApplyPalette,
+                prefs.themePackApplyTypography,
+            ) {
+                val id = prefs.activeThemePackId
+                val pack = if (id.isNotBlank()) installedPacks.firstOrNull { it.id == id } else null
+                pack?.let {
+                    ActiveThemePackState(
+                        pack = it,
+                        overrides = ThemePackOverrides(
+                            activePackId = id,
+                            applyPalette = prefs.themePackApplyPalette,
+                            applyTypography = prefs.themePackApplyTypography,
+                        ),
+                    )
+                }
+            }
+            val effectiveFontConfig = remember(
+                prefs.uiFontPreset,
+                prefs.customUiFontPath,
+                prefs.customCodeFontPath,
+                prefs.fontWeightOffset,
+                prefs.fontSizeScale,
+                activeThemePack,
+            ) {
+                resolveEffectiveFontConfig(
+                    base = KeyCodeFontConfig(
+                        uiPreset = UiFontPreset.fromKey(prefs.uiFontPreset),
+                        customUiFontPath = prefs.customUiFontPath,
+                        customCodeFontPath = prefs.customCodeFontPath,
+                        fontWeightOffset = prefs.fontWeightOffset,
+                        fontSizeScale = prefs.fontSizeScale,
+                    ),
+                    activeThemePack = activeThemePack,
+                )
+            }
             KeyCodeTheme(
                 themeMode = prefs.themeMode,
                 themePreset = prefs.themePreset,
@@ -102,13 +149,8 @@ class ShareActivity : ComponentActivity() {
                     contrastBoost = prefs.contrastBoost,
                     oledPureBlack = prefs.oledPureBlack,
                 ),
-                fontConfig = KeyCodeFontConfig(
-                    uiPreset = UiFontPreset.fromKey(prefs.uiFontPreset),
-                    customUiFontPath = prefs.customUiFontPath,
-                    customCodeFontPath = prefs.customCodeFontPath,
-                    fontWeightOffset = prefs.fontWeightOffset,
-                    fontSizeScale = prefs.fontSizeScale,
-                ),
+                fontConfig = effectiveFontConfig,
+                activeThemePack = activeThemePack,
             ) {
                 ShareSheetScreen(
                     store = store,

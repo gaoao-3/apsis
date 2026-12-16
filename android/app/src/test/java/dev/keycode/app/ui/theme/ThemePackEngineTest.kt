@@ -670,4 +670,106 @@ class ThemePackEngineTest {
         assertEquals(ThemePackLayoutArchetype.ATELIER_RAIL, atelierState.effectiveLayout)
         assertTrue(atelierState.effectiveScaledTopSafeDp < 95)
     }
+
+    @Test
+    fun themePackTypography_roundTripsAllFontPropertiesAndPreservesUserCodeFont() {
+        val raw = """
+            {
+              "schemaVersion": 3,
+              "id": "typo-rich",
+              "name": "排版工坊",
+              "typography": {
+                "uiFontPreset": "serif",
+                "codeFontPreset": "apsis_dot",
+                "fontWeightOffset": 100,
+                "fontSizeScale": 1.08,
+                "lineHeightMultiplier": 1.12,
+                "letterSpacingEm": 0.02
+              },
+              "assets": {
+                "uiFont": "assets/ui_font.otf",
+                "codeFont": "assets/code_font.ttf"
+              }
+            }
+        """.trimIndent()
+        val parsed = parseThemePackManifestJson(raw, fallbackId = "fb")
+        assertTrue(parsed.typography.hasAnyOverride)
+        assertEquals("serif", parsed.typography.uiFontPreset)
+        assertEquals("apsis_dot", parsed.typography.codeFontPreset)
+        assertEquals(100, parsed.typography.fontWeightOffset)
+        assertEquals(1.08f, parsed.typography.fontSizeScale!!, 0.001f)
+        assertEquals(1.12f, parsed.typography.lineHeightMultiplier!!, 0.001f)
+        assertEquals(0.02f, parsed.typography.letterSpacingEm!!, 0.001f)
+        assertEquals("assets/ui_font.otf", parsed.assets.uiFont)
+        assertEquals("assets/code_font.ttf", parsed.assets.codeFont)
+
+        val reparsed = parseThemePackManifestJson(serializeThemePackManifestJson(parsed), fallbackId = "fb2")
+        assertEquals(parsed.typography, reparsed.typography)
+        assertEquals(parsed.assets.uiFont, reparsed.assets.uiFont)
+        assertEquals(parsed.assets.codeFont, reparsed.assets.codeFont)
+
+        // 场景 A：主题包只指定 uiFontPreset="serif"，未指定 codeFontPreset -> 保留用户原有的 Apsis Mono 代码字体
+        val serifOnlyPack = ResolvedThemePack(
+            manifest = ThemePackManifest(
+                id = "serif-only",
+                name = "和纸",
+                typography = ThemePackTypographySpec(
+                    uiFontPreset = "serif",
+                    lineHeightMultiplier = 1.08f,
+                    letterSpacingEm = 0.01f,
+                ),
+            ),
+            isBuiltIn = true,
+        )
+        val userBase = KeyCodeFontConfig(
+            uiPreset = UiFontPreset.APSIS_MONO_HYBRID,
+            fontWeightOffset = 0,
+            fontSizeScale = 1.0f,
+        )
+        val mergedA = resolveEffectiveFontConfig(
+            base = userBase,
+            activeThemePack = ActiveThemePackState(
+                pack = serifOnlyPack,
+                overrides = ThemePackOverrides(activePackId = "serif-only", applyTypography = true),
+            ),
+        )
+        assertEquals(UiFontPreset.SERIF, mergedA.uiPreset)
+        assertEquals(CodeFontPreset.APSIS_MONO, mergedA.codePreset)
+        assertEquals(1.08f, mergedA.lineHeightMultiplier, 0.001f)
+        assertEquals(0.01f, mergedA.letterSpacingEm, 0.001f)
+        assertTrue(serifOnlyPack.hasTypographyOverrides)
+        assertTrue(serifOnlyPack.typographySummary().contains("衬线"))
+
+        // 场景 B：关闭 applyTypography 时完全恢复用户全局配置
+        val mergedDisabled = resolveEffectiveFontConfig(
+            base = userBase,
+            activeThemePack = ActiveThemePackState(
+                pack = serifOnlyPack,
+                overrides = ThemePackOverrides(activePackId = "serif-only", applyTypography = false),
+            ),
+        )
+        assertEquals(userBase, mergedDisabled)
+
+        // 场景 C：完整主题包附带全部字体属性时正确覆盖
+        val richPack = ResolvedThemePack(manifest = parsed, isBuiltIn = false)
+        val mergedRich = resolveEffectiveFontConfig(
+            base = userBase,
+            activeThemePack = ActiveThemePackState(
+                pack = richPack,
+                overrides = ThemePackOverrides(activePackId = "typo-rich", applyTypography = true),
+            ),
+        )
+        assertEquals(UiFontPreset.SERIF, mergedRich.uiPreset)
+        assertEquals(CodeFontPreset.APSIS_DOT, mergedRich.codePreset)
+        assertEquals(100, mergedRich.fontWeightOffset)
+        assertEquals(1.08f, mergedRich.fontSizeScale, 0.001f)
+        assertEquals(1.12f, mergedRich.lineHeightMultiplier, 0.001f)
+        assertEquals(0.02f, mergedRich.letterSpacingEm, 0.001f)
+
+        // 魔数校验：TTF / OTF / TTC 识别 & 损坏文件拦截
+        assertEquals("otf", KeyCodeFontManager.detectFontExtension(byteArrayOf('O'.code.toByte(), 'T'.code.toByte(), 'T'.code.toByte(), 'O'.code.toByte())))
+        assertEquals("ttc", KeyCodeFontManager.detectFontExtension(byteArrayOf('t'.code.toByte(), 't'.code.toByte(), 'c'.code.toByte(), 'f'.code.toByte())))
+        assertEquals("ttf", KeyCodeFontManager.detectFontExtension(byteArrayOf(0x00, 0x01, 0x00, 0x00)))
+        assertNull(KeyCodeFontManager.detectFontExtension(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte())))
+    }
 }

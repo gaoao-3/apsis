@@ -27,7 +27,9 @@ import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AppPreferences
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.ui.components.FontCustomizationPanel
+import dev.keycode.app.ui.theme.LocalFontWeightOffset
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.shiftFontWeight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -38,6 +40,7 @@ internal fun FontsTab(
     store: KeyCodeStore,
 ) {
     val palette = LocalKeyCodePalette.current
+    val weightOffset = LocalFontWeightOffset.current
     val haptic = LocalHapticFeedback.current
 
     Column(
@@ -74,11 +77,11 @@ internal fun FontsTab(
                                 "small" -> MaterialTheme.typography.bodySmall
                                 "large" -> MaterialTheme.typography.bodyLarge
                                 else -> MaterialTheme.typography.bodyMedium
-                            }.copy(fontWeight = FontWeight.Medium),
+                            }.copy(fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
                             color = palette.foreground,
                         )
                         Text(
-                            text = "对话正文、标签与标题将按此字号比例缩放。",
+                            text = "仅调节对话消息正文与行内代码字号（叠加在全局字体大小之上）。",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.mutedText,
                         )

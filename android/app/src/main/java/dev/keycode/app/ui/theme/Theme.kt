@@ -20,24 +20,51 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.data.ThemePreset
 
-private fun buildKeyCodeTypography(fontFamily: FontFamily, weightOffset: Int = 0) = Typography(
-    titleLarge = TextStyle(fontFamily = fontFamily, fontSize = 20.sp, lineHeight = 27.sp, fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset)),
-    titleMedium = TextStyle(fontFamily = fontFamily, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset)),
-    titleSmall = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
-    bodyLarge = TextStyle(fontFamily = fontFamily, fontSize = 15.sp, lineHeight = 23.sp, fontWeight = shiftFontWeight(FontWeight.Normal, weightOffset)),
-    bodyMedium = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = shiftFontWeight(FontWeight.Normal, weightOffset)),
-    bodySmall = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = shiftFontWeight(FontWeight.Normal, weightOffset)),
-    labelLarge = TextStyle(fontFamily = fontFamily, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
-    labelMedium = TextStyle(fontFamily = fontFamily, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
-    labelSmall = TextStyle(fontFamily = fontFamily, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
-    headlineSmall = TextStyle(fontFamily = fontFamily, fontSize = 23.sp, lineHeight = 30.sp, fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset)),
-)
+private fun buildKeyCodeTypography(
+    fontFamily: FontFamily,
+    weightOffset: Int = 0,
+    lineHeightMultiplier: Float = 1.0f,
+    letterSpacingEm: Float = 0f,
+): Typography {
+    val lh = lineHeightMultiplier.coerceIn(0.90f, 1.25f)
+    val ls: TextUnit = if (kotlin.math.abs(letterSpacingEm) < 0.001f) {
+        TextUnit.Unspecified
+    } else {
+        letterSpacingEm.coerceIn(-0.02f, 0.08f).em
+    }
+    fun style(sizeSp: Float, lineSp: Float, baseWeight: FontWeight) = TextStyle(
+        fontFamily = fontFamily,
+        fontSize = sizeSp.sp,
+        lineHeight = (lineSp * lh).sp,
+        fontWeight = shiftFontWeight(baseWeight, weightOffset),
+        letterSpacing = ls,
+    )
+    return Typography(
+        displayLarge = style(57f, 64f, FontWeight.Normal),
+        displayMedium = style(45f, 52f, FontWeight.Normal),
+        displaySmall = style(36f, 44f, FontWeight.SemiBold),
+        headlineLarge = style(30f, 38f, FontWeight.SemiBold),
+        headlineMedium = style(26f, 34f, FontWeight.SemiBold),
+        headlineSmall = style(23f, 30f, FontWeight.SemiBold),
+        titleLarge = style(20f, 27f, FontWeight.SemiBold),
+        titleMedium = style(16f, 22f, FontWeight.SemiBold),
+        titleSmall = style(14f, 20f, FontWeight.Medium),
+        bodyLarge = style(15f, 23f, FontWeight.Normal),
+        bodyMedium = style(14f, 21f, FontWeight.Normal),
+        bodySmall = style(12f, 18f, FontWeight.Normal),
+        labelLarge = style(13f, 18f, FontWeight.Medium),
+        labelMedium = style(12f, 16f, FontWeight.Medium),
+        labelSmall = style(11f, 15f, FontWeight.Medium),
+    )
+}
 
 private val KeyCodeShapes = Shapes(
     extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
@@ -144,8 +171,18 @@ fun KeyCodeTheme(
     val codeFontFamily = androidx.compose.runtime.remember(fontConfig, context) {
         KeyCodeFontManager.resolveCodeFontFamily(fontConfig, context)
     }
-    val typography = androidx.compose.runtime.remember(uiFontFamily, fontConfig.fontWeightOffset) {
-        buildKeyCodeTypography(uiFontFamily, fontConfig.fontWeightOffset)
+    val typography = androidx.compose.runtime.remember(
+        uiFontFamily,
+        fontConfig.fontWeightOffset,
+        fontConfig.lineHeightMultiplier,
+        fontConfig.letterSpacingEm,
+    ) {
+        buildKeyCodeTypography(
+            fontFamily = uiFontFamily,
+            weightOffset = fontConfig.fontWeightOffset,
+            lineHeightMultiplier = fontConfig.lineHeightMultiplier,
+            letterSpacingEm = fontConfig.letterSpacingEm,
+        )
     }
 
     val baseDensity = LocalDensity.current

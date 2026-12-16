@@ -2,7 +2,6 @@ package dev.keycode.app.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -136,9 +135,6 @@ import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ProjectRecord
 import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.ui.components.BottomDockRoundedMask
-import dev.keycode.app.ui.components.colorOsPredictiveBackdropScrim
-import dev.keycode.app.ui.components.colorOsPredictiveCardLayer
-import dev.keycode.app.ui.components.rememberColorOsPredictiveBackState
 import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.GlassMotion
@@ -266,47 +262,14 @@ fun MainShellScreen(
         }
     }
 
-    // 分层预测性返回状态机（ColorOS 17 极光流体跟手物理）：
-    // 抽屉打开 -> 预测跟手收合抽屉；会话中 -> 整页缩为圆角景深卡片返回主页；主页 -> 2 秒内再滑一次退出
-    val drawerBackProgress = remember { Animatable(0f) }
-    val chatBackState = rememberColorOsPredictiveBackState()
-    val viewportHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) {
-        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp.toPx()
+    // 分层返回处理（抽屉打开 -> 关闭抽屉；会话中 -> 返回主页；主页 -> 2 秒内再滑一次退出）
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
     }
-    LaunchedEffect(drawerState.isClosed) {
-        if (drawerState.isClosed && drawerBackProgress.value != 0f) {
-            drawerBackProgress.snapTo(0f)
-        }
-    }
-    PredictiveBackHandler(enabled = drawerState.isOpen) { progressFlow ->
-        GlassMotion.gestureActive.value = true
-        val lease = motionScheduler.beginMotion(MotionPriority.CRITICAL)
-        try {
-            progressFlow.collect { event ->
-                drawerBackProgress.snapTo(event.progress)
-            }
-            drawerState.close()
-            drawerBackProgress.snapTo(0f)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            drawerBackProgress.animateTo(0f, animationSpec = MotionTokens.ColorOsFluidBackSpring)
-            throw e
-        } finally {
-            lease.close()
-            GlassMotion.gestureActive.value = false
-        }
-    }
-    PredictiveBackHandler(enabled = !drawerState.isOpen && activeThreadId != null) { progressFlow ->
-        chatBackState.handleGesture(
-            progressFlow = progressFlow,
-            viewportHeightPx = viewportHeightPx,
-            scheduler = motionScheduler,
-            resetAfterCommit = true,
-            onCommit = {
-                lastVisitedThreadId = activeThreadId
-                activeThreadId = null
-                allowHomeExit = false
-            },
-        )
+    BackHandler(enabled = !drawerState.isOpen && activeThreadId != null) {
+        lastVisitedThreadId = activeThreadId
+        activeThreadId = null
+        allowHomeExit = false
     }
     BackHandler(enabled = !drawerState.isOpen && activeThreadId == null && !allowHomeExit) {
         allowHomeExit = true
@@ -346,18 +309,6 @@ fun MainShellScreen(
         drawerState = drawerState,
         scrimColor = Color.Black.copy(alpha = if (dark) 0.56f else 0.28f),
         drawerContent = {
-            Box(
-                modifier = Modifier.graphicsLayer {
-                    val p = dev.keycode.app.ui.theme.ColorOsPredictivePhysics.silkProgress(drawerBackProgress.value)
-                    if (p > 0.001f) {
-                        translationX = -44.dp.toPx() * p
-                        val s = 1f - 0.055f * p
-                        scaleX = s
-                        scaleY = s
-                        alpha = 1f - 0.28f * p
-                    }
-                },
-            ) {
             GeminiFloatingDrawerContent(
                 store = store,
                 projects = state.projects,
@@ -420,7 +371,6 @@ fun MainShellScreen(
                     onOpenSettings()
                 },
             )
-            }
         },
     ) {
         Box(
@@ -470,8 +420,6 @@ fun MainShellScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .colorOsPredictiveBackdropScrim(chatBackState)
-                            .colorOsPredictiveCardLayer(chatBackState)
                             .graphicsLayer {
                                 val p = threadSwitchReveal.value.coerceIn(0f, 1f)
                                 if (p < 0.999f) {

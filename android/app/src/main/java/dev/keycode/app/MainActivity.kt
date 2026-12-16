@@ -245,28 +245,15 @@ class MainActivity : ComponentActivity() {
                 state.preferences.fontSizeScale,
                 activeThemePack,
             ) {
-                val basePreset = dev.keycode.app.ui.theme.UiFontPreset.fromKey(state.preferences.uiFontPreset)
-                val baseUiPath = state.preferences.customUiFontPath
-                val baseCodePath = state.preferences.customCodeFontPath
-                val baseWeight = state.preferences.fontWeightOffset
-                val applyTypo = activeThemePack != null && activeThemePack.overrides.applyTypography
-                val packUiFont = if (applyTypo) activeThemePack.pack.uiFontFile else null
-                val packCodeFont = if (applyTypo) activeThemePack.pack.codeFontFile else null
-                val packPresetKey = if (applyTypo) activeThemePack.pack.manifest.typography.uiFontPreset else ""
-                val packWeight = if (applyTypo) activeThemePack.pack.manifest.typography.fontWeightOffset else null
-
-                val resolvedUiPreset = when {
-                    packUiFont != null -> dev.keycode.app.ui.theme.UiFontPreset.CUSTOM
-                    packPresetKey.isNotBlank() && !packPresetKey.equals("custom", ignoreCase = true) ->
-                        dev.keycode.app.ui.theme.UiFontPreset.fromKey(packPresetKey)
-                    else -> basePreset
-                }
-                dev.keycode.app.ui.theme.KeyCodeFontConfig(
-                    uiPreset = resolvedUiPreset,
-                    customUiFontPath = packUiFont?.absolutePath ?: baseUiPath,
-                    customCodeFontPath = packCodeFont?.absolutePath ?: baseCodePath,
-                    fontWeightOffset = packWeight ?: baseWeight,
-                    fontSizeScale = state.preferences.fontSizeScale,
+                dev.keycode.app.ui.theme.resolveEffectiveFontConfig(
+                    base = dev.keycode.app.ui.theme.KeyCodeFontConfig(
+                        uiPreset = dev.keycode.app.ui.theme.UiFontPreset.fromKey(state.preferences.uiFontPreset),
+                        customUiFontPath = state.preferences.customUiFontPath,
+                        customCodeFontPath = state.preferences.customCodeFontPath,
+                        fontWeightOffset = state.preferences.fontWeightOffset,
+                        fontSizeScale = state.preferences.fontSizeScale,
+                    ),
+                    activeThemePack = activeThemePack,
                 )
             }
 

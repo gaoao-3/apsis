@@ -11,6 +11,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
+import dev.keycode.app.ui.theme.LocalFontWeightOffset
+import dev.keycode.app.ui.theme.shiftFontWeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -886,6 +888,8 @@ internal data class InlineColors(
     val math: Color,
     val mathBg: Color,
     val codeFont: FontFamily = FontFamily.Monospace,
+    val weightOffset: Int = 0,
+    val inlineCodeFontSize: TextUnit = 13.sp,
 )
 
 private const val MAX_INLINE_CACHE_ENTRIES = 512
@@ -904,6 +908,7 @@ private fun inlineCacheKey(
         append(colors.text.value).append('|').append(colors.link.value).append('|')
         append(colors.codeBg.value).append('|').append(colors.mathBg.value).append('|')
         append(colors.codeFont.hashCode()).append('|')
+        append(colors.weightOffset).append('|').append(colors.inlineCodeFontSize.value).append('|')
         append(inlines.hashCode())
         append('|').append(inlines.size)
     }
@@ -950,7 +955,7 @@ private fun AnnotatedString.Builder.appendInlines(
                 withStyle(
                     SpanStyle(
                         fontFamily = colors.codeFont,
-                        fontSize = 13.sp,
+                        fontSize = colors.inlineCodeFontSize,
                         background = colors.codeBg,
                         color = colors.code,
                     ),
@@ -962,7 +967,7 @@ private fun AnnotatedString.Builder.appendInlines(
             }
 
             is MdInline.Emph -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInlines(node.children, colors, onOpenArtifact) }
-            is MdInline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { appendInlines(node.children, colors, onOpenArtifact) }
+            is MdInline.Strong -> withStyle(SpanStyle(fontWeight = shiftFontWeight(FontWeight.SemiBold, colors.weightOffset))) { appendInlines(node.children, colors, onOpenArtifact) }
             is MdInline.Strike ->
                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
                     appendInlines(node.children, colors, onOpenArtifact)
@@ -975,7 +980,7 @@ private fun AnnotatedString.Builder.appendInlines(
                     withLink(
                         LinkAnnotation.Clickable(
                             tag = "artifact:$artId",
-                            styles = TextLinkStyles(SpanStyle(color = colors.link, fontWeight = FontWeight.SemiBold)),
+                            styles = TextLinkStyles(SpanStyle(color = colors.link, fontWeight = shiftFontWeight(FontWeight.SemiBold, colors.weightOffset))),
                             linkInteractionListener = { onOpenArtifact(artId) },
                         ),
                     ) {
@@ -987,7 +992,7 @@ private fun AnnotatedString.Builder.appendInlines(
                     withLink(
                         LinkAnnotation.Url(
                             url,
-                            TextLinkStyles(SpanStyle(color = colors.link, fontWeight = FontWeight.Medium)),
+                            TextLinkStyles(SpanStyle(color = colors.link, fontWeight = shiftFontWeight(FontWeight.Medium, colors.weightOffset))),
                         ),
                     ) {
                         appendInlines(node.children, colors, onOpenArtifact)
@@ -1000,7 +1005,7 @@ private fun AnnotatedString.Builder.appendInlines(
                 withLink(
                     LinkAnnotation.Url(
                         node.url,
-                        TextLinkStyles(SpanStyle(color = colors.link, fontWeight = FontWeight.Medium)),
+                        TextLinkStyles(SpanStyle(color = colors.link, fontWeight = shiftFontWeight(FontWeight.Medium, colors.weightOffset))),
                     ),
                 ) {
                     append("🖼 ")
@@ -1064,8 +1069,10 @@ fun MarkdownView(
     val palette = LocalKeyCodePalette.current
     val onSurface = MaterialTheme.colorScheme.onSurface
     val codeFont = LocalCodeFontFamily.current
+    val weightOffset = LocalFontWeightOffset.current
+    val inlineCodeSize = (fontSize.value * 0.88f).coerceIn(11f, 16f).sp
     val colors =
-        remember(palette, onSurface, codeFont) {
+        remember(palette, onSurface, codeFont, weightOffset, inlineCodeSize) {
             InlineColors(
                 text = onSurface,
                 link = palette.accent,
@@ -1074,6 +1081,8 @@ fun MarkdownView(
                 math = palette.accent,
                 mathBg = palette.accentSoft.copy(alpha = 0.45f),
                 codeFont = codeFont,
+                weightOffset = weightOffset,
+                inlineCodeFontSize = inlineCodeSize,
             )
         }
 
@@ -1083,8 +1092,10 @@ fun MarkdownView(
             text = text.trim(),
             modifier = modifier,
             color = colors.text,
-            fontSize = fontSize,
-            lineHeight = (fontSize.value * 1.5f).sp,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = fontSize,
+                lineHeight = (fontSize.value * 1.5f).sp,
+            ),
         )
         return
     }
@@ -1122,17 +1133,17 @@ private fun MarkdownBlockList(
                     style =
                         when (block.level) {
                             1 -> MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = shiftFontWeight(FontWeight.Bold, colors.weightOffset),
                                 fontSize = (fontSize.value + 4f).sp,
                             )
 
                             2 -> MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = shiftFontWeight(FontWeight.Bold, colors.weightOffset),
                                 fontSize = (fontSize.value + 2f).sp,
                             )
 
                             else -> MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = shiftFontWeight(FontWeight.SemiBold, colors.weightOffset),
                                 fontSize = (fontSize.value + 1f).sp,
                             )
                         },
@@ -1164,7 +1175,7 @@ private fun MarkdownBlockList(
                             MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = fontSize,
                                 lineHeight = (fontSize.value * 1.45f).sp,
-                                fontFamily = if (block.ordered) codeFont else FontFamily.Default,
+                                fontFamily = if (block.ordered) codeFont else MaterialTheme.typography.bodyMedium.fontFamily,
                             ),
                         color = colors.link,
                         modifier = Modifier.widthIn(min = if (block.ordered) 24.dp else 14.dp),

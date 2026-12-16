@@ -93,7 +93,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -331,7 +331,7 @@ fun CheckpointsSheet(
                                         text = "#${chk.seq}",
                                         style =
                                             MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = LocalCodeFontFamily.current,
                                                 fontWeight = FontWeight.Bold,
                                             ),
                                         color = badgeColor,
@@ -358,7 +358,7 @@ fun CheckpointsSheet(
                                 }
                                 Text(
                                     text = shortCheckpointTime(chk.createdAt),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
                                     color = palette.mutedText,
                                 )
                             }
@@ -375,7 +375,7 @@ fun CheckpointsSheet(
                                             if (!chk.branch.isNullOrBlank()) append(" · ${chk.branch}")
                                             if (chk.fileCount > 0) append(" · ${chk.fileCount} 文件")
                                         },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
                                     color = palette.mutedText,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -450,7 +450,7 @@ fun CheckpointsSheet(
                                                 text = diff.statText,
                                                 style =
                                                     MaterialTheme.typography.bodySmall.copy(
-                                                        fontFamily = FontFamily.Monospace,
+                                                        fontFamily = LocalCodeFontFamily.current,
                                                         fontSize = 11.sp,
                                                     ),
                                                 color = palette.secondaryText,
@@ -665,7 +665,7 @@ fun QueuedMessagesStrip(
                         ) {
                             Text(
                                 text = "${idx + 1}.",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
                                 color = palette.mutedText,
                             )
                             Text(
@@ -999,7 +999,7 @@ private fun DoctorCheckRow(
                     text = item.version.take(28),
                     style =
                         MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = LocalCodeFontFamily.current,
                             fontSize = 10.sp,
                         ),
                     color = palette.mutedText,
@@ -1042,7 +1042,7 @@ private fun DoctorCheckRow(
                     text = item.fixCommand,
                     style =
                         MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = LocalCodeFontFamily.current,
                             fontSize = 10.sp,
                         ),
                     color = statusColor,
@@ -1243,7 +1243,7 @@ fun GitBranchSheet(
                             text = b,
                             style =
                                 MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = LocalCodeFontFamily.current,
                                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                 ),
                             color = if (isCurrent) palette.accent else palette.foreground,
@@ -1354,7 +1354,7 @@ fun GitStashSheet(
                                     text = "${entry.ref} · ${entry.relativeTime}",
                                     style =
                                         MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = LocalCodeFontFamily.current,
                                             fontWeight = FontWeight.Bold,
                                         ),
                                     color = palette.accent,

@@ -59,7 +59,10 @@
     "drawerBrand": "苔庭夜雨"
   },
   "typography": {
-    "uiFontPreset": "serif"
+    "uiFontPreset": "serif",
+    "codeFontPreset": "apsis_mono",
+    "lineHeightMultiplier": 1.08,
+    "letterSpacingEm": 0.01
   },
   "assets": {
     "homeBg": "home_bg.webp",

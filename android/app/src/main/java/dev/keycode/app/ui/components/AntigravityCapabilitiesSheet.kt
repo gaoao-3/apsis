@@ -72,7 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1092,7 +1092,7 @@ private fun AgyMcpTabContent(
                         Text(
                             text = cmdLine,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = LocalCodeFontFamily.current,
                                 fontSize = 11.5.sp,
                             ),
                             color = palette.secondaryText,
@@ -1230,7 +1230,7 @@ private fun AgyPluginsTabContent(
                         Text(
                             text = details.joinToString("\n"),
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = LocalCodeFontFamily.current,
                                 fontSize = 11.sp,
                             ),
                             color = palette.secondaryText,
@@ -1491,7 +1491,7 @@ private fun AgyCustomizationCard(
             }
             Text(
                 text = formatBytesCompact(item.sizeBytes),
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
                 color = palette.mutedText,
             )
         }
@@ -1507,7 +1507,7 @@ private fun AgyCustomizationCard(
         Text(
             text = item.path,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = FontFamily.Monospace,
+                fontFamily = LocalCodeFontFamily.current,
                 fontSize = 10.5.sp,
             ),
             color = palette.mutedText,
@@ -1601,7 +1601,7 @@ private fun AgyCustomizationViewerDialog(
                     Text(
                         text = request.path,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = LocalCodeFontFamily.current,
                             fontSize = 10.sp,
                         ),
                         color = palette.mutedText,
@@ -1660,7 +1660,7 @@ private fun AgyCustomizationViewerDialog(
                             value = draftText,
                             onValueChange = { draftText = it },
                             textStyle = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = LocalCodeFontFamily.current,
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp,
                             ),
@@ -1679,7 +1679,7 @@ private fun AgyCustomizationViewerDialog(
                             Text(
                                 text = draftText.ifBlank { "（空文件）" },
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = LocalCodeFontFamily.current,
                                     fontSize = 12.sp,
                                     lineHeight = 18.sp,
                                 ),
@@ -1824,7 +1824,7 @@ private fun AgyStorageTabContent(
                 if (!resolvedDataDir.isNullOrBlank()) {
                     Text(
                         text = "数据目录：$resolvedDataDir",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
                         color = palette.mutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1878,7 +1878,7 @@ private fun AgyStorageTabContent(
                         Text(
                             text = compactOutput,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = LocalCodeFontFamily.current,
                                 fontSize = 11.sp,
                             ),
                             color = palette.foreground,
@@ -1927,7 +1927,7 @@ private fun AgyStorageTabContent(
                         Text(
                             text = conv.id.take(16) + (conv.updatedAt?.let { " · ${it.take(10)}" } ?: ""),
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = LocalCodeFontFamily.current,
                                 fontSize = 10.5.sp,
                             ),
                             color = palette.mutedText,
@@ -1937,7 +1937,7 @@ private fun AgyStorageTabContent(
                     Text(
                         text = formatBytesCompact(conv.sizeBytes),
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = LocalCodeFontFamily.current,
                             fontWeight = FontWeight.Bold,
                         ),
                         color = palette.accent,
@@ -2015,7 +2015,7 @@ private fun AgyStorageTabContent(
                             Text(
                                 text = trimChangelogAtLineBoundary(changelogText),
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = LocalCodeFontFamily.current,
                                     fontSize = 11.sp,
                                     lineHeight = 16.sp,
                                 ),
@@ -2046,7 +2046,7 @@ private fun StorageMetricItem(
             text = value,
             style = MaterialTheme.typography.titleMedium.copy(
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = LocalCodeFontFamily.current,
             ),
             color = valueColor,
         )

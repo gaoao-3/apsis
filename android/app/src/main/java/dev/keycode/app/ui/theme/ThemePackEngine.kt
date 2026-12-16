@@ -516,8 +516,20 @@ data class ThemePackCopySpec(
 @Immutable
 data class ThemePackTypographySpec(
     val uiFontPreset: String = "",
+    val codeFontPreset: String = "",
     val fontWeightOffset: Int? = null,
-)
+    val fontSizeScale: Float? = null,
+    val lineHeightMultiplier: Float? = null,
+    val letterSpacingEm: Float? = null,
+) {
+    val hasAnyOverride: Boolean
+        get() = uiFontPreset.isNotBlank() ||
+            codeFontPreset.isNotBlank() ||
+            fontWeightOffset != null ||
+            fontSizeScale != null ||
+            lineHeightMultiplier != null ||
+            letterSpacingEm != null
+}
 
 @Immutable
 data class ThemePackAssetsSpec(
@@ -635,6 +647,42 @@ data class ResolvedThemePack(
 ) {
     val id: String get() = manifest.id
     val hasAltAvatar: Boolean get() = aiAvatarAltModel != null || darkAiAvatarAltModel != null
+    val hasTypographyOverrides: Boolean
+        get() = uiFontFile != null || codeFontFile != null || manifest.typography.hasAnyOverride
+
+    fun typographySummary(): String {
+        val parts = mutableListOf<String>()
+        val typo = manifest.typography
+        when {
+            uiFontFile != null -> parts += "包内正文字体"
+            typo.uiFontPreset.isNotBlank() -> {
+                val preset = UiFontPreset.entries.firstOrNull { it.key.equals(typo.uiFontPreset, ignoreCase = true) }
+                parts += "正文 ${preset?.label ?: typo.uiFontPreset}"
+            }
+        }
+        when {
+            codeFontFile != null -> parts += "包内代码字体"
+            typo.codeFontPreset.isNotBlank() -> {
+                val preset = CodeFontPreset.fromKeyOrNull(typo.codeFontPreset)
+                parts += "代码 ${preset?.label ?: typo.codeFontPreset}"
+            }
+        }
+        typo.fontWeightOffset?.let { off ->
+            val step = FontWeightStep.fromOffset(off)
+            parts += "字重 ${step.label}"
+        }
+        typo.fontSizeScale?.let { scale ->
+            parts += "字号 ${kotlin.math.round(scale * 100f).toInt()}%"
+        }
+        typo.lineHeightMultiplier?.let { lh ->
+            parts += "行高 ${"%.2f".format(lh)}x"
+        }
+        typo.letterSpacingEm?.let { ls ->
+            val sign = if (ls > 0f) "+" else ""
+            parts += "字距 ${sign}${"%.2f".format(ls)}em"
+        }
+        return if (parts.isEmpty()) "未指定字体，沿用全局设置" else parts.joinToString(" · ")
+    }
     val isDualMode: Boolean
         get() = manifest.isDualMode ||
             darkHomeBgModel != null ||
@@ -918,7 +966,17 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
     val typoObj = root.obj("typography", "font")
     val typography = ThemePackTypographySpec(
         uiFontPreset = typoObj?.str("uiFontPreset", "preset").orEmpty(),
+        codeFontPreset = typoObj?.str("codeFontPreset", "codePreset").orEmpty(),
         fontWeightOffset = (typoObj?.get("fontWeightOffset") as? JsonPrimitive)?.intOrNull?.coerceIn(-100, 300),
+        fontSizeScale = ((typoObj?.get("fontSizeScale") ?: typoObj?.get("sizeScale")) as? JsonPrimitive)
+            ?.floatOrNull
+            ?.coerceIn(0.85f, 1.20f),
+        lineHeightMultiplier = ((typoObj?.get("lineHeightMultiplier") ?: typoObj?.get("lineHeightScale")) as? JsonPrimitive)
+            ?.floatOrNull
+            ?.coerceIn(0.90f, 1.25f),
+        letterSpacingEm = ((typoObj?.get("letterSpacingEm") ?: typoObj?.get("letterSpacing")) as? JsonPrimitive)
+            ?.floatOrNull
+            ?.coerceIn(-0.02f, 0.08f),
     )
 
     fun safeAssetPath(raw: String?): String? = raw?.let(::sanitizeZipEntryRelativePath)
@@ -1119,12 +1177,16 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
                 },
             )
         }
-        if (manifest.typography.uiFontPreset.isNotBlank() || manifest.typography.fontWeightOffset != null) {
+        if (manifest.typography.hasAnyOverride) {
             put(
                 "typography",
                 buildJsonObject {
                     if (manifest.typography.uiFontPreset.isNotBlank()) put("uiFontPreset", manifest.typography.uiFontPreset)
+                    if (manifest.typography.codeFontPreset.isNotBlank()) put("codeFontPreset", manifest.typography.codeFontPreset)
                     manifest.typography.fontWeightOffset?.let { put("fontWeightOffset", it) }
+                    manifest.typography.fontSizeScale?.let { put("fontSizeScale", it) }
+                    manifest.typography.lineHeightMultiplier?.let { put("lineHeightMultiplier", it) }
+                    manifest.typography.letterSpacingEm?.let { put("letterSpacingEm", it) }
                 },
             )
         }
@@ -1471,12 +1533,16 @@ object ThemePackRepository {
             extraRelPaths.filterNotNull().filter { it.isNotBlank() }.forEach { add(it.trimStart('/')) }
             add("assets/ui_font.ttf")
             add("assets/ui_font.otf")
+            add("assets/ui_font.ttc")
             add("ui_font.ttf")
             add("ui_font.otf")
+            add("ui_font.ttc")
             add("assets/code_font.ttf")
             add("assets/code_font.otf")
+            add("assets/code_font.ttc")
             add("code_font.ttf")
             add("code_font.otf")
+            add("code_font.ttc")
         }.distinct()
         candidates.forEach { rel ->
             KeyCodeFontManager.invalidatePath(File(dir, rel).absolutePath)
@@ -1599,6 +1665,44 @@ object ThemePackRepository {
                     ?: manifest.icons.appIcon?.let { assetUri(it, "app_icon.png") }
                 val builtInDarkAppIcon = iconAssetUri(manifest.darkIcons.appIcon, "app_icon", darkVariant = true)
                     ?: manifest.darkIcons.appIcon?.let { darkAssetUri(it, "app_icon.png") }
+                fun extractBuiltInFont(declared: String?, vararg fallbacks: String): File? {
+                    val candidates = buildList {
+                        declared?.trim()?.trimStart('/')?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        fallbacks.forEach { add(it) }
+                    }.distinct()
+                    val matched = candidates.firstOrNull(::assetExists) ?: return null
+                    val outDir = File(context.cacheDir, "builtin-theme-fonts/${manifest.id}").apply { mkdirs() }
+                    val outFile = File(outDir, matched.substringAfterLast('/'))
+                    if (!outFile.isFile || outFile.length() <= 0L) {
+                        runCatching {
+                            am.open("$basePath/$matched").use { input ->
+                                FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                            }
+                        }.onFailure {
+                            outFile.delete()
+                            return null
+                        }
+                    }
+                    return outFile.takeIf { it.isFile && it.length() > 0L }
+                }
+                val builtInUiFont = extractBuiltInFont(
+                    manifest.assets.uiFont,
+                    "assets/ui_font.ttf",
+                    "assets/ui_font.otf",
+                    "assets/ui_font.ttc",
+                    "ui_font.ttf",
+                    "ui_font.otf",
+                    "ui_font.ttc",
+                )
+                val builtInCodeFont = extractBuiltInFont(
+                    manifest.assets.codeFont,
+                    "assets/code_font.ttf",
+                    "assets/code_font.otf",
+                    "assets/code_font.ttc",
+                    "code_font.ttf",
+                    "code_font.otf",
+                    "code_font.ttc",
+                )
                 ResolvedThemePack(
                     manifest = manifest,
                     isBuiltIn = true,
@@ -1627,6 +1731,8 @@ object ThemePackRepository {
                     darkAiAvatarModel = darkAssetUri(manifest.darkAssets.aiAvatar, "ai_avatar.webp"),
                     darkAiAvatarAltModel = manifest.darkAssets.aiAvatarAlt?.let { darkAssetUri(it, "ai_avatar_alt.webp") }
                         ?: darkAssetUri(null, "ai_avatar_alt.webp"),
+                    uiFontFile = builtInUiFont,
+                    codeFontFile = builtInCodeFont,
                     iconModels = lightIconsMap,
                     darkIconModels = darkIconsMap,
                     appIconModel = builtInAppIcon,
@@ -1711,8 +1817,24 @@ object ThemePackRepository {
                 darkComposerPeekModel = resolveFile(manifest.darkAssets.composerPeek, "dark/composer_peek.png", "assets/dark/composer_peek.png", "dark/composer_peek.webp", "assets/dark/composer_peek.webp"),
                 darkAiAvatarModel = resolveFile(manifest.darkAssets.aiAvatar, "dark/ai_avatar.webp", "assets/dark/ai_avatar.webp", "dark/ai_avatar.png", "dark/ai_avatar.jpg"),
                 darkAiAvatarAltModel = resolveFile(manifest.darkAssets.aiAvatarAlt, "dark/ai_avatar_alt.webp", "assets/dark/ai_avatar_alt.webp"),
-                uiFontFile = resolveFile(manifest.assets.uiFont, "assets/ui_font.ttf", "assets/ui_font.otf", "ui_font.ttf", "ui_font.otf"),
-                codeFontFile = resolveFile(manifest.assets.codeFont, "assets/code_font.ttf", "assets/code_font.otf", "code_font.ttf", "code_font.otf"),
+                uiFontFile = resolveFile(
+                    manifest.assets.uiFont,
+                    "assets/ui_font.ttf",
+                    "assets/ui_font.otf",
+                    "assets/ui_font.ttc",
+                    "ui_font.ttf",
+                    "ui_font.otf",
+                    "ui_font.ttc",
+                ),
+                codeFontFile = resolveFile(
+                    manifest.assets.codeFont,
+                    "assets/code_font.ttf",
+                    "assets/code_font.otf",
+                    "assets/code_font.ttc",
+                    "code_font.ttf",
+                    "code_font.otf",
+                    "code_font.ttc",
+                ),
                 iconModels = localIcons,
                 darkIconModels = localDarkIcons,
                 appIconModel = localAppIcon,
@@ -2297,6 +2419,22 @@ object ThemePackRepository {
         context: Context,
         pack: ResolvedThemePack,
         fontUri: Uri,
+    ): Result<ResolvedThemePack> = importPackFontInternal(context, pack, fontUri, isCodeSlot = false)
+
+    /**
+     * 导入自定义代码等宽 .ttf / .otf / .ttc 字体文件直接封入当前主题包（导出 .zip / .png 图种时一并带走）。
+     */
+    suspend fun importPackCodeFont(
+        context: Context,
+        pack: ResolvedThemePack,
+        fontUri: Uri,
+    ): Result<ResolvedThemePack> = importPackFontInternal(context, pack, fontUri, isCodeSlot = true)
+
+    private suspend fun importPackFontInternal(
+        context: Context,
+        pack: ResolvedThemePack,
+        fontUri: Uri,
+        isCodeSlot: Boolean,
     ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
         runCatching {
             val appCtx = context.applicationContext
@@ -2306,14 +2444,16 @@ object ThemePackRepository {
             if (bytes.size < 64) {
                 error("字体文件大小异常")
             }
-            val isOtf = bytes.size >= 4 && bytes[0] == 'O'.code.toByte() && bytes[1] == 'T'.code.toByte()
-            val fileName = if (isOtf) "ui_font.otf" else "ui_font.ttf"
+            val ext = KeyCodeFontManager.detectFontExtension(bytes)
+                ?: error("无法识别字体文件格式，请选择有效的 .ttf / .otf / .ttc 字体")
+            val slotPrefix = if (isCodeSlot) "code_font" else "ui_font"
+            val fileName = "$slotPrefix.$ext"
             // 先写入临时文件并验证 Typeface 合法性，防止损坏或非字体文件覆盖现有包内字体
             val tempFont = File(appCtx.cacheDir, "theme_font_check_${System.currentTimeMillis()}.$fileName")
             try {
                 tempFont.writeBytes(bytes)
                 runCatching { android.graphics.Typeface.createFromFile(tempFont) }.onFailure {
-                    error("无法解析该字体文件，请确认选择的是有效的 .ttf / .otf 字体")
+                    error("无法解析该字体文件，请确认选择的是有效的 .ttf / .otf / .ttc 字体")
                 }
             } finally {
                 tempFont.delete()
@@ -2322,16 +2462,27 @@ object ThemePackRepository {
             val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
             val dir = editablePack.installedDir ?: error("主题包目录无效")
             val assetsDir = File(dir, "assets").apply { mkdirs() }
-            invalidatePackFontCaches(dir, listOf(editablePack.manifest.assets.uiFont))
-            editablePack.manifest.assets.uiFont?.let { safeResolvePackFile(dir, it)?.delete() }
-            File(assetsDir, "ui_font.ttf").delete()
-            File(assetsDir, "ui_font.otf").delete()
+            val existingRel = if (isCodeSlot) editablePack.manifest.assets.codeFont else editablePack.manifest.assets.uiFont
+            invalidatePackFontCaches(dir, listOf(existingRel))
+            existingRel?.let { safeResolvePackFile(dir, it)?.delete() }
+            listOf("ttf", "otf", "ttc").forEach { e ->
+                File(assetsDir, "$slotPrefix.$e").delete()
+                File(dir, "$slotPrefix.$e").delete()
+            }
             File(assetsDir, fileName).writeBytes(bytes)
-            val updated = editablePack.manifest.copy(
-                schemaVersion = maxOf(editablePack.manifest.schemaVersion, 2),
-                assets = editablePack.manifest.assets.copy(uiFont = "assets/$fileName"),
-                typography = editablePack.manifest.typography.copy(uiFontPreset = "custom"),
-            )
+            val updated = if (isCodeSlot) {
+                editablePack.manifest.copy(
+                    schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                    assets = editablePack.manifest.assets.copy(codeFont = "assets/$fileName"),
+                    typography = editablePack.manifest.typography.copy(codeFontPreset = "custom"),
+                )
+            } else {
+                editablePack.manifest.copy(
+                    schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                    assets = editablePack.manifest.assets.copy(uiFont = "assets/$fileName"),
+                    typography = editablePack.manifest.typography.copy(uiFontPreset = "custom"),
+                )
+            }
             File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
             refreshSync(appCtx)
             resolveLocalDir(dir) ?: error("导入包内字体失败")
@@ -2339,7 +2490,8 @@ object ThemePackRepository {
     }
 
     /**
-     * 主题包可视化打包器保存接口：修改名称、问候语、侧栏标题、输入占位语、布局骨架、字体预设、主强调色与气泡圆角。
+     * 主题包可视化打包器保存接口：修改名称、问候语、侧栏标题、输入占位语、布局骨架、
+     * 完整字体与排版属性（正文/代码字体、字重、字号、行高、字间距）、主强调色与气泡圆角。
      */
     suspend fun updatePackMetadata(
         context: Context,
@@ -2354,6 +2506,12 @@ object ThemePackRepository {
         accentArgb: Long?,
         bubbleCornerDp: Int,
         clearBundledFont: Boolean = false,
+        codeFontPreset: String? = null,
+        fontWeightOffset: Int? = pack.manifest.typography.fontWeightOffset,
+        fontSizeScale: Float? = pack.manifest.typography.fontSizeScale,
+        lineHeightMultiplier: Float? = pack.manifest.typography.lineHeightMultiplier,
+        letterSpacingEm: Float? = pack.manifest.typography.letterSpacingEm,
+        clearBundledCodeFont: Boolean = false,
     ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
         runCatching {
             val appCtx = context.applicationContext
@@ -2362,14 +2520,23 @@ object ThemePackRepository {
             if (clearBundledFont) {
                 invalidatePackFontCaches(dir, listOf(editablePack.manifest.assets.uiFont))
                 editablePack.manifest.assets.uiFont?.let { safeResolvePackFile(dir, it)?.delete() }
-                File(dir, "assets/ui_font.ttf").delete()
-                File(dir, "assets/ui_font.otf").delete()
-                File(dir, "ui_font.ttf").delete()
-                File(dir, "ui_font.otf").delete()
+                listOf("ttf", "otf", "ttc").forEach { e ->
+                    File(dir, "assets/ui_font.$e").delete()
+                    File(dir, "ui_font.$e").delete()
+                }
+            }
+            if (clearBundledCodeFont) {
+                invalidatePackFontCaches(dir, listOf(editablePack.manifest.assets.codeFont))
+                editablePack.manifest.assets.codeFont?.let { safeResolvePackFile(dir, it)?.delete() }
+                listOf("ttf", "otf", "ttc").forEach { e ->
+                    File(dir, "assets/code_font.$e").delete()
+                    File(dir, "code_font.$e").delete()
+                }
             }
             val old = editablePack.manifest
+            val resolvedCodePreset = (codeFontPreset ?: old.typography.codeFontPreset).trim()
             val updated = old.copy(
-                schemaVersion = maxOf(old.schemaVersion, 2),
+                schemaVersion = maxOf(old.schemaVersion, 3),
                 name = name.trim().ifEmpty { old.name },
                 layoutArchetype = layoutArchetype.key,
                 palette = if (accentArgb != null) old.palette.copy(accentArgb = accentArgb) else old.palette,
@@ -2380,8 +2547,18 @@ object ThemePackRepository {
                     homeSubtitle = homeSubtitle.trim(),
                     drawerBrand = drawerBrand.trim(),
                 ),
-                typography = old.typography.copy(uiFontPreset = uiFontPreset.trim()),
-                assets = if (clearBundledFont) old.assets.copy(uiFont = null) else old.assets,
+                typography = ThemePackTypographySpec(
+                    uiFontPreset = uiFontPreset.trim(),
+                    codeFontPreset = resolvedCodePreset,
+                    fontWeightOffset = fontWeightOffset?.coerceIn(-100, 300),
+                    fontSizeScale = fontSizeScale?.coerceIn(0.85f, 1.20f),
+                    lineHeightMultiplier = lineHeightMultiplier?.coerceIn(0.90f, 1.25f),
+                    letterSpacingEm = letterSpacingEm?.coerceIn(-0.02f, 0.08f),
+                ),
+                assets = old.assets.copy(
+                    uiFont = if (clearBundledFont) null else old.assets.uiFont,
+                    codeFont = if (clearBundledCodeFont) null else old.assets.codeFont,
+                ),
             )
             File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
             refreshSync(appCtx)

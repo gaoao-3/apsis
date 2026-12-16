@@ -1022,12 +1022,7 @@ fun ThemePackWorkshopSection(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("同步主题包字体与排版", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
-                    val fontDesc = when {
-                        activePack.uiFontFile != null -> "已加载包内自定义字体文件"
-                        activePack.manifest.typography.uiFontPreset.isNotBlank() -> "当前包推荐：${activePack.manifest.typography.uiFontPreset}"
-                        else -> "当前包未指定字体，沿用全局字体设置"
-                    }
-                    Text(fontDesc, style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                    Text(activePack.typographySummary(), style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
                 }
                 Switch(
                     checked = prefs.themePackApplyTypography,

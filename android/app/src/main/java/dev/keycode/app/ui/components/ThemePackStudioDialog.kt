@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.Share
@@ -51,26 +52,56 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.ui.theme.CURATED_ACCENT_SWATCHES
+import dev.keycode.app.ui.theme.FontSizeStep
+import dev.keycode.app.ui.theme.FontWeightStep
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ResolvedThemePack
 import dev.keycode.app.ui.theme.ThemePackLayoutArchetype
 import dev.keycode.app.ui.theme.ThemePackRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val PACK_FONT_PRESETS: List<Pair<String, String>> = listOf(
-    "" to "跟随系统",
+    "" to "跟随全局",
     "apsis_mono_hybrid" to "等宽混排",
     "apsis_dot_hybrid" to "点阵混排",
-    "serif" to "雅致衬线",
+    "apsis_mono_full" to "全像素",
+    "apsis_dot_full" to "全圆点",
     "sans" to "现代无衬线",
+    "serif" to "雅致衬线",
+    "system" to "系统默认",
+)
+
+private val PACK_CODE_FONT_PRESETS: List<Pair<String, String>> = listOf(
+    "" to "跟随全局",
+    "apsis_mono" to "Apsis Mono",
+    "apsis_dot" to "Apsis Dot",
+    "system_mono" to "系统等宽",
+)
+
+private val PACK_LINE_HEIGHT_OPTIONS: List<Pair<Float?, String>> = listOf(
+    null to "默认",
+    0.94f to "紧凑",
+    1.00f to "标准",
+    1.08f to "舒展",
+    1.16f to "宽松",
+)
+
+private val PACK_LETTER_SPACING_OPTIONS: List<Pair<Float?, String>> = listOf(
+    null to "默认",
+    -0.01f to "紧致",
+    0.00f to "标准",
+    0.02f to "微疏",
+    0.04f to "宽舒",
 )
 
 /**
  * 一键「主题包打包器」弹窗：
  * 可视化编辑主题包名称、主页问候语/副标题、侧栏标题、底栏占位语、布局骨架、强调色、
- * 气泡圆角、字体预设及包内自定义 .ttf/.otf 字体，保存后可一键导出 `.apsis-theme.png` 图种或 `.zip`。
+ * 气泡圆角、完整字体排版属性（正文/代码字体预设、自定义 .ttf/.otf/.ttc 字体文件、
+ * 字重、字号、行高、字间距），保存后可一键导出 `.apsis-theme.png` 图种或 `.zip`。
  */
 @Composable
 fun ThemePackStudioDialog(
@@ -93,12 +124,19 @@ fun ThemePackStudioDialog(
     var fontPreset by remember(pack.id) {
         mutableStateOf(if (pack.uiFontFile != null) "custom" else pack.manifest.typography.uiFontPreset)
     }
+    var codeFontPreset by remember(pack.id) {
+        mutableStateOf(if (pack.codeFontFile != null) "custom" else pack.manifest.typography.codeFontPreset)
+    }
+    var weightOffset by remember(pack.id) { mutableStateOf(pack.manifest.typography.fontWeightOffset) }
+    var fontSizeScale by remember(pack.id) { mutableStateOf(pack.manifest.typography.fontSizeScale) }
+    var lineHeightMultiplier by remember(pack.id) { mutableStateOf(pack.manifest.typography.lineHeightMultiplier) }
+    var letterSpacingEm by remember(pack.id) { mutableStateOf(pack.manifest.typography.letterSpacingEm) }
     var accentArgb by remember(pack.id) { mutableStateOf(pack.manifest.palette.accentArgb) }
     var bubbleCorner by remember(pack.id) { mutableFloatStateOf(pack.manifest.bubble.cornerDp.toFloat()) }
     var currentPack by remember(pack.id) { mutableStateOf(pack) }
     var busy by remember { mutableStateOf(false) }
 
-    val fontPicker = rememberLauncherForActivityResult(
+    val uiFontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -110,9 +148,28 @@ fun ThemePackStudioDialog(
                 currentPack = updated
                 fontPreset = "custom"
                 onSaved(updated)
-                Toast.makeText(context, "已封入包内字体文件", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "已封入包内正文字体", Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
-                Toast.makeText(context, err.message ?: "导入字体失败", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, err.message ?: "导入正文字体失败", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val codeFontPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val res = ThemePackRepository.importPackCodeFont(context, currentPack, uri)
+            busy = false
+            res.onSuccess { updated ->
+                currentPack = updated
+                codeFontPreset = "custom"
+                onSaved(updated)
+                Toast.makeText(context, "已封入包内代码字体", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "导入代码字体失败", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -133,6 +190,12 @@ fun ThemePackStudioDialog(
                 accentArgb = accentArgb,
                 bubbleCornerDp = bubbleCorner.roundToInt(),
                 clearBundledFont = fontPreset != "custom" && currentPack.uiFontFile != null,
+                codeFontPreset = codeFontPreset,
+                fontWeightOffset = weightOffset,
+                fontSizeScale = fontSizeScale,
+                lineHeightMultiplier = lineHeightMultiplier,
+                letterSpacingEm = letterSpacingEm,
+                clearBundledCodeFont = codeFontPreset != "custom" && currentPack.codeFontFile != null,
             )
             busy = false
             res.onSuccess { updated ->
@@ -166,7 +229,7 @@ fun ThemePackStudioDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -267,8 +330,10 @@ fun ThemePackStudioDialog(
                     valueRange = 6f..28f,
                 )
 
-                // 字体预设 + 包内自定义 .ttf/.otf 字体
-                Text("包内字体与排版", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                HorizontalDivider(color = palette.separator)
+
+                // 包内正文字体预设 + 自定义正文字体文件
+                Text("包内正文字体", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -282,9 +347,16 @@ fun ThemePackStudioDialog(
                             label = { Text(label) },
                         )
                     }
+                    if (currentPack.uiFontFile != null) {
+                        FilterChip(
+                            selected = fontPreset == "custom",
+                            onClick = { fontPreset = "custom" },
+                            label = { Text("包内自定义") },
+                        )
+                    }
                 }
                 OutlinedButton(
-                    onClick = { fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/octet-stream", "*/*")) },
+                    onClick = { uiFontPicker.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
                     enabled = !busy,
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -293,10 +365,138 @@ fun ThemePackStudioDialog(
                     Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (currentPack.uiFontFile != null) "已封入自定义字体（点此更换 .ttf/.otf）"
-                        else "封入自定义字体文件 (.ttf / .otf)",
+                        if (currentPack.uiFontFile != null) "已封入正文字体（点此更换 .ttf/.otf）"
+                        else "封入正文字体文件 (.ttf / .otf / .ttc)",
                     )
                 }
+
+                // 包内代码字体预设 + 自定义代码字体文件
+                Text("包内代码与终端字体", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PACK_CODE_FONT_PRESETS.forEach { (key, label) ->
+                        FilterChip(
+                            selected = codeFontPreset == key,
+                            onClick = { codeFontPreset = key },
+                            label = { Text(label) },
+                        )
+                    }
+                    if (currentPack.codeFontFile != null) {
+                        FilterChip(
+                            selected = codeFontPreset == "custom",
+                            onClick = { codeFontPreset = "custom" },
+                            label = { Text("包内自定义") },
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { codeFontPicker.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (currentPack.codeFontFile != null) "已封入代码字体（点此更换 .ttf/.otf）"
+                        else "封入代码字体文件 (.ttf / .otf / .ttc)",
+                    )
+                }
+
+                // 包内推荐字重
+                Text("包内推荐字重", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = weightOffset == null,
+                        onClick = { weightOffset = null },
+                        label = { Text("跟随全局") },
+                    )
+                    FontWeightStep.entries.forEach { step ->
+                        FilterChip(
+                            selected = weightOffset == step.offset,
+                            onClick = { weightOffset = step.offset },
+                            label = { Text(step.label) },
+                        )
+                    }
+                }
+
+                // 包内推荐字号缩放
+                Text("包内推荐字号", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = fontSizeScale == null,
+                        onClick = { fontSizeScale = null },
+                        label = { Text("跟随全局") },
+                    )
+                    FontSizeStep.entries.forEach { step ->
+                        FilterChip(
+                            selected = fontSizeScale != null && abs(fontSizeScale!! - step.scale) < 0.015f,
+                            onClick = { fontSizeScale = step.scale },
+                            label = { Text("${step.label} ${step.percentText}") },
+                        )
+                    }
+                }
+
+                // 包内行高疏密
+                Text("包内行高倍率", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PACK_LINE_HEIGHT_OPTIONS.forEach { (value, label) ->
+                        val picked = if (value == null) {
+                            lineHeightMultiplier == null
+                        } else {
+                            lineHeightMultiplier != null && abs(lineHeightMultiplier!! - value) < 0.015f
+                        }
+                        FilterChip(
+                            selected = picked,
+                            onClick = { lineHeightMultiplier = value },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                // 包内字间距
+                Text("包内字间距", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PACK_LETTER_SPACING_OPTIONS.forEach { (value, label) ->
+                        val picked = if (value == null) {
+                            letterSpacingEm == null
+                        } else {
+                            letterSpacingEm != null && abs(letterSpacingEm!! - value) < 0.005f
+                        }
+                        FilterChip(
+                            selected = picked,
+                            onClick = { letterSpacingEm = value },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = palette.separator)
 
                 // 导出按钮行
                 Row(

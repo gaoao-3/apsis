@@ -1279,7 +1279,6 @@ private fun SubagentStepRow(
             Text(
                 text = cleanBody,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Default,
                     lineHeight = 19.sp,
                 ),
                 color = palette.foreground,

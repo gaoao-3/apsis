@@ -1,6 +1,5 @@
 package dev.keycode.app.service
 
-import dev.keycode.app.ui.theme.ColorOsPredictivePhysics
 import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
 import dev.keycode.app.ui.theme.KeyCodeThreadScheduler
 import dev.keycode.app.ui.theme.KeyCodeWorkLane
@@ -333,57 +332,5 @@ class DisplayFrameRateAndMotionTest {
         } finally {
             threads.shutdownForTest()
         }
-    }
-
-    @Test
-    fun `ColorOS 17 predictive physics computes silk curve, 3D tilt, touchY parallax and smooth corners`() {
-        // 起点零变形
-        val rest = ColorOsPredictivePhysics.evaluate(
-            rawProgress = 0f,
-            fromLeftEdge = true,
-            touchDeltaYFraction = 0.2f,
-            viewportWidthPx = 1280f,
-            viewportHeightPx = 2856f,
-        )
-        assertEquals(1f, rest.scale, 0.0001f)
-        assertEquals(0f, rest.cornerRadiusDp, 0.0001f)
-        assertEquals(0f, rest.rotationY, 0.0001f)
-
-        // 丝滑阻尼曲线：前段高初速（p=0.25 时丝滑进度 > 0.25）
-        val silkQuarter = ColorOsPredictivePhysics.silkProgress(0.25f)
-        assertTrue(silkQuarter > 0.35f && silkQuarter < 0.50f)
-
-        // 左侧滑入：向右顺势平移 + 正向 3D 景深倾角 + 向上拉动产生负向 Y 漂移 + 圆角平滑生长
-        val midLeft = ColorOsPredictivePhysics.evaluate(
-            rawProgress = 0.5f,
-            fromLeftEdge = true,
-            touchDeltaYFraction = -0.25f,
-            viewportWidthPx = 1280f,
-            viewportHeightPx = 2856f,
-        )
-        assertTrue(midLeft.scale in 0.88f..0.95f)
-        assertTrue(midLeft.translationX > 0f)
-        assertTrue(midLeft.translationY < 0f)
-        assertTrue(midLeft.rotationY > 0f)
-        assertTrue(midLeft.cornerRadiusDp in 20f..34f)
-        assertTrue(midLeft.scrimAlpha > 0f)
-
-        // 右侧滑入：方向镜像对称
-        val midRight = ColorOsPredictivePhysics.evaluate(
-            rawProgress = 0.5f,
-            fromLeftEdge = false,
-            touchDeltaYFraction = 0.25f,
-            viewportWidthPx = 1280f,
-            viewportHeightPx = 2856f,
-        )
-        assertEquals(-midLeft.translationX, midRight.translationX, 0.01f)
-        assertEquals(-midLeft.rotationY, midRight.rotationY, 0.01f)
-        assertEquals(-midLeft.translationY, midRight.translationY, 0.01f)
-
-        // 满进度圆角精确落到 36dp 且下标不越界
-        val full = ColorOsPredictivePhysics.evaluate(1f, true, 0f, 1280f, 2856f)
-        assertEquals(36f, full.cornerRadiusDp, 0.01f)
-        assertEquals(18, ColorOsPredictivePhysics.resolveCornerShapeIndex(full.cornerRadiusDp, 19))
-        assertEquals(0, ColorOsPredictivePhysics.resolveCornerShapeIndex(0f, 19))
     }
 }

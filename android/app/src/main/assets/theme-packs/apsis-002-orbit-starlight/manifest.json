@@ -59,7 +59,9 @@
     "drawerBrand": "天文指挥舱"
   },
   "typography": {
-    "uiFontPreset": "apsis_mono_hybrid"
+    "uiFontPreset": "apsis_mono_hybrid",
+    "codeFontPreset": "apsis_dot",
+    "lineHeightMultiplier": 1.04
   },
   "assets": {
     "homeBg": "home_bg.webp",

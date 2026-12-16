@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material3.FilterChip
@@ -27,21 +29,28 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AppPreferences
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.ui.theme.FontSizeStep
 import dev.keycode.app.ui.theme.FontWeightStep
+import dev.keycode.app.ui.theme.KeyCodeFontConfig
 import dev.keycode.app.ui.theme.KeyCodeFontManager
+import dev.keycode.app.ui.theme.LocalActiveThemePack
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
+import dev.keycode.app.ui.theme.LocalFontWeightOffset
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.UiFontPreset
+import dev.keycode.app.ui.theme.shiftFontWeight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -56,6 +65,15 @@ fun FontCustomizationPanel(
     val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
     val codeFont = LocalCodeFontFamily.current
+    val activeWeightOffset = LocalFontWeightOffset.current
+    val activeThemePack = LocalActiveThemePack.current
+    val packTypoTakingOver = activeThemePack != null &&
+        activeThemePack.overrides.applyTypography &&
+        activeThemePack.pack.hasTypographyOverrides
+
+    val customUiPreviewFamily = remember(prefs.customUiFontPath) {
+        KeyCodeFontManager.loadFontFamily(prefs.customUiFontPath)
+    }
 
     val uiFontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -64,7 +82,12 @@ fun FontCustomizationPanel(
             res.onSuccess { path ->
                 store.prefs.setCustomUiFontPath(path)
                 store.prefs.setUiFontPreset(UiFontPreset.CUSTOM.key)
-                Toast.makeText(context, "已导入正文字体", Toast.LENGTH_SHORT).show()
+                if (packTypoTakingOver) {
+                    store.prefs.setThemePackApplyTypography(false)
+                    Toast.makeText(context, "已导入正文字体，并关闭主题包字体接管", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "已导入正文字体", Toast.LENGTH_SHORT).show()
+                }
             }.onFailure { err ->
                 Toast.makeText(context, err.message ?: "导入字体失败", Toast.LENGTH_LONG).show()
             }
@@ -77,7 +100,14 @@ fun FontCustomizationPanel(
             val res = withContext(Dispatchers.IO) { KeyCodeFontManager.importFont(context, uri, "code") }
             res.onSuccess { path ->
                 store.prefs.setCustomCodeFontPath(path)
-                Toast.makeText(context, "已导入代码字体", Toast.LENGTH_SHORT).show()
+                if (packTypoTakingOver && (activeThemePack?.pack?.codeFontFile != null ||
+                        activeThemePack?.pack?.manifest?.typography?.codeFontPreset?.isNotBlank() == true)
+                ) {
+                    store.prefs.setThemePackApplyTypography(false)
+                    Toast.makeText(context, "已导入代码字体，并关闭主题包字体接管", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "已导入代码字体", Toast.LENGTH_SHORT).show()
+                }
             }.onFailure { err ->
                 Toast.makeText(context, err.message ?: "导入字体失败", Toast.LENGTH_LONG).show()
             }
@@ -90,9 +120,51 @@ fun FontCustomizationPanel(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (packTypoTakingOver && activeThemePack != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.accentSoft.copy(alpha = 0.55f))
+                    .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "当前由子主题「${activeThemePack.pack.manifest.name}」附带字体接管",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = shiftFontWeight(FontWeight.SemiBold, activeWeightOffset),
+                        ),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = activeThemePack.pack.typographySummary(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryText,
+                    )
+                }
+                TextButton(
+                    onClick = { scope.launch { store.prefs.setThemePackApplyTypography(false) } },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("切回全局", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
         Text(
             text = "界面与终端像素字体",
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = shiftFontWeight(FontWeight.SemiBold, activeWeightOffset),
+            ),
             color = palette.foreground,
         )
         Text(
@@ -111,14 +183,33 @@ fun FontCustomizationPanel(
                 FilterChip(
                     selected = prefs.uiFontPreset == preset.key,
                     enabled = enabled,
-                    onClick = { scope.launch { store.prefs.setUiFontPreset(preset.key) } },
+                    onClick = {
+                        scope.launch {
+                            store.prefs.setUiFontPreset(preset.key)
+                            if (packTypoTakingOver) {
+                                store.prefs.setThemePackApplyTypography(false)
+                                Toast.makeText(context, "已切回全局字体设置", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
                     label = {
                         Text(
                             text = preset.label,
-                            fontFamily = when {
-                                preset.isApsisMono -> KeyCodeFontManager.apsisMonoFontFamily(context, prefs.fontWeightOffset)
-                                preset.isApsisDot -> KeyCodeFontManager.apsisDotMonoFontFamily(context, prefs.fontWeightOffset)
-                                else -> null
+                            fontFamily = when (preset) {
+                                UiFontPreset.APSIS_MONO_HYBRID,
+                                UiFontPreset.APSIS_MONO_FULL,
+                                -> KeyCodeFontManager.apsisMonoFontFamily(context)
+                                UiFontPreset.APSIS_DOT_HYBRID,
+                                UiFontPreset.APSIS_DOT_FULL,
+                                -> KeyCodeFontManager.apsisDotMonoFontFamily(context)
+                                UiFontPreset.SANS -> FontFamily.SansSerif
+                                UiFontPreset.SERIF -> KeyCodeFontManager.resolveUiFontFamily(
+                                    KeyCodeFontConfig(uiPreset = UiFontPreset.SERIF),
+                                    context,
+                                )
+                                UiFontPreset.MONO -> FontFamily.Monospace
+                                UiFontPreset.CUSTOM -> customUiPreviewFamily
+                                UiFontPreset.SYSTEM -> FontFamily.Default
                             },
                         )
                     },
@@ -126,7 +217,7 @@ fun FontCustomizationPanel(
             }
         }
 
-        // 全局字体粗细调节（联动正文、Apsis Mono 3 字重、Apsis Dot 4 级圆点直径）
+        // 全局字体粗细调节（联动正文、Markdown 标题/加粗、Apsis Mono 3 字重、Apsis Dot 4 级圆点直径）
         val activeWeightStep = FontWeightStep.fromOffset(prefs.fontWeightOffset)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -154,7 +245,14 @@ fun FontCustomizationPanel(
                 FontWeightStep.entries.forEach { step ->
                     FilterChip(
                         selected = activeWeightStep == step,
-                        onClick = { scope.launch { store.prefs.setFontWeightOffset(step.offset) } },
+                        onClick = {
+                            scope.launch {
+                                store.prefs.setFontWeightOffset(step.offset)
+                                if (packTypoTakingOver && activeThemePack?.pack?.manifest?.typography?.fontWeightOffset != null) {
+                                    store.prefs.setThemePackApplyTypography(false)
+                                }
+                            }
+                        },
                         label = {
                             Text(
                                 text = step.label,
@@ -194,7 +292,14 @@ fun FontCustomizationPanel(
                 FontSizeStep.entries.forEach { step ->
                     FilterChip(
                         selected = activeSizeStep == step,
-                        onClick = { scope.launch { store.prefs.setFontSizeScale(step.scale) } },
+                        onClick = {
+                            scope.launch {
+                                store.prefs.setFontSizeScale(step.scale)
+                                if (packTypoTakingOver && activeThemePack?.pack?.manifest?.typography?.fontSizeScale != null) {
+                                    store.prefs.setThemePackApplyTypography(false)
+                                }
+                            }
+                        },
                         label = { Text(text = step.label) },
                     )
                 }
@@ -217,7 +322,9 @@ fun FontCustomizationPanel(
             if (prefs.customUiFontPath.isNotBlank()) {
                 IconButton(
                     onClick = {
+                        val oldPath = prefs.customUiFontPath
                         scope.launch {
+                            withContext(Dispatchers.IO) { KeyCodeFontManager.deleteManagedFontFile(context, oldPath) }
                             store.prefs.setCustomUiFontPath("")
                             if (prefs.uiFontPreset == UiFontPreset.CUSTOM.key) {
                                 store.prefs.setUiFontPreset(UiFontPreset.APSIS_MONO_HYBRID.key)
@@ -260,7 +367,15 @@ fun FontCustomizationPanel(
                 )
             }
             if (prefs.customCodeFontPath.isNotBlank()) {
-                IconButton(onClick = { scope.launch { store.prefs.setCustomCodeFontPath("") } }) {
+                IconButton(
+                    onClick = {
+                        val oldPath = prefs.customCodeFontPath
+                        scope.launch {
+                            withContext(Dispatchers.IO) { KeyCodeFontManager.deleteManagedFontFile(context, oldPath) }
+                            store.prefs.setCustomCodeFontPath("")
+                        }
+                    },
+                ) {
                     Icon(Icons.Rounded.Close, contentDescription = "恢复默认代码字体", tint = palette.mutedText)
                 }
             }
@@ -282,6 +397,13 @@ fun FontCustomizationPanel(
                 Text(
                     text = "今天想构建什么？这是一段界面正文粗细预览。",
                     style = MaterialTheme.typography.bodySmall,
+                    color = palette.foreground,
+                )
+                Text(
+                    text = "加粗标题 · Bold Heading 粗细层级对照",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = shiftFontWeight(FontWeight.SemiBold, activeWeightOffset),
+                    ),
                     color = palette.foreground,
                 )
                 Text(

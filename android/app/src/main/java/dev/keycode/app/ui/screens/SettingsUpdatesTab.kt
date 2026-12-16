@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,16 @@ internal fun UpdatesCenterTab(
     var daemonChecking by remember { mutableStateOf(false) }
     var daemonApplying by remember { mutableStateOf(false) }
     var daemonMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isConnected) {
+        if (isConnected && daemonUpdateInfo == null && !daemonChecking) {
+            val c = store.currentCreds() ?: return@LaunchedEffect
+            daemonChecking = true
+            runCatching { store.api.checkDaemonUpdate(c) }
+                .onSuccess { daemonUpdateInfo = it }
+            daemonChecking = false
+        }
+    }
 
     Column(
         modifier = Modifier

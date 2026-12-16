@@ -64,6 +64,7 @@ import type { FcmPushService } from "./fcm.ts";
 import { forkThread } from "./fork/forkThread.ts";
 import type { CheckpointService } from "./git/CheckpointService.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
+import { PiPackagesError, PiPackagesService } from "./pi/PiPackagesService.ts";
 import {
   PREVIEW_COOKIE_NAME,
   PreviewTokenStore,
@@ -110,6 +111,7 @@ export interface AppContext {
   /** 应用内 Antigravity 登录/登出服务；未注入时路由层自建一个。 */
   readonly agyLogin?: AgyAccountLoginService;
   readonly agentUpdater?: AgentUpdateService;
+  readonly piPackages?: PiPackagesService;
   readonly themeCatalog?: ThemeCatalogService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
@@ -1194,6 +1196,101 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!deleted) return c.json({ error: "API 渠道不存在" }, 404);
     void ctx.engines.warmCatalog(os.homedir(), { force: true });
     return c.json({ ok: true, providers: ctx.providers.listProviders() });
+  });
+
+  // --- Pi Plugins / Extensions (settings.json packages + npm update) ---
+
+  const piPackages =
+    ctx.piPackages ??
+    new PiPackagesService({
+      config: ctx.config,
+      engines: ctx.engines,
+    });
+
+  const handlePiPackagesError = (err: unknown, fallbackMessage: string) => {
+    if (err instanceof PiPackagesError) {
+      const status = err.code === "BUSY" || err.code === "RUNNING_THREADS" ? 409 : 400;
+      return {
+        status: status as 400 | 409,
+        payload: {
+          error: err.message,
+          code: err.code,
+          ...(typeof err.activeRunningThreads === "number"
+            ? { activeRunningThreads: err.activeRunningThreads }
+            : {}),
+        },
+      };
+    }
+    return {
+      status: 500 as const,
+      payload: {
+        error: err instanceof Error ? err.message : fallbackMessage,
+      },
+    };
+  };
+
+  app.get("/api/pi/packages", async (c) => {
+    const refresh = c.req.query("refresh") === "1" || c.req.query("refresh") === "true";
+    try {
+      const overview = await piPackages.inspectOverview({ refresh });
+      return c.json(overview);
+    } catch (err) {
+      const handled = handlePiPackagesError(err, "获取 Pi 插件列表失败");
+      return c.json(handled.payload, handled.status);
+    }
+  });
+
+  app.post("/api/pi/packages/update-all", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { force?: unknown };
+    try {
+      const result = await piPackages.updateAll({ force: body.force === true });
+      return c.json(result, result.ok ? 200 : 500);
+    } catch (err) {
+      const handled = handlePiPackagesError(err, "批量更新 Pi 插件失败");
+      return c.json(handled.payload, handled.status);
+    }
+  });
+
+  app.post("/api/pi/packages/update", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      source?: unknown;
+      force?: unknown;
+    };
+    const source = typeof body.source === "string" ? body.source : "";
+    try {
+      const result = await piPackages.updateOne(source, { force: body.force === true });
+      return c.json(result, result.ok ? 200 : 500);
+    } catch (err) {
+      const handled = handlePiPackagesError(err, "更新 Pi 插件失败");
+      return c.json(handled.payload, handled.status);
+    }
+  });
+
+  app.post("/api/pi/packages/install", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { source?: unknown };
+    const source = typeof body.source === "string" ? body.source : "";
+    try {
+      const result = await piPackages.installPackage(source);
+      return c.json(result, result.ok ? 200 : 500);
+    } catch (err) {
+      const handled = handlePiPackagesError(err, "安装 Pi 插件失败");
+      return c.json(handled.payload, handled.status);
+    }
+  });
+
+  app.post("/api/pi/packages/remove", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      source?: unknown;
+      force?: unknown;
+    };
+    const source = typeof body.source === "string" ? body.source : "";
+    try {
+      const result = await piPackages.removePackage(source, { force: body.force === true });
+      return c.json(result, result.ok ? 200 : 500);
+    } catch (err) {
+      const handled = handlePiPackagesError(err, "移除 Pi 插件失败");
+      return c.json(handled.payload, handled.status);
+    }
   });
 
   app.get("/api/host/status", async (c) => {

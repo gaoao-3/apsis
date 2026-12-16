@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DaemonConfig } from "../config.ts";
@@ -8,6 +11,7 @@ import {
   AgentUpdateService,
   detectInstallSource,
   extractAgentVersion,
+  extractChangelogLatestVersion,
   extractChangelogPreview,
   truncateCommandOutput,
   type CommandExecOutput,
@@ -47,6 +51,14 @@ describe("AgentUpdateService helpers", () => {
   it("detects install source from binary and real paths", () => {
     assert.equal(detectInstallSource(null, null), "missing");
     assert.equal(
+      detectInstallSource("/home/u/.pi/agent/bin/pi", "/home/u/.pi/agent/bin/pi"),
+      "managed",
+    );
+    assert.equal(
+      detectInstallSource("/home/u/.local/bin/pi", "/home/u/.pi/agent/bin/pi"),
+      "managed",
+    );
+    assert.equal(
       detectInstallSource("/home/u/.local/bin/agy", "/home/u/.local/bin/agy"),
       "native",
     );
@@ -81,6 +93,8 @@ describe("AgentUpdateService helpers", () => {
     assert.ok(preview?.includes("1.5.23:"));
     assert.ok(preview?.includes("1.5.22:"));
     assert.ok(!preview?.includes("1.5.21:"));
+    assert.equal(extractChangelogLatestVersion(raw), "1.5.23");
+    assert.equal(extractChangelogLatestVersion("1.5.30:\n· x\n1.5.32:\n· y\n"), "1.5.32");
   });
 
   it("truncates long command output keeping head and tail", () => {
@@ -334,5 +348,89 @@ describe("AgentUpdateService lifecycle", () => {
     assert.equal(all.results.every((r) => r.ok && r.updated), true);
     assert.equal(all.overview.updatableCount, 0);
     assert.equal(ran.length, 2);
+  });
+
+  it("detects managed Earendil Pi install package (@earendil-works/pi-coding-agent) and uses `pi update --self` + agy changelog latest", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kc-managed-pi-"));
+    try {
+      const piAgentDir = path.join(tmpRoot, ".pi", "agent");
+      const binDir = path.join(piAgentDir, "bin");
+      const installDir = path.join(piAgentDir, "install");
+      const rel170 = path.join(installDir, "releases", "1.7.0");
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.mkdirSync(rel170, { recursive: true });
+      const piBin = path.join(binDir, "pi");
+      fs.writeFileSync(piBin, "#!/bin/sh\n");
+      fs.writeFileSync(
+        path.join(installDir, "managed-install.json"),
+        JSON.stringify({ kind: "pi-managed-install", schemaVersion: 1, layout: "releases-v1" }),
+      );
+      fs.writeFileSync(path.join(installDir, "current-version"), "1.7.0\n");
+      fs.writeFileSync(
+        path.join(rel170, "package.json"),
+        JSON.stringify({ dependencies: { "@earendil-works/pi-coding-agent": "1.7.0" } }),
+      );
+
+      let piVer = "1.7.0";
+      const ran: string[] = [];
+      const service = new AgentUpdateService({
+        config: makeStubConfig(),
+        runtime: {
+          resolveBinary: async (cmd) => {
+            if (cmd === "pi") return piBin;
+            if (cmd === "agy") return "/home/u/.local/bin/agy";
+            return null;
+          },
+          runCommand: async (bin, args): Promise<CommandExecOutput> => {
+            if (args[0] === "--version") {
+              return { exitCode: 0, stdout: bin === piBin ? piVer : "1.5.30", stderr: "" };
+            }
+            if (args[0] === "changelog") {
+              return { exitCode: 0, stdout: "1.5.32:\n· Newer agy\n1.5.30:\n· Current\n", stderr: "" };
+            }
+            ran.push(`${bin} ${args.join(" ")}`);
+            if (bin === piBin && args[0] === "update" && args[1] === "--self") {
+              piVer = "1.10.0";
+              return { exitCode: 0, stdout: "Updated pi from 1.7.0 to 1.10.0", stderr: "" };
+            }
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+          fetchNpmLatest: async (pkg) => {
+            if (pkg === "@earendil-works/pi-coding-agent") {
+              return {
+                version: "1.10.0",
+                publishedAt: null,
+                releaseUrl: "https://www.npmjs.com/package/@earendil-works/pi-coding-agent",
+              };
+            }
+            return { version: "0.73.1", publishedAt: null, releaseUrl: null };
+          },
+        },
+      });
+
+      const before = await service.checkAll({ refresh: true });
+      const pi = before.agents.find((a) => a.driver === "pi")!;
+      assert.equal(pi.installSource, "managed");
+      assert.equal(pi.packageName, "@earendil-works/pi-coding-agent");
+      assert.equal(pi.currentVersion, "1.7.0");
+      assert.equal(pi.latestVersion, "1.10.0");
+      assert.equal(pi.updateAvailable, true);
+      assert.equal(pi.updateCommand, "pi update --self");
+
+      const agy = before.agents.find((a) => a.driver === "agy")!;
+      assert.equal(agy.currentVersion, "1.5.30");
+      assert.equal(agy.latestVersion, "1.5.32");
+      assert.equal(agy.updateAvailable, true);
+
+      const applied = await service.applyUpdate("pi");
+      assert.equal(applied.result.ok, true);
+      assert.equal(applied.result.updated, true);
+      assert.equal(applied.result.previousVersion, "1.7.0");
+      assert.equal(applied.result.currentVersion, "1.10.0");
+      assert.deepEqual(ran, [`${piBin} update --self`]);
+      assert.equal(applied.agent.updateAvailable, false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

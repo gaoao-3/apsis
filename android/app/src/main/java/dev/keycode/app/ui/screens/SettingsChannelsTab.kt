@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,12 +40,16 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,8 +91,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AgentChannel
+import dev.keycode.app.data.AgentUpdateInfo
+import dev.keycode.app.data.AgentUpdatesOverview
 import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.AgyLoginFlow
+import dev.keycode.app.data.ApiException
 import dev.keycode.app.data.ChannelConfig
 import dev.keycode.app.data.ChannelProbeResult
 import dev.keycode.app.data.DoctorReport
@@ -95,13 +104,19 @@ import dev.keycode.app.data.KeyCodeUiState
 import dev.keycode.app.data.PiModelEntry
 import dev.keycode.app.data.PiModelProviderSummary
 import dev.keycode.app.data.PiModelProviderTestResult
+import dev.keycode.app.data.PiPackagesOverview
+import dev.keycode.app.ui.components.AgentUpdateRowItem
 import dev.keycode.app.ui.components.AgyAccountQuotaCard
+import dev.keycode.app.ui.components.DoctorHealthCard
+import dev.keycode.app.ui.components.PiPackagesSection
 import dev.keycode.app.ui.components.ProviderBrandBadge
 import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.agyModeLabel
 import dev.keycode.app.ui.components.agyPermissionLabel
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 @Composable
@@ -130,10 +145,31 @@ internal fun ChannelsTab(
 
     var showAgyCapabilitiesSheet by remember { mutableStateOf(false) }
 
+    var showDoctorCard by remember { mutableStateOf(false) }
     var doctorReport by remember { mutableStateOf<DoctorReport?>(null) }
     var doctorLoading by remember { mutableStateOf(false) }
     var doctorError by remember { mutableStateOf<String?>(null) }
-    var selectedSegment by remember { mutableStateOf(0) }
+
+    var selectedChannelId by remember { mutableStateOf<String?>(null) }
+    var agentUpdatesOverview by remember { mutableStateOf<AgentUpdatesOverview?>(null) }
+    var updatingDrivers by remember { mutableStateOf(setOf<String>()) }
+    var pendingForceDriverUpdate by remember { mutableStateOf<Pair<AgentUpdateInfo, Int>?>(null) }
+
+    var piPackagesOverview by remember { mutableStateOf<PiPackagesOverview?>(null) }
+    var piPackagesLoading by remember { mutableStateOf(false) }
+    var piPackagesError by remember { mutableStateOf<String?>(null) }
+
+    val selectedChannel = remember(state.channels, selectedChannelId) {
+        state.channels.firstOrNull { it.id == selectedChannelId }
+            ?: state.channels.firstOrNull { it.isDefault }
+            ?: state.channels.firstOrNull()
+    }
+
+    LaunchedEffect(state.channels) {
+        if (selectedChannelId == null || state.channels.none { it.id == selectedChannelId }) {
+            selectedChannelId = (state.channels.firstOrNull { it.isDefault } ?: state.channels.firstOrNull())?.id
+        }
+    }
 
     fun triggerDoctor() {
         if (doctorLoading) return
@@ -151,47 +187,195 @@ internal fun ChannelsTab(
         }
     }
 
+    fun loadAgentMeta(refresh: Boolean) {
+        val creds = store.currentCreds() ?: return
+        piPackagesLoading = true
+        piPackagesError = null
+        scope.launch {
+            val updatesDeferred = async { runCatching { store.api.fetchAgentUpdates(creds, refresh = refresh) } }
+            val piPkgsDeferred = async { runCatching { store.api.fetchPiPackages(creds, refresh = refresh) } }
+            updatesDeferred.await().onSuccess { agentUpdatesOverview = it }
+            piPkgsDeferred.await()
+                .onSuccess {
+                    piPackagesOverview = it
+                    piPackagesError = null
+                }.onFailure { err ->
+                    piPackagesError = err.message ?: "检查 Pi 插件失败"
+                }
+            piPackagesLoading = false
+        }
+    }
+
+    fun executeDriverUpdate(agent: AgentUpdateInfo, force: Boolean) {
+        val creds = store.currentCreds() ?: run {
+            Toast.makeText(context, "尚未连接宿主机", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (agent.driver in updatingDrivers) return
+        updatingDrivers = updatingDrivers + agent.driver
+        scope.launch {
+            runCatching { store.api.applyAgentUpdate(creds, agent.driver, force = force) }
+                .onSuccess { resp ->
+                    agentUpdatesOverview = agentUpdatesOverview?.let { cur ->
+                        val nextAgents = cur.agents.map { if (it.driver == resp.agent.driver) resp.agent else it }
+                        cur.copy(
+                            installedCount = nextAgents.count { it.installed },
+                            updatableCount = nextAgents.count { it.updateAvailable },
+                            agents = nextAgents,
+                        )
+                    }
+                    store.refreshChannels()
+                    Toast.makeText(context, resp.result.message, Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    if (err is ApiException && err.code == 409 && !force && err.message.contains("活跃会话")) {
+                        pendingForceDriverUpdate = agent to agent.activeRunningThreads.coerceAtLeast(1)
+                    } else {
+                        Toast.makeText(context, err.message ?: "更新失败", Toast.LENGTH_LONG).show()
+                    }
+                }
+            updatingDrivers = updatingDrivers - agent.driver
+        }
+    }
+
     LaunchedEffect(Unit) {
         store.refreshChannels()
         store.refreshPiProviders()
         store.refreshAntigravityRuntime()
+        loadAgentMeta(refresh = false)
     }
 
-    val segmentLabels = remember(state.channels.size, state.antigravityRuntime?.installed, state.piProviders.size) {
-        listOf(
-            "Agent 渠道 (${state.channels.size})",
-            "Antigravity",
-            "Pi API (${state.piProviders.size})",
-        )
+    val dark = palette.canvas.luminance() < 0.18f
+    val agentByDriver = remember(agentUpdatesOverview) {
+        agentUpdatesOverview?.agents?.associateBy { it.driver }.orEmpty()
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-        ) {
-            SettingsSegmentedBar(
-                items = segmentLabels,
-                selectedIndex = selectedSegment,
-                onSelect = { selectedSegment = it },
-            )
-        }
-
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // T3 Code 风格统一工作台顶部操作区
         Column(
             modifier =
                 Modifier
-                    .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.card)
+                    .border(0.75.dp, palette.separator, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val enabledCount = state.channels.count { it.enabled }
+            val cliUpdates = agentUpdatesOverview?.updatableCount ?: 0
+            val pluginUpdates = piPackagesOverview?.updatableCount ?: 0
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.accentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Agent 实例与能力工作台",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = buildString {
+                            append("共 ${state.channels.size} 个实例 · 已启用 $enabledCount 个")
+                            if (cliUpdates > 0) append(" · $cliUpdates 个引擎可升级")
+                            if (pluginUpdates > 0) append(" · $pluginUpdates 个 Pi 插件可更新")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
-        if (selectedSegment == 0) {
-            // P2-3: 全引擎与宿主机环境一键体检卡片
-            dev.keycode.app.ui.components.DoctorHealthCard(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showDoctorCard = !showDoctorCard
+                        if (showDoctorCard && doctorReport == null) triggerDoctor()
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (showDoctorCard) "收起体检" else "环境体检", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        if (probingAll) return@OutlinedButton
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        probingAll = true
+                        scope.launch {
+                            loadAgentMeta(refresh = true)
+                            store
+                                .probeAllChannels()
+                                .onSuccess {
+                                    Toast.makeText(context, "已完成全部实例探测与状态同步", Toast.LENGTH_SHORT).show()
+                                }.onFailure {
+                                    Toast.makeText(context, it.message ?: "探测失败", Toast.LENGTH_SHORT).show()
+                                }
+                            probingAll = false
+                        }
+                    },
+                    enabled = !probingAll,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (probingAll) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text("全部探测", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showCreateChannel = true
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("添加实例", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = showDoctorCard) {
+            DoctorHealthCard(
                 report = doctorReport,
                 loading = doctorLoading,
                 error = doctorError,
@@ -200,233 +384,280 @@ internal fun ChannelsTab(
                     triggerDoctor()
                 },
             )
+        }
 
-            // Section 1: Agent 渠道列表
-            SectionCard("Agent 渠道 (${state.channels.size})") {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "管理宿主机上的 Agent 执行驱动与参数档案。新建或切换会话时可自由选择任意已启用渠道。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondaryText,
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            if (probingAll) return@OutlinedButton
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            probingAll = true
-                            scope.launch {
-                                store
-                                    .probeAllChannels()
-                                    .onSuccess {
-                                        Toast.makeText(context, "已完成全部渠道探针检测", Toast.LENGTH_SHORT).show()
-                                    }.onFailure {
-                                        Toast.makeText(context, it.message ?: "探测失败", Toast.LENGTH_SHORT).show()
-                                    }
-                                probingAll = false
-                            }
-                        },
-                        enabled = !probingAll,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        if (probingAll) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
-                        } else {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text("探测全部", maxLines = 1)
-                    }
-
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showCreateChannel = true
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("新建渠道", maxLines = 1)
-                    }
-                }
-            }
-
+        // Master 列表：参考 T3 Code ProviderInstanceCard
+        SectionCard("Agent 实例 (${state.channels.size})") {
             if (state.channels.isEmpty()) {
                 Text(
-                    text = "暂无渠道数据，请检查主机连接状态。",
+                    text = "暂无 Agent 实例，请检查主机连接状态。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.mutedText,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 )
             } else {
-                state.channels.forEachIndexed { idx, channel ->
-                    HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-                    ChannelCardItem(
-                        channel = channel,
-                        isProbing = channel.id in probingIds,
-                        onProbe = {
-                            probingIds = probingIds + channel.id
-                            scope.launch {
-                                store
-                                    .probeChannel(channel.id)
-                                    .onSuccess { res ->
-                                        val msg =
-                                            if (res.probe.available) {
-                                                "${channel.name} 可用 (${res.probe.latencyMs}ms)"
-                                            } else {
-                                                "${channel.name} 不可用：${res.probe.error ?: "探测失败"}"
-                                            }
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    }.onFailure {
-                                        Toast.makeText(context, it.message ?: "探测失败", Toast.LENGTH_SHORT).show()
-                                    }
-                                probingIds = probingIds - channel.id
-                            }
-                        },
-                        onSetDefault = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                store
-                                    .setDefaultChannel(channel.id)
-                                    .onSuccess { Toast.makeText(context, "已将 ${channel.name} 设为默认", Toast.LENGTH_SHORT).show() }
-                                    .onFailure { Toast.makeText(context, it.message ?: "设置失败", Toast.LENGTH_SHORT).show() }
-                            }
-                        },
-                        onToggleEnabled = { nextEnabled ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                store
-                                    .updateChannel(channel.id, enabled = nextEnabled)
-                                    .onFailure { Toast.makeText(context, it.message ?: "更新失败", Toast.LENGTH_SHORT).show() }
-                            }
-                        },
-                        onEdit = { editingChannel = channel },
-                        onDelete = { deletingChannel = channel },
-                    )
-                    if (idx == state.channels.lastIndex) {
-                        Spacer(Modifier.height(4.dp))
-                    }
-                }
-            }
-        }
-        }
-
-        // Section 2: 单实例 Antigravity 托管运行时与 ACP 原生认证
-        if (selectedSegment == 1) {
-            AntigravityManagedPanel(
-                store = store,
-                state = state,
-                onOpenCapabilities = { showAgyCapabilitiesSheet = true },
-            )
-        }
-
-        // Section 3: Pi 模型 API 渠道 (models.json)
-        if (selectedSegment == 2) {
-        SectionCard("Pi 自定义 API 模型渠道 (${state.piProviders.size})") {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "配置 OpenAI / Anthropic / Gemini 兼容中转站或本地服务，保存后自动刷新 Pi 模型目录。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondaryText,
-                )
-                if (state.piModelsFilePath.isNotBlank()) {
-                    Text(
-                        text = state.piModelsFilePath,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
-                        color = palette.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            if (refreshingProviders) return@OutlinedButton
-                            refreshingProviders = true
-                            scope.launch {
-                                store
-                                    .refreshPiProviders()
-                                    .onFailure { Toast.makeText(context, it.message ?: "刷新失败", Toast.LENGTH_SHORT).show() }
-                                refreshingProviders = false
+                    state.channels.forEach { channel ->
+                        val cliInfo = agentByDriver[channel.driver]
+                        val extraBadge =
+                            if (channel.driver == "pi" && (piPackagesOverview?.updatableCount ?: 0) > 0) {
+                                "${piPackagesOverview!!.updatableCount} 插件可更新"
+                            } else {
+                                null
                             }
-                        },
-                        enabled = !refreshingProviders,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        if (refreshingProviders) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
-                        } else {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text("刷新列表", maxLines = 1)
-                    }
-
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showCreateProvider = true
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("添加 API 渠道", maxLines = 1)
+                        AgentInstanceSelectorCard(
+                            channel = channel,
+                            selected = selectedChannel?.id == channel.id,
+                            cliInfo = cliInfo,
+                            extraAlertBadge = extraBadge,
+                            dark = dark,
+                            onSelect = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedChannelId = channel.id
+                            },
+                            onToggleEnabled = { nextEnabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    store
+                                        .updateChannel(channel.id, enabled = nextEnabled)
+                                        .onFailure { Toast.makeText(context, it.message ?: "更新失败", Toast.LENGTH_SHORT).show() }
+                                }
+                            },
+                        )
                     }
                 }
             }
+        }
 
-            if (state.piProviders.isEmpty()) {
-                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-                Text(
-                    text = "尚未配置自定义 API 模型渠道。点击右上「添加 API 渠道」即可接入中转站或 Ollama/vLLM。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.mutedText,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                )
-            } else {
-                state.piProviders.forEach { provider ->
-                    HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-                    PiProviderCardItem(
-                        provider = provider,
-                        isTesting = provider.id in testingProviderIds,
-                        testResult = providerTestResults[provider.id],
-                        onTest = {
-                            testingProviderIds = testingProviderIds + provider.id
-                            scope.launch {
-                                store
-                                    .testPiProvider(id = provider.id)
-                                    .onSuccess { res ->
-                                        providerTestResults = providerTestResults + (provider.id to res)
-                                    }.onFailure { err ->
-                                        Toast.makeText(context, err.message ?: "测活失败", Toast.LENGTH_SHORT).show()
+        // Detail Inspector：选中实例的统一管理工作台
+        selectedChannel?.let { activeChannel ->
+            val matchedAgentUpdate = agentByDriver[activeChannel.driver]
+
+            SelectedAgentInspectorCard(
+                channel = activeChannel,
+                isProbing = activeChannel.id in probingIds,
+                onProbe = {
+                    probingIds = probingIds + activeChannel.id
+                    scope.launch {
+                        store
+                            .probeChannel(activeChannel.id)
+                            .onSuccess { res ->
+                                val msg =
+                                    if (res.probe.available) {
+                                        "${activeChannel.name} 可用 (${res.probe.latencyMs}ms)"
+                                    } else {
+                                        "${activeChannel.name} 不可用：${res.probe.error ?: "探测失败"}"
                                     }
-                                testingProviderIds = testingProviderIds - provider.id
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }.onFailure {
+                                Toast.makeText(context, it.message ?: "探测失败", Toast.LENGTH_SHORT).show()
                             }
-                        },
-                        onEdit = { editingProvider = provider },
-                        onDelete = { deletingProvider = provider },
+                        probingIds = probingIds - activeChannel.id
+                    }
+                },
+                onSetDefault = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scope.launch {
+                        store
+                            .setDefaultChannel(activeChannel.id)
+                            .onSuccess { Toast.makeText(context, "已将 ${activeChannel.name} 设为默认", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, it.message ?: "设置失败", Toast.LENGTH_SHORT).show() }
+                    }
+                },
+                onEdit = { editingChannel = activeChannel },
+                onDelete = { deletingChannel = activeChannel },
+            )
+
+            // CLI 版本与升级条（复用更新中心统一行组件）
+            if (matchedAgentUpdate != null) {
+                AgentUpdateRowItem(
+                    agent = matchedAgentUpdate,
+                    isUpdating = matchedAgentUpdate.updating || matchedAgentUpdate.driver in updatingDrivers,
+                    enabled = state.connectionState == dev.keycode.app.data.ConnectionState.CONNECTED && updatingDrivers.isEmpty(),
+                    dark = dark,
+                    onActionClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (matchedAgentUpdate.activeRunningThreads > 0) {
+                            pendingForceDriverUpdate = matchedAgentUpdate to matchedAgentUpdate.activeRunningThreads
+                        } else {
+                            executeDriverUpdate(matchedAgentUpdate, force = false)
+                        }
+                    },
+                    onCopyText = { label, value ->
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText(label, value))
+                        Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
+                    },
+                )
+            }
+
+            // 引擎专属能力工作区
+            when (activeChannel.driver) {
+                "pi" -> {
+                    PiPackagesSection(
+                        store = store,
+                        overview = piPackagesOverview,
+                        loading = piPackagesLoading,
+                        error = piPackagesError,
+                        onRefresh = { refresh -> loadAgentMeta(refresh = refresh) },
+                        onOverviewChanged = { piPackagesOverview = it },
+                    )
+
+                    SectionCard("Pi 自定义 API 模型渠道 (${state.piProviders.size})") {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "配置 OpenAI / Anthropic / Gemini 兼容中转站或本地服务，保存后自动刷新 Pi 模型目录。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                            )
+                            if (state.piModelsFilePath.isNotBlank()) {
+                                Text(
+                                    text = state.piModelsFilePath,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
+                                    color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (refreshingProviders) return@OutlinedButton
+                                        refreshingProviders = true
+                                        scope.launch {
+                                            store
+                                                .refreshPiProviders()
+                                                .onFailure { Toast.makeText(context, it.message ?: "刷新失败", Toast.LENGTH_SHORT).show() }
+                                            refreshingProviders = false
+                                        }
+                                    },
+                                    enabled = !refreshingProviders,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    if (refreshingProviders) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                                    } else {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("刷新列表", maxLines = 1)
+                                }
+
+                                Button(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showCreateProvider = true
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("添加 API 渠道", maxLines = 1)
+                                }
+                            }
+                        }
+
+                        if (state.piProviders.isEmpty()) {
+                            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                            Text(
+                                text = "尚未配置自定义 API 模型渠道。点击上方「添加 API 渠道」即可接入中转站或 Ollama/vLLM。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            )
+                        } else {
+                            state.piProviders.forEach { provider ->
+                                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                                PiProviderCardItem(
+                                    provider = provider,
+                                    isTesting = provider.id in testingProviderIds,
+                                    testResult = providerTestResults[provider.id],
+                                    onTest = {
+                                        testingProviderIds = testingProviderIds + provider.id
+                                        scope.launch {
+                                            store
+                                                .testPiProvider(id = provider.id)
+                                                .onSuccess { res ->
+                                                    providerTestResults = providerTestResults + (provider.id to res)
+                                                }.onFailure { err ->
+                                                    Toast.makeText(context, err.message ?: "测活失败", Toast.LENGTH_SHORT).show()
+                                                }
+                                            testingProviderIds = testingProviderIds - provider.id
+                                        }
+                                    },
+                                    onEdit = { editingProvider = provider },
+                                    onDelete = { deletingProvider = provider },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                "agy" -> {
+                    AntigravityManagedPanel(
+                        store = store,
+                        state = state,
+                        onOpenCapabilities = { showAgyCapabilitiesSheet = true },
                     )
                 }
+
+                else -> {
+                    SectionCard("引擎默认参数与运行时档案") {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "可在上方点「编辑配置」为当前 ${activeChannel.name} 实例覆盖可执行文件路径、启动参数、环境变量与默认模型。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                            )
+                            OutlinedButton(
+                                onClick = { editingChannel = activeChannel },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("编辑 ${activeChannel.name} 参数与环境变量")
+                            }
+                        }
+                    }
+                }
             }
         }
-        }
-        }
+    }
+
+    pendingForceDriverUpdate?.let { (targetAgent, runningCount) ->
+        AlertDialog(
+            onDismissRequest = { pendingForceDriverUpdate = null },
+            title = { Text("检测到活跃会话正在运行") },
+            text = {
+                Text("${targetAgent.name} 当前有 $runningCount 个会话正在运行。确认强制执行更新吗？完成后将自动回收空闲进程。")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingForceDriverUpdate = null
+                        executeDriverUpdate(targetAgent, force = true)
+                    },
+                ) {
+                    Text("确认强制更新")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingForceDriverUpdate = null }) { Text("先等等") }
+            },
+        )
     }
 
     if (showCreateChannel || editingChannel != null) {
@@ -558,78 +789,170 @@ internal fun ChannelsTab(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChannelCardItem(
-    channel: AgentChannel,
-    isProbing: Boolean,
-    onProbe: () -> Unit,
-    onSetDefault: () -> Unit,
-    onToggleEnabled: (Boolean) -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val palette = LocalKeyCodePalette.current
-    val probe = channel.lastProbe
-    val driverLabel = when (channel.driver) {
+private fun driverDisplayLabel(driver: String): String =
+    when (driver) {
         "agy" -> "Antigravity ACP"
         "claude" -> "Claude Code"
         "codex" -> "OpenAI Codex"
         else -> "Pi RPC"
     }
-    val driverIcon = when (channel.driver) {
-        "agy" -> Icons.Rounded.Bolt
-        "claude" -> Icons.Rounded.AutoAwesome
-        "codex" -> Icons.Rounded.Code
-        else -> Icons.Rounded.Terminal
+
+@Composable
+private fun AgentInstanceSelectorCard(
+    channel: AgentChannel,
+    selected: Boolean,
+    cliInfo: AgentUpdateInfo?,
+    extraAlertBadge: String?,
+    dark: Boolean,
+    onSelect: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val codeFont = LocalCodeFontFamily.current
+    val probe = channel.lastProbe
+    val dotColor =
+        when {
+            !channel.enabled -> palette.mutedText
+            probe == null -> cliInfo?.let { if (it.installed) palette.success else palette.mutedText } ?: palette.mutedText
+            probe.available -> palette.success
+            else -> palette.danger
+        }
+    val cardBg =
+        when {
+            selected -> palette.accentSoft.copy(alpha = if (dark) 0.28f else 0.48f)
+            else -> palette.cardAlt.copy(alpha = if (dark) 0.6f else 0.85f)
+        }
+    val borderColor = if (selected) palette.accent else palette.separator.copy(alpha = 0.8f)
+
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(13.dp))
+                .background(cardBg)
+                .border(if (selected) 1.5.dp else 0.75.dp, borderColor, RoundedCornerShape(13.dp))
+                .clickable(onClick = onSelect)
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ProviderBrandBadge(
+            provider = channel.config.defaultProvider,
+            modelId = channel.config.defaultModelId,
+            engine = channel.driver,
+            containerSize = 34.dp,
+            iconSize = 19.dp,
+        )
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = channel.name,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (channel.enabled) palette.foreground else palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (channel.isDefault) {
+                    ChannelBadge("默认", palette.accentSoft, palette.accent)
+                }
+                if (!channel.enabled) {
+                    ChannelBadge("停用", palette.dangerSoft, palette.danger)
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                StatusDot(dotColor)
+                Text(
+                    text = driverDisplayLabel(channel.driver),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondaryText,
+                    maxLines = 1,
+                )
+                val verText = when {
+                    cliInfo == null -> probe?.version
+                    !cliInfo.installed -> "未安装"
+                    cliInfo.updateAvailable && !cliInfo.latestVersion.isNullOrBlank() ->
+                        "v${cliInfo.currentVersion ?: "?"} → v${cliInfo.latestVersion}"
+                    !cliInfo.currentVersion.isNullOrBlank() -> "v${cliInfo.currentVersion}"
+                    else -> probe?.version
+                }
+                if (!verText.isNullOrBlank()) {
+                    Text(
+                        text = verText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.5.sp),
+                        color = if (cliInfo?.updateAvailable == true) palette.accent else palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!extraAlertBadge.isNullOrBlank()) {
+                    ChannelBadge(extraAlertBadge, palette.accentSoft, palette.accent)
+                }
+            }
+        }
+
+        Switch(
+            checked = channel.enabled,
+            onCheckedChange = onToggleEnabled,
+        )
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SelectedAgentInspectorCard(
+    channel: AgentChannel,
+    isProbing: Boolean,
+    onProbe: () -> Unit,
+    onSetDefault: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val probe = channel.lastProbe
 
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .clip(RoundedCornerShape(16.dp))
+                .background(palette.card)
+                .border(0.75.dp, palette.separator, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                ProviderBrandIcon(
-                    provider = channel.config.defaultProvider,
-                    modelId = channel.config.defaultModelId,
-                    engine = channel.driver,
-                    size = 18.dp,
-                )
-                Text(
-                    text = channel.name,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (channel.enabled) palette.foreground else palette.mutedText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                ChannelBadge(driverLabel, palette.chrome, palette.secondaryText)
-                if (channel.isDefault) {
-                    ChannelBadge("默认", palette.accentSoft, palette.accent)
-                }
-                if (channel.isBuiltin) {
-                    ChannelBadge("内置", palette.chrome, palette.mutedText)
-                }
-                if (!channel.enabled) {
-                    ChannelBadge("已停用", palette.dangerSoft, palette.danger)
-                }
-            }
-
-            Switch(
-                checked = channel.enabled,
-                onCheckedChange = onToggleEnabled,
+            ProviderBrandIcon(
+                provider = channel.config.defaultProvider,
+                modelId = channel.config.defaultModelId,
+                engine = channel.driver,
+                size = 20.dp,
             )
+            Text(
+                text = "${channel.name} · 实例详情",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            ChannelBadge(driverDisplayLabel(channel.driver), palette.chrome, palette.secondaryText)
+            if (channel.isBuiltin) {
+                ChannelBadge("内置", palette.chrome, palette.mutedText)
+            }
         }
 
         if (channel.description.isNotBlank()) {
@@ -680,7 +1003,6 @@ private fun ChannelCardItem(
             )
         }
 
-        // Capabilities & custom config hints
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -715,7 +1037,7 @@ private fun ChannelCardItem(
         if (configSummary.isNotEmpty()) {
             Text(
                 text = configSummary.joinToString(" · "),
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalCodeFontFamily.current),
                 color = palette.mutedText,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -731,6 +1053,7 @@ private fun ChannelCardItem(
             OutlinedButton(
                 onClick = onProbe,
                 enabled = !isProbing,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 if (isProbing) {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
@@ -742,7 +1065,10 @@ private fun ChannelCardItem(
             }
 
             if (!channel.isDefault && channel.enabled) {
-                OutlinedButton(onClick = onSetDefault) {
+                OutlinedButton(
+                    onClick = onSetDefault,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
                     Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("设为默认", style = MaterialTheme.typography.labelMedium)
@@ -751,13 +1077,18 @@ private fun ChannelCardItem(
 
             Spacer(Modifier.weight(1f))
 
-            IconButton(onClick = onEdit) {
-                Icon(Icons.Rounded.Edit, contentDescription = "编辑渠道", tint = palette.accent, modifier = Modifier.size(18.dp))
+            OutlinedButton(
+                onClick = onEdit,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(Icons.Rounded.Edit, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("编辑配置", style = MaterialTheme.typography.labelMedium)
             }
 
             if (!channel.isBuiltin) {
                 IconButton(onClick = onDelete) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除渠道", tint = palette.danger, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除实例", tint = palette.danger, modifier = Modifier.size(18.dp))
                 }
             }
         }

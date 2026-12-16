@@ -1320,6 +1320,88 @@ class KeyCodeApi {
         )
     }
 
+    // --- Pi Plugins / Extensions Management ---
+
+    suspend fun fetchPiPackages(
+        creds: ConnectionCredentials,
+        refresh: Boolean = false,
+    ): PiPackagesOverview {
+        val qs = if (refresh) "?refresh=1" else ""
+        return request(creds.baseUrl, creds.accessToken, "GET", "/api/pi/packages$qs")
+    }
+
+    suspend fun updateAllPiPackages(
+        creds: ConnectionCredentials,
+        force: Boolean = false,
+    ): PiPackageActionResponse {
+        val payload = buildJsonObject {
+            put("force", JsonPrimitive(force))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/pi/packages/update-all",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun updatePiPackage(
+        creds: ConnectionCredentials,
+        source: String,
+        force: Boolean = false,
+    ): PiPackageActionResponse {
+        val payload = buildJsonObject {
+            put("source", JsonPrimitive(source))
+            put("force", JsonPrimitive(force))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/pi/packages/update",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun installPiPackage(
+        creds: ConnectionCredentials,
+        source: String,
+    ): PiPackageActionResponse {
+        val payload = buildJsonObject {
+            put("source", JsonPrimitive(source))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/pi/packages/install",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
+    suspend fun removePiPackage(
+        creds: ConnectionCredentials,
+        source: String,
+        force: Boolean = false,
+    ): PiPackageActionResponse {
+        val payload = buildJsonObject {
+            put("source", JsonPrimitive(source))
+            put("force", JsonPrimitive(force))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/pi/packages/remove",
+            payload.toString(),
+            longOp = true,
+        )
+    }
+
     suspend fun checkDaemonUpdate(creds: ConnectionCredentials): DaemonUpdateCheckResponse =
         request(creds.baseUrl, creds.accessToken, "GET", "/api/system/update/check")
 

@@ -26,7 +26,7 @@ export const SUPPORTED_AGENT_DRIVERS: readonly ChannelDriverId[] = [
   "codex",
 ];
 
-export type AgentInstallSource = "native" | "npm" | "pnpm" | "custom" | "missing";
+export type AgentInstallSource = "native" | "managed" | "npm" | "pnpm" | "custom" | "missing";
 export type AgentUpdateCheckMode = "npm_registry" | "self_updater";
 
 export interface AgentUpdateActionResult {
@@ -117,6 +117,11 @@ export interface RegistryPackageInfo {
 export interface AgentUpdateRuntimeDeps {
   readonly resolveBinary?: (cmd: string) => Promise<string | null>;
   readonly resolveRealPath?: (binPath: string) => string;
+  readonly resolvePackageName?: (
+    driver: ChannelDriverId,
+    binPath: string | null,
+    realPath: string | null,
+  ) => string | null;
   readonly runCommand?: (
     bin: string,
     args: readonly string[],
@@ -222,9 +227,27 @@ export function extractChangelogPreview(raw: string | null | undefined, maxEntri
   return `${joined.slice(0, MAX_CHANGELOG_CHARS).trimEnd()}\n…`;
 }
 
+export function extractChangelogLatestVersion(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = stripAnsi(raw).replace(/\r\n/g, "\n");
+  let best: string | null = null;
+  for (const line of cleaned.split("\n")) {
+    const match = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?):\s*$/.exec(line.trim());
+    const ver = match?.[1];
+    if (!ver) continue;
+    if (!best || isNewerVersion(ver, best)) {
+      best = ver;
+    }
+  }
+  return best;
+}
+
 export function detectInstallSource(binPath: string | null, realPath: string | null): AgentInstallSource {
   if (!binPath) return "missing";
-  const combined = `${binPath}\n${realPath ?? ""}`.toLowerCase();
+  const combined = `${binPath}\n${realPath ?? ""}`.replace(/\\/g, "/").toLowerCase();
+  if (combined.includes("/.pi/agent/bin/") || combined.includes("/.pi/agent/install/")) {
+    return "managed";
+  }
   if (combined.includes("/pnpm/") || combined.includes("pnpm-global") || combined.includes("/.local/share/pnpm")) {
     return "pnpm";
   }
@@ -248,7 +271,103 @@ export function detectInstallSource(binPath: string | null, realPath: string | n
   return "custom";
 }
 
-function buildAugmentedEnv(): NodeJS.ProcessEnv {
+function findPiManagedInstallRoot(binPath: string | null, realPath: string | null): string | null {
+  const candidates: string[] = [];
+  for (const raw of [realPath, binPath]) {
+    if (!raw) continue;
+    let cursor = path.dirname(path.resolve(raw));
+    for (let depth = 0; depth < 5; depth++) {
+      candidates.push(path.join(cursor, "install"));
+      candidates.push(cursor);
+      const parent = path.dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+  }
+  for (const dir of candidates) {
+    try {
+      const markerPath = path.join(dir, "managed-install.json");
+      if (!fs.existsSync(markerPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as { kind?: unknown };
+      if (parsed.kind === "pi-managed-install") return dir;
+    } catch {
+      // ignore malformed markers
+    }
+  }
+  return null;
+}
+
+function extractNodeModulesPackageName(filePath: string | null): string | null {
+  if (!filePath) return null;
+  const normalized = filePath.replace(/\\/g, "/");
+  const marker = "/node_modules/";
+  const idx = normalized.lastIndexOf(marker);
+  if (idx < 0) return null;
+  const rest = normalized.slice(idx + marker.length);
+  const parts = rest.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts[0]?.startsWith("@")) {
+    return parts.length >= 2 && parts[1] ? `${parts[0]}/${parts[1]}` : null;
+  }
+  return parts[0] ?? null;
+}
+
+function defaultResolvePackageName(
+  driver: ChannelDriverId,
+  binPath: string | null,
+  realPath: string | null,
+): string | null {
+  const spec = DRIVER_SPECS[driver];
+  if (!spec.packageName) return null;
+  if (!binPath && !realPath) return spec.packageName;
+
+  if (driver === "pi") {
+    const managedRoot = findPiManagedInstallRoot(binPath, realPath);
+    if (managedRoot) {
+      const releasesDir = path.join(managedRoot, "releases");
+      const currentFile = path.join(managedRoot, "current-version");
+      let currentVer: string | null = null;
+      try {
+        if (fs.existsSync(currentFile)) {
+          currentVer = fs.readFileSync(currentFile, "utf8").trim() || null;
+        }
+      } catch {
+        // ignore read error
+      }
+      const candidateDirs: string[] = [];
+      if (currentVer) candidateDirs.push(path.join(releasesDir, currentVer));
+      try {
+        if (fs.existsSync(releasesDir)) {
+          for (const entry of fs.readdirSync(releasesDir)) {
+            const p = path.join(releasesDir, entry);
+            if (!candidateDirs.includes(p)) candidateDirs.push(p);
+          }
+        }
+      } catch {
+        // ignore readdir error
+      }
+      for (const relDir of candidateDirs) {
+        try {
+          const pkgJson = JSON.parse(fs.readFileSync(path.join(relDir, "package.json"), "utf8")) as {
+            dependencies?: Record<string, unknown>;
+          };
+          const depKeys = Object.keys(pkgJson.dependencies ?? {});
+          const match = depKeys.find((k) => k.endsWith("/pi-coding-agent") || k === "pi-coding-agent");
+          if (match) return match;
+        } catch {
+          // continue searching
+        }
+      }
+    }
+  }
+
+  const fromNodeModules = extractNodeModulesPackageName(realPath) ?? extractNodeModulesPackageName(binPath);
+  if (fromNodeModules) return fromNodeModules;
+
+  return spec.packageName;
+}
+
+export function buildAugmentedEnv(): NodeJS.ProcessEnv {
   const home = os.homedir();
   const extraDirs = [
     path.dirname(process.execPath),
@@ -271,7 +390,7 @@ function buildAugmentedEnv(): NodeJS.ProcessEnv {
   };
 }
 
-async function defaultResolveBinary(cmd: string): Promise<string | null> {
+export async function defaultResolveBinary(cmd: string): Promise<string | null> {
   const trimmed = cmd.trim();
   if (!trimmed) return null;
   if (trimmed.includes("/") || trimmed.includes("\\")) {
@@ -287,18 +406,19 @@ async function defaultResolveBinary(cmd: string): Promise<string | null> {
   for (const dir of dirs) {
     const candidate = path.join(dir, trimmed);
     try {
-      const stat = fs.statSync(candidate);
-      if (!stat.isFile()) continue;
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
+      const st = fs.statSync(candidate);
+      if (st.isFile()) {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      }
     } catch {
-      // keep scanning
+      // continue scanning
     }
   }
   return null;
 }
 
-function defaultResolveRealPath(binPath: string): string {
+export function defaultResolveRealPath(binPath: string): string {
   try {
     return fs.realpathSync(binPath);
   } catch {
@@ -306,7 +426,7 @@ function defaultResolveRealPath(binPath: string): string {
   }
 }
 
-async function defaultRunCommand(
+export async function defaultRunCommand(
   bin: string,
   args: readonly string[],
   timeoutMs: number,
@@ -329,14 +449,15 @@ async function defaultRunCommand(
       stderr?: string | Buffer;
       message?: string;
     };
-    const exitCode = typeof e.code === "number" ? e.code : 1;
-    const stdout = e.stdout ? String(e.stdout) : "";
-    const stderr = e.stderr ? String(e.stderr) : e.message ?? "";
-    return { exitCode, stdout, stderr };
+    return {
+      exitCode: typeof e.code === "number" ? e.code : 1,
+      stdout: e.stdout ? String(e.stdout) : "",
+      stderr: e.stderr ? String(e.stderr) : e.message ?? "",
+    };
   }
 }
 
-function resolveNpmRegistryBaseUrl(): string {
+export function resolveNpmRegistryBaseUrl(): string {
   const configured =
     process.env.KEYCODE_NPM_REGISTRY?.trim() ||
     process.env.NPM_CONFIG_REGISTRY?.trim() ||
@@ -345,7 +466,7 @@ function resolveNpmRegistryBaseUrl(): string {
   return configured.replace(/\/+$/, "");
 }
 
-async function defaultFetchNpmLatest(pkgName: string): Promise<RegistryPackageInfo | null> {
+export async function defaultFetchNpmLatest(pkgName: string): Promise<RegistryPackageInfo | null> {
   const base = resolveNpmRegistryBaseUrl();
   const encoded = encodeURIComponent(pkgName);
   const url = `${base}/${encoded}/latest`;
@@ -384,6 +505,11 @@ export class AgentUpdateService {
   private readonly engines?: EngineRouter;
   private readonly resolveBinary: (cmd: string) => Promise<string | null>;
   private readonly resolveRealPath: (binPath: string) => string;
+  private readonly resolvePackageName: (
+    driver: ChannelDriverId,
+    binPath: string | null,
+    realPath: string | null,
+  ) => string | null;
   private readonly runCommand: (
     bin: string,
     args: readonly string[],
@@ -410,6 +536,10 @@ export class AgentUpdateService {
     this.engines = deps.engines;
     this.resolveBinary = deps.runtime?.resolveBinary ?? defaultResolveBinary;
     this.resolveRealPath = deps.runtime?.resolveRealPath ?? defaultResolveRealPath;
+    this.resolvePackageName =
+      deps.runtime?.resolvePackageName ??
+      ((driver, binPath, realPath) =>
+        defaultResolvePackageName(driver, binPath, realPath));
     this.runCommand = deps.runtime?.runCommand ?? defaultRunCommand;
     this.fetchNpmLatest = deps.runtime?.fetchNpmLatest ?? defaultFetchNpmLatest;
     this.onAfterUpdate = deps.runtime?.onAfterUpdate;
@@ -431,6 +561,7 @@ export class AgentUpdateService {
     driver: ChannelDriverId,
     installedPath: string | null,
     installSource: AgentInstallSource,
+    packageName: string | null = DRIVER_SPECS[driver].packageName,
   ): Promise<{
     readonly bin: string;
     readonly args: readonly string[];
@@ -455,6 +586,15 @@ export class AgentUpdateService {
       };
     }
 
+    if (driver === "pi" && installedPath && installSource === "managed") {
+      return {
+        bin: installedPath,
+        args: ["update", "--self"],
+        displayCommand: "pi update --self",
+        executable: true,
+      };
+    }
+
     if (driver === "claude" && installedPath && installSource === "native") {
       return {
         bin: installedPath,
@@ -464,7 +604,7 @@ export class AgentUpdateService {
       };
     }
 
-    const pkg = spec.packageName!;
+    const pkg = packageName ?? spec.packageName!;
     const preferPnpm = installSource === "pnpm";
     if (preferPnpm) {
       const pnpmBin = await this.resolveBinary("pnpm");
@@ -512,7 +652,17 @@ export class AgentUpdateService {
     const binPath = await this.resolveBinary(configuredBin);
     const installed = Boolean(binPath);
     const realPath = binPath ? this.resolveRealPath(binPath) : null;
-    const installSource = detectInstallSource(binPath, realPath);
+    const rawSource = detectInstallSource(binPath, realPath);
+    const installSource =
+      driver === "pi" &&
+      binPath &&
+      rawSource !== "managed" &&
+      findPiManagedInstallRoot(binPath, realPath) !== null
+        ? "managed"
+        : rawSource;
+    const resolvedPackageName = spec.packageName
+      ? (this.resolvePackageName(driver, binPath, realPath) ?? spec.packageName)
+      : null;
 
     let rawVersion: string | null = null;
     let currentVersion: string | null = null;
@@ -529,13 +679,15 @@ export class AgentUpdateService {
 
     let latestVersion: string | null = null;
     let latestPublishedAt: string | null = null;
-    let releaseUrl: string | null = spec.defaultReleaseUrl;
+    let releaseUrl: string | null = resolvedPackageName
+      ? `https://www.npmjs.com/package/${resolvedPackageName}`
+      : spec.defaultReleaseUrl;
     let changelogPreview: string | null = null;
     let checkError: string | null = null;
 
-    if (spec.updateCheckMode === "npm_registry" && spec.packageName) {
+    if (spec.updateCheckMode === "npm_registry" && resolvedPackageName) {
       try {
-        const reg = await this.fetchNpmLatest(spec.packageName);
+        const reg = await this.fetchNpmLatest(resolvedPackageName);
         if (reg) {
           latestVersion = reg.version;
           latestPublishedAt = reg.publishedAt;
@@ -548,10 +700,11 @@ export class AgentUpdateService {
       const chRes = await this.runCommand(binPath, ["changelog"], CHANGELOG_TIMEOUT_MS);
       if (chRes.stdout.trim()) {
         changelogPreview = extractChangelogPreview(chRes.stdout, 2);
+        latestVersion = extractChangelogLatestVersion(chRes.stdout);
       }
     }
 
-    const plan = await this.resolveUpdatePlan(driver, binPath, installSource);
+    const plan = await this.resolveUpdatePlan(driver, binPath, installSource, resolvedPackageName);
     const updateAvailable = Boolean(
       installed &&
         currentVersion &&
@@ -569,7 +722,7 @@ export class AgentUpdateService {
       installed,
       binPath,
       installSource,
-      packageName: spec.packageName,
+      packageName: resolvedPackageName,
       currentVersion,
       rawVersion,
       latestVersion,
@@ -660,7 +813,7 @@ export class AgentUpdateService {
       );
     }
 
-    const plan = await this.resolveUpdatePlan(driver, before.binPath, before.installSource);
+    const plan = await this.resolveUpdatePlan(driver, before.binPath, before.installSource, before.packageName);
     if (!plan.executable) {
       throw new AgentUpdateError(
         "UNSUPPORTED",

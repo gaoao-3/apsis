@@ -73,13 +73,16 @@ import dev.keycode.app.data.AgentUpdateInfo
 import dev.keycode.app.data.AgentUpdatesOverview
 import dev.keycode.app.data.ApiException
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.PiPackagesOverview
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 internal fun formatAgentInstallSourceLabel(source: String): String =
     when (source.lowercase()) {
         "native" -> "原生 CLI"
+        "managed" -> "托管安装"
         "npm" -> "npm 全局"
         "pnpm" -> "pnpm 全局"
         "custom" -> "自定义路径"
@@ -157,6 +160,27 @@ fun AgentUpdateManagerCard(
     var updatingAll by remember { mutableStateOf(false) }
     var pendingForceConfirm by remember { mutableStateOf<Pair<AgentUpdateInfo?, Int>?>(null) }
 
+    var piPackagesOverview by remember { mutableStateOf<PiPackagesOverview?>(null) }
+    var piPackagesLoading by remember { mutableStateOf(false) }
+    var piPackagesError by remember { mutableStateOf<String?>(null) }
+
+    fun loadPiPackages(refresh: Boolean) {
+        if (piPackagesLoading) return
+        val creds = store.currentCreds() ?: return
+        piPackagesLoading = true
+        piPackagesError = null
+        scope.launch {
+            runCatching { store.api.fetchPiPackages(creds, refresh = refresh) }
+                .onSuccess {
+                    piPackagesOverview = it
+                    piPackagesError = null
+                }.onFailure { err ->
+                    piPackagesError = err.message ?: "获取 Pi 插件列表失败"
+                }
+            piPackagesLoading = false
+        }
+    }
+
     fun loadUpdates(refresh: Boolean) {
         if (loading) return
         val creds = store.currentCreds() ?: run {
@@ -165,15 +189,27 @@ fun AgentUpdateManagerCard(
         }
         loading = true
         error = null
+        piPackagesLoading = true
+        piPackagesError = null
         scope.launch {
-            runCatching { store.api.fetchAgentUpdates(creds, refresh = refresh) }
+            val updatesDeferred = async { runCatching { store.api.fetchAgentUpdates(creds, refresh = refresh) } }
+            val piPkgsDeferred = async { runCatching { store.api.fetchPiPackages(creds, refresh = refresh) } }
+            updatesDeferred.await()
                 .onSuccess {
                     overview = it
                     error = null
                 }.onFailure { err ->
                     error = err.message ?: "检查 Agent 更新失败"
                 }
+            piPkgsDeferred.await()
+                .onSuccess {
+                    piPackagesOverview = it
+                    piPackagesError = null
+                }.onFailure { err ->
+                    piPackagesError = err.message ?: "检查 Pi 插件失败"
+                }
             loading = false
+            piPackagesLoading = false
         }
     }
 
@@ -416,6 +452,18 @@ fun AgentUpdateManagerCard(
                 }
             }
         }
+
+        if (piPackagesOverview != null || agents.any { it.driver == "pi" && it.installed }) {
+            PiPackagesSection(
+                store = store,
+                overview = piPackagesOverview,
+                loading = piPackagesLoading,
+                error = piPackagesError,
+                onRefresh = { loadPiPackages(refresh = it) },
+                onOverviewChanged = { piPackagesOverview = it },
+                title = "Pi 插件与扩展更新",
+            )
+        }
     }
 
     pendingForceConfirm?.let { (targetAgent, runningCount) ->
@@ -454,7 +502,7 @@ fun AgentUpdateManagerCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AgentUpdateRowItem(
+internal fun AgentUpdateRowItem(
     agent: AgentUpdateInfo,
     isUpdating: Boolean,
     enabled: Boolean,

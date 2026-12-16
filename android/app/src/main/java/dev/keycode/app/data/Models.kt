@@ -1720,6 +1720,70 @@ data class AgentUpdateAllResponse(
     val overview: AgentUpdatesOverview = AgentUpdatesOverview(),
 )
 
+// ── Pi 插件与扩展管理（settings.json packages / extensions / mcp / skills）──
+
+@Immutable
+@Serializable
+data class PiPackageInfo(
+    val source: String,
+    val name: String,
+    val kind: String = "npm",
+    val installed: Boolean = false,
+    val installedVersion: String? = null,
+    val latestVersion: String? = null,
+    val updateAvailable: Boolean = false,
+    val description: String? = null,
+    val installPath: String? = null,
+    val homepage: String? = null,
+    val checkError: String? = null,
+)
+
+@Immutable
+@Serializable
+data class PiLocalExtensionInfo(
+    val name: String,
+    val path: String,
+    val sizeBytes: Long = 0L,
+)
+
+@Immutable
+@Serializable
+data class PiMcpServerSummary(
+    val name: String,
+    val command: String,
+    val description: String? = null,
+)
+
+@Immutable
+@Serializable
+data class PiPackagesOverview(
+    val agentDir: String = "",
+    val piBin: String? = null,
+    val checkedAt: String = "",
+    val installedCount: Int = 0,
+    val updatableCount: Int = 0,
+    val packages: List<PiPackageInfo> = emptyList(),
+    val localExtensions: List<PiLocalExtensionInfo> = emptyList(),
+    val mcpServers: List<PiMcpServerSummary> = emptyList(),
+    val skillsCount: Int = 0,
+)
+
+@Serializable
+data class PiPackageActionResponse(
+    val ok: Boolean = false,
+    val action: String = "update",
+    val source: String? = null,
+    val updatedCount: Int = 0,
+    val previousVersion: String? = null,
+    val currentVersion: String? = null,
+    val recycledIdleSessions: Int = 0,
+    val command: String = "",
+    val durationMs: Long = 0L,
+    val message: String = "",
+    val output: String = "",
+    val overview: PiPackagesOverview = PiPackagesOverview(),
+)
+
 // ── 单实例 Antigravity 托管运行时与 ACP 原生认证 ──
 
 @Immutable

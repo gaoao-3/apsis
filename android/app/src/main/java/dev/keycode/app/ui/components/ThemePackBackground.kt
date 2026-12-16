@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,14 +35,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -51,19 +59,61 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
 import coil3.request.crossfade
+import coil3.toBitmap
 import dev.keycode.app.ui.theme.ActiveThemePackState
 import dev.keycode.app.ui.theme.LocalActiveThemePack
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.ResolvedThemePack
+import dev.keycode.app.ui.theme.ThemePackBubbleStyle
 import dev.keycode.app.ui.theme.ThemePackLayoutArchetype
 import dev.keycode.app.ui.theme.ThemePackSlot
 import dev.keycode.app.ui.theme.themePackModelCacheKey
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * 切换子主题包时在后台异步预热主页壁纸、聊天壁纸与 AI 头像到 Coil 内存缓存，
+ * 避免切回主页/会话页首帧出现纯底色闪屏。
+ */
+fun prefetchThemePackAssets(
+    context: android.content.Context,
+    pack: ResolvedThemePack,
+    isDark: Boolean,
+) {
+    val loader = SingletonImageLoader.get(context.applicationContext)
+    val models = listOfNotNull(
+        pack.modelFor(ThemePackSlot.HOME_BG, isDark = isDark),
+        pack.modelFor(ThemePackSlot.CHAT_BG, isDark = isDark),
+        pack.modelFor(ThemePackSlot.AI_AVATAR, isDark = isDark),
+    ).distinct()
+    models.forEach { model ->
+        val cacheKey = themePackModelCacheKey(model)
+        val req = ImageRequest.Builder(context.applicationContext)
+            .data(model)
+            .apply {
+                if (cacheKey != null) {
+                    memoryCacheKey(cacheKey)
+                    diskCacheKey(cacheKey)
+                }
+            }
+            .build()
+        loader.enqueue(req)
+    }
+}
 
 /**
  * 构建带文件修改签名（lastModified + length）的 Coil ImageRequest，
@@ -138,40 +188,43 @@ fun ThemePackWallpaperLayer(
                 ),
         )
 
-        // 零实时模糊护眼遮罩：顶部保留清晰视窗，中下部平滑加深以保证标题、代码与对话可读性
-        val isLightCanvas = palette.canvas.luminance() > 0.5f
-        val lightFloor = if (isLightCanvas) 0.10f else 0f
-        val scrimBrush = when (slot) {
-            ThemePackSlot.DRAWER_BG -> Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.24f).coerceIn(0.18f, 0.72f)),
-                    0.65f to palette.canvas.copy(alpha = (scrimAlpha + 0.18f).coerceIn(0.14f, 0.68f)),
-                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.10f).coerceIn(0.08f, 0.58f)),
-                ),
-            )
-            ThemePackSlot.HOME_BG -> Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.55f).coerceIn(0f, 0.30f)),
-                    0.30f to palette.canvas.copy(alpha = (scrimAlpha * 0.85f).coerceIn(0f, 0.40f)),
-                    0.50f to palette.canvas.copy(alpha = (scrimAlpha + 0.34f + lightFloor).coerceIn(0.28f, 0.82f)),
-                    0.74f to palette.canvas.copy(alpha = (scrimAlpha + 0.44f + lightFloor).coerceIn(0.38f, 0.88f)),
-                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.52f + lightFloor).coerceIn(0.46f, 0.92f)),
-                ),
-            )
-            ThemePackSlot.CHAT_BG -> Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.85f + lightFloor).coerceIn(0f, 0.48f)),
-                    0.36f to palette.canvas.copy(alpha = (scrimAlpha + lightFloor).coerceIn(0f, 0.56f)),
-                    0.68f to palette.canvas.copy(alpha = (scrimAlpha + 0.22f + lightFloor * 0.8f).coerceIn(0.18f, 0.78f)),
-                    1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.30f + lightFloor * 0.6f).coerceIn(0.24f, 0.86f)),
-                ),
-            )
-            ThemePackSlot.AI_AVATAR,
-            ThemePackSlot.TOPBAR_BG,
-            ThemePackSlot.USER_BUBBLE_BG,
-            ThemePackSlot.COMPOSER_BG,
-            ThemePackSlot.COMPOSER_PEEK,
-            -> Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+        // 零实时模糊护眼遮罩：按 (slot, canvas, scrimAlpha) 记忆化渐变画刷，避免重组重复分配数组
+        val scrimBrush = remember(slot, palette.canvas, scrimAlpha) {
+            val isLightCanvas = palette.canvas.luminance() > 0.5f
+            val lightFloor = if (isLightCanvas) 0.10f else 0f
+            when (slot) {
+                ThemePackSlot.DRAWER_BG -> Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.24f).coerceIn(0.18f, 0.72f)),
+                        0.65f to palette.canvas.copy(alpha = (scrimAlpha + 0.18f).coerceIn(0.14f, 0.68f)),
+                        1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.10f).coerceIn(0.08f, 0.58f)),
+                    ),
+                )
+                ThemePackSlot.HOME_BG -> Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.55f).coerceIn(0f, 0.30f)),
+                        0.30f to palette.canvas.copy(alpha = (scrimAlpha * 0.85f).coerceIn(0f, 0.40f)),
+                        0.50f to palette.canvas.copy(alpha = (scrimAlpha + 0.34f + lightFloor).coerceIn(0.28f, 0.82f)),
+                        0.74f to palette.canvas.copy(alpha = (scrimAlpha + 0.44f + lightFloor).coerceIn(0.38f, 0.88f)),
+                        1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.52f + lightFloor).coerceIn(0.46f, 0.92f)),
+                    ),
+                )
+                ThemePackSlot.CHAT_BG -> Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to palette.canvas.copy(alpha = (scrimAlpha * 0.85f + lightFloor).coerceIn(0f, 0.48f)),
+                        0.36f to palette.canvas.copy(alpha = (scrimAlpha + lightFloor).coerceIn(0f, 0.56f)),
+                        0.68f to palette.canvas.copy(alpha = (scrimAlpha + 0.22f + lightFloor * 0.8f).coerceIn(0.18f, 0.78f)),
+                        1.0f to palette.canvas.copy(alpha = (scrimAlpha + 0.30f + lightFloor * 0.6f).coerceIn(0.24f, 0.86f)),
+                    ),
+                )
+                ThemePackSlot.AI_AVATAR,
+                ThemePackSlot.TOPBAR_BG,
+                ThemePackSlot.USER_BUBBLE_BG,
+                ThemePackSlot.BUBBLE_CREST,
+                ThemePackSlot.COMPOSER_BG,
+                ThemePackSlot.COMPOSER_PEEK,
+                -> Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+            }
         }
 
         Box(
@@ -261,20 +314,21 @@ fun ThemePackComposerBackgroundLayer(
             modifier = Modifier.fillMaxSize(),
         )
         // 左侧更通透清晰方便打字，右侧自然露出插画质感
-        val leftCover = (1f - visibility * 0.72f).coerceIn(0.28f, 0.92f)
-        val rightCover = (1f - visibility).coerceIn(0.14f, 0.86f)
+        val composerBrush = remember(palette.composer, visibility) {
+            val leftCover = (1f - visibility * 0.72f).coerceIn(0.28f, 0.92f)
+            val rightCover = (1f - visibility).coerceIn(0.14f, 0.86f)
+            Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0.0f to palette.composer.copy(alpha = leftCover),
+                    0.55f to palette.composer.copy(alpha = (leftCover + rightCover) * 0.5f),
+                    1.0f to palette.composer.copy(alpha = rightCover),
+                ),
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to palette.composer.copy(alpha = leftCover),
-                            0.55f to palette.composer.copy(alpha = (leftCover + rightCover) * 0.5f),
-                            1.0f to palette.composer.copy(alpha = rightCover),
-                        ),
-                    ),
-                ),
+                .background(composerBrush),
         )
     }
 }
@@ -422,9 +476,19 @@ fun ThemePackTopbarBackgroundLayer(
 
     val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180) ?: return
 
-    val isLight = palette.canvas.luminance() > 0.5f
-    val edgeAlpha = if (isLight) 0.46f else 0.38f
-    val centerAlpha = if (isLight) 0.74f else 0.62f
+    val topbarBrush = remember(palette.canvas, palette.chrome) {
+        val isLight = palette.canvas.luminance() > 0.5f
+        val edgeAlpha = if (isLight) 0.46f else 0.38f
+        val centerAlpha = if (isLight) 0.74f else 0.62f
+        Brush.horizontalGradient(
+            colorStops = arrayOf(
+                0.0f to palette.chrome.copy(alpha = edgeAlpha),
+                0.24f to palette.chrome.copy(alpha = centerAlpha),
+                0.76f to palette.chrome.copy(alpha = centerAlpha),
+                1.0f to palette.chrome.copy(alpha = edgeAlpha),
+            ),
+        )
+    }
 
     Box(modifier = modifier.clip(shape)) {
         AsyncImage(
@@ -437,22 +501,16 @@ fun ThemePackTopbarBackgroundLayer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to palette.chrome.copy(alpha = edgeAlpha),
-                            0.24f to palette.chrome.copy(alpha = centerAlpha),
-                            0.76f to palette.chrome.copy(alpha = centerAlpha),
-                            1.0f to palette.chrome.copy(alpha = edgeAlpha),
-                        ),
-                    ),
-                ),
+                .background(topbarBrush),
         )
     }
 }
 
 /**
- * 用户聊天气泡专属底纹图层（零模糊，自动叠加高可读保护遮罩）。
+ * 用户聊天气泡自定义贴图图层：
+ * - 若主题包在 manifest.bubble.sliceInsetsDp 声明了九宫格拉伸边距（> 0），以真 9-Slice 绘出气泡皮肤（四角与气尾绝不变形）；
+ * - 若 manifest.bubble.style == "IMAGE_CROP"，兼容旧版平铺裁剪底纹；
+ * - 其余情况交由高定 6 套原生 GPU 矢量气泡绘出，彻底杜绝裁切壁纸人物遮挡正文的问题。
  */
 @Composable
 fun ThemePackUserBubbleBackgroundLayer(
@@ -461,10 +519,87 @@ fun ThemePackUserBubbleBackgroundLayer(
 ) {
     val active = LocalActiveThemePack.current ?: return
     val model = active.effectiveUserBubbleBgModel ?: return
+    val bubbleSpec = active.pack.manifest.bubble
+    val sliceInsetsDp = bubbleSpec.sliceInsetsDp
+    val allowLegacyCrop = bubbleSpec.style.equals("IMAGE_CROP", ignoreCase = true)
+    if (sliceInsetsDp <= 0 && !allowLegacyCrop) return
+
     val palette = LocalKeyCodePalette.current
-    val bgAlpha = active.pack.manifest.bubble.bgAlpha.coerceIn(0.10f, 0.85f)
+    val bgAlpha = bubbleSpec.bgAlpha.coerceIn(0.10f, 0.85f)
+
+    if (sliceInsetsDp > 0) {
+        val context = LocalContext.current
+        val cacheKey = themePackModelCacheKey(model)
+        var bitmap by remember(model, cacheKey) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(model, cacheKey) {
+            val req = ImageRequest.Builder(context.applicationContext)
+                .data(model)
+                .allowHardware(false)
+                .apply {
+                    if (cacheKey != null) {
+                        memoryCacheKey("${cacheKey}_9s")
+                        diskCacheKey(cacheKey)
+                    }
+                }
+                .build()
+            val res = SingletonImageLoader.get(context.applicationContext).execute(req)
+            if (res is SuccessResult) {
+                bitmap = runCatching { res.image.toBitmap().asImageBitmap() }.getOrNull()
+            }
+        }
+        val img = bitmap ?: return
+        val insetPx = with(LocalDensity.current) { sliceInsetsDp.dp.toPx() }
+        Canvas(modifier = modifier) {
+            val dstW = size.width.roundToInt()
+            val dstH = size.height.roundToInt()
+            if (dstW <= 2 || dstH <= 2) return@Canvas
+            val srcW = img.width
+            val srcH = img.height
+            if (srcW <= 4 || srcH <= 4) return@Canvas
+
+            val srcInset = (min(srcW, srcH) * 0.34f).roundToInt().coerceIn(2, maxOf(2, min(srcW, srcH) / 2 - 1))
+            val dstInsetX = insetPx.roundToInt().coerceIn(2, maxOf(2, dstW / 2 - 1))
+            val dstInsetY = insetPx.roundToInt().coerceIn(2, maxOf(2, dstH / 2 - 1))
+
+            val srcXs = intArrayOf(0, srcInset, srcW - srcInset, srcW)
+            val srcYs = intArrayOf(0, srcInset, srcH - srcInset, srcH)
+            val dstXs = intArrayOf(0, dstInsetX, dstW - dstInsetX, dstW)
+            val dstYs = intArrayOf(0, dstInsetY, dstH - dstInsetY, dstH)
+
+            for (row in 0 until 3) {
+                val sh = srcYs[row + 1] - srcYs[row]
+                val dh = dstYs[row + 1] - dstYs[row]
+                if (sh <= 0 || dh <= 0) continue
+                for (col in 0 until 3) {
+                    val sw = srcXs[col + 1] - srcXs[col]
+                    val dw = dstXs[col + 1] - dstXs[col]
+                    if (sw <= 0 || dw <= 0) continue
+                    drawImage(
+                        image = img,
+                        srcOffset = IntOffset(srcXs[col], srcYs[row]),
+                        srcSize = IntSize(sw, sh),
+                        dstOffset = IntOffset(dstXs[col], dstYs[row]),
+                        dstSize = IntSize(dw, dh),
+                        alpha = bgAlpha.coerceIn(0.35f, 1f),
+                    )
+                }
+            }
+        }
+        return
+    }
 
     val request = rememberThemePackImageRequest(model = model, crossfadeMs = 180) ?: return
+    val readabilityBrush = remember(palette.userBubble, bgAlpha) {
+        val baseCover = (1f - bgAlpha).coerceIn(0.32f, 0.88f)
+        val centerCover = (baseCover + 0.08f).coerceAtMost(0.92f)
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to palette.userBubble.copy(alpha = baseCover),
+                0.5f to palette.userBubble.copy(alpha = centerCover),
+                1.0f to palette.userBubble.copy(alpha = (baseCover + 0.04f).coerceAtMost(0.90f)),
+            ),
+        )
+    }
 
     Box(modifier = modifier.clip(shape)) {
         AsyncImage(
@@ -477,34 +612,235 @@ fun ThemePackUserBubbleBackgroundLayer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.userBubble.copy(alpha = (1f - bgAlpha).coerceIn(0.28f, 0.88f))),
+                .background(readabilityBrush),
         )
     }
 }
 
 /**
- * 根据当前主题包的气泡圆角与布局骨架生成用户气泡形态。
+ * 6 套昼夜双模高定用户气泡自定义矢量轮廓（零布局开销，带真实贝塞尔气尾与建筑切角）：
+ * - 右侧为气尾预留 6.5dp 几何空间（配合文本右内边距），避免任何父容器裁剪；
+ * - 支持单字「好」到长段落自适应缩放，四角圆弧、折角与气尾绝不变形。
+ */
+data class SculptedUserBubbleShape(
+    val style: ThemePackBubbleStyle,
+    val isDark: Boolean,
+    val cornerDp: Int = 18,
+    val showTail: Boolean = true,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val w = size.width
+        val h = size.height
+        if (w <= 2f || h <= 2f) {
+            return Outline.Rectangle(androidx.compose.ui.geometry.Rect(0f, 0f, w, h))
+        }
+        val d = density.density
+        val path = Path()
+        val hasTail = showTail && style != ThemePackBubbleStyle.ATELIER_BLUEPRINT && style != ThemePackBubbleStyle.ZEN_MANUSCRIPT
+        val tailW = if (hasTail) 6.5f * d else 0f
+        val bw = (w - tailW).coerceAtLeast(12f * d)
+
+        when (style) {
+            ThemePackBubbleStyle.ZEN_MANUSCRIPT -> {
+                val rL = min(4f * d, h * 0.25f)
+                val rR = min(10f * d, h * 0.35f)
+                path.moveTo(rL, 0f)
+                path.lineTo(w - rR, 0f)
+                path.quadraticTo(w, 0f, w, rR)
+                path.lineTo(w, h - rR)
+                path.quadraticTo(w, h, w - rR, h)
+                path.lineTo(rL, h)
+                path.quadraticTo(0f, h, 0f, h - rL)
+                path.lineTo(0f, rL)
+                path.quadraticTo(0f, 0f, rL, 0f)
+                path.close()
+            }
+
+            ThemePackBubbleStyle.ATELIER_BLUEPRINT -> {
+                val r = min(7f * d, min(w, h) * 0.26f)
+                val ch = min(6f * d, min(w, h) * 0.24f)
+                path.moveTo(r, 0f)
+                path.lineTo(w - r, 0f)
+                path.quadraticTo(w, 0f, w, r)
+                path.lineTo(w, h - ch)
+                path.lineTo(w - ch, h)
+                path.lineTo(r, h)
+                path.quadraticTo(0f, h, 0f, h - r)
+                path.lineTo(0f, r)
+                path.quadraticTo(0f, 0f, r, 0f)
+                path.close()
+            }
+
+            ThemePackBubbleStyle.WASHI_FOLIO -> {
+                val r = min(cornerDp.coerceIn(10, 16) * d, min(bw * 0.42f, h * 0.38f))
+                val rTL = min(5.5f * d, h * 0.22f)
+                val fold = if (!isDark) min(9.5f * d, min(bw * 0.28f, h * 0.30f)) else 0f
+                path.moveTo(rTL, 0f)
+                if (fold > 0f) {
+                    path.lineTo(bw - fold, 0f)
+                    path.lineTo(bw, fold)
+                } else {
+                    path.lineTo(bw - r, 0f)
+                    path.quadraticTo(bw, 0f, bw, r)
+                }
+                if (hasTail) {
+                    val tStart = min(11f * d, h * 0.34f)
+                    path.lineTo(bw, h - tStart)
+                    path.cubicTo(
+                        bw, h - 4.2f * d,
+                        bw + 3.0f * d, h - 1.4f * d,
+                        w - 0.3f * d, h - 0.5f * d,
+                    )
+                    path.cubicTo(
+                        bw + 2.2f * d, h + 0.5f * d,
+                        bw - 3.8f * d, h,
+                        (bw - 10f * d).coerceAtLeast(r), h,
+                    )
+                } else {
+                    path.lineTo(bw, h - r)
+                    path.quadraticTo(bw, h, bw - r, h)
+                }
+                path.lineTo(r, h)
+                path.quadraticTo(0f, h, 0f, h - r)
+                path.lineTo(0f, rTL)
+                path.quadraticTo(0f, 0f, rTL, 0f)
+                path.close()
+            }
+
+            ThemePackBubbleStyle.ORBIT_PRISM -> {
+                val cut = min(10.5f * d, min(bw * 0.30f, h * 0.32f))
+                val r = min(cornerDp.coerceIn(12, 18) * d, min(bw * 0.42f, h * 0.40f))
+                path.moveTo(cut, 0f)
+                path.lineTo(bw - r, 0f)
+                path.quadraticTo(bw, 0f, bw, r)
+                if (hasTail) {
+                    if (isDark) {
+                        // 夜间天文指挥舱：利落几何折角星标尾
+                        val tStart = min(10f * d, h * 0.32f)
+                        path.lineTo(bw, h - tStart)
+                        path.lineTo(w - 0.4f * d, h - 0.9f * d)
+                        path.quadraticTo(w, h, w - 1.8f * d, h)
+                        path.lineTo((bw - 8f * d).coerceAtLeast(r), h)
+                    } else {
+                        // 昼间星穹画室：流畅浮岛水滴尾
+                        val tStart = min(13f * d, h * 0.38f)
+                        path.lineTo(bw, h - tStart)
+                        path.cubicTo(
+                            bw, h - 5.2f * d,
+                            bw + 2.5f * d, h - 1.8f * d,
+                            w - 0.3f * d, h - 0.6f * d,
+                        )
+                        path.cubicTo(
+                            bw + 1.9f * d, h + 0.6f * d,
+                            bw - 4.0f * d, h - 0.3f * d,
+                            (bw - 9.5f * d).coerceAtLeast(r), h - 1.6f * d,
+                        )
+                        path.quadraticTo(
+                            (bw - 12f * d).coerceAtLeast(r), h,
+                            (bw - 16f * d).coerceAtLeast(r), h,
+                        )
+                    }
+                } else {
+                    path.lineTo(bw, h - r)
+                    path.quadraticTo(bw, h, bw - r, h)
+                }
+                path.lineTo(r, h)
+                path.quadraticTo(0f, h, 0f, h - r)
+                path.lineTo(0f, cut)
+                path.close()
+            }
+
+            ThemePackBubbleStyle.DEFAULT -> {
+                val r = min(cornerDp.coerceIn(16, 22) * d, min(bw * 0.46f, h * 0.48f))
+                path.moveTo(r, 0f)
+                path.lineTo(bw - r, 0f)
+                path.quadraticTo(bw, 0f, bw, r)
+                if (hasTail) {
+                    // 曲率连续现代 S 形气尾
+                    val tStart = min(14f * d, h * 0.40f)
+                    path.lineTo(bw, h - tStart)
+                    path.cubicTo(
+                        bw, h - 5.6f * d,
+                        bw + 2.3f * d, h - 1.8f * d,
+                        w - 0.3f * d, h - 0.7f * d,
+                    )
+                    path.cubicTo(
+                        bw + 1.6f * d, h + 0.5f * d,
+                        bw - 4.5f * d, h - 0.5f * d,
+                        (bw - 9.8f * d).coerceAtLeast(r), h - 2.4f * d,
+                    )
+                    path.quadraticTo(
+                        (bw - 13f * d).coerceAtLeast(r), h,
+                        (bw - 18f * d).coerceAtLeast(r), h,
+                    )
+                } else {
+                    path.lineTo(bw, h - r)
+                    path.quadraticTo(bw, h, bw - r, h)
+                }
+                path.lineTo(r, h)
+                path.quadraticTo(0f, h, 0f, h - r)
+                path.lineTo(0f, r)
+                path.quadraticTo(0f, 0f, r, 0f)
+                path.close()
+            }
+        }
+        return Outline.Generic(path)
+    }
+}
+
+/**
+ * 外部主题包可选自带的用户气泡边角微徽（`assets.bubbleCrest` / `darkAssets.bubbleCrest`）：
+ * 支持多色/单色 SVG（2x 超采样）与透明 PNG/WebP，挂于气泡左上缘角，App 内核零角色硬编码。
+ */
+@Composable
+fun ThemePackBubbleCrestBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 15.dp,
+) {
+    val active = LocalActiveThemePack.current ?: return
+    val model = active.effectiveBubbleCrestModel ?: return
+    val palette = LocalKeyCodePalette.current
+    ThemePackIconModelView(
+        model = model,
+        size = size,
+        tint = palette.accent,
+        tintMode = dev.keycode.app.ui.theme.ThemePackIconTintMode.AUTO,
+        contentDescription = null,
+        modifier = modifier,
+    )
+}
+
+/**
+ * 根据当前主题包（或无主题包默认态）生成精雕用户气泡轮廓。
  */
 fun resolveThemePackUserBubbleShape(
     active: ActiveThemePackState?,
     fallback: Shape,
+    isDarkFallback: Boolean = false,
 ): Shape {
-    if (active == null) return fallback
+    if (active == null) {
+        return SculptedUserBubbleShape(
+            style = ThemePackBubbleStyle.DEFAULT,
+            isDark = isDarkFallback,
+            cornerDp = 19,
+            showTail = true,
+        )
+    }
     val tokens = active.layoutTokens
     val resolvedCorner = (
         tokens.userBubbleCornerOverrideDp
             ?: (active.effectiveBubbleCornerDp + tokens.userBubbleCornerOffsetDp)
         ).coerceIn(6, 28)
-    val tail = if (tokens.userBubbleSymmetrical || !active.pack.manifest.bubble.asymmetricTail) {
-        resolvedCorner
-    } else {
-        (resolvedCorner / 3).coerceIn(4, 8)
-    }
-    return RoundedCornerShape(
-        topStart = resolvedCorner.dp,
-        topEnd = resolvedCorner.dp,
-        bottomStart = resolvedCorner.dp,
-        bottomEnd = tail.dp,
+    val showTail = !tokens.userBubbleSymmetrical && active.pack.manifest.bubble.asymmetricTail
+    return SculptedUserBubbleShape(
+        style = active.effectiveBubbleStyle,
+        isDark = active.isDark,
+        cornerDp = resolvedCorner,
+        showTail = showTail,
     )
 }
 

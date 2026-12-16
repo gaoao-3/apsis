@@ -48,16 +48,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import dev.keycode.app.ui.theme.CURATED_ACCENT_SWATCHES
 import dev.keycode.app.ui.theme.FontSizeStep
 import dev.keycode.app.ui.theme.FontWeightStep
+import dev.keycode.app.ui.theme.KeyCodeFontConfig
+import dev.keycode.app.ui.theme.KeyCodeFontManager
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ResolvedThemePack
 import dev.keycode.app.ui.theme.ThemePackLayoutArchetype
 import dev.keycode.app.ui.theme.ThemePackRepository
+import dev.keycode.app.ui.theme.UiFontPreset
+import dev.keycode.app.ui.theme.pickReadableInk
+import dev.keycode.app.ui.theme.shiftFontWeight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -132,9 +140,11 @@ fun ThemePackStudioDialog(
     var lineHeightMultiplier by remember(pack.id) { mutableStateOf(pack.manifest.typography.lineHeightMultiplier) }
     var letterSpacingEm by remember(pack.id) { mutableStateOf(pack.manifest.typography.letterSpacingEm) }
     var accentArgb by remember(pack.id) { mutableStateOf(pack.manifest.palette.accentArgb) }
+    var darkAccentArgb by remember(pack.id) { mutableStateOf(pack.manifest.darkPalette.accentArgb) }
     var bubbleCorner by remember(pack.id) { mutableFloatStateOf(pack.manifest.bubble.cornerDp.toFloat()) }
     var currentPack by remember(pack.id) { mutableStateOf(pack) }
     var busy by remember { mutableStateOf(false) }
+    val isDarkPreview = palette.canvas.luminance() < 0.25f
 
     val uiFontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -196,6 +206,7 @@ fun ThemePackStudioDialog(
                 lineHeightMultiplier = lineHeightMultiplier,
                 letterSpacingEm = letterSpacingEm,
                 clearBundledCodeFont = codeFontPreset != "custom" && currentPack.codeFontFile != null,
+                darkAccentArgb = darkAccentArgb,
             )
             busy = false
             res.onSuccess { updated ->
@@ -233,6 +244,100 @@ fun ThemePackStudioDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // 实时迷你预览卡：即时预览强调色、气泡圆角、问候语与字重/字体预设
+                val previewAccent = Color(
+                    (if (isDarkPreview) (darkAccentArgb ?: accentArgb) else (accentArgb ?: darkAccentArgb))
+                        ?: 0xFF346BF1L,
+                )
+                val previewOnAccent = remember(previewAccent) { pickReadableInk(previewAccent) }
+                val previewFontFamily = remember(fontPreset, currentPack.uiFontFile, context) {
+                    val presetEnum = when {
+                        fontPreset == "custom" && currentPack.uiFontFile != null -> UiFontPreset.CUSTOM
+                        fontPreset.isNotBlank() -> UiFontPreset.fromKey(fontPreset)
+                        else -> UiFontPreset.SYSTEM
+                    }
+                    KeyCodeFontManager.resolveUiFontFamily(
+                        KeyCodeFontConfig(
+                            uiPreset = presetEnum,
+                            customUiFontPath = currentPack.uiFontFile?.absolutePath.orEmpty(),
+                        ),
+                        context,
+                    )
+                }
+                val previewCorner = bubbleCorner.roundToInt().coerceIn(6, 28)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.chrome)
+                        .border(0.85.dp, previewAccent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = name.ifBlank { "未命名主题" },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = previewFontFamily,
+                                fontWeight = shiftFontWeight(FontWeight.SemiBold, weightOffset ?: 0),
+                            ),
+                            color = previewAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = layout.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedText,
+                        )
+                    }
+                    Text(
+                        text = homeGreeting.ifBlank { "展卷落墨，今日构建何物？" },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = previewFontFamily,
+                            fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset ?: 0),
+                            letterSpacing = (letterSpacingEm ?: 0f).em,
+                        ),
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(
+                                    RoundedCornerShape(
+                                        topStart = previewCorner.dp,
+                                        topEnd = previewCorner.dp,
+                                        bottomStart = previewCorner.dp,
+                                        bottomEnd = (previewCorner / 3).coerceIn(4, 8).dp,
+                                    ),
+                                )
+                                .background(previewAccent)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = composerHint.ifBlank { "气泡与强调色实时预览" },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = previewFontFamily,
+                                    fontWeight = shiftFontWeight(FontWeight.Normal, weightOffset ?: 0),
+                                ),
+                                color = previewOnAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -291,8 +396,8 @@ fun ThemePackStudioDialog(
                     }
                 }
 
-                // 强调色色板
-                Text("包内主强调色", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                // 强调色色板（日间 + 夜间双模独立配色）
+                Text("日间主强调色", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -312,6 +417,30 @@ fun ThemePackStudioDialog(
                                     shape = CircleShape,
                                 )
                                 .clickable { accentArgb = argb },
+                        )
+                    }
+                }
+
+                Text("夜间主强调色", style = MaterialTheme.typography.labelMedium, color = palette.foreground)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CURATED_ACCENT_SWATCHES.forEach { (_, argb) ->
+                        val picked = darkAccentArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(
+                                    width = if (picked) 2.5.dp else 1.dp,
+                                    color = if (picked) palette.foreground else palette.border,
+                                    shape = CircleShape,
+                                )
+                                .clickable { darkAccentArgb = argb },
                         )
                     }
                 }

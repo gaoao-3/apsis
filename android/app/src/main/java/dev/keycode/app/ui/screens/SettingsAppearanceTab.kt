@@ -1,16 +1,32 @@
 package dev.keycode.app.ui.screens
 
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -20,6 +36,7 @@ import dev.keycode.app.service.DisplayFrameRateController
 import dev.keycode.app.service.FrameRateMode
 import dev.keycode.app.ui.components.ThemeModeSelector
 import dev.keycode.app.ui.components.ThemePackWorkshopSection
+import dev.keycode.app.ui.theme.CURATED_ACCENT_SWATCHES
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -34,6 +51,7 @@ internal fun AppearanceTab(
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val peakHzBadge = remember(context) { DisplayFrameRateController.formatPeakHzBadge(context) }
+    val packOwnsPalette = prefs.activeThemePackId.isNotBlank() && prefs.themePackApplyPalette
 
     Column(
         modifier = Modifier
@@ -42,7 +60,7 @@ internal fun AppearanceTab(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Section 1: 基础外观模式（仅保留 跟随系统 / 浅色 / 深色）
+        // Section 1: 基础外观模式（跟随系统 / 浅色 / 深色）
         SectionCard("外观模式") {
             ThemeModeSelector(
                 themeMode = prefs.themeMode,
@@ -51,14 +69,136 @@ internal fun AppearanceTab(
             )
         }
 
-        // Section 2~4: 子主题包画廊 + 素材与图标定制 + 布局与观感微调（内部按模块分卡展示）
+        // Section 2: 子主题包画廊 + 3 分区定制卡片（快捷联动 / 布局氛围 / 壁纸图标）
         ThemePackWorkshopSection(
             prefs = prefs,
             scope = scope,
             store = store,
         )
 
-        // Section 5: 显示与刷新率调度
+        // Section 3: 配色与护眼增强（无主题包色板时开放动态取色与强调色；深色 OLED 纯黑与高对比度全局生效）
+        SectionCard(
+            title = "配色与护眼增强",
+            trailingLabel = if (packOwnsPalette) "全局护眼" else "基础配色",
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (!packOwnsPalette) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("系统动态取色 (Material You)", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+                                Text("跟随手机桌面壁纸自动生成基础色板", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                            }
+                            Switch(
+                                checked = prefs.dynamicColors,
+                                onCheckedChange = { enabled ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch { store.prefs.setDynamicColors(enabled) }
+                                },
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("强调色覆盖", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+                            if (prefs.accentOverrideArgb != null) {
+                                Text(
+                                    text = "恢复默认",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            scope.launch { store.prefs.setAccentOverrideArgb(null) }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CURATED_ACCENT_SWATCHES.forEach { (_, argb) ->
+                                val picked = prefs.accentOverrideArgb == argb
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(
+                                            width = if (picked) 2.5.dp else 1.dp,
+                                            color = if (picked) palette.foreground else palette.border,
+                                            shape = CircleShape,
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            scope.launch {
+                                                store.prefs.setAccentOverrideArgb(if (picked) null else argb)
+                                            }
+                                        },
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = palette.separator.copy(alpha = 0.55f))
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("深色 OLED 纯黑底色", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+                        Text("夜间模式使用真黑画布，提升 AMOLED 省电与对比观感", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                    }
+                    Switch(
+                        checked = prefs.oledPureBlack,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setOledPureBlack(enabled) }
+                        },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("高对比度文字与边框", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+                        Text("强化正文、次级说明与卡片描边锐度，强光下更易读", style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+                    }
+                    Switch(
+                        checked = prefs.contrastBoost > 0.1f,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.prefs.setContrastBoost(if (enabled) 0.55f else 0f) }
+                        },
+                    )
+                }
+            }
+        }
+
+        // Section 4: 显示与刷新率调度
         SectionCard(title = "显示与刷新率", trailingLabel = peakHzBadge) {
             Column(
                 modifier = Modifier.padding(14.dp),

@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M12 5v5M12 14v5M5 12h5M14 12h5"/>
-  <polygon points="12,9.8 14.2,12 12,14.2 9.8,12" fill="currentColor" stroke="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Washi Joinery Plus: traditional kumiko cross with subtle inner diamond -->
+  <path d="M12 4.8v4.8M12 14.4v4.8M4.8 12h4.8M14.4 12h4.8"/>
+  <polygon points="12,9.2 14.8,12 12,14.8 9.2,12" fill="currentColor" fill-opacity="0.22"/>
 </svg>

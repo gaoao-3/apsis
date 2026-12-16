@@ -2,11 +2,14 @@ package dev.keycode.app.ui.theme
 
 import android.app.Activity
 import android.content.res.Configuration
+import android.os.Build
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -92,65 +95,98 @@ fun KeyCodeTheme(
         ThemeMode.SYSTEM -> systemDark
     }
     val context = LocalContext.current
-    // 仅保留基础浅色与基础深色；若启用了子主题包并开启色板同步，则叠加子主题包昼夜色板。
-    val basePalette = staticPalette(ThemePreset.T3_CODE, isDark)
-    val palette = if (activeThemePack != null && activeThemePack.overrides.applyPalette) {
-        applyThemePackPalette(basePalette, activeThemePack.pack.manifest, isDark)
+    val packApplyPalette = activeThemePack != null && activeThemePack.overrides.applyPalette
+    val dynamicScheme = if (!packApplyPalette && dynamicColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else {
-        basePalette
+        null
     }
-    val scheme = if (isDark) {
-        darkColorScheme(
-            primary = palette.accent,
-            onPrimary = palette.onAccent,
-            primaryContainer = palette.accentSoft,
-            onPrimaryContainer = palette.onAccentSoft,
-            secondary = palette.accent,
-            onSecondary = palette.onAccent,
-            secondaryContainer = palette.accentSoft,
-            onSecondaryContainer = palette.onAccentSoft,
-            background = palette.canvas,
-            onBackground = palette.foreground,
-            surface = palette.chrome,
-            onSurface = palette.foreground,
-            surfaceVariant = palette.cardAlt,
-            onSurfaceVariant = palette.mutedText,
-            surfaceContainer = palette.card,
-            surfaceContainerLow = palette.chrome,
-            surfaceContainerHigh = palette.cardAlt,
-            surfaceContainerHighest = palette.groupedCard,
-            outline = palette.border,
-            outlineVariant = palette.separator,
-            error = palette.danger,
-            errorContainer = palette.dangerSoft,
-            onErrorContainer = palette.onDangerSoft,
-        )
-    } else {
-        lightColorScheme(
-            primary = palette.accent,
-            onPrimary = palette.onAccent,
-            primaryContainer = palette.accentSoft,
-            onPrimaryContainer = palette.onAccentSoft,
-            secondary = palette.accent,
-            onSecondary = palette.onAccent,
-            secondaryContainer = palette.accentSoft,
-            onSecondaryContainer = palette.onAccentSoft,
-            background = palette.canvas,
-            onBackground = palette.foreground,
-            surface = palette.chrome,
-            onSurface = palette.foreground,
-            surfaceVariant = palette.cardAlt,
-            onSurfaceVariant = palette.mutedText,
-            surfaceContainer = palette.card,
-            surfaceContainerLow = palette.chrome,
-            surfaceContainerHigh = palette.cardAlt,
-            surfaceContainerHighest = palette.groupedCard,
-            outline = palette.border,
-            outlineVariant = palette.separator,
-            error = palette.danger,
-            errorContainer = palette.dangerSoft,
-            onErrorContainer = palette.onDangerSoft,
-        )
+    val palette = androidx.compose.runtime.remember(
+        isDark,
+        themePreset,
+        dynamicScheme,
+        themeOptions,
+        activeThemePack?.pack?.manifest,
+        packApplyPalette,
+    ) {
+        val basePalette = when {
+            dynamicScheme != null -> dynamicPalette(dynamicScheme, isDark)
+            else -> staticPalette(themePreset, isDark, themeOptions.customAccentArgb)
+        }
+        val withPack = if (packApplyPalette && activeThemePack != null) {
+            applyThemePackPalette(basePalette, activeThemePack.pack.manifest, isDark)
+        } else {
+            basePalette
+        }
+        // 子主题包接管色板时，仍尊重用户的 OLED 纯黑与对比度增强无障碍设置；未接管时应用全部基础定制项。
+        val effectiveOptions = if (packApplyPalette) {
+            KeyCodeThemeOptions(
+                contrastBoost = themeOptions.contrastBoost,
+                oledPureBlack = themeOptions.oledPureBlack,
+            )
+        } else {
+            themeOptions
+        }
+        if (effectiveOptions.hasAdvancedOverrides) {
+            applyThemeCustomization(withPack, effectiveOptions, isDark)
+        } else {
+            withPack
+        }
+    }
+    val scheme = androidx.compose.runtime.remember(palette, isDark) {
+        if (isDark) {
+            darkColorScheme(
+                primary = palette.accent,
+                onPrimary = palette.onAccent,
+                primaryContainer = palette.accentSoft,
+                onPrimaryContainer = palette.onAccentSoft,
+                secondary = palette.accent,
+                onSecondary = palette.onAccent,
+                secondaryContainer = palette.accentSoft,
+                onSecondaryContainer = palette.onAccentSoft,
+                background = palette.canvas,
+                onBackground = palette.foreground,
+                surface = palette.chrome,
+                onSurface = palette.foreground,
+                surfaceVariant = palette.cardAlt,
+                onSurfaceVariant = palette.mutedText,
+                surfaceContainer = palette.card,
+                surfaceContainerLow = palette.chrome,
+                surfaceContainerHigh = palette.cardAlt,
+                surfaceContainerHighest = palette.groupedCard,
+                outline = palette.border,
+                outlineVariant = palette.separator,
+                error = palette.danger,
+                errorContainer = palette.dangerSoft,
+                onErrorContainer = palette.onDangerSoft,
+            )
+        } else {
+            lightColorScheme(
+                primary = palette.accent,
+                onPrimary = palette.onAccent,
+                primaryContainer = palette.accentSoft,
+                onPrimaryContainer = palette.onAccentSoft,
+                secondary = palette.accent,
+                onSecondary = palette.onAccent,
+                secondaryContainer = palette.accentSoft,
+                onSecondaryContainer = palette.onAccentSoft,
+                background = palette.canvas,
+                onBackground = palette.foreground,
+                surface = palette.chrome,
+                onSurface = palette.foreground,
+                surfaceVariant = palette.cardAlt,
+                onSurfaceVariant = palette.mutedText,
+                surfaceContainer = palette.card,
+                surfaceContainerLow = palette.chrome,
+                surfaceContainerHigh = palette.cardAlt,
+                surfaceContainerHighest = palette.groupedCard,
+                outline = palette.border,
+                outlineVariant = palette.separator,
+                error = palette.danger,
+                errorContainer = palette.dangerSoft,
+                onErrorContainer = palette.onDangerSoft,
+            )
+        }
     }
 
     val view = LocalView.current

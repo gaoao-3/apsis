@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <rect x="4" y="5" width="16" height="14" rx="2.8"/>
-  <path d="M8 10l2.8 2.2L8 14.4M12.8 14.5H16"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Washi Study Console: clean wooden frame with crisp command prompt -->
+  <rect x="4.2" y="5" width="15.6" height="14" rx="3" fill="currentColor" fill-opacity="0.14"/>
+  <path d="M8.2 9.8l2.8 2.2-2.8 2.2M12.6 14.4h3.2"/>
 </svg>

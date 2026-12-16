@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M5 7h14"/>
-  <path d="M5 12h6M16 12h3"/>
-  <polygon points="13.5,9.8 14.3,11.2 15.7,12 14.3,12.8 13.5,14.2 12.7,12.8 11.3,12 12.7,11.2" fill="currentColor" stroke="none"/>
-  <path d="M5 17h14"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Orbit Starlight Menu: orbital tracks punctuated by four-point North star -->
+  <path d="M4.5 7.2h15"/>
+  <path d="M4.5 12h5.8M16.2 12h3.3"/>
+  <polygon points="13.2,9.6 14.1,11.1 15.6,12 14.1,12.9 13.2,14.4 12.3,12.9 10.8,12 12.3,11.1" fill="currentColor" stroke="none"/>
+  <path d="M4.5 16.8h15"/>
 </svg>

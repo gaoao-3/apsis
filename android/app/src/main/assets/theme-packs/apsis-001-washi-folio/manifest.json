@@ -45,6 +45,7 @@
     "bgAlpha": 0.42
   },
   "bubble": {
+    "style": "WASHI_FOLIO",
     "cornerDp": 16,
     "asymmetricTail": true,
     "bgAlpha": 0.36,

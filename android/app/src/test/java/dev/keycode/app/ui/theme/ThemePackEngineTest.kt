@@ -648,22 +648,50 @@ class ThemePackEngineTest {
         assertTrue(zen.useZenManuscript)
         assertFalse(zen.useRightThumbRail)
 
-        // ActiveThemePackState 覆盖切换与安全窗比例缩放
+        // ActiveThemePackState 覆盖切换与安全窗比例缩放（数值参数一律由主题包 manifest 提供）
         val resolved = ResolvedThemePack(
-            manifest = ThemePackManifest(id = "layout-test", name = "Layout", layoutArchetype = "FOLIO_STAGE"),
+            manifest = ThemePackManifest(
+                id = "layout-test",
+                name = "Layout",
+                layoutArchetype = "FOLIO_STAGE",
+                stage = ThemePackStageSpec(topSafeDp = 120, scrimAlpha = 0.14f, cardAlpha = 0.88f),
+                bubble = ThemePackBubbleSpec(cornerDp = 22),
+                composer = ThemePackComposerSpec(bgAlpha = 0.45f),
+            ),
             isBuiltIn = false,
         )
         val defaultState = ActiveThemePackState(
             pack = resolved,
-            overrides = ThemePackOverrides(topSafeDp = 120, layoutOverride = ""),
+            overrides = ThemePackOverrides(
+                topSafeDp = 40,
+                scrimAlpha = 0.40f,
+                cardAlpha = 0.65f,
+                bubbleCornerDp = 8,
+                composerBgAlpha = 0.10f,
+                layoutOverride = "",
+            ),
         )
-        val orbitState = defaultState.copy(
+        assertEquals(120, defaultState.effectiveTopSafeDp)
+        assertEquals(0.14f, defaultState.effectiveScrimAlpha, 0.001f)
+        assertEquals(0.88f, defaultState.effectiveCardAlpha, 0.001f)
+        assertEquals(22, defaultState.effectiveBubbleCornerDp)
+        assertEquals(0.45f, defaultState.effectiveComposerBgAlpha, 0.001f)
+        val orbitPack = ResolvedThemePack(
+            manifest = resolved.manifest.copy(layoutArchetype = "ORBIT_FLOAT"),
+            isBuiltIn = false,
+        )
+        val atelierPack = ResolvedThemePack(
+            manifest = resolved.manifest.copy(layoutArchetype = "ATELIER_RAIL"),
+            isBuiltIn = false,
+        )
+        // 即使 overrides 带旧版 layoutOverride，布局骨架也严格绑定于主题包 manifest
+        val staleOverrideState = defaultState.copy(
             overrides = defaultState.overrides.copy(layoutOverride = "ORBIT_FLOAT"),
         )
-        val atelierState = defaultState.copy(
-            overrides = defaultState.overrides.copy(layoutOverride = "ATELIER_RAIL"),
-        )
+        val orbitState = ActiveThemePackState(pack = orbitPack, overrides = ThemePackOverrides())
+        val atelierState = ActiveThemePackState(pack = atelierPack, overrides = ThemePackOverrides())
         assertEquals(ThemePackLayoutArchetype.FOLIO_STAGE, defaultState.effectiveLayout)
+        assertEquals(ThemePackLayoutArchetype.FOLIO_STAGE, staleOverrideState.effectiveLayout)
         assertEquals(120, defaultState.effectiveScaledTopSafeDp)
         assertEquals(ThemePackLayoutArchetype.ORBIT_FLOAT, orbitState.effectiveLayout)
         assertTrue(orbitState.effectiveScaledTopSafeDp > 140)
@@ -771,5 +799,142 @@ class ThemePackEngineTest {
         assertEquals("ttc", KeyCodeFontManager.detectFontExtension(byteArrayOf('t'.code.toByte(), 't'.code.toByte(), 'c'.code.toByte(), 'f'.code.toByte())))
         assertEquals("ttf", KeyCodeFontManager.detectFontExtension(byteArrayOf(0x00, 0x01, 0x00, 0x00)))
         assertNull(KeyCodeFontManager.detectFontExtension(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte())))
+    }
+
+    @Test
+    fun applyThemePackPalette_enforcesWcagReadabilityOnLowContrastPacks() {
+        val lightBase = staticPalette(dev.keycode.app.data.ThemePreset.T3_CODE, dark = false)
+        val darkBase = staticPalette(dev.keycode.app.data.ThemePreset.T3_CODE, dark = true)
+
+        // 浅色主题配极浅灰强调色与极浅文字 -> 自动拉升至可读 WCAG 对比度
+        val lowContrastLight = ThemePackManifest(
+            id = "low-light",
+            name = "Low Light",
+            palette = ThemePackPaletteSpec(
+                canvasArgb = 0xFFFFFFFFL,
+                cardArgb = 0xFFFAFAFAL,
+                fgArgb = 0xFFCCCCCCL,
+                mutedArgb = 0xFFDDDDDDL,
+                accentArgb = 0xFFE5E7EBL,
+                userBgArgb = 0xFFEEEEEE,
+                userFgArgb = 0xFFFFFFFFL,
+            ),
+        )
+        val mergedLight = applyThemePackPalette(lightBase, lowContrastLight, isDark = false)
+        assertTrue(wcagContrastRatio(mergedLight.foreground, mergedLight.card) >= 6.4f)
+        assertTrue(wcagContrastRatio(mergedLight.accent, mergedLight.card) >= 3.3f)
+        assertTrue(wcagContrastRatio(mergedLight.onAccent, mergedLight.accent) >= 4.5f)
+        assertTrue(wcagContrastRatio(mergedLight.userBubbleText, mergedLight.userBubble) >= 4.4f)
+        assertTrue(wcagContrastRatio(mergedLight.onAccentSoft, mergedLight.accentSoft) >= 4.4f)
+
+        // 深色主题配极暗强调色与暗文字 -> 自动提亮至可读对比度
+        val lowContrastDark = ThemePackManifest(
+            id = "low-dark",
+            name = "Low Dark",
+            darkPalette = ThemePackPaletteSpec(
+                canvasArgb = 0xFF0A0A0CL,
+                cardArgb = 0xFF141418L,
+                fgArgb = 0xFF282830L,
+                accentArgb = 0xFF1E2235L,
+                userBgArgb = 0xFF1B1B22L,
+                userFgArgb = 0xFF222228L,
+            ),
+        )
+        val mergedDark = applyThemePackPalette(darkBase, lowContrastDark, isDark = true)
+        assertTrue(wcagContrastRatio(mergedDark.foreground, mergedDark.card) >= 6.4f)
+        assertTrue(wcagContrastRatio(mergedDark.accent, mergedDark.card) >= 3.3f)
+        assertTrue(wcagContrastRatio(mergedDark.onAccent, mergedDark.accent) >= 4.5f)
+        assertTrue(wcagContrastRatio(mergedDark.userBubbleText, mergedDark.userBubble) >= 4.4f)
+    }
+
+    @Test
+    fun bubbleStyleCrestAndNineSliceSpec_roundTripAndRemainCharacterAgnostic() {
+        val raw = """
+            {
+              "id": "custom-external-pack",
+              "name": "External Pack",
+              "layoutArchetype": "FOLIO_STAGE",
+              "bubble": {
+                "style": "ORBIT_PRISM",
+                "cornerDp": 16,
+                "sliceInsetsDp": 22
+              },
+              "assets": {
+                "bubbleCrest": "assets/bubble_crest.svg"
+              },
+              "darkAssets": {
+                "bubbleCrest": "assets/dark/bubble_crest.svg"
+              }
+            }
+        """.trimIndent()
+        val parsed = parseThemePackManifestJson(raw, fallbackId = "fb")
+        assertEquals("ORBIT_PRISM", parsed.bubble.style)
+        assertEquals(22, parsed.bubble.sliceInsetsDp)
+        assertEquals("assets/bubble_crest.svg", parsed.assets.bubbleCrest)
+        assertEquals("assets/dark/bubble_crest.svg", parsed.darkAssets.bubbleCrest)
+
+        val reparsed = parseThemePackManifestJson(serializeThemePackManifestJson(parsed), fallbackId = "fb2")
+        assertEquals("ORBIT_PRISM", reparsed.bubble.style)
+        assertEquals(22, reparsed.bubble.sliceInsetsDp)
+        assertEquals("assets/bubble_crest.svg", reparsed.assets.bubbleCrest)
+        assertEquals("assets/dark/bubble_crest.svg", reparsed.darkAssets.bubbleCrest)
+
+        val crestCandidates = optionalSlotCandidateRelativePaths(ThemePackSlot.BUBBLE_CREST)
+        assertTrue("bubble_crest.svg" in crestCandidates)
+        assertTrue("assets/bubble_crest.png" in crestCandidates)
+
+        fun stateOf(
+            manifest: ThemePackManifest,
+            isDark: Boolean = false,
+            crestModel: Any? = null,
+            darkCrestModel: Any? = null,
+        ) = ActiveThemePackState(
+            pack = ResolvedThemePack(
+                manifest = manifest,
+                isBuiltIn = false,
+                bubbleCrestModel = crestModel,
+                darkBubbleCrestModel = darkCrestModel,
+            ),
+            overrides = ThemePackOverrides(),
+            isDark = isDark,
+        )
+
+        // 1. 显式 manifest.bubble.style 优先，且昼夜 bubbleCrest 独立切换
+        val lightWithCrest = stateOf(parsed, isDark = false, crestModel = "light_crest.svg", darkCrestModel = "dark_crest.svg")
+        val darkWithCrest = stateOf(parsed, isDark = true, crestModel = "light_crest.svg", darkCrestModel = "dark_crest.svg")
+        assertEquals(ThemePackBubbleStyle.ORBIT_PRISM, lightWithCrest.effectiveBubbleStyle)
+        assertEquals("light_crest.svg", lightWithCrest.effectiveBubbleCrestModel)
+        assertEquals("dark_crest.svg", darkWithCrest.effectiveBubbleCrestModel)
+
+        // 2. 内置主题包与 4 大通用骨架自动匹配
+        assertEquals(
+            ThemePackBubbleStyle.WASHI_FOLIO,
+            stateOf(ThemePackManifest(id = "apsis-001-washi-folio", name = "Washi")).effectiveBubbleStyle,
+        )
+        assertEquals(
+            ThemePackBubbleStyle.ORBIT_PRISM,
+            stateOf(ThemePackManifest(id = "apsis-002-orbit-starlight", name = "Orbit")).effectiveBubbleStyle,
+        )
+        assertEquals(
+            ThemePackBubbleStyle.ATELIER_BLUEPRINT,
+            stateOf(ThemePackManifest(id = "studio", name = "Atelier", layoutArchetype = "ATELIER_RAIL")).effectiveBubbleStyle,
+        )
+        assertEquals(
+            ThemePackBubbleStyle.ZEN_MANUSCRIPT,
+            stateOf(ThemePackManifest(id = "zen", name = "Zen", layoutArchetype = "ZEN_SCROLL")).effectiveBubbleStyle,
+        )
+
+        // 3. 外部包即便带 SPIRIT_ORBS / SAKURA / FIREFLIES 氛围，也严格走通用骨架形制，绝不硬编码猜测角色
+        assertEquals(
+            ThemePackBubbleStyle.WASHI_FOLIO,
+            stateOf(
+                ThemePackManifest(
+                    id = "external-anime-pack",
+                    name = "External Anime",
+                    layoutArchetype = "FOLIO_STAGE",
+                    environment = ThemePackEnvironmentSpec(atmosphere = "SAKURA", darkAtmosphere = "SPIRIT_ORBS"),
+                ),
+            ).effectiveBubbleStyle,
+        )
     }
 }

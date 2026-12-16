@@ -40,12 +40,13 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * 子主题包渲染槽位：覆盖主界面、聊天页、侧滑栏、顶栏、用户气泡、底栏、扒栏挂件与 AI 头像共 8 大槽位。
+ * 子主题包渲染槽位：覆盖主界面、聊天页、侧滑栏、顶栏、用户气泡、气泡角标、底栏、扒栏挂件与 AI 头像共 9 大槽位。
  */
 enum class ThemePackSlot(val key: String, val label: String, val fileName: String, val optional: Boolean = false) {
     HOME_BG("homeBg", "主界面壁纸", "home_bg.webp"),
@@ -53,6 +54,7 @@ enum class ThemePackSlot(val key: String, val label: String, val fileName: Strin
     DRAWER_BG("drawerBg", "侧滑栏壁纸", "drawer_bg.webp"),
     TOPBAR_BG("topbarBg", "顶栏胶囊", "topbar_bg.webp", optional = true),
     USER_BUBBLE_BG("userBubbleBg", "用户气泡", "user_bubble_bg.webp", optional = true),
+    BUBBLE_CREST("bubbleCrest", "气泡角标", "bubble_crest.png", optional = true),
     COMPOSER_BG("composerBg", "底栏背景", "composer_bg.webp", optional = true),
     COMPOSER_PEEK("composerPeek", "扒栏挂件", "composer_peek.png", optional = true),
     AI_AVATAR("aiAvatar", "AI 头像", "ai_avatar.webp"),
@@ -498,12 +500,42 @@ data class ThemePackComposerSpec(
     val peekHeightDp: Int = 58,
 )
 
+/**
+ * 聊天气泡通用内置视觉形制（零角色硬编码，5 套通用骨架/原生语言，均由 120Hz 原生 GPU Canvas 矢量绘出）：
+ * - DEFAULT：液态轻棱 · 20dp 鹅卵石轮廓 + S 曲率连续现代气尾
+ * - WASHI_FOLIO：画卷折笺 · 昼微折纸角与书斋细框 / 夜柔光与细雨微丝
+ * - ORBIT_PRISM：星仪棱镜 · 昼45°切角四芒星 / 夜双切角天文舱窗与星轨弧
+ * - ATELIER_BLUEPRINT：工程蓝图 · 建筑小方角 + 右侧 3dp 标尺 + 制图微准星
+ * - ZEN_MANUSCRIPT：禅意批注 · 无气泡通栏手稿批注块 + 左侧渐变墨韵引线
+ *
+ * 角色专属装饰（如红伞、刀穗、蝴蝶结等）一律通过主题包自有 `bubbleCrest`（SVG/PNG 角标）或
+ * `userBubbleBg` + `sliceInsetsDp`（真 9-Slice 九宫格皮肤）外置提供，不在 App 内核硬编码。
+ */
+enum class ThemePackBubbleStyle(val key: String, val label: String) {
+    DEFAULT("DEFAULT", "液态轻棱"),
+    WASHI_FOLIO("WASHI_FOLIO", "画卷折笺"),
+    ORBIT_PRISM("ORBIT_PRISM", "星仪棱镜"),
+    ATELIER_BLUEPRINT("ATELIER_BLUEPRINT", "工程蓝图"),
+    ZEN_MANUSCRIPT("ZEN_MANUSCRIPT", "禅意批注"),
+    ;
+
+    companion object {
+        fun fromKeyOrNull(raw: String?): ThemePackBubbleStyle? {
+            val clean = raw?.trim()?.uppercase() ?: return null
+            if (clean.isEmpty()) return null
+            return entries.firstOrNull { it.key == clean }
+        }
+    }
+}
+
 @Immutable
 data class ThemePackBubbleSpec(
     val cornerDp: Int = 18,
     val asymmetricTail: Boolean = true,
     val bgAlpha: Float = 0.42f,
     val borderArgb: Long? = null,
+    val style: String = "",
+    val sliceInsetsDp: Int = 0,
 )
 
 @Immutable
@@ -538,6 +570,7 @@ data class ThemePackAssetsSpec(
     val drawerBg: String? = null,
     val topbarBg: String? = null,
     val userBubbleBg: String? = null,
+    val bubbleCrest: String? = null,
     val composerBg: String? = null,
     val composerPeek: String? = null,
     val aiAvatar: String? = null,
@@ -547,11 +580,11 @@ data class ThemePackAssetsSpec(
 ) {
     val hasAnyAsset: Boolean
         get() = homeBg != null || chatBg != null || drawerBg != null ||
-            topbarBg != null || userBubbleBg != null || composerBg != null ||
-            composerPeek != null || aiAvatar != null || aiAvatarAlt != null
+            topbarBg != null || userBubbleBg != null || bubbleCrest != null ||
+            composerBg != null || composerPeek != null || aiAvatar != null || aiAvatarAlt != null
 
     fun allPaths(): List<String> = listOfNotNull(
-        homeBg, chatBg, drawerBg, topbarBg, userBubbleBg,
+        homeBg, chatBg, drawerBg, topbarBg, userBubbleBg, bubbleCrest,
         composerBg, composerPeek, aiAvatar, aiAvatarAlt, uiFont, codeFont,
     )
 }
@@ -624,6 +657,7 @@ data class ResolvedThemePack(
     val drawerBgModel: Any? = null,
     val topbarBgModel: Any? = null,
     val userBubbleBgModel: Any? = null,
+    val bubbleCrestModel: Any? = null,
     val composerBgModel: Any? = null,
     val composerPeekModel: Any? = null,
     val aiAvatarModel: Any? = null,
@@ -633,6 +667,7 @@ data class ResolvedThemePack(
     val darkDrawerBgModel: Any? = null,
     val darkTopbarBgModel: Any? = null,
     val darkUserBubbleBgModel: Any? = null,
+    val darkBubbleCrestModel: Any? = null,
     val darkComposerBgModel: Any? = null,
     val darkComposerPeekModel: Any? = null,
     val darkAiAvatarModel: Any? = null,
@@ -714,6 +749,7 @@ data class ResolvedThemePack(
                 ThemePackSlot.DRAWER_BG -> darkDrawerBgModel ?: darkChatBgModel ?: darkHomeBgModel
                 ThemePackSlot.TOPBAR_BG -> darkTopbarBgModel
                 ThemePackSlot.USER_BUBBLE_BG -> darkUserBubbleBgModel
+                ThemePackSlot.BUBBLE_CREST -> darkBubbleCrestModel
                 ThemePackSlot.COMPOSER_BG -> darkComposerBgModel
                 ThemePackSlot.COMPOSER_PEEK -> darkComposerPeekModel
                 ThemePackSlot.AI_AVATAR ->
@@ -727,6 +763,7 @@ data class ResolvedThemePack(
             ThemePackSlot.DRAWER_BG -> drawerBgModel ?: chatBgModel ?: homeBgModel ?: darkDrawerBgModel
             ThemePackSlot.TOPBAR_BG -> topbarBgModel ?: darkTopbarBgModel
             ThemePackSlot.USER_BUBBLE_BG -> userBubbleBgModel ?: darkUserBubbleBgModel
+            ThemePackSlot.BUBBLE_CREST -> bubbleCrestModel ?: darkBubbleCrestModel
             ThemePackSlot.COMPOSER_BG -> composerBgModel ?: darkComposerBgModel
             ThemePackSlot.COMPOSER_PEEK -> composerPeekModel ?: darkComposerPeekModel
             ThemePackSlot.AI_AVATAR ->
@@ -767,6 +804,10 @@ data class ActiveThemePackState(
 
     val effectiveUserBubbleBgModel: Any?
         get() = pack.modelFor(ThemePackSlot.USER_BUBBLE_BG, isDark = isDark)
+
+    /** 外部主题包可选自带的气泡边角徽标（SVG / PNG，支持昼夜双模独立配置）。 */
+    val effectiveBubbleCrestModel: Any?
+        get() = pack.modelFor(ThemePackSlot.BUBBLE_CREST, isDark = isDark)
 
     val effectiveComposerBgModel: Any?
         get() = pack.modelFor(ThemePackSlot.COMPOSER_BG, isDark = isDark)
@@ -825,34 +866,52 @@ data class ActiveThemePackState(
     val effectiveDrawerBrand: String?
         get() = pack.manifest.copyFor(isDark).drawerBrand.takeIf { it.isNotBlank() }
 
+    /** 布局骨架严格与主题包绑定，由主题包 manifest 直接决定。 */
     val effectiveLayout: ThemePackLayoutArchetype
-        get() = if (overrides.layoutOverride.isNotBlank()) {
-            ThemePackLayoutArchetype.fromKey(overrides.layoutOverride)
-        } else {
-            pack.manifest.resolvedLayout
-        }
+        get() = pack.manifest.resolvedLayout
 
     val layoutTokens: ThemePackLayoutTokens
         get() = effectiveLayout.layoutTokens()
 
+    /** 仅按 manifest 显式气泡形制、官方内置主题包 ID 与绑定骨架解析通用气泡风格（绝不按氛围猜测外部角色）。 */
+    val effectiveBubbleStyle: ThemePackBubbleStyle
+        get() {
+            ThemePackBubbleStyle.fromKeyOrNull(pack.manifest.bubble.style)?.let { return it }
+            return when {
+                pack.id == "apsis-001-washi-folio" -> ThemePackBubbleStyle.WASHI_FOLIO
+                pack.id == "apsis-002-orbit-starlight" -> ThemePackBubbleStyle.ORBIT_PRISM
+                effectiveLayout == ThemePackLayoutArchetype.ATELIER_RAIL -> ThemePackBubbleStyle.ATELIER_BLUEPRINT
+                effectiveLayout == ThemePackLayoutArchetype.ZEN_SCROLL -> ThemePackBubbleStyle.ZEN_MANUSCRIPT
+                effectiveLayout == ThemePackLayoutArchetype.ORBIT_FLOAT -> ThemePackBubbleStyle.ORBIT_PRISM
+                effectiveLayout == ThemePackLayoutArchetype.FOLIO_STAGE -> ThemePackBubbleStyle.WASHI_FOLIO
+                else -> ThemePackBubbleStyle.DEFAULT
+            }
+        }
+
+    val effectiveAccent2Color: Color?
+        get() = pack.manifest.paletteFor(isDark).accent2Argb?.let(::Color)
+
+    val effectiveAccent3Color: Color?
+        get() = pack.manifest.paletteFor(isDark).accent3Argb?.let(::Color)
+
     val effectiveBubbleCornerDp: Int
-        get() = overrides.bubbleCornerDp.coerceIn(6, 28)
+        get() = pack.manifest.bubble.cornerDp.coerceIn(6, 28)
 
     val effectiveComposerBgAlpha: Float
-        get() = overrides.composerBgAlpha.coerceIn(0.08f, 0.85f)
+        get() = pack.manifest.composer.bgAlpha.coerceIn(0.08f, 0.85f)
 
     val effectiveScrimAlpha: Float
-        get() = overrides.scrimAlpha.coerceIn(0f, 0.50f)
+        get() = pack.manifest.stage.scrimAlpha.coerceIn(0f, 0.50f)
 
     val effectiveTopSafeDp: Int
-        get() = overrides.topSafeDp.coerceIn(0, 220)
+        get() = pack.manifest.stage.topSafeDp.coerceIn(0, 220)
 
     /** 经过当前布局骨架缩放比例校正后的顶部安全窗高度。 */
     val effectiveScaledTopSafeDp: Int
         get() = (effectiveTopSafeDp * layoutTokens.topSafeMultiplier).toInt().coerceIn(0, 260)
 
     val effectiveCardAlpha: Float
-        get() = overrides.cardAlpha.coerceIn(0.62f, 1.0f)
+        get() = pack.manifest.stage.cardAlpha.coerceIn(0.62f, 1.0f)
 }
 
 val LocalActiveThemePack = compositionLocalOf<ActiveThemePackState?> { null }
@@ -953,6 +1012,8 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
         asymmetricTail = (bubbleObj?.get("asymmetricTail") as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: true,
         bgAlpha = ((bubbleObj?.get("bgAlpha") as? JsonPrimitive)?.floatOrNull ?: 0.42f).coerceIn(0.10f, 0.85f),
         borderArgb = bubbleObj?.str("borderTint", "border")?.let(::parseHexColor),
+        style = bubbleObj?.str("style").orEmpty(),
+        sliceInsetsDp = ((bubbleObj?.get("sliceInsetsDp") as? JsonPrimitive)?.intOrNull ?: 0).coerceIn(0, 48),
     )
 
     fun parseCopy(copyObj: JsonObject?): ThemePackCopySpec = ThemePackCopySpec(
@@ -988,6 +1049,7 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
             drawerBg = safeAssetPath(assetsObj.str("drawerBg", "drawerBackground")),
             topbarBg = safeAssetPath(assetsObj.str("topbarBg", "topbarBackground")),
             userBubbleBg = safeAssetPath(assetsObj.str("userBubbleBg", "bubbleBg")),
+            bubbleCrest = safeAssetPath(assetsObj.str("bubbleCrest", "userBubbleCrest")),
             composerBg = safeAssetPath(assetsObj.str("composerBg", "composerBackground", "inputBg")),
             composerPeek = safeAssetPath(assetsObj.str("composerPeek", "composerSticker", "inputPeek")),
             aiAvatar = safeAssetPath(assetsObj.str("aiAvatar", "avatar")),
@@ -1108,6 +1170,7 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
         a.drawerBg?.let { put("drawerBg", it) }
         a.topbarBg?.let { put("topbarBg", it) }
         a.userBubbleBg?.let { put("userBubbleBg", it) }
+        a.bubbleCrest?.let { put("bubbleCrest", it) }
         a.composerBg?.let { put("composerBg", it) }
         a.composerPeek?.let { put("composerPeek", it) }
         a.aiAvatar?.let { put("aiAvatar", it) }
@@ -1155,6 +1218,8 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
                 put("asymmetricTail", manifest.bubble.asymmetricTail)
                 put("bgAlpha", manifest.bubble.bgAlpha)
                 manifest.bubble.borderArgb?.let { put("borderTint", formatHexColor(it)) }
+                if (manifest.bubble.style.isNotBlank()) put("style", manifest.bubble.style)
+                if (manifest.bubble.sliceInsetsDp > 0) put("sliceInsetsDp", manifest.bubble.sliceInsetsDp)
             },
         )
         if (manifest.copy.homeGreeting.isNotBlank() || manifest.copy.homeSubtitle.isNotBlank() || manifest.copy.drawerBrand.isNotBlank()) {
@@ -1379,12 +1444,33 @@ fun readBoundedBytes(
     return out.toByteArray()
 }
 
+private val themePackManagedFileKeyCache = ConcurrentHashMap<String, String>()
+
+internal fun precomputeThemePackDirFileKeys(dir: File) {
+    val prefix = dir.absolutePath + File.separator
+    themePackManagedFileKeyCache.keys.removeIf { it.startsWith(prefix) }
+    runCatching {
+        dir.walkTopDown().maxDepth(4).forEach { f ->
+            if (f.isFile) {
+                themePackManagedFileKeyCache[f.absolutePath] = "${f.absolutePath}#${f.lastModified()}#${f.length()}"
+            }
+        }
+    }
+}
+
+internal fun invalidateThemePackDirFileKeys(dir: File) {
+    val prefix = dir.absolutePath + File.separator
+    themePackManagedFileKeyCache.keys.removeIf { it.startsWith(prefix) }
+}
+
 /**
  * 为本地文件生成包含 lastModified 与文件大小的稳定缓存签名，避免原地换图/同 ID 重导后 Coil 与 Compose 命中旧缓存。
+ * 主题包托管目录内的文件在 IO 线程预热缓存，UI 重组热路径零 `File.stat()` 系统调用。
  */
 fun themePackModelCacheKey(model: Any?): String? = when (model) {
     null -> null
-    is File -> "${model.absolutePath}#${model.lastModified()}#${model.length()}"
+    is File -> themePackManagedFileKeyCache[model.absolutePath]
+        ?: "${model.absolutePath}#${model.lastModified()}#${model.length()}"
     else -> model.toString()
 }
 
@@ -1395,11 +1481,16 @@ fun optionalSlotCandidateRelativePaths(slot: ThemePackSlot): List<String> {
     val base = when (slot) {
         ThemePackSlot.TOPBAR_BG -> "topbar_bg"
         ThemePackSlot.USER_BUBBLE_BG -> "user_bubble_bg"
+        ThemePackSlot.BUBBLE_CREST -> "bubble_crest"
         ThemePackSlot.COMPOSER_BG -> "composer_bg"
         ThemePackSlot.COMPOSER_PEEK -> "composer_peek"
         else -> return emptyList()
     }
-    val exts = listOf("webp", "png", "jpg", "jpeg")
+    val exts = if (slot == ThemePackSlot.BUBBLE_CREST) {
+        listOf("svg", "png", "webp", "jpg", "jpeg")
+    } else {
+        listOf("webp", "png", "jpg", "jpeg")
+    }
     return buildList {
         add(slot.fileName)
         add("assets/${slot.fileName}")
@@ -1410,8 +1501,50 @@ fun optionalSlotCandidateRelativePaths(slot: ThemePackSlot): List<String> {
     }.distinct()
 }
 
+/** 计算 WCAG 2.1 相对亮度对比度（范围 1.0..21.0）。 */
+fun wcagContrastRatio(a: Color, b: Color): Float {
+    val la = a.luminance()
+    val lb = b.luminance()
+    val lighter = maxOf(la, lb)
+    val darker = minOf(la, lb)
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+/** 根据 WCAG 对比度选择背景上更清晰的深/浅文字墨色。 */
+fun pickReadableInk(
+    background: Color,
+    darkInk: Color = Color(0xFF141816),
+    lightInk: Color = Color(0xFFF8FAF9),
+): Color = if (wcagContrastRatio(darkInk, background) >= wcagContrastRatio(lightInk, background)) darkInk else lightInk
+
 /**
- * 将激活子主题包的色板柔和融合进当前 KeyCodePalette，同时保证文字对比度与深浅一致性。
+ * 若前景色对背景色不满足最小 WCAG 对比度，则向高对比度方向做最小幅度色相保真拉升，
+ * 避免第三方导入或相册取色主题包出现“浅底浅字 / 深底暗字”看不清的问题。
+ */
+fun ensureMinContrast(
+    foreground: Color,
+    background: Color,
+    minRatio: Float,
+): Color {
+    if (wcagContrastRatio(foreground, background) >= minRatio) return foreground
+    val target = if (background.luminance() > 0.42f) Color(0xFF101315) else Color(0xFFF8FAFC)
+    if (wcagContrastRatio(target, background) < minRatio) return target
+    var lo = 0f
+    var hi = 1f
+    repeat(8) {
+        val mid = (lo + hi) * 0.5f
+        val candidate = lerp(foreground, target, mid)
+        if (wcagContrastRatio(candidate, background) >= minRatio) {
+            hi = mid
+        } else {
+            lo = mid
+        }
+    }
+    return lerp(foreground, target, hi)
+}
+
+/**
+ * 将激活子主题包的色板柔和融合进当前 KeyCodePalette，并自动执行 WCAG 最小对比度兜底。
  */
 fun applyThemePackPalette(
     base: KeyCodePalette,
@@ -1430,18 +1563,23 @@ fun applyThemePackPalette(
     }
     val modeMatches = packIsDark == isDark
 
-    val accent = spec.accentArgb?.let(::Color) ?: base.accent
-    val onAccent = if (accent.luminance() > 0.54f) Color(0xFF141816) else Color.White
+    val rawAccent = spec.accentArgb?.let(::Color) ?: base.accent
 
     if (!modeMatches) {
-        // 深浅不一致时只借用主题包的强调色，不强行污染画布明度，避免亮字配亮底
+        // 深浅不一致时只借用主题包的强调色，不强行污染画布明度，并校正对比度避免亮字配亮底
+        val accent = ensureMinContrast(rawAccent, base.card, 3.4f)
+        val onAccent = pickReadableInk(accent)
         val accentSoft = lerp(base.card, accent, if (isDark) 0.24f else 0.14f)
+        val onAccentSoft = ensureMinContrast(base.foreground, accentSoft, 4.5f)
         val userBubble = lerp(base.cardAlt, accent, if (isDark) 0.26f else 0.16f)
+        val userBubbleText = ensureMinContrast(base.foreground, userBubble, 4.5f)
         return base.copy(
             accent = accent,
             onAccent = onAccent,
             accentSoft = accentSoft,
+            onAccentSoft = onAccentSoft,
             userBubble = userBubble,
+            userBubbleText = userBubbleText,
         )
     }
 
@@ -1449,15 +1587,20 @@ fun applyThemePackPalette(
     val card = spec.cardArgb?.let(::Color)
         ?: lerp(canvas, if (isDark) Color(0xFF22282B) else Color.White, if (isDark) 0.42f else 0.72f)
     val cardAlt = spec.cardAltArgb?.let(::Color)
-        ?: lerp(card, accent, if (isDark) 0.10f else 0.06f)
-    val fg = spec.fgArgb?.let(::Color) ?: base.foreground
-    val muted = spec.mutedArgb?.let(::Color) ?: lerp(fg, canvas, 0.46f)
+        ?: lerp(card, rawAccent, if (isDark) 0.10f else 0.06f)
+    val accent = ensureMinContrast(rawAccent, card, 3.4f)
+    val onAccent = pickReadableInk(accent)
+    val rawFg = spec.fgArgb?.let(::Color) ?: base.foreground
+    val fg = ensureMinContrast(rawFg, card, 6.5f)
+    val rawMuted = spec.mutedArgb?.let(::Color) ?: lerp(fg, canvas, 0.46f)
+    val muted = ensureMinContrast(rawMuted, card, 3.6f)
     val border = spec.borderArgb?.let(::Color) ?: lerp(fg, canvas, if (isDark) 0.78f else 0.84f)
     val userBg = spec.userBgArgb?.let(::Color)
         ?: lerp(cardAlt, accent, if (isDark) 0.34f else 0.86f)
-    val userFg = spec.userFgArgb?.let(::Color)
-        ?: if (userBg.luminance() > 0.52f) Color(0xFF161A18) else Color(0xFFF8FAF9)
+    val rawUserFg = spec.userFgArgb?.let(::Color) ?: pickReadableInk(userBg)
+    val userFg = ensureMinContrast(rawUserFg, userBg, 4.5f)
     val accentSoft = lerp(card, accent, if (isDark) 0.24f else 0.14f)
+    val onAccentSoft = ensureMinContrast(fg, accentSoft, 4.5f)
 
     return base.copy(
         canvas = canvas,
@@ -1469,12 +1612,12 @@ fun applyThemePackPalette(
         border = border,
         separator = border.copy(alpha = 0.65f),
         foreground = fg,
-        secondaryText = lerp(fg, muted, 0.45f),
+        secondaryText = ensureMinContrast(lerp(fg, muted, 0.45f), card, 4.5f),
         mutedText = muted,
         accent = accent,
         onAccent = onAccent,
         accentSoft = accentSoft,
-        onAccentSoft = fg,
+        onAccentSoft = onAccentSoft,
         prominentAction = accent,
         onProminentAction = onAccent,
         userBubble = userBg,
@@ -1713,6 +1856,9 @@ object ThemePackRepository {
                         ?: assetUri(null, "topbar_bg.webp"),
                     userBubbleBgModel = manifest.assets.userBubbleBg?.let { assetUri(it, "user_bubble_bg.webp") }
                         ?: assetUri(null, "user_bubble_bg.webp"),
+                    bubbleCrestModel = manifest.assets.bubbleCrest?.let { assetUri(it, "bubble_crest.svg") }
+                        ?: assetUri(null, "bubble_crest.svg")
+                        ?: assetUri(null, "bubble_crest.png"),
                     composerBgModel = manifest.assets.composerBg?.let { assetUri(it, "composer_bg.webp") }
                         ?: assetUri(null, "composer_bg.webp"),
                     composerPeekModel = manifest.assets.composerPeek?.let { assetUri(it, "composer_peek.png") }
@@ -1725,6 +1871,8 @@ object ThemePackRepository {
                     darkDrawerBgModel = darkAssetUri(manifest.darkAssets.drawerBg, "drawer_bg.webp"),
                     darkTopbarBgModel = darkAssetUri(manifest.darkAssets.topbarBg, "topbar_bg.webp"),
                     darkUserBubbleBgModel = darkAssetUri(manifest.darkAssets.userBubbleBg, "user_bubble_bg.webp"),
+                    darkBubbleCrestModel = darkAssetUri(manifest.darkAssets.bubbleCrest, "bubble_crest.svg")
+                        ?: darkAssetUri(null, "bubble_crest.png"),
                     darkComposerBgModel = darkAssetUri(manifest.darkAssets.composerBg, "composer_bg.webp"),
                     darkComposerPeekModel = darkAssetUri(manifest.darkAssets.composerPeek, "composer_peek.png")
                         ?: darkAssetUri(null, "composer_peek.webp"),
@@ -1752,6 +1900,7 @@ object ThemePackRepository {
     private fun resolveLocalDir(dir: File): ResolvedThemePack? {
         val manifestFile = File(dir, "manifest.json")
         if (!manifestFile.isFile) return null
+        precomputeThemePackDirFileKeys(dir)
         return runCatching {
             val raw = manifestFile.readText(Charsets.UTF_8)
             val manifest = parseThemePackManifestJson(raw, fallbackId = dir.name)
@@ -1804,6 +1953,7 @@ object ThemePackRepository {
                 drawerBgModel = resolveFile(manifest.assets.drawerBg, "drawer_bg.webp", "assets/drawer_bg.webp", "drawer_bg.png", "drawer_bg.jpg"),
                 topbarBgModel = resolveFile(manifest.assets.topbarBg, "topbar_bg.webp", "assets/topbar_bg.webp", "topbar_bg.png", "topbar_bg.jpg"),
                 userBubbleBgModel = resolveFile(manifest.assets.userBubbleBg, "user_bubble_bg.webp", "assets/user_bubble_bg.webp", "user_bubble_bg.png", "user_bubble_bg.jpg"),
+                bubbleCrestModel = resolveFile(manifest.assets.bubbleCrest, "bubble_crest.svg", "assets/bubble_crest.svg", "bubble_crest.png", "assets/bubble_crest.png", "bubble_crest.webp", "assets/bubble_crest.webp"),
                 composerBgModel = resolveFile(manifest.assets.composerBg, "composer_bg.webp", "assets/composer_bg.webp", "composer_bg.png", "composer_bg.jpg"),
                 composerPeekModel = resolveFile(manifest.assets.composerPeek, "composer_peek.png", "assets/composer_peek.png", "composer_peek.webp", "assets/composer_peek.webp"),
                 aiAvatarModel = resolveFile(manifest.assets.aiAvatar, "ai_avatar.webp", "assets/ai_avatar.webp", "ai_avatar.png", "ai_avatar.jpg"),
@@ -1813,6 +1963,7 @@ object ThemePackRepository {
                 darkDrawerBgModel = resolveFile(manifest.darkAssets.drawerBg, "dark/drawer_bg.webp", "assets/dark/drawer_bg.webp", "dark/drawer_bg.png", "dark/drawer_bg.jpg"),
                 darkTopbarBgModel = resolveFile(manifest.darkAssets.topbarBg, "dark/topbar_bg.webp", "assets/dark/topbar_bg.webp", "dark/topbar_bg.png", "dark/topbar_bg.jpg"),
                 darkUserBubbleBgModel = resolveFile(manifest.darkAssets.userBubbleBg, "dark/user_bubble_bg.webp", "assets/dark/user_bubble_bg.webp", "dark/user_bubble_bg.png", "dark/user_bubble_bg.jpg"),
+                darkBubbleCrestModel = resolveFile(manifest.darkAssets.bubbleCrest, "dark/bubble_crest.svg", "assets/dark/bubble_crest.svg", "dark/bubble_crest.png", "assets/dark/bubble_crest.png", "dark/bubble_crest.webp", "assets/dark/bubble_crest.webp"),
                 darkComposerBgModel = resolveFile(manifest.darkAssets.composerBg, "dark/composer_bg.webp", "assets/dark/composer_bg.webp", "dark/composer_bg.png", "dark/composer_bg.jpg"),
                 darkComposerPeekModel = resolveFile(manifest.darkAssets.composerPeek, "dark/composer_peek.png", "assets/dark/composer_peek.png", "dark/composer_peek.webp", "assets/dark/composer_peek.webp"),
                 darkAiAvatarModel = resolveFile(manifest.darkAssets.aiAvatar, "dark/ai_avatar.webp", "assets/dark/ai_avatar.webp", "dark/ai_avatar.png", "dark/ai_avatar.jpg"),
@@ -1950,6 +2101,7 @@ object ThemePackRepository {
             val destDir = File(localRoot(context), targetId)
             if (destDir.exists()) {
                 invalidatePackFontCaches(destDir, listOf(finalManifest.assets.uiFont, finalManifest.assets.codeFont))
+                invalidateThemePackDirFileKeys(destDir)
                 destDir.deleteRecursively()
             }
             destDir.mkdirs()
@@ -2039,68 +2191,84 @@ object ThemePackRepository {
             val rawBytes = appCtx.contentResolver.openInputStream(imageUri)?.use {
                 readBoundedBytes(it, MAX_SLOT_IMAGE_BYTES, "所选图片超过 24 MB 上限")
             } ?: error("无法读取所选图片")
-            val maxSide = when (slot) {
-                ThemePackSlot.AI_AVATAR -> 512
-                ThemePackSlot.COMPOSER_PEEK -> 768
-                ThemePackSlot.TOPBAR_BG, ThemePackSlot.USER_BUBBLE_BG, ThemePackSlot.COMPOSER_BG -> 1280
-                else -> 2160
-            }
-            val bmp = decodeSampledBitmap(rawBytes, maxSide = maxSide) ?: error("不支持的图片格式")
-            try {
-                val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
-                val dir = editablePack.installedDir ?: error("主题包目录无效")
-                val editDarkVariant = forDark && editablePack.isDualMode
-                val assetsDir = File(dir, if (editDarkVariant) "assets/dark" else "assets").apply { mkdirs() }
-                val outFile = File(assetsDir, slot.fileName)
-                when (slot) {
-                    ThemePackSlot.AI_AVATAR -> {
-                        val side = minOf(bmp.width, bmp.height).coerceAtLeast(1)
-                        val crop = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 4, side, side)
-                        val scaled = Bitmap.createScaledBitmap(crop, 384, 384, true)
-                        try {
-                            saveBitmapAsWebp(scaled, outFile, quality = 90)
-                        } finally {
-                            if (scaled !== crop) scaled.recycle()
-                            crop.recycle()
+            val editablePack = if (pack.isBuiltIn) cloneBuiltInToLocal(appCtx, pack) else pack
+            val dir = editablePack.installedDir ?: error("主题包目录无效")
+            val editDarkVariant = forDark && editablePack.isDualMode
+            val assetsDir = File(dir, if (editDarkVariant) "assets/dark" else "assets").apply { mkdirs() }
+            val mime = appCtx.contentResolver.getType(imageUri).orEmpty().lowercase(Locale.US)
+            val relPath: String = if (slot == ThemePackSlot.BUBBLE_CREST && (mime.contains("svg") || looksLikeSvgBytes(rawBytes))) {
+                val svgText = sanitizeIconSvgXml(rawBytes.toString(Charsets.UTF_8))
+                    ?: error("无法解析该 SVG 气泡角标")
+                runCatching { SVG.getFromString(svgText) }.onFailure {
+                    error("SVG 气泡角标格式无效或不受支持")
+                }
+                optionalSlotCandidateRelativePaths(slot).forEach { rel ->
+                    val prefix = if (editDarkVariant) "assets/dark/" else "assets/"
+                    safeResolvePackFile(dir, "$prefix${rel.removePrefix("assets/")}")?.delete()
+                }
+                File(assetsDir, "bubble_crest.svg").writeText(svgText, Charsets.UTF_8)
+                if (editDarkVariant) "assets/dark/bubble_crest.svg" else "assets/bubble_crest.svg"
+            } else {
+                val maxSide = when (slot) {
+                    ThemePackSlot.BUBBLE_CREST -> 256
+                    ThemePackSlot.AI_AVATAR -> 512
+                    ThemePackSlot.COMPOSER_PEEK -> 768
+                    ThemePackSlot.TOPBAR_BG, ThemePackSlot.USER_BUBBLE_BG, ThemePackSlot.COMPOSER_BG -> 1280
+                    else -> 2160
+                }
+                val bmp = decodeSampledBitmap(rawBytes, maxSide = maxSide) ?: error("不支持的图片格式")
+                try {
+                    val outFile = File(assetsDir, slot.fileName)
+                    when (slot) {
+                        ThemePackSlot.AI_AVATAR -> {
+                            val side = minOf(bmp.width, bmp.height).coerceAtLeast(1)
+                            val crop = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 4, side, side)
+                            val scaled = Bitmap.createScaledBitmap(crop, 384, 384, true)
+                            try {
+                                saveBitmapAsWebp(scaled, outFile, quality = 90)
+                            } finally {
+                                if (scaled !== crop) scaled.recycle()
+                                crop.recycle()
+                            }
+                        }
+                        ThemePackSlot.COMPOSER_PEEK, ThemePackSlot.BUBBLE_CREST -> {
+                            // 扒栏挂件与气泡角标保留完整透明 Alpha 通道（PNG 无损保存）
+                            FileOutputStream(outFile).use { fos ->
+                                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                            }
+                        }
+                        else -> {
+                            saveBitmapAsWebp(bmp, outFile, quality = 88)
                         }
                     }
-                    ThemePackSlot.COMPOSER_PEEK -> {
-                        // 扒栏挂件保留完整透明 Alpha 通道（PNG 无损保存）
-                        FileOutputStream(outFile).use { fos ->
-                            bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
-                        }
-                    }
-                    else -> {
-                        saveBitmapAsWebp(bmp, outFile, quality = 88)
-                    }
+                    if (editDarkVariant) "assets/dark/${slot.fileName}" else "assets/${slot.fileName}"
+                } finally {
+                    bmp.recycle()
                 }
-
-                val relPath = if (editDarkVariant) "assets/dark/${slot.fileName}" else "assets/${slot.fileName}"
-                val targetAssets = if (editDarkVariant) editablePack.manifest.darkAssets else editablePack.manifest.assets
-                val newAssets = when (slot) {
-                    ThemePackSlot.HOME_BG -> targetAssets.copy(homeBg = relPath)
-                    ThemePackSlot.CHAT_BG -> targetAssets.copy(chatBg = relPath)
-                    ThemePackSlot.DRAWER_BG -> targetAssets.copy(drawerBg = relPath)
-                    ThemePackSlot.TOPBAR_BG -> targetAssets.copy(topbarBg = relPath)
-                    ThemePackSlot.USER_BUBBLE_BG -> targetAssets.copy(userBubbleBg = relPath)
-                    ThemePackSlot.COMPOSER_BG -> targetAssets.copy(composerBg = relPath)
-                    ThemePackSlot.COMPOSER_PEEK -> targetAssets.copy(composerPeek = relPath)
-                    ThemePackSlot.AI_AVATAR -> targetAssets.copy(aiAvatar = relPath)
-                }
-                val updated = if (editDarkVariant) {
-                    editablePack.manifest.copy(
-                        schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
-                        darkAssets = newAssets,
-                    )
-                } else {
-                    editablePack.manifest.copy(assets = newAssets)
-                }
-                File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
-                refreshSync(appCtx)
-                resolveLocalDir(dir) ?: error("刷新主题包失败")
-            } finally {
-                bmp.recycle()
             }
+            val targetAssets = if (editDarkVariant) editablePack.manifest.darkAssets else editablePack.manifest.assets
+            val newAssets = when (slot) {
+                ThemePackSlot.HOME_BG -> targetAssets.copy(homeBg = relPath)
+                ThemePackSlot.CHAT_BG -> targetAssets.copy(chatBg = relPath)
+                ThemePackSlot.DRAWER_BG -> targetAssets.copy(drawerBg = relPath)
+                ThemePackSlot.TOPBAR_BG -> targetAssets.copy(topbarBg = relPath)
+                ThemePackSlot.USER_BUBBLE_BG -> targetAssets.copy(userBubbleBg = relPath)
+                ThemePackSlot.BUBBLE_CREST -> targetAssets.copy(bubbleCrest = relPath)
+                ThemePackSlot.COMPOSER_BG -> targetAssets.copy(composerBg = relPath)
+                ThemePackSlot.COMPOSER_PEEK -> targetAssets.copy(composerPeek = relPath)
+                ThemePackSlot.AI_AVATAR -> targetAssets.copy(aiAvatar = relPath)
+            }
+            val updated = if (editDarkVariant) {
+                editablePack.manifest.copy(
+                    schemaVersion = maxOf(editablePack.manifest.schemaVersion, 3),
+                    darkAssets = newAssets,
+                )
+            } else {
+                editablePack.manifest.copy(assets = newAssets)
+            }
+            File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
+            refreshSync(appCtx)
+            resolveLocalDir(dir) ?: error("刷新主题包失败")
         }
     }
 
@@ -2121,6 +2289,7 @@ object ThemePackRepository {
             fun pathForSlot(spec: ThemePackAssetsSpec): String? = when (slot) {
                 ThemePackSlot.TOPBAR_BG -> spec.topbarBg
                 ThemePackSlot.USER_BUBBLE_BG -> spec.userBubbleBg
+                ThemePackSlot.BUBBLE_CREST -> spec.bubbleCrest
                 ThemePackSlot.COMPOSER_BG -> spec.composerBg
                 ThemePackSlot.COMPOSER_PEEK -> spec.composerPeek
                 else -> null
@@ -2128,6 +2297,7 @@ object ThemePackRepository {
             fun clearPathInSpec(spec: ThemePackAssetsSpec): ThemePackAssetsSpec = when (slot) {
                 ThemePackSlot.TOPBAR_BG -> spec.copy(topbarBg = null)
                 ThemePackSlot.USER_BUBBLE_BG -> spec.copy(userBubbleBg = null)
+                ThemePackSlot.BUBBLE_CREST -> spec.copy(bubbleCrest = null)
                 ThemePackSlot.COMPOSER_BG -> spec.copy(composerBg = null)
                 ThemePackSlot.COMPOSER_PEEK -> spec.copy(composerPeek = null)
                 else -> spec
@@ -2512,6 +2682,7 @@ object ThemePackRepository {
         lineHeightMultiplier: Float? = pack.manifest.typography.lineHeightMultiplier,
         letterSpacingEm: Float? = pack.manifest.typography.letterSpacingEm,
         clearBundledCodeFont: Boolean = false,
+        darkAccentArgb: Long? = pack.manifest.darkPalette.accentArgb,
     ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
         runCatching {
             val appCtx = context.applicationContext
@@ -2540,6 +2711,7 @@ object ThemePackRepository {
                 name = name.trim().ifEmpty { old.name },
                 layoutArchetype = layoutArchetype.key,
                 palette = if (accentArgb != null) old.palette.copy(accentArgb = accentArgb) else old.palette,
+                darkPalette = if (darkAccentArgb != null) old.darkPalette.copy(accentArgb = darkAccentArgb) else old.darkPalette,
                 composer = old.composer.copy(hintText = composerHint.trim()),
                 bubble = old.bubble.copy(cornerDp = bubbleCornerDp.coerceIn(6, 28)),
                 copy = ThemePackCopySpec(
@@ -2563,6 +2735,35 @@ object ThemePackRepository {
             File(dir, "manifest.json").writeText(serializeThemePackManifestJson(updated), Charsets.UTF_8)
             refreshSync(appCtx)
             resolveLocalDir(dir) ?: error("保存主题包配置失败")
+        }
+    }
+
+    /**
+     * 一键复制当前主题包（内置或本地）为独立本地副本，便于派生多套风格。
+     */
+    suspend fun duplicatePack(
+        context: Context,
+        pack: ResolvedThemePack,
+    ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appCtx = context.applicationContext
+            val copied = if (pack.isBuiltIn) {
+                cloneBuiltInToLocal(appCtx, pack)
+            } else {
+                val srcDir = pack.installedDir ?: error("主题包目录无效")
+                val newId = sanitizeThemePackId("${pack.id}-copy-${System.currentTimeMillis() % 10000}")
+                val destDir = File(localRoot(appCtx), newId).apply { mkdirs() }
+                srcDir.copyRecursively(destDir, overwrite = true)
+                val baseName = pack.manifest.name.removeSuffix(" · 副本").trim()
+                val newManifest = pack.manifest.copy(
+                    id = newId,
+                    name = "$baseName · 副本",
+                )
+                File(destDir, "manifest.json").writeText(serializeThemePackManifestJson(newManifest), Charsets.UTF_8)
+                resolveLocalDir(destDir) ?: error("复制主题包失败")
+            }
+            refreshSync(appCtx)
+            copied
         }
     }
 
@@ -2597,6 +2798,7 @@ object ThemePackRepository {
         val dir = File(localRoot(context), packId)
         if (dir.exists()) {
             invalidatePackFontCaches(dir)
+            invalidateThemePackDirFileKeys(dir)
         }
         val ok = dir.exists() && dir.deleteRecursively()
         refreshSync(context.applicationContext)

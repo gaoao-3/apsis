@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="11" cy="11" r="6"/>
-  <path d="M15.6 15.6L19.8 19.8"/>
-  <circle cx="11" cy="11" r="1.4" fill="currentColor" stroke="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Orbit Optical Finder Search: telescope reticle lens + centered star point -->
+  <circle cx="11" cy="10.8" r="6" fill="currentColor" fill-opacity="0.13"/>
+  <path d="M15.6 15.4L19.8 19.6"/>
+  <circle cx="11" cy="10.8" r="1.45" fill="currentColor" stroke="none"/>
 </svg>

@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M6 7.5L12 4l6 3.5"/>
-  <rect x="7.5" y="7.5" width="9" height="8.5" rx="2"/>
-  <path d="M12 10.2v3.2"/>
-  <path d="M7 19.5h10M9.5 16v3.5M14.5 16v3.5"/>
+  <!-- Washi Stone Lantern Host: toro eaves + warm lantern core + plinth -->
+  <path d="M5.2 8L12 4.2 18.8 8"/>
+  <rect x="7.4" y="8" width="9.2" height="8" rx="2" fill="currentColor" fill-opacity="0.14"/>
+  <path d="M12 10.6v2.8"/>
+  <path d="M6.8 19.6h10.4M9.4 16v3.6M14.6 16v3.6"/>
 </svg>

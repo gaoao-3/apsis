@@ -45,6 +45,7 @@
     "bgAlpha": 0.44
   },
   "bubble": {
+    "style": "ORBIT_PRISM",
     "cornerDp": 22,
     "asymmetricTail": true,
     "bgAlpha": 0.42,

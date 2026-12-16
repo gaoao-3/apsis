@@ -11,6 +11,7 @@ import dev.keycode.app.ui.components.scrollToConversationBottom
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import dev.keycode.app.ui.components.liquidGlassPill
@@ -307,22 +308,42 @@ internal fun MessageItem(
             val bubbleInteraction = remember { MutableInteractionSource() }
             var tapTriggerSeq by remember(message.id) { mutableLongStateOf(0L) }
             var bubbleCenter by remember { mutableStateOf<Offset?>(null) }
-            val defaultBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
-            val resolvedBubbleShape = dev.keycode.app.ui.components.resolveThemePackUserBubbleShape(activeBubblePack, defaultBubbleShape)
+            val isDarkBubble = palette.canvas.luminance() < 0.18f
+            val resolvedBubbleStyle = activeBubblePack?.effectiveBubbleStyle ?: dev.keycode.app.ui.theme.ThemePackBubbleStyle.DEFAULT
+            val defaultBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp)
+            val resolvedBubbleShape = dev.keycode.app.ui.components.resolveThemePackUserBubbleShape(
+                active = activeBubblePack,
+                fallback = defaultBubbleShape,
+                isDarkFallback = isDarkBubble,
+            )
             val bubbleTokens = activeBubblePack?.layoutTokens
-            val bubbleAlpha = ((activeBubblePack?.effectiveCardAlpha ?: 1f) * (bubbleTokens?.userBubbleAlphaMultiplier ?: 1f)).coerceIn(0.60f, 1f)
+            val bubbleAlpha = ((activeBubblePack?.effectiveCardAlpha ?: 1f) * (bubbleTokens?.userBubbleAlphaMultiplier ?: 1f)).coerceIn(0.68f, 1f)
             val bubbleCornerDp = (
                 bubbleTokens?.userBubbleCornerOverrideDp
                     ?: ((activeBubblePack?.effectiveBubbleCornerDp ?: 18) + (bubbleTokens?.userBubbleCornerOffsetDp ?: 0)).coerceIn(6, 28)
                 ).dp
-            val bubbleBorderColor = activeBubblePack?.pack?.manifest?.bubble?.borderArgb?.let(::Color)
-            val isAtelierBubble = bubbleTokens?.userBubbleAccentBorder == true
-            val isZenBubble = bubbleTokens?.useZenManuscript == true
-            val isDarkBubble = palette.canvas.luminance() < 0.18f
-            val effectiveUserShape = if (isZenBubble) {
-                RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 10.dp, bottomEnd = 10.dp)
+            val isZenBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ZEN_MANUSCRIPT ||
+                bubbleTokens?.useZenManuscript == true
+            val isAtelierBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ATELIER_BLUEPRINT
+            val hasTailSpace = !isZenBubble && !isAtelierBubble
+            val hasCustomBubbleCrest = activeBubblePack?.effectiveBubbleCrestModel != null
+            val bubbleFillColor = if (isZenBubble) {
+                palette.accentSoft.copy(alpha = if (isDarkBubble) 0.28f else 0.24f)
             } else {
-                resolvedBubbleShape
+                palette.userBubble.copy(alpha = bubbleAlpha)
+            }
+            val bubbleStartPad = when {
+                isZenBubble -> 16.dp
+                hasCustomBubbleCrest -> 22.dp
+                resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.WASHI_FOLIO && !isDarkBubble -> 22.dp
+                resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ORBIT_PRISM -> 18.dp
+                else -> 15.dp
+            }
+            val bubbleEndPad = when {
+                isZenBubble -> 14.dp
+                isAtelierBubble -> 18.dp
+                hasTailSpace -> 21.dp
+                else -> 15.dp
             }
             Box(
                 modifier =
@@ -332,37 +353,11 @@ internal fun MessageItem(
                 contentAlignment = if (isZenBubble) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
                 Surface(
-                    color = if (isZenBubble) {
-                        palette.accentSoft.copy(alpha = if (isDarkBubble) 0.34f else 0.28f)
-                    } else {
-                        palette.userBubble.copy(alpha = bubbleAlpha)
-                    },
-                    shape = effectiveUserShape,
-                    border = when {
-                        isZenBubble -> null
-                        bubbleBorderColor != null || isAtelierBubble -> BorderStroke(
-                            width = (bubbleTokens?.userBubbleBorderWidthDp ?: 0.8f).dp,
-                            color = (bubbleBorderColor ?: palette.accent).copy(alpha = if (isAtelierBubble) 0.62f else 0.36f),
-                        )
-                        else -> null
-                    },
+                    color = Color.Transparent,
+                    shape = resolvedBubbleShape,
+                    border = null,
                     modifier = Modifier
                         .then(if (isZenBubble) Modifier.fillMaxWidth() else Modifier.widthIn(max = bubbleMaxWidth))
-                        .then(
-                            if (isZenBubble) {
-                                Modifier.drawWithContent {
-                                    drawContent()
-                                    val barW = 3.dp.toPx()
-                                    drawRect(
-                                        color = palette.accent,
-                                        topLeft = Offset.Zero,
-                                        size = androidx.compose.ui.geometry.Size(barW, size.height),
-                                    )
-                                }
-                            } else {
-                                Modifier
-                            },
-                        )
                         .livingUserBubble(
                             messageId = message.id,
                             isFreshMessage = message.status == "sending",
@@ -371,7 +366,13 @@ internal fun MessageItem(
                             accentColor = palette.accent,
                             isDark = isDarkBubble,
                             cornerRadiusDp = if (isZenBubble) 8.dp else bubbleCornerDp,
-                            shape = effectiveUserShape,
+                            shape = resolvedBubbleShape,
+                            layoutArchetype = activeBubblePack?.effectiveLayout,
+                            bubbleStyle = resolvedBubbleStyle,
+                            fillColor = bubbleFillColor,
+                            accent2Color = activeBubblePack?.effectiveAccent2Color,
+                            accent3Color = activeBubblePack?.effectiveAccent3Color,
+                            hasCustomCrest = hasCustomBubbleCrest,
                             onCenterChanged = { bubbleCenter = it },
                         )
                         .combinedClickable(
@@ -388,16 +389,24 @@ internal fun MessageItem(
                     Box {
                         if (!isZenBubble) {
                             dev.keycode.app.ui.components.ThemePackUserBubbleBackgroundLayer(
-                                shape = effectiveUserShape,
+                                shape = resolvedBubbleShape,
                                 modifier = Modifier.matchParentSize(),
+                            )
+                        }
+                        if (hasCustomBubbleCrest && !isZenBubble) {
+                            dev.keycode.app.ui.components.ThemePackBubbleCrestBadge(
+                                size = 15.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(start = 5.dp, top = 5.dp),
                             )
                         }
                     Column(
                         modifier = Modifier.padding(
-                            start = if (isZenBubble) 14.dp else 15.dp,
-                            end = 15.dp,
-                            top = if (isZenBubble) 8.dp else 10.dp,
-                            bottom = if (isZenBubble) 8.dp else 10.dp,
+                            start = bubbleStartPad,
+                            end = bubbleEndPad,
+                            top = if (isZenBubble) 9.dp else 10.dp,
+                            bottom = if (isZenBubble) 9.dp else 10.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {

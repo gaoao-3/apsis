@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -229,7 +230,7 @@ fun ThemePackIconModelView(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val sizePx = with(density) { (size.toPx() * 1.5f).roundToInt().coerceIn(32, 256) }
+    val sizePx = with(density) { (size.toPx() * 2f).roundToInt().coerceIn(48, 256) }
     val modelKey = themePackModelCacheKey(model) ?: model.toString()
 
     if (isSvgIconModel(model)) {
@@ -260,6 +261,7 @@ fun ThemePackIconModelView(
                 bitmap = ready,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.High,
                 alpha = if (tint != Color.Unspecified) tint.alpha else 1f,
                 modifier = modifier.size(size),
             )

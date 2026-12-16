@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="11" cy="10.5" r="5.8"/>
-  <path d="M15.3 14.8L19.5 19"/>
-  <path d="M9.5 8.5a2.6 2.6 0 0 1 3.2 0"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Washi Mirror Search: round bronze mirror with delicate crescent highlight -->
+  <circle cx="11" cy="10.8" r="5.9" fill="currentColor" fill-opacity="0.13"/>
+  <path d="M15.4 15.2L19.6 19.4"/>
+  <path d="M8.8 8.6a3.1 3.1 0 0 1 3.6-.6" stroke-opacity="0.72"/>
 </svg>

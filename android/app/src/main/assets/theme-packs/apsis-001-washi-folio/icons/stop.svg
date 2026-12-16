@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-  <rect x="5" y="5" width="14" height="14" rx="3"/>
-  <rect x="9" y="9" width="6" height="6" rx="1.2" fill="currentColor" stroke="none"/>
+  <!-- Washi Hanko Seal Stop: carved outer seal border + solid square core -->
+  <rect x="4.8" y="4.8" width="14.4" height="14.4" rx="3.2" fill="currentColor" fill-opacity="0.14"/>
+  <rect x="9" y="9" width="6" height="6" rx="1.4" fill="currentColor" stroke="none"/>
 </svg>

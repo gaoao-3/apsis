@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M5 7h14M5 12h14M5 17h14"/>
-  <circle cx="9" cy="7" r="2" fill="currentColor" stroke="none"/>
-  <circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/>
-  <circle cx="10.5" cy="17" r="2" fill="currentColor" stroke="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Washi Bamboo Sliders Settings: horizontal ink rails with jade beads -->
+  <path d="M4.5 7.2h15M4.5 12h15M4.5 16.8h15"/>
+  <circle cx="9.2" cy="7.2" r="2.1" fill="currentColor"/>
+  <circle cx="15" cy="12" r="2.1" fill="currentColor"/>
+  <circle cx="10.6" cy="16.8" r="2.1" fill="currentColor"/>
 </svg>

@@ -495,12 +495,36 @@ data class ThemePackStageSpec(
 
 @Immutable
 data class ThemePackComposerSpec(
+    val style: String = "",
     val hintText: String = "",
     val cornerDp: Int = 28,
     val borderArgb: Long? = null,
     val bgAlpha: Float = 0.34f,
     val peekHeightDp: Int = 58,
 )
+
+/**
+ * 输入框通用视觉形制（由主题包 manifest `composer.style` 定义，零角色硬编码）：
+ * - DEFAULT：液态胶囊（原生圆润胶囊 + 柔和遥测顶条 + 标准下拉面板）
+ * - Y2K_WINDOW：Y2K 糖果视窗（粉青/主题双色渐变千禧标题顶栏 + `— □ ✦` 窗控微标 + 方圆键帽 + `QUICK_ADD` 2×4 图标格）
+ */
+enum class ThemePackComposerStyle(val key: String, val label: String) {
+    DEFAULT("DEFAULT", "液态胶囊"),
+    Y2K_WINDOW("Y2K_WINDOW", "Y2K 糖果视窗"),
+    ;
+
+    companion object {
+        fun fromKeyOrNull(raw: String?): ThemePackComposerStyle? {
+            val clean = raw?.trim()?.uppercase(Locale.US) ?: return null
+            if (clean.isEmpty()) return null
+            return when (clean) {
+                "Y2K_WINDOW", "Y2K_CANDY", "Y2K", "CANDY_WINDOW" -> Y2K_WINDOW
+                "DEFAULT", "LIQUID", "CAPSULE", "STANDARD" -> DEFAULT
+                else -> entries.firstOrNull { it.key == clean }
+            }
+        }
+    }
+}
 
 /**
  * 聊天气泡通用内置视觉形制（零角色硬编码，5 套通用骨架/原生语言，均由 120Hz 原生 GPU Canvas 矢量绘出）：
@@ -882,6 +906,26 @@ data class ActiveThemePackState(
     val layoutTokens: ThemePackLayoutTokens
         get() = effectiveLayout.layoutTokens()
 
+    /** 仅按 manifest 显式材质风格与输入框风格解析面板渲染材质（未声明时默认原生液态玻璃）。 */
+    val effectiveMaterialStyle: dev.keycode.app.data.GlassMaterialMode
+        get() {
+            dev.keycode.app.data.GlassMaterialMode.fromKeyOrNull(pack.manifest.materialStyle)?.let { return it }
+            if (ThemePackComposerStyle.fromKeyOrNull(pack.manifest.composer.style) == ThemePackComposerStyle.Y2K_WINDOW) {
+                return dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW
+            }
+            return dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
+        }
+
+    /** 仅按 manifest `composer.style` 解析输入框形制（若仅声明了 Y2K 视窗材质则自动联动，默认标准液态胶囊）。 */
+    val effectiveComposerStyle: ThemePackComposerStyle
+        get() {
+            ThemePackComposerStyle.fromKeyOrNull(pack.manifest.composer.style)?.let { return it }
+            if (dev.keycode.app.data.GlassMaterialMode.fromKeyOrNull(pack.manifest.materialStyle) == dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW) {
+                return ThemePackComposerStyle.Y2K_WINDOW
+            }
+            return ThemePackComposerStyle.DEFAULT
+        }
+
     /** 仅按 manifest 显式气泡形制、官方内置主题包 ID 与绑定骨架解析通用气泡风格（绝不按氛围猜测外部角色）。 */
     val effectiveBubbleStyle: ThemePackBubbleStyle
         get() {
@@ -1005,6 +1049,7 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
     val compObj = root.obj("composer")
     val darkCompObj = root.obj("darkComposer")
     val composer = ThemePackComposerSpec(
+        style = compObj?.str("style", "composerStyle").orEmpty(),
         hintText = compObj?.str("hintText", "placeholder").orEmpty(),
         cornerDp = ((compObj?.get("cornerDp") as? JsonPrimitive)?.intOrNull ?: 28).coerceIn(10, 32),
         borderArgb = compObj?.str("borderTint", "border")?.let(::parseHexColor),
@@ -1212,6 +1257,7 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
         put(
             "composer",
             buildJsonObject {
+                if (manifest.composer.style.isNotBlank()) put("style", manifest.composer.style)
                 if (manifest.composer.hintText.isNotBlank()) put("hintText", manifest.composer.hintText)
                 if (manifest.darkComposerHint.isNotBlank()) put("darkHintText", manifest.darkComposerHint)
                 put("cornerDp", manifest.composer.cornerDp)

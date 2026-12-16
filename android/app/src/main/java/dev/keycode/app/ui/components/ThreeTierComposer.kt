@@ -138,6 +138,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -391,9 +392,12 @@ fun ThreeTierComposer(
 
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
+    val isY2kWindow = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
     val activeComposerPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val composerTokens = activeComposerPack?.layoutTokens
-    val composerShape = RoundedCornerShape((composerTokens?.composerCornerDp ?: 28).dp)
+    val composerShape = RoundedCornerShape(if (isY2kWindow) 20.dp else (composerTokens?.composerCornerDp ?: 28).dp)
+    val toolChipShape = if (isY2kWindow) RoundedCornerShape(10.dp) else CircleShape
+    val actionOrbShape = if (isY2kWindow) RoundedCornerShape(13.dp) else CircleShape
     val composerHorizontalMargin = (composerTokens?.composerHorizontalMarginDp ?: 10).dp
     val composerBottomMargin = (composerTokens?.composerBottomMarginDp ?: 10).dp
     val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
@@ -812,29 +816,134 @@ fun ThreeTierComposer(
                     Box {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(if (isY2kWindow) 34.dp else 32.dp)
                                 .springPress(0.90f)
-                                .clip(CircleShape)
-                                .background(if (showAttachMenu) palette.accentSoft else palette.cardAlt.copy(alpha = 0.72f))
+                                .clip(if (isY2kWindow) RoundedCornerShape(11.dp) else CircleShape)
+                                .background(
+                                    if (showAttachMenu) palette.accent
+                                    else if (isY2kWindow) palette.cardAlt.copy(alpha = if (dark) 0.56f else 0.85f)
+                                    else palette.cardAlt.copy(alpha = 0.72f),
+                                )
+                                .then(
+                                    if (isY2kWindow) {
+                                        Modifier.border(
+                                            1.1.dp,
+                                            if (showAttachMenu) Color.White.copy(alpha = 0.85f) else palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
+                                            RoundedCornerShape(11.dp),
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .clickable { showAttachMenu = true },
                             contentAlignment = Alignment.Center,
                         ) {
                             KcIcon(
                                 resId = R.drawable.ic_kc_plus,
                                 size = 16.dp,
-                                tint = if (showAttachMenu) palette.onAccentSoft else palette.secondaryText,
+                                tint = if (showAttachMenu) palette.onAccent else palette.secondaryText,
                             )
                         }
                         ComposerGlassDropdownMenu(
                             expanded = showAttachMenu,
                             onDismissRequest = { showAttachMenu = false },
-                            minWidth = 212.dp,
-                            maxWidth = 268.dp,
-                            title = "添加与快捷工具",
+                            minWidth = if (isY2kWindow) 308.dp else 212.dp,
+                            maxWidth = if (isY2kWindow) 380.dp else 268.dp,
+                            title = if (isY2kWindow) "QUICK_ADD · 快捷工具" else "添加与快捷工具",
                             composerBounds = composerBoundsInWindow,
                             horizontalEdgeMargin = menuHorizontalEdgeMargin,
+                            matchComposerWidth = isY2kWindow,
                         ) {
+                            if (isY2kWindow) {
+                                val quickTiles = listOf(
+                                    Triple(R.drawable.ic_kc_img_gallery, "相册图片") {
+                                        showAttachMenu = false
+                                        imagePicker.launch("image/*")
+                                    },
+                                    Triple(R.drawable.ic_kc_audio_wave, "选择音频") {
+                                        showAttachMenu = false
+                                        audioPicker.launch("audio/*")
+                                    },
+                                    Triple(R.drawable.ic_kc_video_reel, "选择视频") {
+                                        showAttachMenu = false
+                                        videoPicker.launch("video/*")
+                                    },
+                                    Triple(R.drawable.ic_kc_doc_pdf, "PDF 文档") {
+                                        showAttachMenu = false
+                                        pdfPicker.launch(arrayOf("application/pdf"))
+                                    },
+                                    Triple(R.drawable.ic_kc_file_code, "本地文件") {
+                                        showAttachMenu = false
+                                        filePicker.launch(arrayOf("*/*"))
+                                    },
+                                    Triple(R.drawable.ic_kc_at, "@ 工作区") {
+                                        showAttachMenu = false
+                                        onTextChange("$text@")
+                                        scope.launch { atSuggestions = onSearchFiles("").take(8) }
+                                    },
+                                    Triple(R.drawable.ic_kc_slash_cmd, "/ 指令") {
+                                        showAttachMenu = false
+                                        if (!text.startsWith("/")) onTextChange("/$text")
+                                        showSlashMenu = true
+                                    },
+                                    Triple(
+                                        R.drawable.ic_kc_draft_stash,
+                                        if (onStashCurrentDraft != null && text.isNotBlank()) "暂存草稿" else "草稿箱",
+                                    ) {
+                                        showAttachMenu = false
+                                        if (onStashCurrentDraft != null && text.isNotBlank()) {
+                                            onStashCurrentDraft()
+                                        } else {
+                                            onOpenStashSheet?.invoke()
+                                        }
+                                    },
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    quickTiles.chunked(4).forEach { rowTiles ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            rowTiles.forEach { (iconRes, label, onTap) ->
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .springPress(0.93f)
+                                                        .clip(RoundedCornerShape(13.dp))
+                                                        .background(palette.cardAlt.copy(alpha = if (dark) 0.55f else 0.72f))
+                                                        .border(
+                                                            0.9.dp,
+                                                            palette.accent.copy(alpha = if (dark) 0.30f else 0.22f),
+                                                            RoundedCornerShape(13.dp),
+                                                        )
+                                                        .clickable { onTap() }
+                                                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    KcIcon(resId = iconRes, size = 20.dp, tint = palette.accent)
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        ),
+                                                        color = palette.foreground,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
                             DropdownMenuItem(
+                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_img_gallery, size = 18.dp, tint = palette.accent) },
                                 text = { Text("相册图片 / 截图") },
                                 onClick = {
                                     showAttachMenu = false
@@ -842,6 +951,7 @@ fun ThreeTierComposer(
                                 },
                             )
                             DropdownMenuItem(
+                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_audio_wave, size = 18.dp, tint = palette.accent) },
                                 text = { Text("选择音频") },
                                 onClick = {
                                     showAttachMenu = false
@@ -849,6 +959,7 @@ fun ThreeTierComposer(
                                 },
                             )
                             DropdownMenuItem(
+                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_video_reel, size = 18.dp, tint = palette.accent) },
                                 text = { Text("选择视频") },
                                 onClick = {
                                     showAttachMenu = false
@@ -856,6 +967,7 @@ fun ThreeTierComposer(
                                 },
                             )
                             DropdownMenuItem(
+                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_doc_pdf, size = 18.dp, tint = palette.accent) },
                                 text = { Text("选择 PDF 文档") },
                                 onClick = {
                                     showAttachMenu = false
@@ -863,6 +975,7 @@ fun ThreeTierComposer(
                                 },
                             )
                             DropdownMenuItem(
+                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_file_code, size = 18.dp, tint = palette.secondaryText) },
                                 text = { Text("选择本地文件") },
                                 onClick = {
                                     showAttachMenu = false
@@ -870,6 +983,7 @@ fun ThreeTierComposer(
                                 },
                             )
                             DropdownMenuItem(
+                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_at, size = 18.dp, tint = palette.accent) },
                                 text = { Text("引用工作区文件 (@)") },
                                 onClick = {
                                     showAttachMenu = false
@@ -878,6 +992,7 @@ fun ThreeTierComposer(
                                 },
                             )
                             DropdownMenuItem(
+                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_slash_cmd, size = 18.dp, tint = palette.accent) },
                                 text = { Text("斜杠快捷指令 (/)") },
                                 onClick = {
                                     showAttachMenu = false
@@ -887,6 +1002,7 @@ fun ThreeTierComposer(
                             )
                             if (onStashCurrentDraft != null && text.isNotBlank()) {
                                 DropdownMenuItem(
+                                    leadingIcon = { KcIcon(resId = R.drawable.ic_kc_draft_stash, size = 18.dp, tint = palette.accent) },
                                     text = { Text("暂存当前草稿") },
                                     onClick = {
                                         showAttachMenu = false
@@ -896,6 +1012,7 @@ fun ThreeTierComposer(
                             }
                             if (onOpenStashSheet != null) {
                                 DropdownMenuItem(
+                                    leadingIcon = { KcIcon(resId = R.drawable.ic_kc_draft_stash, size = 18.dp, tint = palette.secondaryText) },
                                     text = {
                                         Text(
                                             if (stashedDraftCount > 0) {
@@ -910,6 +1027,7 @@ fun ThreeTierComposer(
                                         onOpenStashSheet()
                                     },
                                 )
+                            }
                             }
                         }
                     }
@@ -990,18 +1108,18 @@ fun ThreeTierComposer(
                             Row(
                                 modifier = Modifier
                                     .springPress(0.95f)
-                                    .clip(CircleShape)
+                                    .clip(toolChipShape)
                                     .background(
                                         if (thinkActive) {
-                                            palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
+                                            palette.accent.copy(alpha = if (dark) 0.20f else 0.14f)
                                         } else {
                                             palette.cardAlt.copy(alpha = 0.72f)
                                         },
                                     )
                                     .border(
-                                        width = if (thinkActive) 0.75.dp else 0.dp,
-                                        color = if (thinkActive) palette.accent.copy(alpha = if (dark) 0.34f else 0.28f) else Color.Transparent,
-                                        shape = CircleShape,
+                                        width = if (thinkActive) (if (isY2kWindow) 1.15.dp else 0.75.dp) else (if (isY2kWindow) 0.9.dp else 0.dp),
+                                        color = if (thinkActive) palette.accent.copy(alpha = if (isY2kWindow) 0.62f else if (dark) 0.34f else 0.28f) else if (isY2kWindow) palette.separator.copy(alpha = 0.55f) else Color.Transparent,
+                                        shape = toolChipShape,
                                     )
                                     .clickable {
                                         thinkHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1012,8 +1130,8 @@ fun ThreeTierComposer(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 KcIcon(
-                                    resId = R.drawable.ic_tree_thinking,
-                                    size = 13.5.dp,
+                                    resId = R.drawable.ic_kc_think_prism,
+                                    size = 14.dp,
                                     tint = if (thinkActive) palette.accent else palette.mutedText,
                                 )
                                 Text(
@@ -1091,6 +1209,12 @@ fun ThreeTierComposer(
                                     palette.accent.copy(alpha = 0.28f)
                                 else -> palette.separator.copy(alpha = 0.40f)
                             }
+                        val modeIconRes =
+                            when (resolvedModeId) {
+                                "yolo" -> R.drawable.ic_kc_perm_yolo
+                                "plan", "accept-edits", "auto_edit", "auto" -> R.drawable.ic_kc_perm_plan
+                                else -> R.drawable.ic_kc_perm_ask
+                            }
                         Box {
                             ComposerMetaChip(
                                 prefix = if (isModePending) null else "模式",
@@ -1098,6 +1222,7 @@ fun ThreeTierComposer(
                                 textColor = modeColor,
                                 containerColor = modeContainerColor,
                                 borderColor = modeBorderColor,
+                                leadingIconRes = modeIconRes,
                                 showDropdownArrow = !isModePending,
                                 onClick = { showModeMenu = true },
                             )
@@ -1184,6 +1309,12 @@ fun ThreeTierComposer(
                                 effectivePerm == "ask" -> palette.warning.copy(alpha = 0.32f)
                                 else -> palette.separator.copy(alpha = 0.40f)
                             }
+                        val permIconRes =
+                            when (effectivePerm) {
+                                "auto" -> R.drawable.ic_kc_perm_yolo
+                                "ask" -> R.drawable.ic_kc_perm_ask
+                                else -> R.drawable.ic_kc_perm_plan
+                            }
                         Box {
                             ComposerMetaChip(
                                 prefix = if (isPermPending) null else "权限",
@@ -1191,6 +1322,7 @@ fun ThreeTierComposer(
                                 textColor = permissionColor,
                                 containerColor = permissionContainerColor,
                                 borderColor = permissionBorderColor,
+                                leadingIconRes = permIconRes,
                                 showDropdownArrow = !isPermPending,
                                 onClick = { showPermissionMenu = true },
                             )
@@ -1312,10 +1444,11 @@ fun ThreeTierComposer(
                             "stop" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(38.dp)
                                         .springPress(0.90f)
-                                        .clip(CircleShape)
+                                        .clip(actionOrbShape)
                                         .background(palette.dangerSoft)
+                                        .border(if (isY2kWindow) 1.4.dp else 0.9.dp, palette.danger.copy(alpha = if (isY2kWindow) 0.62f else 0.42f), actionOrbShape)
                                         .clickable {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onAbort()
@@ -1324,7 +1457,7 @@ fun ThreeTierComposer(
                                 ) {
                                     KcIcon(
                                         resId = R.drawable.ic_kc_stop,
-                                        size = 15.dp,
+                                        size = 17.dp,
                                         tint = palette.danger,
                                     )
                                 }
@@ -1333,8 +1466,9 @@ fun ThreeTierComposer(
                                 Row(
                                     modifier = Modifier
                                         .springPress(0.92f)
-                                        .clip(CircleShape)
+                                        .clip(actionOrbShape)
                                         .background(palette.accent)
+                                        .then(if (isY2kWindow) Modifier.border(1.4.dp, Color.White.copy(alpha = 0.88f), actionOrbShape) else Modifier)
                                         .clickable {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSend("steer")
@@ -1360,10 +1494,23 @@ fun ThreeTierComposer(
                             "send" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(38.dp)
                                         .springPress(0.90f)
-                                        .clip(CircleShape)
-                                        .background(palette.accent)
+                                        .clip(actionOrbShape)
+                                        .background(
+                                            if (isY2kWindow) {
+                                                Brush.linearGradient(
+                                                    listOf(palette.accent, palette.success),
+                                                )
+                                            } else {
+                                                SolidColor(palette.accent)
+                                            },
+                                        )
+                                        .border(
+                                            if (isY2kWindow) 1.5.dp else 0.9.dp,
+                                            Color.White.copy(alpha = if (isY2kWindow) 0.92f else 0.28f),
+                                            actionOrbShape,
+                                        )
                                         .clickable {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSend("auto")
@@ -1372,7 +1519,7 @@ fun ThreeTierComposer(
                                 ) {
                                     KcIcon(
                                         resId = R.drawable.ic_kc_send_up,
-                                        size = 17.dp,
+                                        size = 18.dp,
                                         tint = palette.onAccent,
                                     )
                                 }
@@ -1558,14 +1705,22 @@ private fun ComposerGlassDropdownMenu(
             clippingEnabled = false,
         ),
     ) {
+        val isY2kPop = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
+        val popShape = RoundedCornerShape(if (isY2kPop) 18.dp else 20.dp)
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = palette.card.copy(alpha = if (dark) 0.96f else 0.97f),
+            shape = popShape,
+            color = palette.card.copy(alpha = if (isY2kPop) (if (dark) 0.93f else 0.96f) else (if (dark) 0.96f else 0.97f)),
             tonalElevation = 0.dp,
-            shadowElevation = if (fidelity == MotionFidelity.PERFORMANCE) 0.dp else 6.dp,
+            shadowElevation = if (fidelity == MotionFidelity.PERFORMANCE) 0.dp else 8.dp,
             border = BorderStroke(
-                width = 0.9.dp,
-                color = if (dark) Color.White.copy(alpha = 0.14f) else palette.accent.copy(alpha = 0.18f),
+                width = if (isY2kPop) 1.7.dp else 0.9.dp,
+                color = if (isY2kPop) {
+                    Color.White.copy(alpha = if (dark) 0.72f else 0.96f)
+                } else if (dark) {
+                    Color.White.copy(alpha = 0.14f)
+                } else {
+                    palette.accent.copy(alpha = 0.18f)
+                },
             ),
             modifier = resolvedWidthModifier
                 .heightIn(max = 420.dp)
@@ -1580,24 +1735,58 @@ private fun ComposerGlassDropdownMenu(
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
+                    .padding(bottom = 6.dp),
             ) {
                 if (!title.isNullOrBlank()) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.2.sp,
-                        ),
-                        color = palette.mutedText,
-                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 7.dp),
-                    )
-                    HorizontalDivider(
-                        color = palette.separator.copy(alpha = if (dark) 0.45f else 0.35f),
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                    )
-                    Spacer(Modifier.height(4.dp))
+                    if (isY2kPop) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            palette.accent.copy(alpha = if (dark) 0.24f else 0.20f),
+                                            palette.success.copy(alpha = if (dark) 0.16f else 0.14f),
+                                        ),
+                                    ),
+                                )
+                                .padding(horizontal = 13.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                ),
+                                color = palette.foreground,
+                            )
+                            Y2kWindowControlsStrip(dark = dark)
+                        }
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = palette.accent.copy(alpha = if (dark) 0.42f else 0.34f),
+                        )
+                    } else {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.2.sp,
+                            ),
+                            color = palette.mutedText,
+                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 7.dp),
+                        )
+                        HorizontalDivider(
+                            color = palette.separator.copy(alpha = if (dark) 0.45f else 0.35f),
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                 }
                 content()
             }
@@ -1698,19 +1887,22 @@ private fun ComposerMetaChip(
     prefix: String? = null,
     borderColor: Color = Color.Transparent,
     leadingDotColor: Color? = null,
+    leadingIconRes: Int? = null,
     showDropdownArrow: Boolean = false,
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val isY2kChip = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
+    val chipShape = if (isY2kChip) RoundedCornerShape(10.dp) else CircleShape
     Row(
         modifier = Modifier
             .springPress(0.95f)
-            .clip(CircleShape)
+            .clip(chipShape)
             .background(containerColor)
             .then(
                 if (borderColor != Color.Transparent) {
-                    Modifier.border(0.75.dp, borderColor, CircleShape)
+                    Modifier.border(if (isY2kChip) 1.15.dp else 0.75.dp, borderColor, chipShape)
                 } else {
                     Modifier
                 },
@@ -1721,9 +1913,15 @@ private fun ComposerMetaChip(
             }
             .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (leadingDotColor != null) {
+        if (leadingIconRes != null) {
+            KcIcon(
+                resId = leadingIconRes,
+                size = 13.5.dp,
+                tint = textColor,
+            )
+        } else if (leadingDotColor != null) {
             StatusDot(leadingDotColor)
         }
         if (!prefix.isNullOrBlank()) {
@@ -1777,10 +1975,23 @@ private fun ComposerTopTelemetryHeader(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val glassMode = LocalGlassMaterialMode.current
+    val isY2k = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
+    val isLiquidGlass = glassMode == dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
     val headerBg = if (quotaDrawerExpanded) {
-        palette.accent.copy(alpha = if (dark) 0.14f else 0.09f)
+        palette.accent.copy(alpha = if (dark) 0.16f else 0.11f)
+    } else if (isLiquidGlass) {
+        palette.cardAlt.copy(alpha = if (dark) 0.14f else 0.10f)
     } else {
         palette.cardAlt.copy(alpha = if (dark) 0.42f else 0.30f)
+    }
+    val y2kHeaderBrush = remember(palette.accent, palette.success, dark) {
+        Brush.horizontalGradient(
+            listOf(
+                palette.accent.copy(alpha = if (dark) 0.24f else 0.21f),
+                palette.success.copy(alpha = if (dark) 0.16f else 0.14f),
+            ),
+        )
     }
     val fgPrimary = palette.foreground
     val fgMuted = palette.mutedText
@@ -1788,7 +1999,9 @@ private fun ComposerTopTelemetryHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(headerBg),
+            .then(
+                if (isY2k) Modifier.background(y2kHeaderBrush) else Modifier.background(headerBg),
+            ),
     ) {
         Row(
             modifier = Modifier
@@ -1970,19 +2183,53 @@ private fun ComposerTopTelemetryHeader(
                 }
             }
 
-            // Right: Context Ring + Token & Percent Telemetry
+            // Right: Context Ring + Token & Percent Telemetry + optional Y2K Window Controls
             ContextUsageRingPill(
                 contextStats = contextStats,
                 palette = palette,
-                showTokenCount = onOpenAgyQuota != null,
+                showTokenCount = onOpenAgyQuota != null && !isY2k,
                 onOpenContextSheet = onOpenContextSheet,
             )
+            if (isY2k) {
+                Y2kWindowControlsStrip(dark = dark)
+            }
         }
 
         HorizontalDivider(
-            thickness = 0.5.dp,
-            color = palette.separator.copy(alpha = 0.45f),
+            thickness = if (isY2k) 1.1.dp else 0.5.dp,
+            color = if (isY2k) palette.accent.copy(alpha = if (dark) 0.44f else 0.36f) else palette.separator.copy(alpha = 0.45f),
         )
+    }
+}
+
+@Composable
+internal fun Y2kWindowControlsStrip(dark: Boolean) {
+    val palette = LocalKeyCodePalette.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf("—", "□", "✦").forEach { sym ->
+            val shape = RoundedCornerShape(4.dp)
+            Box(
+                modifier = Modifier
+                    .size(14.dp)
+                    .clip(shape)
+                    .background(Color.White.copy(alpha = if (dark) 0.14f else 0.62f))
+                    .border(0.85.dp, palette.accent.copy(alpha = if (dark) 0.58f else 0.48f), shape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = sym,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 8.sp,
+                        lineHeight = 8.sp,
+                        fontWeight = FontWeight.Black,
+                    ),
+                    color = palette.foreground.copy(alpha = 0.85f),
+                )
+            }
+        }
     }
 }
 

@@ -1037,4 +1037,39 @@ class ThemePackEngineTest {
         assertEquals("压缩包测试", polyPreview!!.manifest.name)
         assertEquals(true, polyPreview.isPolyglotPng)
     }
+
+    @Test
+    fun themePackOwnsMaterialAndComposerStylesWithLiquidGlassDefault() {
+        val y2kJson = """
+            {
+              "schemaVersion": 3,
+              "id": "y2k-candy-test",
+              "name": "Y2K 糖果测试",
+              "layoutArchetype": "ORBIT_FLOAT",
+              "materialStyle": "Y2K_ACRYLIC",
+              "composer": {
+                "style": "Y2K_WINDOW",
+                "hintText": "Y2K 输入"
+              }
+            }
+        """.trimIndent()
+        val y2kManifest = parseThemePackManifestJson(y2kJson, fallbackId = "fallback")
+        assertEquals("Y2K_ACRYLIC", y2kManifest.materialStyle)
+        assertEquals("Y2K_WINDOW", y2kManifest.composer.style)
+
+        val y2kState = ActiveThemePackState(pack = ResolvedThemePack(manifest = y2kManifest, isBuiltIn = false), overrides = ThemePackOverrides())
+        assertEquals(dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW, y2kState.effectiveMaterialStyle)
+        assertEquals(ThemePackComposerStyle.Y2K_WINDOW, y2kState.effectiveComposerStyle)
+
+        // Round-trip serialization preserves both fields
+        val roundTripped = parseThemePackManifestJson(serializeThemePackManifestJson(y2kManifest), fallbackId = "rt")
+        assertEquals("Y2K_ACRYLIC", roundTripped.materialStyle)
+        assertEquals("Y2K_WINDOW", roundTripped.composer.style)
+
+        // Unspecified theme falls back cleanly to LIQUID_GLASS + DEFAULT capsule composer
+        val defaultManifest = parseThemePackManifestJson("""{"id":"plain","name":"Plain"}""", fallbackId = "plain")
+        val defaultState = ActiveThemePackState(pack = ResolvedThemePack(manifest = defaultManifest, isBuiltIn = false), overrides = ThemePackOverrides())
+        assertEquals(dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS, defaultState.effectiveMaterialStyle)
+        assertEquals(ThemePackComposerStyle.DEFAULT, defaultState.effectiveComposerStyle)
+    }
 }

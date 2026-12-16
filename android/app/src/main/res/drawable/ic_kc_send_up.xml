@@ -3,20 +3,19 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Apsis Apex Send: sculpted upward arch chevron + crisp vertical stem -->
+    <!-- Apsis Prism Wing Send -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:fillAlpha="0.16"
-        android:pathData="M12,5.2L17.4,11.2L12,13.4L6.6,11.2Z" />
+        android:fillAlpha="0.24"
+        android:pathData="M12,4.2L18.4,18.8L12,15.6L5.6,18.8Z" />
     <path
-        android:pathData="M12,18.8V6.0"
+        android:pathData="M12,4.2L18.4,18.8L12,15.6L5.6,18.8Z"
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.95"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M6.6,11.2L12,5.6L17.4,11.2"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.95"
-        android:strokeLineCap="round"
+        android:strokeWidth="1.85"
         android:strokeLineJoin="round" />
+    <path
+        android:pathData="M12,4.6V15.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.85"
+        android:strokeLineCap="round" />
 </vector>

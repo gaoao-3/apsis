@@ -721,17 +721,30 @@ fun VoiceMicOrb(
     )
 
     val latestHandle by rememberUpdatedState(voiceHandle)
+    val isY2kMic = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
+    val micShape = if (isY2kMic && !isHoldRecording) RoundedCornerShape(13.dp) else CircleShape
 
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(if (isY2kMic) 38.dp else 36.dp)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
-            .clip(CircleShape)
+            .clip(micShape)
             .drawBehind { drawRect(bgColorState.value) }
+            .then(
+                if (isY2kMic) {
+                    Modifier.border(
+                        1.2.dp,
+                        if (isHoldRecording) Color.White.copy(alpha = 0.90f) else palette.accent.copy(alpha = 0.44f),
+                        micShape,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .pointerInput(cancelThresholdPx, lockThresholdPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

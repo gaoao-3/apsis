@@ -3,25 +3,24 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Apsis Studio Condenser Mic: sleek capsule + parabolic cradle + clean stem -->
+    <!-- Apsis Acoustic Wave Mic -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:fillAlpha="0.15"
-        android:pathData="M12,4A3,3 0,0 1,15 7V11.2A3,3 0,0 1,12 14.2A3,3 0,0 1,9 11.2V7A3,3 0,0 1,12 4Z" />
+        android:fillAlpha="0.20"
+        android:pathData="M12,3.8A3.2,3.2 0 0,1 15.2,7V10.8A3.2,3.2 0 0,1 8.8,10.8V7A3.2,3.2 0 0,1 12,3.8Z" />
     <path
-        android:pathData="M12,4A3,3 0,0 1,15 7V11.2A3,3 0,0 1,12 14.2A3,3 0,0 1,9 11.2V7A3,3 0,0 1,12 4Z"
+        android:pathData="M12,3.8A3.2,3.2 0 0,1 15.2,7V10.8A3.2,3.2 0 0,1 8.8,10.8V7A3.2,3.2 0 0,1 12,3.8Z"
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.8" />
+        android:strokeWidth="1.85" />
     <path
-        android:pathData="M10.8,7.6H13.2"
+        android:pathData="M5.8,11.2C5.8,14.6 8.5,17.3 12,17.3C15.5,17.3 18.2,14.6 18.2,11.2M12,17.3V20.4M9.2,20.4H14.8"
         android:strokeColor="#FFFFFFFF"
-        android:strokeAlpha="0.72"
-        android:strokeWidth="1.35"
+        android:strokeWidth="1.85"
         android:strokeLineCap="round" />
     <path
-        android:pathData="M6.2,11.2A5.8,5.8 0,0 0,17.8 11.2M12,17V20.2M9.2,20.2H14.8"
+        android:pathData="M3.2,9.5V12.5M20.8,9.5V12.5"
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.8"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:strokeAlpha="0.62"
+        android:strokeWidth="1.65"
+        android:strokeLineCap="round" />
 </vector>

@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -69,9 +70,15 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.highlight.HighlightStyle
+import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
+import dev.keycode.app.data.GlassMaterialMode
+import dev.keycode.app.ui.theme.ThemePackComposerStyle
 
 val LocalLiquidBackdrop = compositionLocalOf<Backdrop?> { null }
+val LocalGlassMaterialMode = compositionLocalOf { GlassMaterialMode.LIQUID_GLASS }
+val LocalComposerStyle = compositionLocalOf { ThemePackComposerStyle.DEFAULT }
 
 /**
  * Screen transitions redraw every glass surface per frame, and each one runs a blur plus a
@@ -107,56 +114,153 @@ fun Modifier.liquidGlass(
     blurRadius: Dp? = null,
     enableLens: Boolean = true,
     highlightAlpha: Float? = null,
+    liquidSurfaceAlpha: Float? = null,
+    liquidBlurRadius: Dp? = null,
+    lensHeight: Dp? = null,
+    lensAmount: Dp? = null,
+    acrylicCornerDp: Dp = 18.dp,
 ): Modifier {
     val backdrop = LocalLiquidBackdrop.current
+    val materialMode = LocalGlassMaterialMode.current
+    val palette = LocalKeyCodePalette.current
     val motionScheduler = LocalMotionScheduler.current
     val fidelity by motionScheduler.fidelity.collectAsState()
     // 任何活跃滚动、菜单展开、手势转场或负载升高（BALANCED / PERFORMANCE）期间自动跳过 3 采样色散 lens，
     // 仅保留通透毛玻璃 blur；静默稳态（FULL）无缝恢复完整折射。
     val skipLens = GlassMotion.isReduced || fidelity != MotionFidelity.FULL
     val blurScale = motionScheduler.recommendedBlurScale()
-    if (backdrop != null) {
-        val targetAlpha = surfaceAlpha ?: if (dark) 0.20f else 0.14f
-        val resolvedBlur = (blurRadius ?: if (shadowElevation > 3.dp) 10.dp else 5.dp) * blurScale
-        val resolvedHighlightAlpha = highlightAlpha ?: if (dark) 0.55f else 0.82f
+    val useBackdropEngine = backdrop != null && materialMode != GlassMaterialMode.TRANSLUCENT
+    if (useBackdropEngine && backdrop != null) {
+        val isY2k = materialMode == GlassMaterialMode.Y2K_WINDOW
+        val isLiquid = materialMode == GlassMaterialMode.LIQUID_GLASS
+        val targetAlpha = when {
+            isY2k -> if (dark) 0.74f else 0.82f
+            isLiquid -> liquidSurfaceAlpha
+                ?: surfaceAlpha?.let { (it * (if (dark) 0.44f else 0.48f)).coerceIn(0.14f, 0.56f) }
+                ?: if (dark) 0.22f else 0.28f
+            else -> surfaceAlpha ?: if (dark) 0.52f else 0.68f
+        }
+        val resolvedBlur = when {
+            isY2k -> 9.dp * blurScale
+            isLiquid -> (liquidBlurRadius ?: if (shadowElevation > 3.dp) 5.dp else 3.5.dp) * blurScale
+            else -> (blurRadius ?: if (shadowElevation > 3.dp) 16.dp else 10.dp) * blurScale
+        }
+        val resolvedHighlightAlpha = highlightAlpha ?: when {
+            isY2k -> if (dark) 0.74f else 0.96f
+            isLiquid -> if (dark) 0.72f else 0.94f
+            else -> if (dark) 0.42f else 0.76f
+        }
+        val resolvedLensH = lensHeight ?: if (shadowElevation > 3.dp) 16.dp else 10.dp
+        val resolvedLensAmt = lensAmount ?: if (shadowElevation > 3.dp) 36.dp else 22.dp
+        val outerAcrylicColor = Color.White.copy(alpha = if (dark) 0.72f else 0.96f)
+        val innerAcrylicAccent = palette.accent.copy(alpha = if (dark) 0.54f else 0.46f)
         return this.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
                 vibrancy()
                 blur(resolvedBlur.toPx())
-                // The lens pass (three colour samples + aberration) dominates the cost while the
-                // screen is sliding or scrolling, so it only runs once the UI is still.
-                if (enableLens && !skipLens) {
+                // 仅在「液态玻璃」模式且静默稳态启用 Kyant0 AGSL 凸透镜折射；「糖果视窗」零畸变保持壁纸锐利
+                if (isLiquid && enableLens && !skipLens) {
                     lens(
-                        if (shadowElevation > 3.dp) 10.dp.toPx() else 5.dp.toPx(),
-                        if (shadowElevation > 3.dp) 16.dp.toPx() else 8.dp.toPx(),
+                        refractionHeight = resolvedLensH.toPx(),
+                        refractionAmount = resolvedLensAmt.toPx(),
+                        depthEffect = true,
                         chromaticAberration = true,
                     )
                 }
             },
             highlight = {
-                Highlight.Plain.copy(
-                    width = 0.75.dp,
-                    alpha = resolvedHighlightAlpha,
-                )
+                when {
+                    isY2k -> Highlight(
+                        width = 1.7.dp,
+                        blurRadius = 0.dp,
+                        alpha = if (dark) 0.74f else 0.96f,
+                        style = HighlightStyle.Plain,
+                    )
+                    isLiquid -> Highlight(
+                        width = 1.dp,
+                        blurRadius = 0.75.dp,
+                        alpha = resolvedHighlightAlpha,
+                        style = HighlightStyle.Default(
+                            intensity = if (dark) 0.62f else 0.82f,
+                            angle = 45f,
+                            falloff = 1.2f,
+                        ),
+                    )
+                    else -> Highlight(
+                        width = 0.75.dp,
+                        blurRadius = 0.5.dp,
+                        alpha = resolvedHighlightAlpha,
+                        style = HighlightStyle.Ambient,
+                    )
+                }
             },
             shadow = {
                 if (shadowElevation <= 0.dp) {
                     Shadow(radius = 0.dp, color = Color.Transparent)
                 } else {
                     Shadow(
-                        radius = shadowElevation * 2,
-                        color = Color.Black.copy(alpha = if (dark) 0.30f else 0.075f),
+                        radius = shadowElevation * 2.2f,
+                        color = if (isY2k) {
+                            palette.accent.copy(alpha = if (dark) 0.24f else 0.14f)
+                        } else {
+                            Color.Black.copy(alpha = if (dark) 0.34f else 0.09f)
+                        },
                     )
+                }
+            },
+            innerShadow = {
+                if (isLiquid && shadowElevation > 0.dp) {
+                    InnerShadow(
+                        radius = if (dark) 6.dp else 4.dp,
+                        offset = DpOffset(0.dp, 1.dp),
+                        color = if (dark) Color.White.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.36f),
+                    )
+                } else {
+                    null
                 }
             },
             onDrawSurface = {
                 drawRect(baseColor.copy(alpha = targetAlpha))
+                if (isY2k) {
+                    // Y2K 双层亚克力撞色内框（外层由 Highlight 1.7dp 纯白硬边构成，内层 1dp 主题荧光细线）
+                    val inset = 2.4.dp.toPx()
+                    val strokeW = 1.dp.toPx()
+                    val maxR = (minOf(size.width, size.height) - inset * 2f) * 0.5f
+                    val r = if (shape == CircleShape) {
+                        maxR
+                    } else {
+                        (acrylicCornerDp.toPx() - inset).coerceIn(2f, maxR)
+                    }
+                    drawRoundRect(
+                        color = innerAcrylicAccent,
+                        topLeft = Offset(inset, inset),
+                        size = Size(
+                            (size.width - inset * 2f).coerceAtLeast(1f),
+                            (size.height - inset * 2f).coerceAtLeast(1f),
+                        ),
+                        cornerRadius = CornerRadius(r, r),
+                        style = Stroke(width = strokeW),
+                    )
+                } else if (isLiquid) {
+                    // 极轻的顶部玻璃折射面高光扫层，增强晶体立体感而不遮文字
+                    drawRect(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0f to Color.White.copy(alpha = if (dark) 0.10f else 0.24f),
+                                0.35f to Color.White.copy(alpha = if (dark) 0.02f else 0.05f),
+                                1f to Color.Transparent,
+                            ),
+                        ),
+                    )
+                }
             },
         )
     }
-    val fallbackAlpha = surfaceAlpha ?: if (dark) 0.80f else 0.86f
+    val fallbackAlpha = surfaceAlpha?.let {
+        if (materialMode == GlassMaterialMode.TRANSLUCENT) (it * 0.88f).coerceIn(0.54f, 0.84f) else it
+    } ?: if (dark) 0.72f else 0.82f
     val fallbackBorderAlpha = highlightAlpha ?: if (dark) 0.22f else 0.85f
     return this
         .then(
@@ -253,22 +357,33 @@ fun Modifier.liquidGlassPill(
     enableLens: Boolean = true,
     subtle: Boolean = false,
 ): Modifier {
+    val isY2k = LocalGlassMaterialMode.current == GlassMaterialMode.Y2K_WINDOW
+    val effectiveShape = if (isY2k && shape == CircleShape) RoundedCornerShape(14.dp) else shape
     return this.liquidGlass(
-        shape = shape,
+        shape = effectiveShape,
         baseColor = baseColor,
         dark = dark,
-        shadowElevation = if (subtle) 0.dp else 3.dp,
+        shadowElevation = if (subtle) 0.dp else 3.5.dp,
         surfaceAlpha = if (subtle) {
             if (dark) 0.44f else 0.64f
         } else {
             if (dark) 0.56f else 0.74f
         },
-        blurRadius = if (subtle) 10.dp else 14.dp,
-        enableLens = if (subtle) false else enableLens,
-        highlightAlpha = if (subtle) {
-            if (dark) 0.14f else 0.46f
+        liquidSurfaceAlpha = if (subtle) {
+            if (dark) 0.18f else 0.24f
         } else {
-            if (dark) 0.32f else 0.76f
+            if (dark) 0.20f else 0.28f
+        },
+        blurRadius = if (subtle) 12.dp else 16.dp,
+        liquidBlurRadius = if (subtle) 3.5.dp else 4.dp,
+        enableLens = if (subtle) false else enableLens,
+        lensHeight = 11.dp,
+        lensAmount = 24.dp,
+        acrylicCornerDp = 14.dp,
+        highlightAlpha = if (subtle) {
+            if (dark) 0.24f else 0.56f
+        } else {
+            if (dark) 0.64f else 0.90f
         },
     )
 }
@@ -294,10 +409,16 @@ fun Modifier.liquidGlassComposer(
             shape = shape,
             baseColor = baseColor,
             dark = dark,
-            shadowElevation = if (dark) (if (focused) 9.dp else 6.dp) else (if (focused) 5.dp else 3.5.dp),
-            surfaceAlpha = if (dark) 0.68f else 0.86f,
+            shadowElevation = if (dark) (if (focused) 10.dp else 7.dp) else (if (focused) 6.dp else 4.5.dp),
+            surfaceAlpha = if (dark) 0.62f else 0.78f,
+            liquidSurfaceAlpha = if (dark) 0.26f else 0.36f,
             blurRadius = 20.dp,
+            liquidBlurRadius = 5.dp,
             enableLens = true,
+            lensHeight = 18.dp,
+            lensAmount = 38.dp,
+            acrylicCornerDp = 20.dp,
+            highlightAlpha = if (dark) 0.76f else 0.94f,
         )
         .drawWithCache {
             val geminiTopGlow = Brush.horizontalGradient(

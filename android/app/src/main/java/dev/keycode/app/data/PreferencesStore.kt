@@ -32,6 +32,35 @@ data class ConnectionCredentials(
 
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
 
+/**
+ * 面板玻璃与亚克力材质风格（由主题包 manifest `materialStyle` 绑定，未声明或无主题包时默认 `LIQUID_GLASS`）：
+ * - LIQUID_GLASS：Android 13+ 实时光学凸透镜折射 + 色散 + 方向性高光棱（极高通透度）
+ * - Y2K_WINDOW：Y2K 双层硬质亚克力边线（外白硬框 + 内缩主题细线）+ 轻柔磨砂，清透零壁纸畸变
+ * - FROSTED_BLUR：顺滑雾化背景毛玻璃（无边缘折射，沉静护眼）
+ * - TRANSLUCENT：零模糊轻透半透明材质（最低 GPU 开销）
+ */
+enum class GlassMaterialMode(val key: String, val label: String, val subtitle: String) {
+    LIQUID_GLASS("LIQUID_GLASS", "液态玻璃", "Android 13+ 实时光学透镜折射 + 方向性流光高光棱"),
+    Y2K_WINDOW("Y2K_ACRYLIC", "Y2K 亚克力", "双层硬质亚克力边线 + 轻柔磨砂，清透零壁纸畸变"),
+    FROSTED_BLUR("FROSTED_BLUR", "背景模糊", "顺滑雾化毛玻璃，沉静护眼阅读"),
+    TRANSLUCENT("TRANSLUCENT", "半透明", "零模糊轻透材质，极致省电与 120Hz"),
+    ;
+
+    companion object {
+        fun fromKeyOrNull(raw: String?): GlassMaterialMode? {
+            val clean = raw?.trim()?.uppercase(java.util.Locale.US) ?: return null
+            if (clean.isEmpty()) return null
+            return when (clean) {
+                "Y2K_ACRYLIC", "Y2K_WINDOW", "Y2K", "CANDY_ACRYLIC", "ACRYLIC_FRAME" -> Y2K_WINDOW
+                "LIQUID_GLASS", "GLASS_LIGHT", "LIQUID", "GLASS" -> LIQUID_GLASS
+                "FROSTED_BLUR", "FROST_GLASS", "FROSTED", "BLUR", "WASHI_FROST" -> FROSTED_BLUR
+                "TRANSLUCENT", "FLAT", "MINIMAL" -> TRANSLUCENT
+                else -> entries.firstOrNull { it.name == clean || it.key == clean }
+            }
+        }
+    }
+}
+
 enum class ToolDisplayMode { ALL, HIDE_SUCCESS, MINIMAL, ZEN }
 
 /**
@@ -59,6 +88,7 @@ data class AppPreferences(
     /** 屏幕刷新率策略：auto（120Hz LTPO 智能高刷）或 system（跟随系统）。 */
     val frameRateMode: String = "auto",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val glassMaterialMode: GlassMaterialMode = GlassMaterialMode.LIQUID_GLASS,
     val themePreset: ThemePreset = ThemePreset.T3_CODE,
     val dynamicColors: Boolean = true,
     /** 自定义调色盘主色 ARGB（当 themePreset == CUSTOM 时生效）。 */
@@ -188,6 +218,7 @@ class PreferencesStore(
         val LIVE_UPDATES_ENABLED = booleanPreferencesKey("live_updates_enabled")
         val LIVE_UPDATES_SHOW_DETAILS = booleanPreferencesKey("live_updates_show_details")
         val FRAME_RATE_MODE = stringPreferencesKey("frame_rate_mode")
+        val GLASS_MATERIAL_MODE = stringPreferencesKey("glass_material_mode")
         val CUSTOM_ACCENT_ARGB = longPreferencesKey("custom_accent_argb")
         val ACCENT_OVERRIDE_ARGB = longPreferencesKey("accent_override_argb")
         val SURFACE_TINT_ARGB = longPreferencesKey("surface_tint_argb")
@@ -317,6 +348,9 @@ class PreferencesStore(
                 themeMode =
                     prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
                         ?: ThemeMode.SYSTEM,
+                glassMaterialMode =
+                    prefs[Keys.GLASS_MATERIAL_MODE]?.let { runCatching { GlassMaterialMode.valueOf(it) }.getOrNull() }
+                        ?: GlassMaterialMode.LIQUID_GLASS,
                 themePreset =
                     prefs[Keys.THEME_PRESET]?.let {
                         runCatching { ThemePreset.valueOf(it) }.getOrNull()
@@ -566,6 +600,10 @@ class PreferencesStore(
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.keyCodeDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setGlassMaterialMode(mode: GlassMaterialMode) {
+        context.keyCodeDataStore.edit { it[Keys.GLASS_MATERIAL_MODE] = mode.name }
     }
 
     suspend fun setThemePreset(preset: ThemePreset) {

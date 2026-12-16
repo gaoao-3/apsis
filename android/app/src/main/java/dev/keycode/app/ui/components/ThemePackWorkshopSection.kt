@@ -89,6 +89,7 @@ import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ResolvedThemePack
+import dev.keycode.app.ui.theme.ThemePackComposerStyle
 import dev.keycode.app.ui.theme.ThemePackAtmosphereKind
 import dev.keycode.app.ui.theme.ThemePackEnvironmentLevel
 import dev.keycode.app.ui.theme.ThemePackIconSlot
@@ -670,6 +671,18 @@ fun ThemePackWorkshopSection(
                             val stageSpec = activePack.manifest.stage
                             val bubbleSpec = activePack.manifest.bubble
                             val composerSpec = activePack.manifest.composer
+                            val boundMaterial = dev.keycode.app.data.GlassMaterialMode.fromKeyOrNull(activePack.manifest.materialStyle)
+                                ?: if (ThemePackComposerStyle.fromKeyOrNull(composerSpec.style) == ThemePackComposerStyle.Y2K_WINDOW) {
+                                    dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW
+                                } else {
+                                    dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
+                                }
+                            val boundComposer = ThemePackComposerStyle.fromKeyOrNull(composerSpec.style)
+                                ?: if (boundMaterial == dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW) {
+                                    ThemePackComposerStyle.Y2K_WINDOW
+                                } else {
+                                    ThemePackComposerStyle.DEFAULT
+                                }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -682,6 +695,11 @@ fun ThemePackWorkshopSection(
                                     text = "绑定骨架：${boundLayout.label} · ${boundLayout.subtitle}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                     color = palette.foreground,
+                                )
+                                Text(
+                                    text = "材质与输入框：${boundMaterial.label} · ${boundComposer.label}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.accent,
                                 )
                                 Text(
                                     text = buildString {

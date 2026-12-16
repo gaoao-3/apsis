@@ -1907,12 +1907,6 @@ private fun GeminiWelcomeCanvas(
                 },
             ),
     ) {
-        if (hasHomePackWallpaper) {
-            dev.keycode.app.ui.components.ThemePackWallpaperLayer(
-                slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
-            )
-        }
-        // Scrollable Hero Content underneath Floating Glass Bars
         val homeTokens = activeHomePack?.layoutTokens
         val homeHorizontalPad = (homeTokens?.homeHorizontalPaddingDp ?: 20).dp
         val homeSectionGap = (homeTokens?.homeSectionSpacingDp ?: 18).dp
@@ -1927,6 +1921,18 @@ private fun GeminiWelcomeCanvas(
         var homeRailCollapsed by rememberSaveable { mutableStateOf(false) }
         val effectiveHomeStartPad = if (isFolioHome) 14.dp else homeHorizontalPad
         val effectiveHomeEndPad = if (isFolioHome) 14.dp else homeHorizontalPad + if (isRailHome && !homeRailCollapsed) 48.dp else 0.dp
+
+        // 底层背景与首页滚动内容统一纳入 welcomeBackdrop，供顶栏与底栏输入框实时折射壁纸与卡片
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(welcomeBackdrop),
+        ) {
+        if (hasHomePackWallpaper) {
+            dev.keycode.app.ui.components.ThemePackWallpaperLayer(
+                slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
+            )
+        }
 
         if (isZenHome && hasHomePackWallpaper) {
             Box(
@@ -1947,11 +1953,10 @@ private fun GeminiWelcomeCanvas(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(welcomeBackdrop)
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                .padding(top = 74.dp + (if (hasHomePackWallpaper) (homeScaledTopSafe / 2).dp else 0.dp), bottom = 148.dp),
+                .padding(top = 74.dp + (if (hasHomePackWallpaper) (homeScaledTopSafe / 2).dp else 0.dp), bottom = 176.dp),
             verticalArrangement = Arrangement.spacedBy(homeSectionGap),
         ) {
             Spacer(Modifier.height(10.dp))
@@ -2654,6 +2659,7 @@ private fun GeminiWelcomeCanvas(
             }
             }
         }
+        }
 
         if (showHostFleetSheet) {
             dev.keycode.app.ui.components.HostFleetSheet(
@@ -3001,7 +3007,8 @@ private fun GeminiWelcomeCanvas(
                     )
                 }
 
-                val heroComposerShape = RoundedCornerShape((homeTokens?.composerCornerDp ?: 28).dp)
+                val isY2kHome = dev.keycode.app.ui.components.LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
+                val heroComposerShape = RoundedCornerShape(if (isY2kHome) 20.dp else (homeTokens?.composerCornerDp ?: 28).dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3063,10 +3070,60 @@ private fun GeminiWelcomeCanvas(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(heroComposerShape),
+                ) {
+                if (isY2kHome && !heroVoiceState.isActive) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        palette.accent.copy(alpha = if (dark) 0.24f else 0.20f),
+                                        palette.success.copy(alpha = if (dark) 0.16f else 0.14f),
+                                    ),
+                                ),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.success),
+                            )
+                            Text(
+                                text = "APSIS // ${(selectedProject?.name ?: "NEW_CHAT").uppercase()}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                ),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        dev.keycode.app.ui.components.Y2kWindowControlsStrip(dark = dark)
+                    }
+                    HorizontalDivider(
+                        thickness = 1.1.dp,
+                        color = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
                         .padding(
                             start = 15.dp,
                             end = 12.dp,
-                            top = 12.dp,
+                            top = if (isY2kHome) 10.dp else 12.dp,
                             bottom = 9.dp,
                         ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -3116,12 +3173,20 @@ private fun GeminiWelcomeCanvas(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 // "+" Advanced New Thread Sheet (Worktree / Channel / Account)
+                                val homeChipShape = if (isY2kHome) RoundedCornerShape(10.dp) else CircleShape
                                 Box(
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(if (isY2kHome) 34.dp else 32.dp)
                                         .springPress(0.90f)
-                                        .clip(CircleShape)
-                                        .background(palette.cardAlt.copy(alpha = 0.72f))
+                                        .clip(homeChipShape)
+                                        .background(palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f))
+                                        .then(
+                                            if (isY2kHome) {
+                                                Modifier.border(1.1.dp, palette.accent.copy(alpha = if (dark) 0.44f else 0.36f), homeChipShape)
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
                                         .clickable { onOpenNewThreadSheet(selectedProject?.id) },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -3133,9 +3198,9 @@ private fun GeminiWelcomeCanvas(
                                     Row(
                                         modifier = Modifier
                                             .springPress(0.95f)
-                                            .clip(CircleShape)
+                                            .clip(homeChipShape)
                                             .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.13f))
-                                            .border(0.75.dp, palette.accent.copy(alpha = if (dark) 0.34f else 0.28f), CircleShape)
+                                            .border(if (isY2kHome) 1.15.dp else 0.75.dp, palette.accent.copy(alpha = if (isY2kHome) 0.56f else if (dark) 0.34f else 0.28f), homeChipShape)
                                             .clickable { projectMenuOpen = true }
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -3220,18 +3285,32 @@ private fun GeminiWelcomeCanvas(
                                     }
                                 }
                                 "send" -> {
+                                    val homeSendShape = if (isY2kHome) RoundedCornerShape(13.dp) else CircleShape
                                     Box(
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(if (isY2kHome) 38.dp else 36.dp)
                                             .springPress(0.90f)
-                                            .clip(CircleShape)
-                                            .background(palette.accent)
+                                            .clip(homeSendShape)
+                                            .background(
+                                                if (isY2kHome) {
+                                                    Brush.linearGradient(listOf(palette.accent, palette.success))
+                                                } else {
+                                                    SolidColor(palette.accent)
+                                                },
+                                            )
+                                            .then(
+                                                if (isY2kHome) {
+                                                    Modifier.border(1.5.dp, Color.White.copy(alpha = 0.92f), homeSendShape)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
                                             .clickable { launchWithPrompt(heroText) },
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         KcIcon(
                                             resId = R.drawable.ic_kc_send_up,
-                                            size = 17.dp,
+                                            size = 18.dp,
                                             tint = palette.onAccent,
                                         )
                                     }
@@ -3242,6 +3321,7 @@ private fun GeminiWelcomeCanvas(
                             }
                         }
                     }
+                }
                 }
                 }
             }

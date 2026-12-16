@@ -264,8 +264,15 @@ class MainActivity : ComponentActivity() {
                 enabled = activeThemePack != null && state.preferences.themePackParallaxEnabled,
             )
 
+            val effectiveGlassMaterial = activeThemePack?.effectiveMaterialStyle
+                ?: dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
+            val effectiveComposerStyle = activeThemePack?.effectiveComposerStyle
+                ?: dev.keycode.app.ui.theme.ThemePackComposerStyle.DEFAULT
+
             CompositionLocalProvider(
                 LocalMotionScheduler provides KeyCodeMotionScheduler.Global,
+                dev.keycode.app.ui.components.LocalGlassMaterialMode provides effectiveGlassMaterial,
+                dev.keycode.app.ui.components.LocalComposerStyle provides effectiveComposerStyle,
                 dev.keycode.app.ui.components.LocalThemePackEnvironment provides themeEnvController,
             ) {
             KeyCodeTheme(

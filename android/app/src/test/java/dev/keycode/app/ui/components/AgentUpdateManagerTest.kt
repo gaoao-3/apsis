@@ -49,6 +49,19 @@ class AgentUpdateManagerTest {
         assertEquals("v1.5.23 · 支持 CLI 自更新", formatAgentVersionSummary(selfUpdaterAgy))
         assertEquals("检查并升级", resolveAgentActionLabel(selfUpdaterAgy))
 
+        val managedUpToDateAgy = AgentUpdateInfo(
+            driver = "agy",
+            name = "Antigravity CLI",
+            installed = true,
+            installSource = "managed",
+            currentVersion = "1.5.32",
+            latestVersion = "1.5.32",
+            updateCheckMode = "self_updater",
+            updateAvailable = false,
+            canUpdate = true,
+        )
+        assertEquals("v1.5.32 · 已是最新", formatAgentVersionSummary(managedUpToDateAgy))
+
         val missingCodex = AgentUpdateInfo(
             driver = "codex",
             name = "OpenAI Codex",

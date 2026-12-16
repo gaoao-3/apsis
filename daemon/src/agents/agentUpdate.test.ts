@@ -433,4 +433,74 @@ describe("AgentUpdateService lifecycle", () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it("prefers Antigravity managed runtime over host PATH agy and upgrades via managed runtime", async () => {
+    let managedVersion = "1.5.30";
+    let startInstallCalled = 0;
+
+    const fakeManagedRuntime = {
+      getStatus: () => ({
+        source: "managed" as const,
+        installed: true,
+        managedInstalled: true,
+        activeVersion: managedVersion,
+        latestVersion: "1.5.32",
+        updateAvailable: managedVersion !== "1.5.32",
+        executablePath: `/home/u/.keycode/antigravity/runtime/${managedVersion}/antigravity`,
+        platformSupported: true,
+      }),
+      checkForUpdate: async () => fakeManagedRuntime.getStatus(),
+      startInstall: async () => {
+        startInstallCalled += 1;
+        managedVersion = "1.5.32";
+        return fakeManagedRuntime.getStatus();
+      },
+    };
+
+    const service = new AgentUpdateService({
+      config: makeStubConfig(),
+      runtime: {
+        agyManagedRuntime: fakeManagedRuntime,
+        resolveBinary: async () => "/home/u/.local/bin/agy",
+        resolveRealPath: (p) => p,
+        runCommand: async (bin, args): Promise<CommandExecOutput> => {
+          if (args[0] === "--version") {
+            return {
+              exitCode: 0,
+              stdout: bin.includes("antigravity") ? managedVersion : "1.5.29",
+              stderr: "",
+            };
+          }
+          if (args[0] === "changelog") {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          throw new Error(`unexpected command ${bin} ${args.join(" ")}`);
+        },
+        fetchNpmLatest: async () => null,
+      },
+    });
+
+    const initial = await service.checkAll({ refresh: true });
+    const agyBefore = initial.agents.find((a) => a.driver === "agy");
+    assert.equal(agyBefore?.installSource, "managed");
+    assert.equal(agyBefore?.currentVersion, "1.5.30");
+    assert.equal(agyBefore?.latestVersion, "1.5.32");
+    assert.equal(agyBefore?.updateAvailable, true);
+    assert.equal(
+      agyBefore?.binPath,
+      "/home/u/.keycode/antigravity/runtime/1.5.30/antigravity",
+    );
+
+    const applied = await service.applyUpdate("agy");
+    assert.equal(startInstallCalled, 1);
+    assert.equal(applied.result.ok, true);
+    assert.equal(applied.result.updated, true);
+    assert.equal(applied.agent.currentVersion, "1.5.32");
+    assert.equal(applied.agent.updateAvailable, false);
+
+    // 已经最新后 applyAll 不应重复下载托管运行时
+    const batch = await service.applyAll();
+    assert.equal(startInstallCalled, 1);
+    assert.equal(batch.results.filter((r) => r.driver === "agy").length, 0);
+  });
 });

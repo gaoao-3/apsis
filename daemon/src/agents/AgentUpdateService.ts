@@ -114,6 +114,23 @@ export interface RegistryPackageInfo {
   readonly releaseUrl: string | null;
 }
 
+export interface AntigravityManagedRuntimeStatusLike {
+  readonly source: "managed" | "custom" | "path" | "uninstalled";
+  readonly installed: boolean;
+  readonly managedInstalled: boolean;
+  readonly activeVersion: string | null;
+  readonly latestVersion: string | null;
+  readonly updateAvailable: boolean;
+  readonly executablePath: string | null;
+  readonly platformSupported: boolean;
+}
+
+export interface AntigravityManagedRuntimeLike {
+  getStatus(): AntigravityManagedRuntimeStatusLike;
+  checkForUpdate(force?: boolean): Promise<AntigravityManagedRuntimeStatusLike>;
+  startInstall(options?: { readonly forceUpdate?: boolean }): Promise<AntigravityManagedRuntimeStatusLike>;
+}
+
 export interface AgentUpdateRuntimeDeps {
   readonly resolveBinary?: (cmd: string) => Promise<string | null>;
   readonly resolveRealPath?: (binPath: string) => string;
@@ -128,6 +145,7 @@ export interface AgentUpdateRuntimeDeps {
     timeoutMs: number,
   ) => Promise<CommandExecOutput>;
   readonly fetchNpmLatest?: (pkgName: string) => Promise<RegistryPackageInfo | null>;
+  readonly agyManagedRuntime?: AntigravityManagedRuntimeLike;
   readonly onAfterUpdate?: (driver: ChannelDriverId, result: AgentUpdateActionResult) => Promise<void> | void;
 }
 
@@ -245,7 +263,11 @@ export function extractChangelogLatestVersion(raw: string | null | undefined): s
 export function detectInstallSource(binPath: string | null, realPath: string | null): AgentInstallSource {
   if (!binPath) return "missing";
   const combined = `${binPath}\n${realPath ?? ""}`.replace(/\\/g, "/").toLowerCase();
-  if (combined.includes("/.pi/agent/bin/") || combined.includes("/.pi/agent/install/")) {
+  if (
+    combined.includes("/.pi/agent/bin/") ||
+    combined.includes("/.pi/agent/install/") ||
+    combined.includes("/.keycode/antigravity/runtime/")
+  ) {
     return "managed";
   }
   if (combined.includes("/pnpm/") || combined.includes("pnpm-global") || combined.includes("/.local/share/pnpm")) {
@@ -516,6 +538,7 @@ export class AgentUpdateService {
     timeoutMs: number,
   ) => Promise<CommandExecOutput>;
   private readonly fetchNpmLatest: (pkgName: string) => Promise<RegistryPackageInfo | null>;
+  private readonly agyManagedRuntime?: AntigravityManagedRuntimeLike;
   private readonly onAfterUpdate?: (
     driver: ChannelDriverId,
     result: AgentUpdateActionResult,
@@ -542,7 +565,21 @@ export class AgentUpdateService {
         defaultResolvePackageName(driver, binPath, realPath));
     this.runCommand = deps.runtime?.runCommand ?? defaultRunCommand;
     this.fetchNpmLatest = deps.runtime?.fetchNpmLatest ?? defaultFetchNpmLatest;
+    this.agyManagedRuntime = deps.runtime?.agyManagedRuntime;
     this.onAfterUpdate = deps.runtime?.onAfterUpdate;
+  }
+
+  private managedAgyRuntime(): AntigravityManagedRuntimeLike | null {
+    return this.agyManagedRuntime ?? this.engines?.getAntigravityManagedRuntime?.() ?? null;
+  }
+
+  private hasExplicitCustomBin(driver: ChannelDriverId): boolean {
+    return Boolean(
+      this.channels
+        ?.listChannels()
+        .find((ch) => ch.driver === driver)
+        ?.config.binPath?.trim(),
+    );
   }
 
   private configuredBinFor(driver: ChannelDriverId): string {
@@ -646,8 +683,98 @@ export class AgentUpdateService {
     };
   }
 
-  private async inspectAgent(driver: ChannelDriverId): Promise<AgentUpdateInfo> {
+  private async inspectAgent(
+    driver: ChannelDriverId,
+    opts: { readonly refresh?: boolean } = {},
+  ): Promise<AgentUpdateInfo> {
     const spec = DRIVER_SPECS[driver];
+    const customBin = this.hasExplicitCustomBin(driver);
+    const managedAgy = driver === "agy" && !customBin ? this.managedAgyRuntime() : null;
+
+    if (managedAgy) {
+      let checkError: string | null = null;
+      let status: AntigravityManagedRuntimeStatusLike;
+      try {
+        status = await managedAgy.checkForUpdate(opts.refresh === true);
+      } catch (err) {
+        status = managedAgy.getStatus();
+        checkError = `检查官方更新清单失败：${err instanceof Error ? err.message : String(err)}`;
+      }
+
+      const binPath = status.executablePath;
+      const installed = status.installed;
+      const installSource: AgentInstallSource =
+        status.source === "managed"
+          ? "managed"
+          : status.source === "custom"
+            ? "custom"
+            : status.source === "path"
+              ? "native"
+              : "missing";
+
+      let rawVersion: string | null = null;
+      let probedVersion: string | null = null;
+      let changelogPreview: string | null = null;
+      let changelogLatest: string | null = null;
+      if (binPath) {
+        const verRes = await this.runCommand(binPath, ["--version"], VERSION_PROBE_TIMEOUT_MS);
+        const combined = `${verRes.stdout}\n${verRes.stderr}`.trim();
+        const firstLine = combined
+          .split(/\r?\n/)
+          .map((line) => stripAnsi(line).trim())
+          .find((line) => line.length > 0);
+        rawVersion = firstLine ? firstLine.slice(0, 120) : null;
+        probedVersion = extractAgentVersion(combined);
+
+        const chRes = await this.runCommand(binPath, ["changelog"], CHANGELOG_TIMEOUT_MS);
+        if (chRes.stdout.trim()) {
+          changelogPreview = extractChangelogPreview(chRes.stdout, 2);
+          changelogLatest = extractChangelogLatestVersion(chRes.stdout);
+        }
+      }
+
+      const currentVersion = status.activeVersion ?? probedVersion;
+      const latestVersion = status.latestVersion ?? changelogLatest;
+      const updateAvailable =
+        status.updateAvailable ||
+        Boolean(installed && currentVersion && latestVersion && isNewerVersion(latestVersion, currentVersion));
+      const useManagedFlow = status.source === "managed" || status.platformSupported;
+      const plan = useManagedFlow
+        ? {
+            displayCommand: "托管运行时自动更新 (Google 官方清单)",
+            executable: status.platformSupported,
+          }
+        : await this.resolveUpdatePlan(driver, binPath, installSource, null);
+
+      return {
+        driver,
+        name: spec.name,
+        description:
+          status.source === "managed"
+            ? "单实例 Antigravity 托管运行时（~/.keycode/antigravity）"
+            : spec.description,
+        installed,
+        binPath,
+        installSource,
+        packageName: null,
+        currentVersion,
+        rawVersion,
+        latestVersion,
+        latestPublishedAt: null,
+        updateCheckMode: spec.updateCheckMode,
+        updateAvailable,
+        canUpdate: installed && plan.executable,
+        canInstall: !installed && status.platformSupported,
+        updateCommand: plan.displayCommand,
+        activeRunningThreads: this.engines?.countRunningThreadsByEngine(driver) ?? 0,
+        updating: this.inFlightUpdates.has(driver),
+        changelogPreview,
+        releaseUrl: null,
+        checkError,
+        lastResult: this.lastResults.get(driver) ?? null,
+      };
+    }
+
     const configuredBin = this.configuredBinFor(driver);
     const binPath = await this.resolveBinary(configuredBin);
     const installed = Boolean(binPath);
@@ -759,7 +886,7 @@ export class AgentUpdateService {
     }
 
     const agents = await Promise.all(
-      SUPPORTED_AGENT_DRIVERS.map((driver) => this.inspectAgent(driver)),
+      SUPPORTED_AGENT_DRIVERS.map((driver) => this.inspectAgent(driver, { refresh: opts.refresh })),
     );
     const overview: AgentUpdatesOverview = {
       checkedAt: new Date().toISOString(),
@@ -803,8 +930,74 @@ export class AgentUpdateService {
 
   private async executeApplyUpdate(driver: ChannelDriverId): Promise<AgentUpdateApplyResponse> {
     const startedAt = Date.now();
-    const before = await this.inspectAgent(driver);
+    const before = await this.inspectAgent(driver, { refresh: true });
     const action: "update" | "install" = before.installed ? "update" : "install";
+
+    const managedAgy = driver === "agy" && !this.hasExplicitCustomBin("agy") ? this.managedAgyRuntime() : null;
+    if (managedAgy && managedAgy.getStatus().platformSupported) {
+      let ok = true;
+      let exitCode = 0;
+      let outputText = "";
+      try {
+        const nextStatus = await managedAgy.startInstall({ forceUpdate: true });
+        outputText = `托管运行时就绪：v${nextStatus.activeVersion ?? "unknown"} (${nextStatus.executablePath ?? ""})`;
+      } catch (err) {
+        ok = false;
+        exitCode = 1;
+        outputText = err instanceof Error ? err.message : String(err);
+      }
+
+      this.cachedOverview = null;
+      const afterProbe = await this.inspectAgent(driver, { refresh: false });
+      const versionChanged =
+        before.installed !== afterProbe.installed ||
+        (Boolean(afterProbe.currentVersion) && afterProbe.currentVersion !== before.currentVersion) ||
+        before.installSource !== afterProbe.installSource;
+      const recycledIdleSessions =
+        ok && (versionChanged || action === "install")
+          ? (this.engines?.recycleIdleSessions(driver) ?? 0)
+          : 0;
+
+      const message = buildApplyMessage({
+        spec: DRIVER_SPECS[driver],
+        ok,
+        action,
+        updated: ok && versionChanged,
+        previousVersion: before.currentVersion,
+        currentVersion: afterProbe.currentVersion,
+        recycledIdleSessions,
+        exitCode,
+      });
+
+      const result: AgentUpdateActionResult = {
+        driver,
+        ok,
+        action,
+        updated: ok && versionChanged,
+        previousVersion: before.currentVersion,
+        currentVersion: afterProbe.currentVersion,
+        command: before.updateCommand,
+        durationMs: Date.now() - startedAt,
+        recycledIdleSessions,
+        message,
+        output: truncateCommandOutput(outputText),
+        executedAt: new Date().toISOString(),
+      };
+      this.lastResults.set(driver, result);
+      this.cachedOverview = null;
+
+      if (ok && this.onAfterUpdate) {
+        await Promise.resolve(this.onAfterUpdate(driver, result)).catch(() => null);
+      }
+      return {
+        result,
+        agent: {
+          ...afterProbe,
+          updating: false,
+          lastResult: result,
+        },
+      };
+    }
 
     if (!before.installed && driver === "agy") {
       throw new AgentUpdateError(
@@ -891,9 +1084,9 @@ export class AgentUpdateService {
 
     const candidates = overview.agents.filter((agent) => {
       if (targetSet) return targetSet.has(agent.driver) && (agent.canUpdate || agent.canInstall);
-      // 默认“一键全部更新”：更新所有检测到新版本的 npm 引擎，以及已安装的 agy（支持自更新检测）
+      // 默认“一键全部更新”：更新检测到新版本的引擎，或未查出最新版本号的 self_updater
       if (!agent.installed || !agent.canUpdate) return false;
-      return agent.updateAvailable || agent.updateCheckMode === "self_updater";
+      return agent.updateAvailable || (agent.updateCheckMode === "self_updater" && !agent.latestVersion);
     });
 
     const results: AgentUpdateActionResult[] = [];

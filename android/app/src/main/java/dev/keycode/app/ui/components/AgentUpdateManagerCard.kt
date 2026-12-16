@@ -98,10 +98,10 @@ internal fun formatAgentVersionSummary(agent: AgentUpdateInfo): String {
     return when {
         agent.updateAvailable && !agent.latestVersion.isNullOrBlank() ->
             "$cur → v${agent.latestVersion}"
-        agent.updateCheckMode == "self_updater" ->
-            "$cur · 支持 CLI 自更新"
         !agent.latestVersion.isNullOrBlank() ->
             "$cur · 已是最新"
+        agent.updateCheckMode == "self_updater" ->
+            "$cur · 支持 CLI 自更新"
         !agent.checkError.isNullOrBlank() ->
             "$cur · 查版受限"
         else -> cur
@@ -517,6 +517,7 @@ internal fun AgentUpdateRowItem(
     val statusColor = when {
         !agent.installed -> palette.mutedText
         agent.updateAvailable -> palette.accent
+        !agent.latestVersion.isNullOrBlank() -> palette.success
         agent.updateCheckMode == "self_updater" -> palette.warning
         !agent.checkError.isNullOrBlank() -> palette.warning
         else -> palette.success
@@ -524,6 +525,7 @@ internal fun AgentUpdateRowItem(
     val statusBadge = when {
         !agent.installed -> "未安装"
         agent.updateAvailable -> "有新版"
+        !agent.latestVersion.isNullOrBlank() -> "最新"
         agent.updateCheckMode == "self_updater" -> "自更新"
         !agent.checkError.isNullOrBlank() -> "查版失败"
         else -> "最新"

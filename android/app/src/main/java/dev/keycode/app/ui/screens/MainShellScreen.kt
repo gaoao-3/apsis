@@ -789,10 +789,12 @@ private fun GeminiFloatingDrawerContent(
                             },
                         ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val brandText = activeDrawerPack?.effectiveDrawerBrand ?: "Apsis"
                     Row(
                         modifier = Modifier
+                            .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -810,14 +812,15 @@ private fun GeminiFloatingDrawerContent(
                             )
                         }
                         Text(
-                            text = activeDrawerPack?.effectiveDrawerBrand ?: "Apsis",
-                            style = MaterialTheme.typography.titleMedium.copy(
+                            text = brandText,
+                            style = (if (brandText.length > 10) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium).copy(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.2).sp,
                             ),
                             color = palette.foreground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                     Row(
@@ -869,6 +872,8 @@ private fun GeminiFloatingDrawerContent(
                                     fontWeight = FontWeight.SemiBold,
                                 ),
                                 color = palette.accent,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }

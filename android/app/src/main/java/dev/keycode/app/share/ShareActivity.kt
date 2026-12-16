@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.Button
@@ -65,8 +66,10 @@ import dev.keycode.app.ui.theme.KeyCodeFontConfig
 import dev.keycode.app.ui.theme.KeyCodeTheme
 import dev.keycode.app.ui.theme.KeyCodeThemeOptions
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.ThemePackImportPreview
 import dev.keycode.app.ui.theme.ThemePackOverrides
 import dev.keycode.app.ui.theme.ThemePackRepository
+import dev.keycode.app.ui.theme.ThemeWorkshopRepository
 import dev.keycode.app.ui.theme.UiFontPreset
 import dev.keycode.app.ui.theme.resolveEffectiveFontConfig
 import kotlinx.coroutines.Dispatchers
@@ -155,9 +158,19 @@ class ShareActivity : ComponentActivity() {
                 ShareSheetScreen(
                     store = store,
                     initialText = sharedText,
+                    sharedUris = sharedUris,
                     hasSharedFiles = sharedUris.isNotEmpty(),
                     copies = copies,
                     onCancel = { finish() },
+                    onThemeImported = {
+                        copiesModel.handedOff = false
+                        startActivity(
+                            Intent(this, MainActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            },
+                        )
+                        finish()
+                    },
                     onHandoffToThread = { threadId ->
                         copiesModel.handedOff = true
                         startActivity(
@@ -230,14 +243,31 @@ class SharedCopiesModel(application: Application) : AndroidViewModel(application
 private fun ShareSheetScreen(
     store: KeyCodeStore,
     initialText: String,
+    sharedUris: List<Uri>,
     hasSharedFiles: Boolean,
     copies: SharedCopies?,
     onCancel: () -> Unit,
+    onThemeImported: () -> Unit,
     onHandoffToThread: (String) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val state by store.state.collectAsState()
     val context = LocalContext.current
+    var detectedThemeUri by remember { mutableStateOf<Uri?>(null) }
+    var detectedThemePreview by remember { mutableStateOf<ThemePackImportPreview?>(null) }
+    val detectedThemeUrl = remember(initialText) { ThemeWorkshopRepository.looksLikeThemeUrl(initialText) }
+    var importingTheme by remember { mutableStateOf(false) }
+
+    LaunchedEffect(sharedUris) {
+        for (uri in sharedUris) {
+            val preview = ThemePackRepository.inspectCandidateUri(context, uri)
+            if (preview != null) {
+                detectedThemeUri = uri
+                detectedThemePreview = preview
+                break
+            }
+        }
+    }
     val scope = rememberCoroutineScope()
 
     val recentThreads = remember(state.threads) {
@@ -283,6 +313,84 @@ private fun ShareSheetScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 智能探测：分享进来的 .apsis-theme.zip / 图种卡 PNG 或主题直链 -> 一键导入并启用
+            if (detectedThemePreview != null || detectedThemeUrl != null) {
+                val preview = detectedThemePreview
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.accentSoft.copy(alpha = 0.88f))
+                        .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = if (preview?.isPolyglotPng == true) "检测到 Apsis 图种主题卡" else "检测到 Apsis 主题包",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                    }
+                    Text(
+                        text = if (preview != null) {
+                            buildString {
+                                append(preview.manifest.name)
+                                append(" · ")
+                                append(preview.manifest.resolvedLayout.label)
+                                if (preview.manifest.isDualMode) append(" · 昼夜双模")
+                                if (preview.manifest.author.isNotBlank()) append("\n作者：${preview.manifest.author}")
+                            }
+                        } else {
+                            "直链：$detectedThemeUrl"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                    Button(
+                        enabled = !importingTheme,
+                        shape = RoundedCornerShape(11.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            importingTheme = true
+                            scope.launch {
+                                val res = when {
+                                    detectedThemeUri != null -> ThemePackRepository.importFromUri(context, detectedThemeUri!!)
+                                    detectedThemeUrl != null -> ThemePackRepository.importFromUrl(
+                                        context = context,
+                                        url = detectedThemeUrl,
+                                        httpClient = store.api.httpClient,
+                                    )
+                                    else -> Result.failure(IllegalStateException("未找到主题包"))
+                                }
+                                importingTheme = false
+                                res.onSuccess { pack ->
+                                    store.prefs.activateThemePack(
+                                        packId = pack.id,
+                                        suggestedMode = pack.manifest.suggestedMode,
+                                        topSafeDp = pack.manifest.stage.topSafeDp,
+                                        cardAlpha = pack.manifest.stage.cardAlpha,
+                                        scrimAlpha = pack.manifest.stage.scrimAlpha,
+                                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                                        composerBgAlpha = pack.manifest.composer.bgAlpha,
+                                    )
+                                    Toast.makeText(context, "已一键导入并启用：${pack.manifest.name}", Toast.LENGTH_SHORT).show()
+                                    onThemeImported()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "导入主题包失败", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (importingTheme) "正在导入并应用…" else "一键导入并启用主题")
+                    }
+                }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = targetMode == 0,

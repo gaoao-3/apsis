@@ -40,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
@@ -90,6 +91,7 @@ import kotlinx.coroutines.launch
 fun SettingsRootScreen(
     store: KeyCodeStore,
     onOpenAppearance: () -> Unit,
+    onOpenThemeWorkshop: (() -> Unit)? = null,
     onOpenFonts: () -> Unit = onOpenAppearance,
     onOpenChat: () -> Unit,
     onOpenVoice: () -> Unit = onOpenChat,
@@ -293,6 +295,18 @@ fun SettingsRootScreen(
                         iconContainer = violetTint.copy(alpha = badgeAlpha),
                         onClick = onOpenAppearance,
                     )
+                    if (onOpenThemeWorkshop != null) {
+                        EditorialHairline(startIndent = 64.dp)
+                        EditorialNavigationRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = "主题工坊",
+                            subtitle = "宿主机主题库、在线订阅源与链接/图种一键导入",
+                            trailingValue = "一键导入",
+                            iconTint = palette.accent,
+                            iconContainer = palette.accentSoft,
+                            onClick = onOpenThemeWorkshop,
+                        )
+                    }
                     EditorialHairline(startIndent = 64.dp)
                     EditorialNavigationRow(
                         icon = Icons.Rounded.TextFields,
@@ -430,6 +444,7 @@ fun SettingsSubPageScreen(
     onBack: () -> Unit,
     onNavigateToWorktrees: () -> Unit = {},
     onNavigateToSection: ((String) -> Unit)? = null,
+    onOpenThemeWorkshop: (() -> Unit)? = null,
     onOpenThread: ((String) -> Unit)? = null,
     onOpenUsage: (() -> Unit)? = null,
 ) {
@@ -480,7 +495,7 @@ fun SettingsSubPageScreen(
             KeyCodeHeader(title = pageTitle, onBack = onBack)
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (section) {
-                    "appearance" -> AppearanceTab(prefs, scope, store)
+                    "appearance" -> AppearanceTab(prefs, scope, store, onOpenThemeWorkshop = onOpenThemeWorkshop)
                     "fonts" -> FontsTab(prefs, scope, store)
                     "chat" -> ChatTab(prefs, scope, store, onNavigateToWorktrees)
                     "voice" -> VoiceSettingsTab(prefs, scope, store)
@@ -517,7 +532,7 @@ fun SettingsSubPageScreen(
                         onOpenSystemSettings = openSystemNotificationSettings,
                     )
                     "updates" -> UpdatesCenterTab(state = state, store = store)
-                    else -> AppearanceTab(prefs, scope, store)
+                    else -> AppearanceTab(prefs, scope, store, onOpenThemeWorkshop = onOpenThemeWorkshop)
                 }
             }
         }
@@ -552,6 +567,7 @@ fun SettingsScreen(
     store: KeyCodeStore,
     onBack: () -> Unit,
     onNavigateToWorktrees: () -> Unit = {},
+    onOpenThemeWorkshop: (() -> Unit)? = null,
     onOpenThread: ((String) -> Unit)? = null,
     onOpenUsage: (() -> Unit)? = null,
 ) {
@@ -611,6 +627,7 @@ fun SettingsScreen(
                     onBack = { activeSection = null },
                     onNavigateToWorktrees = onNavigateToWorktrees,
                     onNavigateToSection = { next -> activeSection = next },
+                    onOpenThemeWorkshop = onOpenThemeWorkshop,
                     onOpenThread = onOpenThread,
                     onOpenUsage = onOpenUsage,
                 )
@@ -618,6 +635,7 @@ fun SettingsScreen(
                 SettingsRootScreen(
                     store = store,
                     onOpenAppearance = { activeSection = "appearance" },
+                    onOpenThemeWorkshop = onOpenThemeWorkshop,
                     onOpenFonts = { activeSection = "fonts" },
                     onOpenChat = { activeSection = "chat" },
                     onOpenVoice = { activeSection = "voice" },

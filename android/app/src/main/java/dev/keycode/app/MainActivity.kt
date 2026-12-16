@@ -53,6 +53,7 @@ import dev.keycode.app.ui.screens.MainShellScreen
 import dev.keycode.app.ui.screens.PairingScreen
 import dev.keycode.app.ui.screens.SettingsScreen
 import dev.keycode.app.ui.screens.SettingsSubPageScreen
+import dev.keycode.app.ui.screens.ThemeWorkshopScreen
 import dev.keycode.app.ui.screens.UsageScreen
 import dev.keycode.app.ui.screens.WorkspaceFilesScreen
 import dev.keycode.app.ui.screens.WorktreesScreen
@@ -386,6 +387,7 @@ class MainActivity : ComponentActivity() {
                                     store = store,
                                     onBack = { navController.popBackStack() },
                                     onNavigateToWorktrees = { navController.navigate("worktrees") },
+                                    onOpenThemeWorkshop = { navController.navigate("theme_workshop") },
                                     onOpenThread = { tid ->
                                         store.requestOpenThreadInShell(tid)
                                         navController.popBackStack("home", inclusive = false)
@@ -404,11 +406,18 @@ class MainActivity : ComponentActivity() {
                                     onBack = { navController.popBackStack() },
                                     onNavigateToWorktrees = { navController.navigate("worktrees") },
                                     onNavigateToSection = { next -> navController.navigate("settings/$next") },
+                                    onOpenThemeWorkshop = { navController.navigate("theme_workshop") },
                                     onOpenThread = { tid ->
                                         store.requestOpenThreadInShell(tid)
                                         navController.popBackStack("home", inclusive = false)
                                     },
                                     onOpenUsage = { navController.navigate("usage") },
+                                )
+                            }
+                            composable("theme_workshop") {
+                                ThemeWorkshopScreen(
+                                    store = store,
+                                    onBack = { navController.popBackStack() },
                                 )
                             }
                             composable("worktrees") {
@@ -421,6 +430,79 @@ class MainActivity : ComponentActivity() {
                     }
                     }
                     AppUpdateDialog(controller = store.appUpdater)
+
+                    // 深链一键导入主题：apsis://theme?url=... 或 keycode://theme?url=...
+                    val pendingThemeUrl = remember(deepLink) {
+                        dev.keycode.app.ui.theme.ThemeWorkshopRepository.extractDeepLinkThemeUrl(deepLink)
+                    }
+                    var importingDeepLinkTheme by remember { mutableStateOf(false) }
+                    if (pendingThemeUrl != null) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = {
+                                if (!importingDeepLinkTheme) pendingDeepLink.value = null
+                            },
+                            title = { androidx.compose.material3.Text("一键导入 Apsis 主题包") },
+                            text = {
+                                androidx.compose.material3.Text(
+                                    text = "是否立即从以下链接下载并启用主题包？\n\n$pendingThemeUrl",
+                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            confirmButton = {
+                                androidx.compose.material3.Button(
+                                    enabled = !importingDeepLinkTheme,
+                                    onClick = {
+                                        importingDeepLinkTheme = true
+                                        lifecycleScope.launch {
+                                            val activeCreds = state.preferences.credentials
+                                            val isHostUrl = activeCreds != null &&
+                                                pendingThemeUrl.startsWith(activeCreds.baseUrl.trimEnd('/'), ignoreCase = true)
+                                            val res = dev.keycode.app.ui.theme.ThemePackRepository.importFromUrl(
+                                                context = applicationContext,
+                                                url = pendingThemeUrl,
+                                                httpClient = store.api.httpClient,
+                                                authToken = if (isHostUrl) activeCreds?.accessToken else null,
+                                            )
+                                            importingDeepLinkTheme = false
+                                            pendingDeepLink.value = null
+                                            res.onSuccess { pack ->
+                                                store.prefs.activateThemePack(
+                                                    packId = pack.id,
+                                                    suggestedMode = pack.manifest.suggestedMode,
+                                                    topSafeDp = pack.manifest.stage.topSafeDp,
+                                                    cardAlpha = pack.manifest.stage.cardAlpha,
+                                                    scrimAlpha = pack.manifest.stage.scrimAlpha,
+                                                    bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                                                    composerBgAlpha = pack.manifest.composer.bgAlpha,
+                                                )
+                                                android.widget.Toast.makeText(
+                                                    applicationContext,
+                                                    "已导入并启用：${pack.manifest.name}",
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }.onFailure { err ->
+                                                android.widget.Toast.makeText(
+                                                    applicationContext,
+                                                    err.message ?: "导入主题包失败",
+                                                    android.widget.Toast.LENGTH_LONG,
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    androidx.compose.material3.Text(if (importingDeepLinkTheme) "下载中…" else "一键导入")
+                                }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(
+                                    enabled = !importingDeepLinkTheme,
+                                    onClick = { pendingDeepLink.value = null },
+                                ) {
+                                    androidx.compose.material3.Text("取消")
+                                }
+                            },
+                        )
+                    }
                 }
             }
             }

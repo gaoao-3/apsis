@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -788,6 +790,13 @@ data class ThemePackOverrides(
     val applyTypography: Boolean = true,
     val environmentLevel: String = ThemePackEnvironmentLevel.GENTLE.key,
     val parallaxEnabled: Boolean = true,
+)
+
+@Immutable
+data class ThemePackImportPreview(
+    val manifest: ThemePackManifest,
+    val isPolyglotPng: Boolean,
+    val fileSizeBytes: Long,
 )
 
 @Immutable
@@ -2034,6 +2043,124 @@ object ThemePackRepository {
             val pack = importZipBytes(appCtx, rawBytes, zipOffset)
             refreshSync(appCtx)
             pack
+        }
+    }
+
+    /**
+     * 轻量预检字节流是否为合法 Apsis 主题包（标准 ZIP 或图种卡 PNG），不写入磁盘；
+     * 供系统分享页（ShareActivity）与深链一键导入弹窗展示主题元信息。
+     */
+    fun inspectCandidateBytes(rawBytes: ByteArray): ThemePackImportPreview? {
+        if (rawBytes.size < 22 || rawBytes.size.toLong() > MAX_IMPORT_FILE_BYTES) return null
+        val zipOffset = findZipPayloadOffset(rawBytes)
+        if (zipOffset < 0) return null
+        return runCatching {
+            ZipInputStream(ByteArrayInputStream(rawBytes, zipOffset, rawBytes.size - zipOffset)).use { zis ->
+                var scanned = 0
+                while (scanned < MAX_ZIP_ENTRIES) {
+                    val entry = zis.nextEntry ?: break
+                    scanned++
+                    if (entry.isDirectory) continue
+                    val safeRel = sanitizeZipEntryRelativePath(entry.name) ?: continue
+                    val isRootManifest = safeRel == "manifest.json" ||
+                        (safeRel.count { it == '/' } == 1 && safeRel.endsWith("/manifest.json"))
+                    if (isRootManifest) {
+                        val jsonBytes = readBoundedBytes(zis, 1024L * 1024L, "manifest.json 体积超限")
+                        val manifest = parseThemePackManifestJson(
+                            jsonBytes.toString(Charsets.UTF_8),
+                            fallbackId = "imported-${System.currentTimeMillis()}",
+                        )
+                        return@runCatching ThemePackImportPreview(
+                            manifest = manifest,
+                            isPolyglotPng = zipOffset > 0,
+                            fileSizeBytes = rawBytes.size.toLong(),
+                        )
+                    }
+                    zis.closeEntry()
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun inspectCandidateUri(context: Context, uri: Uri): ThemePackImportPreview? = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawBytes = context.applicationContext.contentResolver.openInputStream(uri)?.use {
+                readBoundedBytes(it, MAX_IMPORT_FILE_BYTES, "文件体积超过上限")
+            } ?: return@runCatching null
+            inspectCandidateBytes(rawBytes)
+        }.getOrNull()
+    }
+
+    /**
+     * 一键从直链 URL（宿主机 `/api/themes/:file/download`、GitHub Release 或图种直链）下载并导入主题包。
+     */
+    suspend fun importFromUrl(
+        context: Context,
+        url: String,
+        httpClient: OkHttpClient,
+        authToken: String? = null,
+        onProgress: ((Float) -> Unit)? = null,
+    ): Result<ResolvedThemePack> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanUrl = url.trim()
+            if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+                !cleanUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                error("仅支持 http:// 或 https:// 主题包链接")
+            }
+            val req = Request.Builder()
+                .url(cleanUrl)
+                .apply {
+                    if (!authToken.isNullOrBlank()) {
+                        header("Authorization", "Bearer $authToken")
+                    }
+                }
+                .get()
+                .build()
+            val bytes = httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    error("下载主题包失败（HTTP ${resp.code}）")
+                }
+                val body = resp.body ?: error("响应体为空")
+                val total = body.contentLength()
+                if (total > MAX_IMPORT_FILE_BYTES) {
+                    error("主题包超过 52 MB 导入上限")
+                }
+                val out = ByteArrayOutputStream(if (total > 0 && total <= 8 * 1024 * 1024) total.toInt() else 65536)
+                body.byteStream().use { ins ->
+                    val buf = ByteArray(16384)
+                    var downloaded = 0L
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        downloaded += n
+                        if (downloaded > MAX_IMPORT_FILE_BYTES) {
+                            error("主题包超过 52 MB 导入上限")
+                        }
+                        out.write(buf, 0, n)
+                        if (total > 0L) {
+                            onProgress?.invoke((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+                out.toByteArray()
+            }
+            onProgress?.invoke(1f)
+            importFromBytes(context, bytes).getOrThrow()
+        }
+    }
+
+    /**
+     * 打包任意已安装主题包为 `.apsis-theme.zip` 字节数组，用于一键上传同步至宿主机主题工坊。
+     */
+    suspend fun buildPackZipForUpload(
+        context: Context,
+        pack: ResolvedThemePack,
+    ): Result<Pair<String, ByteArray>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = buildPackZipBytes(context.applicationContext, pack)
+            "${pack.id}.apsis-theme.zip" to bytes
         }
     }
 

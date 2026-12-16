@@ -937,4 +937,104 @@ class ThemePackEngineTest {
             ).effectiveBubbleStyle,
         )
     }
+
+    @Test
+    fun workshopRepository_parsesHostShelfCatalogUrlsAndInspectsZipOrPolyglot() {
+        // 1. 剪贴板与深链识别
+        assertEquals(
+            "https://example.com/a.apsis-theme.zip",
+            ThemeWorkshopRepository.looksLikeThemeUrl("https://example.com/a.apsis-theme.zip"),
+        )
+        assertEquals(
+            "http://192.168.1.2:3888/api/themes/demo.zip/download",
+            ThemeWorkshopRepository.looksLikeThemeUrl("http://192.168.1.2:3888/api/themes/demo.zip/download"),
+        )
+        assertNull(ThemeWorkshopRepository.looksLikeThemeUrl("https://example.com/index.html"))
+        assertEquals(
+            "https://example.com/a.apsis-theme.zip",
+            ThemeWorkshopRepository.extractDeepLinkThemeUrl("apsis://theme?url=https%3A%2F%2Fexample.com%2Fa.apsis-theme.zip"),
+        )
+        assertEquals(
+            "https://example.com/b.zip",
+            ThemeWorkshopRepository.extractDeepLinkThemeUrl("keycode://theme?url=https%3A%2F%2Fexample.com%2Fb.zip"),
+        )
+        assertNull(ThemeWorkshopRepository.extractDeepLinkThemeUrl("apsis://theme?url=file:///etc/passwd"))
+
+        // 2. 宿主机 /api/themes 解析
+        val hostJson = """
+            {
+              "dir": "/home/hina/.keycode/themes",
+              "themes": [
+                {
+                  "id": "demo-dual",
+                  "fileName": "demo-dual.apsis-theme.zip",
+                  "name": "演示昼夜主题",
+                  "author": "Hina",
+                  "layoutArchetype": "ORBIT_FLOAT",
+                  "isDualMode": true,
+                  "hasBubbleCrest": true,
+                  "iconCount": 12,
+                  "paletteSwatches": ["#F7F5FC", "#7C6DF2", "#6B7AF2"],
+                  "fileSize": 1048576,
+                  "coverUrl": "/api/themes/demo-dual.apsis-theme.zip/cover",
+                  "darkCoverUrl": "/api/themes/demo-dual.apsis-theme.zip/cover?dark=1",
+                  "downloadUrl": "/api/themes/demo-dual.apsis-theme.zip/download"
+                }
+              ]
+            }
+        """.trimIndent()
+        val shelf = ThemeWorkshopRepository.parseHostThemeShelfJson(hostJson, baseUrl = "http://127.0.0.1:3888")
+        assertEquals("/home/hina/.keycode/themes", shelf.dir)
+        assertEquals(1, shelf.themes.size)
+        val item = shelf.themes.first()
+        assertEquals("demo-dual", item.id)
+        assertTrue(item.isDualMode)
+        assertTrue(item.hasBubbleCrest)
+        assertEquals("http://127.0.0.1:3888/api/themes/demo-dual.apsis-theme.zip/download", item.downloadUrl)
+        assertEquals(3, item.paletteSwatches.size)
+
+        // 3. 在线 catalog.json 解析
+        val onlineJson = """
+            {
+              "name": "Community Hub",
+              "themes": [
+                {
+                  "id": "ocean-v2",
+                  "name": "深海潮汐",
+                  "layout": "ZEN_SCROLL",
+                  "url": "packs/ocean-v2.apsis-theme.zip",
+                  "cover": "covers/ocean.webp"
+                }
+              ]
+            }
+        """.trimIndent()
+        val (feedName, onlineItems) = ThemeWorkshopRepository.parseOnlineCatalogJson(
+            onlineJson,
+            feedUrl = "https://cdn.example.com/hub/catalog.json",
+        )
+        assertEquals("Community Hub", feedName)
+        assertEquals(1, onlineItems.size)
+        assertEquals("https://cdn.example.com/hub/packs/ocean-v2.apsis-theme.zip", onlineItems.first().downloadUrl)
+        assertEquals("https://cdn.example.com/hub/covers/ocean.webp", onlineItems.first().coverUrl)
+
+        // 4. inspectCandidateBytes 识别 ZIP 与图种 PNG
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+            zos.write("""{"id":"zip-test","name":"压缩包测试","layoutArchetype":"ATELIER_RAIL"}""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val zipBytes = baos.toByteArray()
+        val zipPreview = ThemePackRepository.inspectCandidateBytes(zipBytes)
+        assertNotNull(zipPreview)
+        assertEquals("压缩包测试", zipPreview!!.manifest.name)
+        assertEquals(false, zipPreview.isPolyglotPng)
+
+        val pngPrefix = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0)
+        val polyglot = pngPrefix + zipBytes
+        val polyPreview = ThemePackRepository.inspectCandidateBytes(polyglot)
+        assertNotNull(polyPreview)
+        assertEquals("压缩包测试", polyPreview!!.manifest.name)
+        assertEquals(true, polyPreview.isPolyglotPng)
+    }
 }

@@ -17,7 +17,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -46,6 +50,7 @@ internal fun AppearanceTab(
     prefs: dev.keycode.app.data.AppPreferences,
     scope: CoroutineScope,
     store: KeyCodeStore,
+    onOpenThemeWorkshop: (() -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -60,6 +65,57 @@ internal fun AppearanceTab(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Section 0: Apsis 主题工坊快捷入口（宿主机主题库 / 链接直装 / 图种卡分享一键导入）
+        if (onOpenThemeWorkshop != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.accentSoft.copy(alpha = 0.72f))
+                    .border(0.9.dp, palette.accent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenThemeWorkshop()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(palette.accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Apsis 主题工坊 · 一键导入",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = "浏览宿主机主题库、在线订阅源，或粘贴直链与分享一键安装",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
         // Section 1: 基础外观模式（跟随系统 / 浅色 / 深色）
         SectionCard("外观模式") {
             ThemeModeSelector(

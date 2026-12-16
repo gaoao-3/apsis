@@ -100,6 +100,8 @@ data class AppPreferences(
     val favoriteThemePackIds: Set<String> = emptySet(),
     /** 每次冷启动自动从收藏的主题包中随机轮换一套（Kmeer 经典玩法）。 */
     val themePackAutoRotateOnLaunch: Boolean = false,
+    /** 用户添加的在线主题工坊 JSON 订阅源 URL 集合。 */
+    val themeWorkshopFeedUrls: Set<String> = emptySet(),
     /** UI 字体预设：apsis_mono_hybrid / apsis_dot_hybrid / apsis_mono_full / apsis_dot_full / system / sans / serif / mono / custom。 */
     val uiFontPreset: String = "apsis_mono_hybrid",
     /** 全局字重偏移（-100 纤细 / 0 标准 / +100 微粗 / +200 加粗 / +300 特粗）。 */
@@ -207,6 +209,7 @@ class PreferencesStore(
         val THEME_PACK_PARALLAX_ENABLED = booleanPreferencesKey("theme_pack_parallax_enabled")
         val FAVORITE_THEME_PACK_IDS = stringSetPreferencesKey("favorite_theme_pack_ids")
         val THEME_PACK_AUTO_ROTATE = booleanPreferencesKey("theme_pack_auto_rotate")
+        val THEME_WORKSHOP_FEED_URLS = stringSetPreferencesKey("theme_workshop_feed_urls")
         val UI_FONT_PRESET = stringPreferencesKey("ui_font_preset")
         val FONT_WEIGHT_OFFSET = intPreferencesKey("font_weight_offset")
         val FONT_SIZE_SCALE = floatPreferencesKey("font_size_scale")
@@ -345,6 +348,10 @@ class PreferencesStore(
                     .filter { it.isNotBlank() }
                     .toSet(),
                 themePackAutoRotateOnLaunch = prefs[Keys.THEME_PACK_AUTO_ROTATE] ?: false,
+                themeWorkshopFeedUrls = (prefs[Keys.THEME_WORKSHOP_FEED_URLS] ?: emptySet())
+                    .map { it.trim() }
+                    .filter { it.startsWith("http://") || it.startsWith("https://") }
+                    .toSet(),
                 uiFontPreset = prefs[Keys.UI_FONT_PRESET] ?: "apsis_mono_hybrid",
                 fontWeightOffset = (prefs[Keys.FONT_WEIGHT_OFFSET] ?: 0).coerceIn(-100, 300),
                 fontSizeScale = (prefs[Keys.FONT_SIZE_SCALE] ?: 1.0f).coerceIn(0.85f, 1.20f),
@@ -809,6 +816,23 @@ class PreferencesStore(
 
     suspend fun setThemePackAutoRotateOnLaunch(enabled: Boolean) {
         context.keyCodeDataStore.edit { it[Keys.THEME_PACK_AUTO_ROTATE] = enabled }
+    }
+
+    suspend fun addThemeWorkshopFeedUrl(url: String) {
+        val clean = url.trim()
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) return
+        context.keyCodeDataStore.edit { prefs ->
+            val current = prefs[Keys.THEME_WORKSHOP_FEED_URLS] ?: emptySet()
+            prefs[Keys.THEME_WORKSHOP_FEED_URLS] = current + clean
+        }
+    }
+
+    suspend fun removeThemeWorkshopFeedUrl(url: String) {
+        val clean = url.trim()
+        context.keyCodeDataStore.edit { prefs ->
+            val current = prefs[Keys.THEME_WORKSHOP_FEED_URLS] ?: return@edit
+            prefs[Keys.THEME_WORKSHOP_FEED_URLS] = current - clean
+        }
     }
 
     suspend fun setUiFontPreset(preset: String) {

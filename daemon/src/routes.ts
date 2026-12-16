@@ -75,7 +75,8 @@ import {
 import type { MessageQueueService } from "./queue/MessageQueueService.ts";
 import type { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
-import type { TerminalService } from "./terminal/TerminalService.ts";
+import { TerminalService } from "./terminal/TerminalService.ts";
+import { MAX_THEME_UPLOAD_BYTES, ThemeCatalogService } from "./themes/ThemeCatalogService.ts";
 import type {
   ChannelConfig,
   ChannelDriverId,
@@ -109,6 +110,7 @@ export interface AppContext {
   /** 应用内 Antigravity 登录/登出服务；未注入时路由层自建一个。 */
   readonly agyLogin?: AgyAccountLoginService;
   readonly agentUpdater?: AgentUpdateService;
+  readonly themeCatalog?: ThemeCatalogService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
@@ -3187,6 +3189,85 @@ export function createApiRouter(ctx: AppContext): Hono {
       const message = err instanceof Error ? err.message : "执行 Agent 更新失败";
       return c.json({ error: message }, 500);
     }
+  });
+
+  const themeCatalog = ctx.themeCatalog ?? new ThemeCatalogService();
+
+  app.get("/api/themes", (c) => {
+    try {
+      return c.json(themeCatalog.listThemes());
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "读取宿主机主题库失败";
+      return c.json({ error: message }, 500);
+    }
+  });
+
+  app.get("/api/themes/:file/cover", (c) => {
+    const file = c.req.param("file");
+    const dark = c.req.query("dark") === "1" || c.req.query("dark") === "true";
+    const cover = themeCatalog.readThemeCover(file, dark);
+    if (!cover) return c.json({ error: "主题封面不存在" }, 404);
+    return new Response(new Uint8Array(cover.bytes), {
+      status: 200,
+      headers: {
+        "Content-Type": cover.contentType,
+        "Cache-Control": "private, max-age=300",
+      },
+    });
+  });
+
+  app.get("/api/themes/:file/download", (c) => {
+    const file = c.req.param("file");
+    const archive = themeCatalog.readThemeArchive(file);
+    if (!archive) return c.json({ error: "主题包不存在" }, 404);
+    return new Response(new Uint8Array(archive.bytes), {
+      status: 200,
+      headers: {
+        "Content-Type": archive.contentType,
+        "Content-Disposition": `attachment; filename="${encodeURIComponent(archive.fileName)}"`,
+        "Content-Length": String(archive.bytes.length),
+      },
+    });
+  });
+
+  app.post("/api/themes/upload", async (c) => {
+    try {
+      const contentType = c.req.header("content-type")?.toLowerCase() ?? "";
+      let fileName = c.req.header("x-theme-filename")?.trim() ?? "";
+      let bytes: Buffer;
+      if (contentType.includes("multipart/form-data")) {
+        const form = await c.req.formData();
+        const fileField = form.get("file");
+        if (!fileField || typeof fileField === "string") {
+          return c.json({ error: "缺少 file 上传字段" }, 400);
+        }
+        if (!fileName) fileName = fileField.name || "theme.apsis-theme.zip";
+        const ab = await fileField.arrayBuffer();
+        if (ab.byteLength > MAX_THEME_UPLOAD_BYTES) {
+          return c.json({ error: "主题包体积超过 32 MB 上限" }, 413);
+        }
+        bytes = Buffer.from(ab);
+      } else {
+        const ab = await c.req.arrayBuffer();
+        if (ab.byteLength > MAX_THEME_UPLOAD_BYTES) {
+          return c.json({ error: "主题包体积超过 32 MB 上限" }, 413);
+        }
+        bytes = Buffer.from(ab);
+      }
+      if (!fileName) fileName = `theme-${Date.now()}.apsis-theme.zip`;
+      const entry = themeCatalog.saveUploadedThemePack(fileName, bytes);
+      return c.json({ ok: true, theme: entry }, 201);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "上传主题包失败";
+      return c.json({ error: message }, 400);
+    }
+  });
+
+  app.delete("/api/themes/:file", (c) => {
+    const file = c.req.param("file");
+    const removed = themeCatalog.deleteThemePack(file);
+    if (!removed) return c.json({ error: "主题包不存在或文件名非法" }, 404);
+    return c.json({ ok: true });
   });
 
   return app;

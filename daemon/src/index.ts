@@ -28,6 +28,7 @@ import { createApiRouter, extractBearerToken } from "./routes.ts";
 import { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import { CompositeEventBus, SseHub } from "./sse.ts";
 import { TerminalService } from "./terminal/TerminalService.ts";
+import { syncBuiltinSkills } from "./themes/builtinSkills.ts";
 import { WsHub } from "./ws.ts";
 
 function main(): void {
@@ -60,6 +61,16 @@ function main(): void {
   const environmentId = db.getOrCreateEnvironmentId();
   const localArtifactToken = `arttok_${crypto.randomBytes(24).toString("hex")}`;
   const artifactBinDir = ensureArtifactCliDir(config.dataDir);
+  try {
+    const skillSync = syncBuiltinSkills({ dataDir: config.dataDir });
+    if (skillSync.synced.length > 0) {
+      console.log(
+        `[skills] synced ${skillSync.skills.join(", ")} -> ${skillSync.synced.length} target(s)`,
+      );
+    }
+  } catch (err) {
+    console.warn("[skills] builtin skill sync failed:", err);
+  }
   const runtimeConfig = {
     ...config,
     artifactToken: localArtifactToken,

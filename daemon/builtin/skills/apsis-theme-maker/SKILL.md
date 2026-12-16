@@ -10,7 +10,7 @@ Create museum-grade **Apsis Schema v3** theme packs (`.apsis-theme.zip`) and pub
 ## Core Design Principles
 
 1. **Zero character hardcoding in App code**: All character/IP motifs (umbrella, ribbon, star, sword tassel, etc.) live strictly inside the theme pack itself — never edit Android source code for a personal theme pack.
-2. **Never slice a character's face behind chat text**: Do **NOT** put a cropped wallpaper into `user_bubble_bg.webp` unless it is a genuine transparent 9-slice bubble frame (`bubble.sliceInsetsDp > 0`). Instead, pair one of Apsis's 5 sculpted GPU vector bubble styles (`WASHI_FOLIO`, `ORBIT_PRISM`, `ATELIER_BLUEPRINT`, `ZEN_MANUSCRIPT`, `DEFAULT`) with bespoke Day & Night **`bubble_crest.svg`** edge emblems (`assets.bubbleCrest` / `darkAssets.bubbleCrest`).
+2. **Never slice a character's face behind chat text**: Do **NOT** put a cropped wallpaper into `user_bubble_bg.webp` unless it is a genuine transparent 9-slice bubble frame (`bubble.sliceInsetsDp > 0`). Instead, pair one of Apsis's 6 sculpted GPU vector bubble styles (`Y2K_ACRYLIC`, `WASHI_FOLIO`, `ORBIT_PRISM`, `ATELIER_BLUEPRINT`, `ZEN_MANUSCRIPT`, `DEFAULT`) with optional Day & Night **`bubble_crest.svg`** edge emblems (`assets.bubbleCrest` / `darkAssets.bubbleCrest`).
 3. **Restrained high-craft aesthetic**: Keep icons and crests minimal, geometric, and cohesive — avoid childish sticker clutter.
 4. **WCAG 2.1 contrast**: Maintain `>= 7.0:1` for `fg` on `card`, `>= 4.5:1` for `userFg` on `userBg`, and `>= 3.5:1` for `accent` on `card`.
 

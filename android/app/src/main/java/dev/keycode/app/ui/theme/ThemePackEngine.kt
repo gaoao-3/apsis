@@ -357,17 +357,17 @@ enum class ThemePackLayoutArchetype(val key: String, val label: String, val subt
             topBarOrbCornerDp = 999,
             topBarAccentHairline = false,
             aiCardChrome = ThemePackAiCardChrome.FLOATING_ISLAND,
-            aiCardCornerDp = 24,
-            aiCardTopStartCornerDp = 12,
-            aiCardAlphaMultiplier = 0.80f,
+            aiCardCornerDp = 22,
+            aiCardTopStartCornerDp = 10,
+            aiCardAlphaMultiplier = 0.95f,
             aiCardHorizontalPaddingDp = 15,
             aiCardVerticalPaddingDp = 12,
-            userBubbleCornerOffsetDp = 6,
+            userBubbleCornerOffsetDp = 4,
             userBubbleCornerOverrideDp = null,
             userBubbleSymmetrical = false,
             userBubbleBorderWidthDp = 0.9f,
             userBubbleAccentBorder = false,
-            userBubbleAlphaMultiplier = 0.96f,
+            userBubbleAlphaMultiplier = 1.0f,
             composerCornerDp = 28,
             composerHorizontalMarginDp = 16,
             composerBottomMarginDp = 12,
@@ -376,8 +376,8 @@ enum class ThemePackLayoutArchetype(val key: String, val label: String, val subt
             homeHeroAlignment = ThemePackHomeHeroAlignment.CENTER,
             homeHorizontalPaddingDp = 22,
             homeSectionSpacingDp = 20,
-            homeCardCornerDp = 24,
-            homeCardAlphaMultiplier = 0.86f,
+            homeCardCornerDp = 22,
+            homeCardAlphaMultiplier = 0.93f,
             homeShowLeftAccentRail = false,
             homeCompactGlanceStrip = false,
             drawerCardCornerDp = 22,
@@ -539,6 +539,7 @@ enum class ThemePackComposerStyle(val key: String, val label: String) {
  */
 enum class ThemePackBubbleStyle(val key: String, val label: String) {
     DEFAULT("DEFAULT", "液态轻棱"),
+    Y2K_ACRYLIC("Y2K_ACRYLIC", "Y2K 双框亚克力"),
     WASHI_FOLIO("WASHI_FOLIO", "画卷折笺"),
     ORBIT_PRISM("ORBIT_PRISM", "星仪棱镜"),
     ATELIER_BLUEPRINT("ATELIER_BLUEPRINT", "工程蓝图"),
@@ -549,7 +550,10 @@ enum class ThemePackBubbleStyle(val key: String, val label: String) {
         fun fromKeyOrNull(raw: String?): ThemePackBubbleStyle? {
             val clean = raw?.trim()?.uppercase() ?: return null
             if (clean.isEmpty()) return null
-            return entries.firstOrNull { it.key == clean }
+            return when (clean) {
+                "Y2K_ACRYLIC", "Y2K_WINDOW", "Y2K", "ACRYLIC" -> Y2K_ACRYLIC
+                else -> entries.firstOrNull { it.key == clean }
+            }
         }
     }
 }
@@ -926,10 +930,13 @@ data class ActiveThemePackState(
             return ThemePackComposerStyle.DEFAULT
         }
 
-    /** 仅按 manifest 显式气泡形制、官方内置主题包 ID 与绑定骨架解析通用气泡风格（绝不按氛围猜测外部角色）。 */
+    /** 仅按 manifest 显式气泡形制、材质风格、官方内置主题包 ID 与绑定骨架解析通用气泡风格（绝不按氛围猜测外部角色）。 */
     val effectiveBubbleStyle: ThemePackBubbleStyle
         get() {
             ThemePackBubbleStyle.fromKeyOrNull(pack.manifest.bubble.style)?.let { return it }
+            if (effectiveMaterialStyle == dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW) {
+                return ThemePackBubbleStyle.Y2K_ACRYLIC
+            }
             return when {
                 pack.id == "apsis-001-washi-folio" -> ThemePackBubbleStyle.WASHI_FOLIO
                 pack.id == "apsis-002-orbit-starlight" -> ThemePackBubbleStyle.ORBIT_PRISM

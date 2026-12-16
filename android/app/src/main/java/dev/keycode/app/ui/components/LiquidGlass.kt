@@ -90,7 +90,7 @@ object GlassMotion {
     val gestureActive = mutableStateOf(false)
 
     val isReduced: Boolean
-        get() = reduced.value || gestureActive.value
+        get() = reduced.value || gestureActive.value || ChatScrollingBus.isScrolling.value
 }
 
 @Composable
@@ -125,43 +125,46 @@ fun Modifier.liquidGlass(
     val palette = LocalKeyCodePalette.current
     val motionScheduler = LocalMotionScheduler.current
     val fidelity by motionScheduler.fidelity.collectAsState()
-    // 任何活跃滚动、菜单展开、手势转场或负载升高（BALANCED / PERFORMANCE）期间自动跳过 3 采样色散 lens，
-    // 仅保留通透毛玻璃 blur；静默稳态（FULL）无缝恢复完整折射。
-    val skipLens = GlassMotion.isReduced || fidelity != MotionFidelity.FULL
     val blurScale = motionScheduler.recommendedBlurScale()
     val useBackdropEngine = backdrop != null && materialMode != GlassMaterialMode.TRANSLUCENT
     if (useBackdropEngine && backdrop != null) {
         val isY2k = materialMode == GlassMaterialMode.Y2K_WINDOW
         val isLiquid = materialMode == GlassMaterialMode.LIQUID_GLASS
         val targetAlpha = when {
-            isY2k -> if (dark) 0.74f else 0.82f
+            isY2k -> if (dark) 0.87f else 0.92f
             isLiquid -> liquidSurfaceAlpha
-                ?: surfaceAlpha?.let { (it * (if (dark) 0.44f else 0.48f)).coerceIn(0.14f, 0.56f) }
-                ?: if (dark) 0.22f else 0.28f
-            else -> surfaceAlpha ?: if (dark) 0.52f else 0.68f
+                ?: surfaceAlpha?.let { (it * (if (dark) 0.56f else 0.62f)).coerceIn(0.24f, 0.68f) }
+                ?: if (dark) 0.34f else 0.42f
+            else -> surfaceAlpha ?: if (dark) 0.68f else 0.78f
         }
         val resolvedBlur = when {
-            isY2k -> 9.dp * blurScale
+            isY2k -> 6.5.dp * blurScale
             isLiquid -> (liquidBlurRadius ?: if (shadowElevation > 3.dp) 5.dp else 3.5.dp) * blurScale
-            else -> (blurRadius ?: if (shadowElevation > 3.dp) 16.dp else 10.dp) * blurScale
+            else -> (blurRadius ?: if (shadowElevation > 3.dp) 14.dp else 9.dp) * blurScale
         }
         val resolvedHighlightAlpha = highlightAlpha ?: when {
-            isY2k -> if (dark) 0.74f else 0.96f
+            isY2k -> if (dark) 0.78f else 0.96f
             isLiquid -> if (dark) 0.72f else 0.94f
             else -> if (dark) 0.42f else 0.76f
         }
         val resolvedLensH = lensHeight ?: if (shadowElevation > 3.dp) 16.dp else 10.dp
         val resolvedLensAmt = lensAmount ?: if (shadowElevation > 3.dp) 36.dp else 22.dp
-        val outerAcrylicColor = Color.White.copy(alpha = if (dark) 0.72f else 0.96f)
+        val outerAcrylicColor = Color.White.copy(alpha = if (dark) 0.78f else 0.96f)
         val innerAcrylicAccent = palette.accent.copy(alpha = if (dark) 0.54f else 0.46f)
         return this.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
-                vibrancy()
-                blur(resolvedBlur.toPx())
+                // 在绘制期读取 GlassMotion.isReduced（零重组）：活跃滚动/转场时降轻模糊并跳过色散 lens
+                val inMotion = GlassMotion.isReduced || fidelity != MotionFidelity.FULL
+                val activeBlurPx = if (inMotion) resolvedBlur.toPx() * 0.72f else resolvedBlur.toPx()
+                // Y2K 亚克力高不透明度下跳过多余 vibrancy 饱和度采样，显著降低 120Hz 滚动帧耗
+                if (!isY2k) {
+                    vibrancy()
+                }
+                blur(activeBlurPx)
                 // 仅在「液态玻璃」模式且静默稳态启用 Kyant0 AGSL 凸透镜折射；「糖果视窗」零畸变保持壁纸锐利
-                if (isLiquid && enableLens && !skipLens) {
+                if (isLiquid && enableLens && !inMotion) {
                     lens(
                         refractionHeight = resolvedLensH.toPx(),
                         refractionAmount = resolvedLensAmt.toPx(),

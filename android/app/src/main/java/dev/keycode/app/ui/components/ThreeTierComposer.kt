@@ -1625,22 +1625,22 @@ private fun ComposerGlassDropdownMenu(
     // 保留 State<Float> 引用并仅在 graphicsLayer 绘制阶段读取，实现真正 0 重组 GPU 合成动效
     val alphaState = transition.animateFloat(
         transitionSpec = {
-            if (targetState) tween(durationMillis = 120, easing = FastOutSlowInEasing)
-            else tween(durationMillis = 95, easing = FastOutLinearInEasing)
+            if (targetState) tween(durationMillis = 175, easing = MotionTokens.ColorOsLuminousEasing)
+            else tween(durationMillis = 140, easing = MotionTokens.ColorOsExitEasing)
         },
         label = "composerMenuAlpha",
     ) { isVisible -> if (isVisible) 1f else 0f }
     val scaleState = transition.animateFloat(
         transitionSpec = {
-            if (targetState) MotionTokens.ScaleRevealSpring
-            else tween(durationMillis = 100, easing = FastOutLinearInEasing)
+            if (targetState) MotionTokens.ColorOsPopoverRevealSpring
+            else tween(durationMillis = 150, easing = MotionTokens.ColorOsExitEasing)
         },
         label = "composerMenuScale",
-    ) { isVisible -> if (isVisible) 1f else 0.95f }
+    ) { isVisible -> if (isVisible) 1f else 0.94f }
     val translateYState = transition.animateFloat(
         transitionSpec = {
-            if (targetState) MotionTokens.ScaleRevealSpring
-            else tween(durationMillis = 100, easing = FastOutLinearInEasing)
+            if (targetState) MotionTokens.ColorOsPopoverRevealSpring
+            else tween(durationMillis = 150, easing = MotionTokens.ColorOsExitEasing)
         },
         label = "composerMenuOffsetY",
     ) { isVisible -> if (isVisible) 0f else liftPx }

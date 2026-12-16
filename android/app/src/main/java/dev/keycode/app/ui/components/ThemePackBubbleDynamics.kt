@@ -90,48 +90,47 @@ fun Modifier.livingUserBubble(
     val env = LocalThemePackEnvironment.current
     val pressed by interactionSource.collectIsPressedAsState()
 
-    val enterScale = remember(messageId) { Animatable(if (isFreshMessage) 0.90f else 1f) }
+    val enterScale = remember(messageId) { Animatable(if (isFreshMessage) 0.94f else 1f) }
     val enterAlpha = remember(messageId) { Animatable(if (isFreshMessage) 0f else 1f) }
-    val enterOffsetY = remember(messageId) { Animatable(if (isFreshMessage) 18f else 0f) }
+    val enterOffsetY = remember(messageId) { Animatable(if (isFreshMessage) 10f else 0f) }
 
     val tapBounce = remember(messageId) { Animatable(0f) }
     val sheenProgress = remember(messageId) { Animatable(if (isFreshMessage) 0f else 1.5f) }
 
     LaunchedEffect(messageId) {
         if (isFreshMessage) {
-            enterAlpha.animateTo(1f, animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing))
+            enterAlpha.animateTo(1f, animationSpec = tween(durationMillis = 200, easing = dev.keycode.app.ui.theme.MotionTokens.ColorOsLuminousEasing))
         }
     }
     LaunchedEffect(messageId) {
         if (isFreshMessage) {
-            enterOffsetY.animateTo(0f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f))
+            enterOffsetY.animateTo(0f, animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPopoverRevealSpring)
         }
     }
     LaunchedEffect(messageId) {
         if (isFreshMessage) {
-            enterScale.animateTo(1f, animationSpec = spring(dampingRatio = 0.60f, stiffness = 460f))
+            enterScale.animateTo(1f, animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPopoverRevealSpring)
             sheenProgress.snapTo(-0.35f)
-            sheenProgress.animateTo(1.45f, animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing))
+            sheenProgress.animateTo(1.45f, animationSpec = tween(durationMillis = 480, easing = dev.keycode.app.ui.theme.MotionTokens.ColorOsLuminousEasing))
         }
     }
 
     LaunchedEffect(tapTriggerSeq) {
         if (tapTriggerSeq > 0L) {
-            tapBounce.snapTo(0f)
-            tapBounce.animateTo(1f, animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing))
-            tapBounce.animateTo(0f, animationSpec = spring(dampingRatio = 0.46f, stiffness = 480f))
+            tapBounce.animateTo(1f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 560f))
+            tapBounce.animateTo(0f, animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPopoverRevealSpring)
         }
     }
     LaunchedEffect(tapTriggerSeq) {
         if (tapTriggerSeq > 0L) {
             sheenProgress.snapTo(-0.35f)
-            sheenProgress.animateTo(1.45f, animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing))
+            sheenProgress.animateTo(1.45f, animationSpec = tween(durationMillis = 420, easing = dev.keycode.app.ui.theme.MotionTokens.ColorOsLuminousEasing))
         }
     }
 
     val pressScaleState = animateFloatAsState(
-        targetValue = if (pressed) 0.968f else 1f,
-        animationSpec = spring(dampingRatio = 0.58f, stiffness = 580f),
+        targetValue = if (pressed) 0.976f else 1f,
+        animationSpec = dev.keycode.app.ui.theme.MotionTokens.ColorOsPressSpring,
         label = "bubble-press-scale",
     )
     val clipOutlinePath = remember { Path() }
@@ -172,13 +171,12 @@ fun Modifier.livingUserBubble(
         .graphicsLayer {
             val bounce = tapBounce.value
             val pressScale = pressScaleState.value
-            val s = enterScale.value * pressScale * (1f + bounce * 0.028f)
+            val s = enterScale.value * pressScale * (1f + bounce * 0.012f)
             scaleX = s
-            scaleY = enterScale.value * pressScale * (1f - bounce * 0.014f)
-            translationY = enterOffsetY.value * density - bounce * 3f * density
-            rotationZ = -bounce * 0.45f
+            scaleY = s
+            translationY = enterOffsetY.value * density - bounce * 1.2f * density
             alpha = enterAlpha.value
-            transformOrigin = TransformOrigin(0.92f, 0.88f)
+            transformOrigin = TransformOrigin(0.88f, 0.85f)
         }
         .drawWithContent {
             val w = size.width
@@ -234,7 +232,7 @@ fun Modifier.livingUserBubble(
 
             val isZen = bubbleStyle == ThemePackBubbleStyle.ZEN_MANUSCRIPT ||
                 layoutArchetype == ThemePackLayoutArchetype.ZEN_SCROLL
-            val hasTailSpace = bubbleStyle != ThemePackBubbleStyle.ATELIER_BLUEPRINT && !isZen
+            val hasTailSpace = bubbleStyle == ThemePackBubbleStyle.WASHI_FOLIO
             val bw = if (hasTailSpace) (w - 6.5.dp.toPx()).coerceAtLeast(w * 0.6f) else w
             val goldAccent = accent3Color ?: Color(0xFFD4B475)
             val secondaryAccent = accent2Color ?: accentColor
@@ -338,17 +336,36 @@ fun Modifier.livingUserBubble(
                         drawCache.cachedRimBrush = it
                     }
                 }
-                val strokeW = when (bubbleStyle) {
-                    ThemePackBubbleStyle.ORBIT_PRISM,
-                    ThemePackBubbleStyle.WASHI_FOLIO,
-                    -> 0.9.dp.toPx()
-                    else -> 0.8.dp.toPx()
+                if (bubbleStyle == ThemePackBubbleStyle.Y2K_ACRYLIC) {
+                    // Y2K 双层硬质亚克力边线（外 1.55dp 亮白硬框 + 内缩 2.3dp 主题荧光细线，与糖果视窗输入框统一语言）
+                    drawOutline(
+                        outline = outline,
+                        color = Color.White.copy(alpha = if (isDark) 0.76f else 0.96f),
+                        style = Stroke(width = 1.55.dp.toPx(), join = StrokeJoin.Round),
+                    )
+                    val inset = 2.4.dp.toPx()
+                    val rOuter = min(cornerRadiusDp.toPx(), min(w, h) * 0.44f)
+                    val rInner = (rOuter - inset).coerceAtLeast(3f)
+                    drawRoundRect(
+                        color = accentColor.copy(alpha = if (isDark) 0.62f else 0.48f),
+                        topLeft = Offset(inset, inset),
+                        size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
+                        cornerRadius = CornerRadius(rInner, rInner),
+                        style = Stroke(width = 1.0.dp.toPx()),
+                    )
+                } else {
+                    val strokeW = when (bubbleStyle) {
+                        ThemePackBubbleStyle.ORBIT_PRISM,
+                        ThemePackBubbleStyle.WASHI_FOLIO,
+                        -> 0.9.dp.toPx()
+                        else -> 0.8.dp.toPx()
+                    }
+                    drawOutline(
+                        outline = outline,
+                        brush = rimBrush,
+                        style = Stroke(width = strokeW, join = StrokeJoin.Round),
+                    )
                 }
-                drawOutline(
-                    outline = outline,
-                    brush = rimBrush,
-                    style = Stroke(width = strokeW, join = StrokeJoin.Round),
-                )
 
                 // 4. 通用骨架边角微徽（若外部主题包自带 bubbleCrest，则让出位置避免重叠）
                 if (!hasCustomCrest) {
@@ -539,6 +556,20 @@ private fun DrawScope.drawBubbleInnerCraft(
             drawLine(accentColor.copy(alpha = 0.35f), Offset(w - 7.dp.toPx(), h - 6.dp.toPx()), Offset(w - 4.dp.toPx(), h - 6.dp.toPx()), 0.8.dp.toPx())
         }
 
+        ThemePackBubbleStyle.Y2K_ACRYLIC -> {
+            // Y2K 亚克力糖果气泡：顶部极轻玻璃反光带
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.24f),
+                        0.45f to Color.Transparent,
+                    ),
+                    startY = 0f,
+                    endY = h,
+                ),
+            )
+        }
+
         ThemePackBubbleStyle.DEFAULT -> {
             // 默认原生 · 液态轻棱：顶部液态柔光穹顶
             drawOval(
@@ -606,6 +637,7 @@ private fun DrawScope.drawBubbleEdgeCrest(
             )
         }
 
+        ThemePackBubbleStyle.Y2K_ACRYLIC,
         ThemePackBubbleStyle.ATELIER_BLUEPRINT,
         ThemePackBubbleStyle.ZEN_MANUSCRIPT,
         ThemePackBubbleStyle.DEFAULT,
@@ -849,8 +881,7 @@ fun LivingAiReplySurface(
             bottomEnd = corner.dp,
         )
     }
-    val darkFactor = if (activePack.isDark) 0.94f else 1.0f
-    val cardAlpha = (activePack.effectiveCardAlpha * tokens.aiCardAlphaMultiplier * darkFactor).coerceIn(0.60f, 0.96f)
+    val cardAlpha = (activePack.effectiveCardAlpha * tokens.aiCardAlphaMultiplier).coerceIn(0.84f, 0.96f)
     val startPad = when (tokens.aiCardChrome) {
         ThemePackAiCardChrome.ATELIER_RAIL -> (tokens.aiCardHorizontalPaddingDp + 4).dp
         ThemePackAiCardChrome.FOLIO_CARD -> (tokens.aiCardHorizontalPaddingDp + 2).dp
@@ -866,6 +897,14 @@ fun LivingAiReplySurface(
     }
     val clipPath = remember { Path() }
     val aiOrnamentPath = remember { Path() }
+    val aiDrawCache = remember(shape, tokens.aiCardChrome, activePack.isDark, palette.accent) {
+        object {
+            var lastSize: Size = Size.Unspecified
+            var lastLayoutDir: LayoutDirection? = null
+            var cachedOutline: Outline? = null
+            var cachedTopWash: Brush? = null
+        }
+    }
 
     Box(
         modifier = modifier
@@ -878,29 +917,39 @@ fun LivingAiReplySurface(
                     drawContent()
                     return@drawWithContent
                 }
-                val outline = shape.createOutline(size, layoutDirection, this)
-                val gyroShift = (env?.gyroX ?: 0f) * w * 0.20f
-                val streamGlow = streamGlowState?.value ?: 0f
-
-                // 内层柔和顶面受光（在内容下方渲染，保持文字锐利）
-                clipPath.reset()
-                clipPath.addOutline(outline)
-                clipPath(clipPath) {
-                    val topWashAlpha = when (tokens.aiCardChrome) {
-                        ThemePackAiCardChrome.FLOATING_ISLAND -> if (activePack.isDark) 0.06f else 0.22f
-                        ThemePackAiCardChrome.FOLIO_CARD -> if (activePack.isDark) 0.045f else 0.16f
-                        else -> if (activePack.isDark) 0.03f else 0.10f
-                    }
-                    drawRect(
-                        brush = Brush.verticalGradient(
+                val outline = if (aiDrawCache.cachedOutline != null &&
+                    aiDrawCache.lastSize == size &&
+                    aiDrawCache.lastLayoutDir == layoutDirection
+                ) {
+                    aiDrawCache.cachedOutline!!
+                } else {
+                    shape.createOutline(size, layoutDirection, this).also {
+                        aiDrawCache.lastSize = size
+                        aiDrawCache.lastLayoutDir = layoutDirection
+                        aiDrawCache.cachedOutline = it
+                        val topWashAlpha = when (tokens.aiCardChrome) {
+                            ThemePackAiCardChrome.FLOATING_ISLAND -> if (activePack.isDark) 0.05f else 0.18f
+                            ThemePackAiCardChrome.FOLIO_CARD -> if (activePack.isDark) 0.045f else 0.14f
+                            else -> if (activePack.isDark) 0.03f else 0.09f
+                        }
+                        aiDrawCache.cachedTopWash = Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to Color.White.copy(alpha = topWashAlpha),
                                 0.26f to Color.Transparent,
                             ),
                             startY = 0f,
                             endY = h.coerceAtMost(140.dp.toPx()),
-                        ),
-                    )
+                        )
+                    }
+                }
+                val gyroShift = (env?.gyroX ?: 0f) * w * 0.20f
+                val streamGlow = streamGlowState?.value ?: 0f
+
+                // 内层柔和顶面受光（在内容下方渲染，保持文字锐利，缓存零逐帧分配）
+                clipPath.reset()
+                clipPath.addOutline(outline)
+                clipPath(clipPath) {
+                    aiDrawCache.cachedTopWash?.let { drawRect(brush = it) }
                     if (tokens.aiCardChrome == ThemePackAiCardChrome.ATELIER_RAIL) {
                         // 左侧极轻强调色内晕
                         val glowWidth = 28.dp.toPx().coerceAtMost(w * 0.18f)

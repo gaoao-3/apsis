@@ -1060,6 +1060,7 @@ class ThemePackEngineTest {
         val y2kState = ActiveThemePackState(pack = ResolvedThemePack(manifest = y2kManifest, isBuiltIn = false), overrides = ThemePackOverrides())
         assertEquals(dev.keycode.app.data.GlassMaterialMode.Y2K_WINDOW, y2kState.effectiveMaterialStyle)
         assertEquals(ThemePackComposerStyle.Y2K_WINDOW, y2kState.effectiveComposerStyle)
+        assertEquals(ThemePackBubbleStyle.Y2K_ACRYLIC, y2kState.effectiveBubbleStyle)
 
         // Round-trip serialization preserves both fields
         val roundTripped = parseThemePackManifestJson(serializeThemePackManifestJson(y2kManifest), fallbackId = "rt")

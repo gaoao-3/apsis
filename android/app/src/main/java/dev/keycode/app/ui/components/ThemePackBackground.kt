@@ -640,11 +640,32 @@ data class SculptedUserBubbleShape(
         }
         val d = density.density
         val path = Path()
-        val hasTail = showTail && style != ThemePackBubbleStyle.ATELIER_BLUEPRINT && style != ThemePackBubbleStyle.ZEN_MANUSCRIPT
+        val hasTail = showTail &&
+            style != ThemePackBubbleStyle.ATELIER_BLUEPRINT &&
+            style != ThemePackBubbleStyle.ZEN_MANUSCRIPT &&
+            style != ThemePackBubbleStyle.Y2K_ACRYLIC &&
+            style != ThemePackBubbleStyle.DEFAULT &&
+            style != ThemePackBubbleStyle.ORBIT_PRISM
         val tailW = if (hasTail) 6.5f * d else 0f
         val bw = (w - tailW).coerceAtLeast(12f * d)
 
         when (style) {
+            ThemePackBubbleStyle.Y2K_ACRYLIC -> {
+                // Y2K 双框糖果亚克力气泡：利落 17dp 方圆 + 右下 5.5dp 优雅对话指向，零突尾、零斜切裁字
+                val r = min(cornerDp.coerceIn(14, 20) * d, min(w * 0.44f, h * 0.44f))
+                val rBR = min(5.5f * d, r)
+                path.moveTo(r, 0f)
+                path.lineTo(w - r, 0f)
+                path.quadraticTo(w, 0f, w, r)
+                path.lineTo(w, h - rBR)
+                path.quadraticTo(w, h, w - rBR, h)
+                path.lineTo(r, h)
+                path.quadraticTo(0f, h, 0f, h - r)
+                path.lineTo(0f, r)
+                path.quadraticTo(0f, 0f, r, 0f)
+                path.close()
+            }
+
             ThemePackBubbleStyle.ZEN_MANUSCRIPT -> {
                 val rL = min(4f * d, h * 0.25f)
                 val rR = min(10f * d, h * 0.35f)
@@ -712,75 +733,30 @@ data class SculptedUserBubbleShape(
             }
 
             ThemePackBubbleStyle.ORBIT_PRISM -> {
-                val cut = min(10.5f * d, min(bw * 0.30f, h * 0.32f))
-                val r = min(cornerDp.coerceIn(12, 18) * d, min(bw * 0.42f, h * 0.40f))
-                path.moveTo(cut, 0f)
-                path.lineTo(bw - r, 0f)
-                path.quadraticTo(bw, 0f, bw, r)
-                if (hasTail) {
-                    if (isDark) {
-                        // 夜间天文指挥舱：利落几何折角星标尾
-                        val tStart = min(10f * d, h * 0.32f)
-                        path.lineTo(bw, h - tStart)
-                        path.lineTo(w - 0.4f * d, h - 0.9f * d)
-                        path.quadraticTo(w, h, w - 1.8f * d, h)
-                        path.lineTo((bw - 8f * d).coerceAtLeast(r), h)
-                    } else {
-                        // 昼间星穹画室：流畅浮岛水滴尾
-                        val tStart = min(13f * d, h * 0.38f)
-                        path.lineTo(bw, h - tStart)
-                        path.cubicTo(
-                            bw, h - 5.2f * d,
-                            bw + 2.5f * d, h - 1.8f * d,
-                            w - 0.3f * d, h - 0.6f * d,
-                        )
-                        path.cubicTo(
-                            bw + 1.9f * d, h + 0.6f * d,
-                            bw - 4.0f * d, h - 0.3f * d,
-                            (bw - 9.5f * d).coerceAtLeast(r), h - 1.6f * d,
-                        )
-                        path.quadraticTo(
-                            (bw - 12f * d).coerceAtLeast(r), h,
-                            (bw - 16f * d).coerceAtLeast(r), h,
-                        )
-                    }
-                } else {
-                    path.lineTo(bw, h - r)
-                    path.quadraticTo(bw, h, bw - r, h)
-                }
+                // 星仪浮岛气泡：利落圆润星仪轮廓（右下微收 6dp 对话指向，去生硬斜切角与尖锐三角尾）
+                val r = min(cornerDp.coerceIn(14, 20) * d, min(w * 0.44f, h * 0.44f))
+                val rBR = min(6f * d, r)
+                path.moveTo(r, 0f)
+                path.lineTo(w - r, 0f)
+                path.quadraticTo(w, 0f, w, r)
+                path.lineTo(w, h - rBR)
+                path.quadraticTo(w, h, w - rBR, h)
                 path.lineTo(r, h)
                 path.quadraticTo(0f, h, 0f, h - r)
-                path.lineTo(0f, cut)
+                path.lineTo(0f, r)
+                path.quadraticTo(0f, 0f, r, 0f)
                 path.close()
             }
 
             ThemePackBubbleStyle.DEFAULT -> {
-                val r = min(cornerDp.coerceIn(16, 22) * d, min(bw * 0.46f, h * 0.48f))
+                // 现代极简圆角气泡：19dp 柔润圆角 + 右下 6dp 轻柔指向，零突兀小尖尾
+                val r = min(cornerDp.coerceIn(16, 22) * d, min(w * 0.46f, h * 0.46f))
+                val rBR = min(6f * d, r)
                 path.moveTo(r, 0f)
-                path.lineTo(bw - r, 0f)
-                path.quadraticTo(bw, 0f, bw, r)
-                if (hasTail) {
-                    // 曲率连续现代 S 形气尾
-                    val tStart = min(14f * d, h * 0.40f)
-                    path.lineTo(bw, h - tStart)
-                    path.cubicTo(
-                        bw, h - 5.6f * d,
-                        bw + 2.3f * d, h - 1.8f * d,
-                        w - 0.3f * d, h - 0.7f * d,
-                    )
-                    path.cubicTo(
-                        bw + 1.6f * d, h + 0.5f * d,
-                        bw - 4.5f * d, h - 0.5f * d,
-                        (bw - 9.8f * d).coerceAtLeast(r), h - 2.4f * d,
-                    )
-                    path.quadraticTo(
-                        (bw - 13f * d).coerceAtLeast(r), h,
-                        (bw - 18f * d).coerceAtLeast(r), h,
-                    )
-                } else {
-                    path.lineTo(bw, h - r)
-                    path.quadraticTo(bw, h, bw - r, h)
-                }
+                path.lineTo(w - r, 0f)
+                path.quadraticTo(w, 0f, w, r)
+                path.lineTo(w, h - rBR)
+                path.quadraticTo(w, h, w - rBR, h)
                 path.lineTo(r, h)
                 path.quadraticTo(0f, h, 0f, h - r)
                 path.lineTo(0f, r)

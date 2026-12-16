@@ -45,7 +45,7 @@ fun PredictiveBackNavHost(
         GlassMotion.reduced.value = true
         val lease = scheduler.beginMotion(MotionPriority.CRITICAL)
         try {
-            kotlinx.coroutines.delay(260)
+            kotlinx.coroutines.delay(360)
         } finally {
             lease.close()
             GlassMotion.reduced.value = false
@@ -57,39 +57,39 @@ fun PredictiveBackNavHost(
         startDestination = startDestination,
         enterTransition = {
             slideInHorizontally(
-                initialOffsetX = { (it * 0.22f).toInt() },
+                initialOffsetX = { (it * 0.14f).toInt() },
                 animationSpec = MotionTokens.ColorOsPageSlideSpring,
             ) + scaleIn(
-                initialScale = 0.96f,
+                initialScale = 0.98f,
                 animationSpec = MotionTokens.ColorOsPageDepthSpring,
-            ) + fadeIn(tween(190, easing = MotionTokens.ColorOsLuminousEasing))
+            ) + fadeIn(tween(210, easing = MotionTokens.ColorOsLuminousEasing))
         },
         exitTransition = {
             slideOutHorizontally(
-                targetOffsetX = { -(it * 0.08f).toInt() },
+                targetOffsetX = { -(it * 0.06f).toInt() },
                 animationSpec = MotionTokens.ColorOsPageSlideSpring,
             ) + scaleOut(
-                targetScale = 0.95f,
+                targetScale = 0.97f,
                 animationSpec = MotionTokens.ColorOsPageDepthSpring,
-            ) + fadeOut(tween(150, easing = MotionTokens.ColorOsExitEasing))
+            ) + fadeOut(tween(165, easing = MotionTokens.ColorOsExitEasing))
         },
         popEnterTransition = {
             slideInHorizontally(
-                initialOffsetX = { -(it * 0.08f).toInt() },
+                initialOffsetX = { -(it * 0.06f).toInt() },
                 animationSpec = MotionTokens.ColorOsPageSlideSpring,
             ) + scaleIn(
-                initialScale = 0.95f,
+                initialScale = 0.97f,
                 animationSpec = MotionTokens.ColorOsPageDepthSpring,
-            ) + fadeIn(tween(190, easing = MotionTokens.ColorOsLuminousEasing))
+            ) + fadeIn(tween(210, easing = MotionTokens.ColorOsLuminousEasing))
         },
         popExitTransition = {
             slideOutHorizontally(
-                targetOffsetX = { (it * 0.22f).toInt() },
+                targetOffsetX = { (it * 0.14f).toInt() },
                 animationSpec = MotionTokens.ColorOsPageSlideSpring,
             ) + scaleOut(
-                targetScale = 0.96f,
+                targetScale = 0.98f,
                 animationSpec = MotionTokens.ColorOsPageDepthSpring,
-            ) + fadeOut(tween(145, easing = MotionTokens.ColorOsExitEasing))
+            ) + fadeOut(tween(160, easing = MotionTokens.ColorOsExitEasing))
         },
         builder = builder,
     )

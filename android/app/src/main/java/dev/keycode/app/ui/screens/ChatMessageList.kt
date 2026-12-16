@@ -231,8 +231,8 @@ internal fun ChatScrollOverlay(
                 scaleIn(initialScale = 0.78f, animationSpec = MotionTokens.SnappyOrbSpring) +
                 slideInVertically(initialOffsetY = { it / 2 }, animationSpec = MotionTokens.PlacementSpring),
             exit = fadeOut(MotionTokens.ExitFadeTween) +
-                scaleOut(targetScale = 0.80f, animationSpec = tween(130)) +
-                slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(140)),
+                scaleOut(targetScale = 0.86f, animationSpec = tween(150, easing = MotionTokens.ColorOsExitEasing)) +
+                slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(160, easing = MotionTokens.ColorOsExitEasing)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 12.dp),
@@ -317,7 +317,7 @@ internal fun MessageItem(
                 isDarkFallback = isDarkBubble,
             )
             val bubbleTokens = activeBubblePack?.layoutTokens
-            val bubbleAlpha = ((activeBubblePack?.effectiveCardAlpha ?: 1f) * (bubbleTokens?.userBubbleAlphaMultiplier ?: 1f)).coerceIn(0.68f, 1f)
+            val bubbleAlpha = ((activeBubblePack?.effectiveCardAlpha ?: 1f) * (bubbleTokens?.userBubbleAlphaMultiplier ?: 1f)).coerceIn(0.92f, 1f)
             val bubbleCornerDp = (
                 bubbleTokens?.userBubbleCornerOverrideDp
                     ?: ((activeBubblePack?.effectiveBubbleCornerDp ?: 18) + (bubbleTokens?.userBubbleCornerOffsetDp ?: 0)).coerceIn(6, 28)
@@ -325,18 +325,18 @@ internal fun MessageItem(
             val isZenBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ZEN_MANUSCRIPT ||
                 bubbleTokens?.useZenManuscript == true
             val isAtelierBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ATELIER_BLUEPRINT
-            val hasTailSpace = !isZenBubble && !isAtelierBubble
-            val hasCustomBubbleCrest = activeBubblePack?.effectiveBubbleCrestModel != null
+            val isY2kBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.Y2K_ACRYLIC
+            val hasTailSpace = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.WASHI_FOLIO
+            val hasCustomBubbleCrest = activeBubblePack?.effectiveBubbleCrestModel != null && !isY2kBubble
             val bubbleFillColor = if (isZenBubble) {
-                palette.accentSoft.copy(alpha = if (isDarkBubble) 0.28f else 0.24f)
+                palette.accentSoft.copy(alpha = if (isDarkBubble) 0.34f else 0.28f)
             } else {
-                palette.userBubble.copy(alpha = bubbleAlpha)
+                palette.userBubble.copy(alpha = if (isY2kBubble) 0.94f else bubbleAlpha)
             }
             val bubbleStartPad = when {
                 isZenBubble -> 16.dp
-                hasCustomBubbleCrest -> 22.dp
+                hasCustomBubbleCrest -> 28.dp
                 resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.WASHI_FOLIO && !isDarkBubble -> 22.dp
-                resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ORBIT_PRISM -> 18.dp
                 else -> 15.dp
             }
             val bubbleEndPad = when {
@@ -398,7 +398,7 @@ internal fun MessageItem(
                                 size = 15.dp,
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
-                                    .padding(start = 5.dp, top = 5.dp),
+                                    .padding(start = 8.dp, top = 8.dp),
                             )
                         }
                     Column(

@@ -146,7 +146,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -155,6 +157,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -182,6 +185,32 @@ private val THINKING_LABELS = mapOf(
     "xhigh" to "极高",
     "max" to "最大",
 )
+
+private val INSTANT_SLASH_COMMANDS = setOf("/usage", "/compact", "/clear", "/git", "/search")
+
+internal fun mergeComposerSlashCommands(
+    commands: List<SlashCommandDescriptor>,
+    canCompact: Boolean,
+    query: String?,
+): List<SlashCommandDescriptor> {
+    val q = query.orEmpty().trim().lowercase(Locale.US)
+    val builtIns = buildList {
+        if (canCompact) {
+            add(SlashCommandDescriptor("compact", "压缩当前上下文并生成摘要", "builtin"))
+        }
+        add(SlashCommandDescriptor("clear", "开启全新会话上下文", "builtin"))
+        add(SlashCommandDescriptor("git", "查看当前 Git 状态与分支更改", "builtin"))
+        add(SlashCommandDescriptor("search", "在工作区中搜索文件与符号", "builtin"))
+    }
+    // 将渠道实时指令与内置命令去重合并，保留核心高频指令（usage/compact/clear/plan 等）靠前展示
+    val priorityOrder = listOf("usage", "compact", "plan", "clear", "git", "search", "goal", "schedule", "browser")
+    val priorityMap = priorityOrder.withIndex().associate { (idx, name) -> name to idx }
+    return (commands + builtIns)
+        .distinctBy { it.name.trimStart('/').lowercase(Locale.US) }
+        .sortedWith(compareBy<SlashCommandDescriptor> { priorityMap[it.name.trimStart('/').lowercase(Locale.US)] ?: Int.MAX_VALUE })
+        .filter { q.isEmpty() || it.name.lowercase(Locale.US).contains(q) }
+        .take(30)
+}
 
 private sealed interface PickedAttachmentReadResult {
     data object TooLarge : PickedAttachmentReadResult
@@ -353,30 +382,17 @@ fun ThreeTierComposer(
     )
     val voiceState by voiceHandle.state
 
-    // Detect '/' or '@' trigger at tail of input
+    // Detect '/' (or fullwidth '／' from Chinese IME) trigger at tail of input
     val slashQuery = remember(text) {
-        if (text.startsWith("/") && !text.contains(' ') && !text.contains('\n')) {
-            text.drop(1).lowercase()
+        if ((text.startsWith("/") || text.startsWith("／")) && !text.contains(' ') && !text.contains('\n')) {
+            text.drop(1).lowercase(Locale.US)
         } else {
             null
         }
     }
-    val matchedCommands = remember(slashQuery, commands, canCompact) {
+    val matchedCommands = remember(slashQuery, commands, canCompact, showSlashMenu) {
         if (slashQuery == null && !showSlashMenu) emptyList()
-        else {
-            val q = slashQuery.orEmpty()
-            val builtIns = buildList {
-                if (canCompact) {
-                    add(SlashCommandDescriptor("compact", "压缩当前上下文并生成摘要", "builtin"))
-                }
-                add(SlashCommandDescriptor("clear", "开启全新会话上下文", "builtin"))
-                add(SlashCommandDescriptor("git", "查看当前 Git 状态与分支更改", "builtin"))
-                add(SlashCommandDescriptor("search", "在工作区中搜索文件与符号", "builtin"))
-            }
-            (builtIns + commands)
-                .filter { q.isEmpty() || it.name.lowercase().contains(q) }
-                .take(8)
-        }
+        else mergeComposerSlashCommands(commands = commands, canCompact = canCompact, query = slashQuery)
     }
 
     val currentModelObj = remember(provider, modelId, models) {
@@ -427,7 +443,7 @@ fun ThreeTierComposer(
                     items = matchedCommands.map { "/${it.name}" to it.description },
                     onPick = { picked ->
                         showSlashMenu = false
-                        onTextChange("$picked ")
+                        onTextChange(if (picked in INSTANT_SLASH_COMMANDS) picked else "$picked ")
                     },
                     onDismiss = { showSlashMenu = false },
                 )
@@ -2283,11 +2299,14 @@ private fun AutocompleteCard(
                     KcIcon(resId = iconRes, size = 15.dp, tint = palette.accent)
                     Text(
                         text = itemTitle,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = LocalCodeFontFamily.current,
+                        ),
                         color = palette.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.widthIn(max = 180.dp),
                     )
                     if (sub.isNotBlank()) {
                         Text(
@@ -2296,6 +2315,8 @@ private fun AutocompleteCard(
                             color = palette.mutedText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }

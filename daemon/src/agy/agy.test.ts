@@ -20,6 +20,7 @@ import {
   buildUnifiedAgyModes,
   classifyAgyPermissionRisk,
   DEFAULT_ACP_PROMPT_CAPABILITIES,
+  DEFAULT_AGY_SLASH_COMMANDS,
   AgySessionManager,
   describeToolContent,
   extractAgyStepsTodos,
@@ -28,6 +29,7 @@ import {
   getFallbackAgyModes,
   isAgySandboxAvailable,
   localizeAgyAutoReviewTrigger,
+  normalizeAgyAvailableCommands,
   localizeAgyMode,
   localizeAgyModes,
   normalizeAgyCliModels,
@@ -3034,4 +3036,23 @@ test("stopReason=cancelled/error 与失败回合清空队列，且 session/reque
   } finally {
     cleanup();
   }
+});
+
+test("DEFAULT_AGY_SLASH_COMMANDS 包含 /usage 且 normalizeAgyAvailableCommands 将核心指令置顶并本地化描述", () => {
+  assert.ok(DEFAULT_AGY_SLASH_COMMANDS.some((c) => c.name === "usage"));
+  assert.equal(DEFAULT_AGY_SLASH_COMMANDS[0]?.name, "usage");
+
+  const normalized = normalizeAgyAvailableCommands([
+    { name: "a11y-debugging", description: "a11y helper" },
+    { name: "goal", description: "Run goal" },
+    { name: "compact", description: "Compact" },
+    { name: "/usage", description: "Show session token usage and account quota" },
+    { name: "plan", description: "Plan" },
+    { name: "usage", description: "duplicate" },
+  ]);
+  assert.deepEqual(
+    normalized.map((c) => c.name),
+    ["usage", "plan", "compact", "goal", "a11y-debugging"],
+  );
+  assert.equal(normalized[0]?.description, "查看当前会话上下文、累计 Token 与账号实时额度");
 });

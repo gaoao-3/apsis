@@ -56,7 +56,13 @@ import {
   readSessionUpdateSessionId,
 } from "../acp/protocol.ts";
 import { AcpSessionRuntime, buildPromptBlocks } from "../acp/runtime.ts";
-import { type AgyAccountQuota, type AgyRuntimeSpec, AgyQuotaService } from "./quota.ts";
+import {
+  type AgyAccountQuota,
+  type AgyRuntimeSpec,
+  AgyQuotaService,
+  calibrateAgyUsageMarkdown,
+  isAgyAcpUsageMarkdown,
+} from "./quota.ts";
 import type { AgyToolBridge } from "./toolBridge.ts";
 import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome } from "./shadowHome.ts";
 import {
@@ -776,33 +782,61 @@ export function classifyAgyPermissionRisk(
 }
 
 export const DEFAULT_AGY_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
+  { name: "usage", description: "查看当前会话上下文、累计 Token 与账号实时额度", source: "agy" },
   { name: "plan", description: "先做逐步规划，确认方案后再执行", source: "agy" },
-  { name: "grill-me", description: "通过交互式访谈敲定关键设计决策", source: "agy" },
-  { name: "goal", description: "长程深度执行模式，持续推进直到目标彻底达成", source: "agy" },
   { name: "compact", description: "压缩上下文释放窗口容量", source: "agy" },
+  { name: "goal", description: "长程深度执行模式，持续推进直到目标彻底达成", source: "agy" },
   { name: "schedule", description: "设置一次性定时提醒或周期性巡检任务", source: "agy" },
-  { name: "swarm", description: "拉起多代理协同群组并行分工", source: "agy" },
-  { name: "teamwork", description: "多代理自主协作推进大型项目", source: "agy" },
-  { name: "boost", description: "深度思考与多视角严格校验模式", source: "agy" },
-  { name: "learn", description: "把本次经验或修正沉淀为长期规则", source: "agy" },
   { name: "browser", description: "调用浏览器检索网页或交互验证", source: "agy" },
+  { name: "boost", description: "深度思考与多视角严格校验模式", source: "agy" },
+  { name: "teamwork", description: "多代理自主协作推进大型项目", source: "agy" },
+  { name: "grill-me", description: "通过交互式访谈敲定关键设计决策", source: "agy" },
+  { name: "learn", description: "把本次经验或修正沉淀为长期规则", source: "agy" },
+  { name: "swarm", description: "拉起多代理协同群组并行分工", source: "agy" },
 ];
+
+const CORE_AGY_COMMAND_RANK: Readonly<Record<string, number>> = Object.fromEntries(
+  DEFAULT_AGY_SLASH_COMMANDS.map((cmd, idx) => [cmd.name, idx]),
+);
+
+const CORE_AGY_LOCALIZED_DESC: Readonly<Record<string, string>> = {
+  usage: "查看当前会话上下文、累计 Token 与账号实时额度",
+};
 
 export function normalizeAgyAvailableCommands(
   entries: readonly { name?: unknown; description?: unknown }[],
 ): SlashCommandDescriptor[] {
   const seen = new Set<string>();
-  const out: SlashCommandDescriptor[] = [];
+  const core: Array<{ readonly rank: number; readonly item: SlashCommandDescriptor }> = [];
+  const rest: SlashCommandDescriptor[] = [];
+
   for (const item of entries) {
     const rawName = typeof item?.name === "string" ? item.name.trim().replace(/^\/+/, "") : "";
     if (!rawName) continue;
     const key = rawName.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    const desc = typeof item?.description === "string" ? item.description.trim() : "";
-    out.push({ name: rawName, description: desc || "Antigravity 命令", source: "agy" });
+    const rawDesc = typeof item?.description === "string" ? item.description.trim() : "";
+    const localized =
+      CORE_AGY_LOCALIZED_DESC[key] &&
+      (!rawDesc || /^show session token usage/i.test(rawDesc))
+        ? CORE_AGY_LOCALIZED_DESC[key]
+        : rawDesc;
+    const descriptor: SlashCommandDescriptor = {
+      name: rawName,
+      description: localized || "Antigravity 命令",
+      source: "agy",
+    };
+    const rank = CORE_AGY_COMMAND_RANK[key];
+    if (rank !== undefined) {
+      core.push({ rank, item: descriptor });
+    } else {
+      rest.push(descriptor);
+    }
   }
-  return out;
+
+  core.sort((a, b) => a.rank - b.rank);
+  return [...core.map((c) => c.item), ...rest];
 }
 
 export function getFallbackAgyModes(
@@ -3965,35 +3999,39 @@ export class AgySessionManager {
       const nextWindow = Number(update.size ?? (turn ? turn.contextWindow : 0));
       const safeUsed = Number.isFinite(nextUsed) && nextUsed >= 0 ? nextUsed : prev.contextTokens;
       const runtimeWindow = Number.isFinite(nextWindow) && nextWindow > 0 ? nextWindow : 0;
+      const rawTurnUsage = (
+        update._meta as { antigravity?: { turnUsage?: Readonly<Record<string, unknown>> } } | undefined
+      )?.antigravity?.turnUsage;
+      let hasTurnUsage = false;
+      if (turn && rawTurnUsage && typeof rawTurnUsage === "object") {
+        const inp = Number(rawTurnUsage.inputTokens ?? 0);
+        const cached = Number(rawTurnUsage.cachedReadTokens ?? 0);
+        const out = Number(rawTurnUsage.outputTokens ?? 0) + Number(rawTurnUsage.thoughtTokens ?? 0);
+        if (inp > 0 || cached > 0 || out > 0) {
+          hasTurnUsage = true;
+          turn.usage = { inputTokens: inp, cachedTokens: cached, outputTokens: out, costUsd: 0 };
+        }
+      }
+      // agy acp 在冷恢复或执行 /usage 等零模型消耗指令时会推送 used=0；不应用 0 覆盖已有实测上下文
+      const effectiveUsed = safeUsed > 0 || hasTurnUsage ? safeUsed : prev.contextTokens;
       const resolved = resolveEffectiveContextWindow({
         modelId: managed.modelId,
         engine: "agy",
         runtimeWindow,
         persistedWindow: prev.contextWindow,
-        usedTokens: safeUsed,
+        usedTokens: effectiveUsed,
       });
       if (turn) {
-        turn.contextUsed = safeUsed;
+        if (effectiveUsed > 0) turn.contextUsed = effectiveUsed;
         if (resolved.contextWindow > 0) turn.contextWindow = resolved.contextWindow;
-        const rawTurnUsage = (
-          update._meta as { antigravity?: { turnUsage?: Readonly<Record<string, unknown>> } } | undefined
-        )?.antigravity?.turnUsage;
-        if (rawTurnUsage && typeof rawTurnUsage === "object") {
-          const inp = Number(rawTurnUsage.inputTokens ?? 0);
-          const cached = Number(rawTurnUsage.cachedReadTokens ?? 0);
-          const out = Number(rawTurnUsage.outputTokens ?? 0) + Number(rawTurnUsage.thoughtTokens ?? 0);
-          if (inp > 0 || cached > 0 || out > 0) {
-            turn.usage = { inputTokens: inp, cachedTokens: cached, outputTokens: out, costUsd: 0 };
-          }
-        }
       }
       if (resolved.contextWindow > 0) {
         const nextStats = {
           ...prev,
-          contextTokens: safeUsed,
+          contextTokens: effectiveUsed,
           contextWindow: resolved.contextWindow,
           contextWindowSource: resolved.source,
-          contextPercent: Math.min(100, Math.round((safeUsed / resolved.contextWindow) * 1000) / 10),
+          contextPercent: Math.min(100, Math.round((effectiveUsed / resolved.contextWindow) * 1000) / 10),
           cacheTtlMs: defaultPromptCacheTtlMs("agy", managed.modelId),
         };
         this.db.setContextStats(managed.threadId, nextStats);
@@ -4398,34 +4436,69 @@ export class AgySessionManager {
         }
       : turn.usage;
 
+    const nowIso = new Date().toISOString();
+    const prevStatsBeforeTurn = this.db.getContextStats(managed.threadId);
+    const isUsageReport = isAgyAcpUsageMarkdown(text);
+    const calibratedText = isUsageReport
+      ? (() => {
+          const snapshotUsed = turn.contextUsed > 0 ? turn.contextUsed : prevStatsBeforeTurn.contextTokens;
+          const resolvedWindow = resolveEffectiveContextWindow({
+            modelId: managed.modelId,
+            engine: "agy",
+            runtimeWindow: turn.contextWindow > 0 ? turn.contextWindow : 0,
+            persistedWindow: prevStatsBeforeTurn.contextWindow,
+            usedTokens: snapshotUsed,
+          });
+          const cumulativeTokens =
+            prevStatsBeforeTurn.totalInputTokens +
+            prevStatsBeforeTurn.totalCachedTokens +
+            prevStatsBeforeTurn.totalOutputTokens;
+          return calibrateAgyUsageMarkdown(text, {
+            contextTokens: snapshotUsed,
+            effectiveContextWindow: resolvedWindow.contextWindow,
+            cumulativeTokens,
+          });
+        })()
+      : text;
+
     const committed: ThreadMessage = {
       id: turn.messageId,
       threadId: managed.threadId,
       role: "assistant",
-      text: text || (errorMessage ? `⚠️ ${errorMessage}` : ""),
+      text: calibratedText || (errorMessage ? `⚠️ ${errorMessage}` : ""),
       thinking: thinking || null,
       toolCalls,
       attachments: [],
       usage: usageRecord,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
 
     if (committed.text || committed.thinking || committed.toolCalls.length > 0) {
       this.db.appendMessage(committed);
-      if (text) this.db.updateThread(managed.threadId, { latestAssistantPreview: text.slice(0, 120) });
+      if (calibratedText) this.db.updateThread(managed.threadId, { latestAssistantPreview: calibratedText.slice(0, 120) });
       this.bus.broadcastThread(managed.threadId, {
         type: "message.committed",
         payload: { threadId: managed.threadId, message: committed },
       });
+      if (managed.accountId && calibratedText.includes("### Quota")) {
+        const synced = this.quota.recordAcpUsageMarkdown(managed.accountId, calibratedText);
+        if (synced) {
+          this.syncHealthFromQuotas([synced]);
+        }
+      }
     }
 
-    const nowIso = new Date().toISOString();
-    const prevStatsBeforeTurn = this.db.getContextStats(managed.threadId);
-    if (usageRecord || turn.contextWindow > 0) {
+    const isZeroModelUsageReport = isUsageReport && !usageRecord;
+    if (!isZeroModelUsageReport && (usageRecord || turn.contextWindow > 0)) {
       const inputTokens = usageRecord?.inputTokens ?? turn.contextUsed;
       const cachedTokens = usageRecord?.cachedTokens ?? 0;
       const outputTokens = usageRecord?.outputTokens ?? 0;
-      const contextTokens = turn.contextUsed > 0 ? turn.contextUsed : inputTokens + cachedTokens;
+      const contextTokens =
+        turn.contextUsed > 0
+          ? turn.contextUsed
+          : inputTokens + cachedTokens > 0
+            ? inputTokens + cachedTokens
+            : prevStatsBeforeTurn.contextTokens;
       const resolvedWindow = resolveEffectiveContextWindow({
         modelId: managed.modelId,
         engine: "agy",
@@ -4468,7 +4541,11 @@ export class AgySessionManager {
       });
     }
 
-    if (managed.sessionId && (committed.text || committed.thinking || committed.toolCalls.length > 0)) {
+    if (
+      !isZeroModelUsageReport &&
+      managed.sessionId &&
+      (committed.text || committed.thinking || committed.toolCalls.length > 0)
+    ) {
       void this.enrichTurnTelemetryFromLocalDb(
         managed,
         committed.id,

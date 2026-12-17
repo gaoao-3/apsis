@@ -188,6 +188,201 @@ export function parseAgyUsageOutput(stdout: string, requestedAtMs: number): AgyQ
   return groups;
 }
 
+const RANK_BY_WINDOW = (w: AgyQuotaWindowKind): number => (w === "5h" ? 0 : w === "weekly" ? 1 : 2);
+
+/**
+ * 解析 `agy acp` 原生 `/usage` 返回的 Markdown 文本（`### Quota` 段落），零额外子进程开销。
+ *
+ * 典型格式：
+ *   ### Quota
+ *   - **Gemini Models**
+ *     - Weekly Limit Remaining: 68% (resets 2026-12-20 11:23 CST)
+ *     - Five Hour Limit Remaining: 99% (resets 2026-12-17 17:42 CST)
+ */
+export function parseAgyAcpUsageMarkdown(
+  markdown: string,
+  requestedAtMs: number,
+): AgyQuotaGroup[] {
+  const byGroup = new Map<string, AgyQuotaBucket[]>();
+  let currentGroup: string | null = null;
+  let inQuotaSection = false;
+
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (/^#{2,3}\s+Quota\b/i.test(trimmed)) {
+      inQuotaSection = true;
+      currentGroup = null;
+      continue;
+    }
+    if (inQuotaSection && /^#{1,3}\s+/.test(trimmed)) {
+      break;
+    }
+    if (!inQuotaSection || !trimmed) continue;
+
+    const groupMatch = /^[-*]\s+\*\*(.+?)\*\*\s*$/.exec(trimmed);
+    if (groupMatch?.[1]) {
+      currentGroup = groupMatch[1].trim();
+      continue;
+    }
+
+    if (!currentGroup) continue;
+    const itemMatch = /^[-*]\s+([^:]+):\s*(\d+(?:\.\d+)?)\s*%(?:\s*\(\s*resets\s+([^)]+)\))?/i.exec(
+      trimmed,
+    );
+    if (!itemMatch?.[1] || !itemMatch[2]) continue;
+
+    const windowLabel = itemMatch[1].trim();
+    const remainingFraction = clampFraction(Number(itemMatch[2]) / 100);
+    if (remainingFraction === null) continue;
+
+    const window = detectWindowKind(windowLabel);
+    const resetTime = parseResetTimestamp(itemMatch[3], window, remainingFraction, requestedAtMs);
+    const bucketId = `${slugifyId(currentGroup)}-${window === "other" ? slugifyId(windowLabel) : window}`;
+
+    const list = byGroup.get(currentGroup) ?? [];
+    list.push({
+      bucketId,
+      displayName: windowLabel,
+      window,
+      remainingFraction,
+      resetTime,
+      description: null,
+    });
+    byGroup.set(currentGroup, list);
+  }
+
+  const groups: AgyQuotaGroup[] = [];
+  for (const [displayName, buckets] of byGroup) {
+    if (buckets.length === 0) continue;
+    buckets.sort((a, b) => RANK_BY_WINDOW(a.window) - RANK_BY_WINDOW(b.window));
+    groups.push({ displayName, description: null, buckets });
+  }
+  return groups;
+}
+
+export interface AgyUsageSessionCalibration {
+  /** 当前会话实测上下文占用（来自本地 gen_metadata / thread_context_stats） */
+  readonly contextTokens: number;
+  /** 真实有效上下文窗口上限（如 Gemini 4 = 512,000、Claude 5.5 = 840,000） */
+  readonly effectiveContextWindow: number;
+  /** 累计 token 数（原生报 0 时用于回填） */
+  readonly cumulativeTokens?: number;
+}
+
+const ACP_USAGE_CONTEXT_LINE_RE =
+  /^(\s*[-*]\s*Context:\s*)([0-9,]+)(\s*\/\s*)([0-9,]+)(\s+tokens)(?:\s*\(\d+(?:\.\d+)?%\))?(.*)$/i;
+const ACP_USAGE_TOTAL_LINE_RE = /^(\s*[-*]\s*Total\s+tokens:\s*)([0-9,]+)(.*)$/i;
+const ACP_USAGE_MODEL_WINDOW_LINE_RE = /^\s*[-*]\s*Model\s+window:\s*[0-9,]+\s+tokens/i;
+
+/** 判断回复正文是否为 `agy acp` 原生 `/usage` 返回的额度与会话报告。 */
+export function isAgyAcpUsageMarkdown(markdown: string): boolean {
+  const trimmed = markdown.trim();
+  if (!trimmed) return false;
+  const hasQuota = /^#{2,3}\s+Quota\b/im.test(trimmed);
+  const hasSession = /^#{2,3}\s+Session\b/im.test(trimmed);
+  if (!hasQuota) return false;
+  return hasSession || /Remaining:\s*\d+(?:\.\d+)?%/i.test(trimmed);
+}
+
+/**
+ * 校准 `agy acp` 原生 `/usage` Markdown 的 `### Session` 段落，原样保留 `### Quota` 与其他内容：
+ * - 当原生 `Context` 报 `0`（如冷启动/重启后）时，回填实测 `contextTokens`；
+ * - 将理论标称窗口（如 `1048576`）校准为平台真实有效压缩上限（如 `512000` / `840000`），
+ *   并在有效上限低于理论上限时附注 `- Model window: <nominal> tokens` 供客户端展示双标说明；
+ * - 当原生 `Total tokens` 报 `0` 时，回填线程累计 token。
+ */
+export function calibrateAgyUsageMarkdown(
+  markdown: string,
+  calibration: AgyUsageSessionCalibration,
+): string {
+  if (!isAgyAcpUsageMarkdown(markdown)) return markdown;
+  const effectiveWindow = Math.max(0, Math.round(calibration.effectiveContextWindow));
+  const fallbackContextTokens = Math.max(0, Math.round(calibration.contextTokens));
+  const fallbackCumulative = Math.max(0, Math.round(calibration.cumulativeTokens ?? 0));
+
+  const eol = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const lines = markdown.split(/\r?\n/);
+  const out: string[] = [];
+  let inSessionSection = false;
+  let alreadyHasModelWindow = false;
+  let pendingModelWindowLine: string | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^#{2,3}\s+Session\b/i.test(trimmed)) {
+      inSessionSection = true;
+      alreadyHasModelWindow = false;
+      pendingModelWindowLine = null;
+      out.push(line);
+      continue;
+    }
+    if (inSessionSection && /^#{1,3}\s+/.test(trimmed)) {
+      if (pendingModelWindowLine && !alreadyHasModelWindow) {
+        out.push(pendingModelWindowLine);
+      }
+      pendingModelWindowLine = null;
+      inSessionSection = false;
+      out.push(line);
+      continue;
+    }
+    if (!inSessionSection) {
+      out.push(line);
+      continue;
+    }
+
+    if (ACP_USAGE_MODEL_WINDOW_LINE_RE.test(line)) {
+      alreadyHasModelWindow = true;
+      if (!pendingModelWindowLine) {
+        out.push(line);
+      }
+      continue;
+    }
+
+    const ctxMatch = ACP_USAGE_CONTEXT_LINE_RE.exec(line);
+    if (ctxMatch) {
+      const prefix = ctxMatch[1] ?? "- Context: ";
+      const rawUsed = Number((ctxMatch[2] ?? "0").replace(/,/g, "")) || 0;
+      const slash = ctxMatch[3] ?? " / ";
+      const rawNominalWindow = Number((ctxMatch[4] ?? "0").replace(/,/g, "")) || 0;
+      const tokensSuffix = ctxMatch[5] ?? " tokens";
+      const trailing = ctxMatch[6] ?? "";
+
+      const used = rawUsed > 0 ? rawUsed : fallbackContextTokens;
+      const targetWindow = effectiveWindow > 0 ? effectiveWindow : rawNominalWindow;
+      const pct =
+        targetWindow > 0 ? Math.min(100, Math.round((used / targetWindow) * 100)) : 0;
+
+      out.push(`${prefix}${used}${slash}${targetWindow}${tokensSuffix} (${pct}%)${trailing}`);
+      if (rawNominalWindow > 0 && targetWindow > 0 && rawNominalWindow > targetWindow) {
+        const indentMatch = /^(\s*[-*]\s*)/.exec(prefix);
+        const bullet = indentMatch?.[1] ?? "- ";
+        pendingModelWindowLine = `${bullet}Model window: ${rawNominalWindow} tokens`;
+        out.push(pendingModelWindowLine);
+        alreadyHasModelWindow = true;
+        pendingModelWindowLine = null;
+      }
+      continue;
+    }
+
+    const totalMatch = ACP_USAGE_TOTAL_LINE_RE.exec(line);
+    if (totalMatch) {
+      const prefix = totalMatch[1] ?? "- Total tokens: ";
+      const rawTotal = Number((totalMatch[2] ?? "0").replace(/,/g, "")) || 0;
+      const trailing = totalMatch[3] ?? "";
+      const resolvedTotal = rawTotal > 0 ? rawTotal : fallbackCumulative;
+      out.push(`${prefix}${resolvedTotal}${trailing}`);
+      continue;
+    }
+
+    out.push(line);
+  }
+
+  if (inSessionSection && pendingModelWindowLine && !alreadyHasModelWindow) {
+    out.push(pendingModelWindowLine);
+  }
+  return out.join(eol);
+}
+
 /**
  * 解析 `agy usage --json` 的结构化输出。
  *
@@ -399,6 +594,26 @@ export class AgyQuotaService {
       error: previous?.error ?? null,
     };
     this.persistEntry(next);
+  }
+
+  /** 在活跃 agy acp 会话执行 `/usage` 时被动刷新该账户的额度缓存（零子进程开销）。 */
+  recordAcpUsageMarkdown(accountId: string, markdown: string): AgyAccountQuota | null {
+    const requestedAtMs = this.nowImpl();
+    const groups = parseAgyAcpUsageMarkdown(markdown, requestedAtMs);
+    if (groups.length === 0) return null;
+    const previous = this.getCached(accountId);
+    const next: AgyAccountQuota = {
+      accountId,
+      planTier: previous?.planTier ?? null,
+      planTierId: previous?.planTierId ?? null,
+      projectId: previous?.projectId ?? null,
+      groups,
+      credits: previous?.credits ?? [],
+      checkedAt: new Date(requestedAtMs).toISOString(),
+      error: null,
+    };
+    this.persistEntry(next);
+    return next;
   }
 
   deleteCached(accountId: string): void {

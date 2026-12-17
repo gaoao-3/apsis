@@ -4,6 +4,7 @@ import dev.keycode.app.data.AgyAccountQuota
 import dev.keycode.app.data.AgyQuotaBucket
 import dev.keycode.app.data.AgyQuotaGroup
 import dev.keycode.app.data.ContextStats
+import dev.keycode.app.data.SlashCommandDescriptor
 import dev.keycode.app.data.UsageDailyStat
 import dev.keycode.app.ui.screens.buildUsageChartSeries
 import dev.keycode.app.ui.screens.formatQuotaRefreshIntervalLabel
@@ -196,5 +197,73 @@ class UsageAndContextFormatTest {
         assertEquals("每 1 小时自动同步", formatQuotaRefreshIntervalLabel(60))
         assertEquals("每 2 小时自动同步", formatQuotaRefreshIntervalLabel(120))
         assertEquals("每 45 分钟自动同步", formatQuotaRefreshIntervalLabel(45))
+    }
+
+    @Test
+    fun parseAgyUsageReportExtractsSessionAndQuotaGroups() {
+        val sample = """
+            ### Session
+            - Context: 12400 / 1048576 tokens (1%)
+            - Total tokens: 34500
+
+            ### Quota
+            - **Gemini Models**
+              - Weekly Limit Remaining: 68% (resets 2026-12-20 11:23 CST)
+              - Five Hour Limit Remaining: 99% (resets 2026-12-17 17:42 CST)
+            - **Claude and GPT models**
+              - Weekly Limit Remaining: 100%
+              - Five Hour Limit Remaining: 100%
+        """.trimIndent()
+        val parsed = parseAgyUsageReport(sample)
+        assertNotNull(parsed)
+        assertEquals(12_400L, parsed!!.session?.contextUsedTokens)
+        assertEquals(1_048_576L, parsed.session?.contextWindowTokens)
+        assertEquals(1, parsed.session?.contextPercent)
+        assertEquals(34_500L, parsed.session?.totalTokens)
+        assertEquals(2, parsed.quotaGroups.size)
+        assertEquals("Gemini Models", parsed.quotaGroups[0].name)
+        assertTrue(parsed.quotaGroups[0].items[0].isFiveHour)
+        assertEquals(99, parsed.quotaGroups[0].items[0].remainingPercent)
+        assertEquals("2026-12-17 17:42 CST", parsed.quotaGroups[0].items[0].resetsAt)
+        assertEquals("5 小时限额", formatQuotaBucketDisplayLabel(parsed.quotaGroups[0].items[0]))
+        assertEquals("每周限额", formatQuotaBucketDisplayLabel(parsed.quotaGroups[0].items[1]))
+
+        assertNull(parseAgyUsageReport("普通回答文本，不包含额度信息"))
+        assertEquals("12.4K", formatCompactTokens(12_400L))
+        assertEquals("1.05M", formatCompactTokens(1_048_576L))
+        assertNull(parsed.session?.nominalWindowTokens)
+
+        // 校准后的 /usage 报告包含有效上限（512K）与模型理论上限（1.05M）
+        val calibratedSample = """
+            ### Session
+            - Context: 363000 / 512000 tokens (71%)
+            - Model window: 1048576 tokens
+            - Total tokens: 10581503
+
+            ### Quota
+            - **Gemini Models**
+              - Five Hour Limit Remaining: 99% (resets 2026-12-17 17:42 CST)
+        """.trimIndent()
+        val calibrated = parseAgyUsageReport(calibratedSample)
+        assertNotNull(calibrated)
+        assertEquals(363_000L, calibrated!!.session?.contextUsedTokens)
+        assertEquals(512_000L, calibrated.session?.contextWindowTokens)
+        assertEquals(71, calibrated.session?.contextPercent)
+        assertEquals(1_048_576L, calibrated.session?.nominalWindowTokens)
+        assertEquals(10_581_503L, calibrated.session?.totalTokens)
+    }
+
+    @Test
+    fun mergeComposerSlashCommandsDeduplicatesAndPutsUsageFirst() {
+        val agy = listOf(
+            SlashCommandDescriptor("a11y-debugging", "a11y helper", "agy"),
+            SlashCommandDescriptor("compact", "Compact the conversation", "agy"),
+            SlashCommandDescriptor("plan", "Plan carefully", "agy"),
+            SlashCommandDescriptor("usage", "查看当前会话上下文、累计 Token 与账号实时额度", "agy"),
+        )
+        val merged = mergeComposerSlashCommands(commands = agy, canCompact = true, query = null)
+        assertEquals(1, merged.count { it.name == "compact" })
+        assertEquals("usage", merged.first().name)
+        assertTrue(merged.any { it.name == "a11y-debugging" })
     }
 }

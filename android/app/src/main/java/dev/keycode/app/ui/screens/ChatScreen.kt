@@ -2118,7 +2118,8 @@ fun ChatScreen(
                         runCatching { store.api.searchWorkspaceFiles(creds, threadId, q) }.getOrDefault(emptyList())
                     },
                     onSend = { mode ->
-                        val outgoing = inputText.value.trim()
+                        val rawOutgoing = inputText.value.trim()
+                        val outgoing = if (rawOutgoing.startsWith("／")) "/${rawOutgoing.drop(1)}" else rawOutgoing
                         val pendingAttachmentsSnapshot = pendingAttachments.toList()
                         if (outgoing == "/compact") {
                             inputText.value = ""

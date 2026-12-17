@@ -8,7 +8,10 @@ import type { AgyAccount } from "./accounts.ts";
 import {
   AgyQuotaService,
   DEFAULT_QUOTA_REFRESH_MINUTES,
+  calibrateAgyUsageMarkdown,
+  isAgyAcpUsageMarkdown,
   normalizeQuotaRefreshIntervalMinutes,
+  parseAgyAcpUsageMarkdown,
   parseAgyUsage,
   parseAgyUsageJsonOutput,
   parseAgyUsageOutput,
@@ -336,4 +339,117 @@ test("parseAgyUsage 优先结构化 JSON，回落旧的制表符文本", () => {
   const fromText = parseAgyUsage("Gemini Models\tWeekly Limit Remaining\t66%\t2026-12-18T10:23:00Z\n", nowMs);
   assert.equal(fromText.length, 1);
   assert.ok(Math.abs(fromText[0]!.buckets[0]!.remainingFraction - 0.66) < 1e-9);
+});
+
+test("parseAgyAcpUsageMarkdown 与 recordAcpUsageMarkdown 解析原生 /usage 响应并刷新缓存", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-quota-acp-md-"));
+  const nowMs = Date.parse("2026-12-17T04:00:00Z");
+  const sample = [
+    "### Session",
+    "- Context: 12400 / 1048576 tokens (1%)",
+    "- Total tokens: 12400",
+    "",
+    "### Quota",
+    "- **Gemini Models**",
+    "  - Weekly Limit Remaining: 68% (resets 2026-12-20 11:23 CST)",
+    "  - Five Hour Limit Remaining: 99% (resets 2026-12-17 17:42 CST)",
+    "- **Claude and GPT models**",
+    "  - Weekly Limit Remaining: 100%",
+    "  - Five Hour Limit Remaining: 100%",
+  ].join("\n");
+
+  try {
+    const groups = parseAgyAcpUsageMarkdown(sample, nowMs);
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0]!.displayName, "Gemini Models");
+    assert.equal(groups[0]!.buckets[0]!.window, "5h");
+    assert.ok(Math.abs(groups[0]!.buckets[0]!.remainingFraction - 0.99) < 1e-9);
+    assert.equal(groups[0]!.buckets[0]!.resetTime, "2026-12-17T09:42:00.000Z");
+    assert.equal(groups[0]!.buckets[1]!.window, "weekly");
+    assert.ok(Math.abs(groups[0]!.buckets[1]!.remainingFraction - 0.68) < 1e-9);
+    assert.equal(groups[0]!.buckets[1]!.resetTime, "2026-12-20T03:23:00.000Z");
+
+    const svc = new AgyQuotaService({
+      dataDir: dir,
+      resolveRuntime: () => ({ binPath: "agy", env: {} }),
+      nowImpl: () => nowMs,
+    });
+    const recorded = svc.recordAcpUsageMarkdown("acc-1", sample);
+    assert.ok(recorded);
+    assert.equal(svc.getCached("acc-1")?.groups.length, 2);
+    assert.equal(svc.getCached("acc-1")?.error, null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("calibrateAgyUsageMarkdown 校准 Session 实测窗口与冷启动归零并原样保留 Quota", () => {
+  const coldRaw = [
+    "### Session",
+    "- Context: 0 / 1048576 tokens (0%)",
+    "- Total tokens: 0",
+    "",
+    "### Quota",
+    "- **Gemini Models**",
+    "  - Weekly Limit Remaining: 68% (resets 2026-12-20 11:23 CST)",
+    "  - Five Hour Limit Remaining: 99% (resets 2026-12-17 17:42 CST)",
+  ].join("\n");
+
+  assert.equal(isAgyAcpUsageMarkdown(coldRaw), true);
+  assert.equal(isAgyAcpUsageMarkdown("普通文本，不含 Quota"), false);
+
+  const calibrated = calibrateAgyUsageMarkdown(coldRaw, {
+    contextTokens: 363_000,
+    effectiveContextWindow: 512_000,
+    cumulativeTokens: 10_581_503,
+  });
+
+  assert.equal(
+    calibrated,
+    [
+      "### Session",
+      "- Context: 363000 / 512000 tokens (71%)",
+      "- Model window: 1048576 tokens",
+      "- Total tokens: 10581503",
+      "",
+      "### Quota",
+      "- **Gemini Models**",
+      "  - Weekly Limit Remaining: 68% (resets 2026-12-20 11:23 CST)",
+      "  - Five Hour Limit Remaining: 99% (resets 2026-12-17 17:42 CST)",
+    ].join("\n"),
+  );
+
+  // 幂等性：重复校准不会生成重复的 Model window 行
+  const again = calibrateAgyUsageMarkdown(calibrated, {
+    contextTokens: 363_000,
+    effectiveContextWindow: 512_000,
+    cumulativeTokens: 10_581_503,
+  });
+  assert.equal(again, calibrated);
+
+  // 活跃会话已有非零上下文时保留实时用量，仅按 Claude 840K 有效窗口重算占比
+  const liveRaw = [
+    "### Session",
+    "- Context: 420000 / 1000000 tokens (42%)",
+    "- Total tokens: 850000",
+    "",
+    "### Quota",
+    "- **Claude and GPT models**",
+    "  - Five Hour Limit Remaining: 100%",
+  ].join("\n");
+  const claudeCalibrated = calibrateAgyUsageMarkdown(liveRaw, {
+    contextTokens: 100_000,
+    effectiveContextWindow: 840_000,
+    cumulativeTokens: 2_000_000,
+  });
+  assert.ok(claudeCalibrated.includes("- Context: 420000 / 840000 tokens (50%)"));
+  assert.ok(claudeCalibrated.includes("- Model window: 1000000 tokens"));
+  assert.ok(claudeCalibrated.includes("- Total tokens: 850000"));
+  assert.ok(claudeCalibrated.includes("- **Claude and GPT models**"));
+
+  // 非 /usage 文本原样透传
+  assert.equal(
+    calibrateAgyUsageMarkdown("hello world", { contextTokens: 1000, effectiveContextWindow: 512_000 }),
+    "hello world",
+  );
 });

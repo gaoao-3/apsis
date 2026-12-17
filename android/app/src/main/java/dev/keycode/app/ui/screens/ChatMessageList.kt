@@ -171,6 +171,7 @@ import dev.keycode.app.data.PendingUiRequest
 import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.ui.components.AgyUsageMessageCard
 import dev.keycode.app.ui.components.ContextDetailsSheet
 import dev.keycode.app.ui.components.HostFileLinkTarget
 import dev.keycode.app.ui.components.MarkdownView
@@ -178,6 +179,7 @@ import dev.keycode.app.ui.components.ThreeTierComposer
 import dev.keycode.app.ui.components.TodoListCard
 import dev.keycode.app.ui.components.TurnChangedFilesStrip
 import dev.keycode.app.ui.components.extractTurnChangedFiles
+import dev.keycode.app.ui.components.parseAgyUsageReport
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.KeyCodePalette
@@ -613,17 +615,28 @@ internal fun MessageItem(
 
                 val activeStandalonePack = LocalActiveThemePack.current
                 if (message.text.isNotBlank()) {
+                    val agyUsageReport = remember(message.text) { parseAgyUsageReport(message.text) }
                     LivingAiReplySurface(
                         activePack = activeStandalonePack,
                         isStreaming = false,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        MarkdownView(
-                            text = message.text,
-                            wrapCode = codeBlockWrap,
-                            fontSize = fontSize,
-                            onRunCode = onRunCode,
-                        )
+                        if (agyUsageReport != null) {
+                            AgyUsageMessageCard(
+                                report = agyUsageReport,
+                                rawMarkdown = message.text,
+                                wrapCode = codeBlockWrap,
+                                fontSize = fontSize,
+                                onRunCode = onRunCode,
+                            )
+                        } else {
+                            MarkdownView(
+                                text = message.text,
+                                wrapCode = codeBlockWrap,
+                                fontSize = fontSize,
+                                onRunCode = onRunCode,
+                            )
+                        }
                     }
                 }
 
@@ -949,12 +962,23 @@ internal fun AssistantTurnItem(
                         StreamingCursor()
                     }
                 } else {
-                    MarkdownView(
-                        text = displayAnswerText,
-                        wrapCode = codeBlockWrap,
-                        fontSize = fontSize,
-                        onRunCode = onRunCode,
-                    )
+                    val agyUsageReport = remember(displayAnswerText) { parseAgyUsageReport(displayAnswerText) }
+                    if (agyUsageReport != null) {
+                        AgyUsageMessageCard(
+                            report = agyUsageReport,
+                            rawMarkdown = displayAnswerText,
+                            wrapCode = codeBlockWrap,
+                            fontSize = fontSize,
+                            onRunCode = onRunCode,
+                        )
+                    } else {
+                        MarkdownView(
+                            text = displayAnswerText,
+                            wrapCode = codeBlockWrap,
+                            fontSize = fontSize,
+                            onRunCode = onRunCode,
+                        )
+                    }
                 }
             }
         } else if (turn.isStreaming && !turn.hasExecutionTrace) {

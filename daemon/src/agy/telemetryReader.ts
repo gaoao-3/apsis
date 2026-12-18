@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { ContextBreakdownCategory } from "../types.ts";
 
@@ -27,6 +28,16 @@ const TRAJECTORY_WORKSPACES_FN = 1;
 const WORKSPACE_URI_FN = 1;
 const TRAJECTORY_SESSION_ID_FN = 6;
 const TRAJECTORY_WORKSPACE_URIS_FN = 7;
+
+/** Antigravity ContextGroup proto fn=2 分组类型枚举。 */
+const CONTEXT_GROUP_TYPE_UNSPECIFIED = 0;
+const CONTEXT_GROUP_TYPE_SYSTEM_PROMPT = 1;
+const CONTEXT_GROUP_TYPE_TOOLS = 2;
+const CONTEXT_GROUP_TYPE_RULES = 3;
+const CONTEXT_GROUP_TYPE_MCP_TOOLS = 4;
+const CONTEXT_GROUP_TYPE_SKILLS = 5;
+const CONTEXT_GROUP_TYPE_SUBAGENTS = 6;
+const CONTEXT_GROUP_TYPE_CHAT_MESSAGES = 7;
 
 export interface AgyStepTelemetry {
   readonly stepIndex: number;
@@ -183,9 +194,20 @@ function decodeModelUsage(buf: Uint8Array, cursor: Cursor, limit: number): Decod
   };
 }
 
-interface RawContextGroup {
+export interface RawContextGroupItem {
+  readonly label: string;
+  readonly tokens: number;
+}
+
+export interface RawContextGroup {
   readonly name: string;
   readonly tokens: number;
+  /** ContextGroup proto fn=2 类型枚举（0=Unspecified, 1=System Prompt, 2=Tools, 3=Rules, 4=Mcp Tools, 5=Skills, 6=Subagents, 7=Chat Messages）。 */
+  readonly groupType?: number;
+  /** ContextGroup proto fn=3 是否为固定系统/定义开销（proto3 中 false 可能省略）。 */
+  readonly isFixed?: boolean;
+  /** ContextGroup proto fn=5 子项明细（如 acp_system_prompt、read_file、4: GENERIC）。 */
+  readonly items?: readonly RawContextGroupItem[];
 }
 
 interface DecodedContextMeta {
@@ -194,21 +216,50 @@ interface DecodedContextMeta {
   readonly groups: readonly RawContextGroup[];
 }
 
-function decodeContextGroup(buf: Uint8Array, cursor: Cursor, limit: number): RawContextGroup {
+function decodeContextGroupItem(buf: Uint8Array, cursor: Cursor, limit: number): RawContextGroupItem {
   const end = readSubLimit(buf, cursor, limit);
-  let name = "";
+  let label = "";
   let tokens = 0;
   while (cursor.off < end) {
     const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, end)));
     const fn = tag >>> 3;
     const wt = tag & 7;
     if (fn === 0) break;
-    if (fn === 1 && wt === 2) name = readString(buf, cursor, end).trim();
-    else if (fn === 4 && wt === 0) tokens = Math.max(0, Number(BigInt.asIntN(32, readVarint(buf, cursor, end))));
+    if (fn === 1 && wt === 2) label = readString(buf, cursor, end).trim();
+    else if (fn === 3 && wt === 0) tokens = Math.max(0, Number(BigInt.asIntN(32, readVarint(buf, cursor, end))));
     else skipField(buf, cursor, wt, end);
   }
   cursor.off = end;
-  return { name, tokens };
+  return { label, tokens };
+}
+
+function decodeContextGroup(buf: Uint8Array, cursor: Cursor, limit: number): RawContextGroup {
+  const end = readSubLimit(buf, cursor, limit);
+  let name = "";
+  let groupType: number | undefined;
+  let isFixed: boolean | undefined;
+  let tokens = 0;
+  const items: RawContextGroupItem[] = [];
+  while (cursor.off < end) {
+    const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, end)));
+    const fn = tag >>> 3;
+    const wt = tag & 7;
+    if (fn === 0) break;
+    if (fn === 1 && wt === 2) name = readString(buf, cursor, end).trim();
+    else if (fn === 2 && wt === 0) groupType = Number(BigInt.asIntN(32, readVarint(buf, cursor, end)));
+    else if (fn === 3 && wt === 0) isFixed = readVarint(buf, cursor, end) !== 0n;
+    else if (fn === 4 && wt === 0) tokens = Math.max(0, Number(BigInt.asIntN(32, readVarint(buf, cursor, end))));
+    else if (fn === 5 && wt === 2) items.push(decodeContextGroupItem(buf, cursor, end));
+    else skipField(buf, cursor, wt, end);
+  }
+  cursor.off = end;
+  return {
+    name,
+    tokens,
+    ...(groupType !== undefined ? { groupType } : {}),
+    ...(isFixed !== undefined ? { isFixed } : {}),
+    ...(items.length > 0 ? { items } : {}),
+  };
 }
 
 function decodeContextWindowMeta(buf: Uint8Array, cursor: Cursor, limit: number): DecodedContextMeta | null {
@@ -353,11 +404,87 @@ export function decodeAgyGenMetadataBlob(raw: unknown): DecodedGenMeta | null {
   return null;
 }
 
+type ContextBucketId = "system" | "tools_mcp" | "conversation" | "tool_outputs" | "thinking";
+
+function classifyChatMessageItemLabel(label: string): ContextBucketId {
+  const normalized = label.trim().replace(/^\d+\s*:\s*/, "").toLowerCase();
+  if (!normalized) return "conversation";
+  if (/^(?:system_?message|system|instruction|rule|prompt)$/.test(normalized)) {
+    return "system";
+  }
+  if (/think|reason|thought/.test(normalized)) {
+    return "thinking";
+  }
+  if (
+    /^(?:generic|tool_?(?:result|output|response|call)|function_?response|command_?output|run_?command|read_?file|view_?file|write_?file|edit_?file|grep_?search|find_?by_?name|list_?dir|mcp_?tool|browser|code_?action)/.test(
+      normalized,
+    ) ||
+    /tool_?(?:result|output|response)|function_?response|command_?output/.test(normalized)
+  ) {
+    return "tool_outputs";
+  }
+  return "conversation";
+}
+
+function classifyFixedItemLabel(label: string): ContextBucketId {
+  const lower = label.trim().toLowerCase();
+  if (/mcp|skill|subagent|schema|declaration|tool_?def|definition|plugin/.test(lower)) {
+    return "tools_mcp";
+  }
+  if (/think|reason|thought/.test(lower)) {
+    return "thinking";
+  }
+  return "system";
+}
+
+function classifyContextGroupFallback(g: RawContextGroup): ContextBucketId {
+  if (g.groupType !== undefined) {
+    switch (g.groupType) {
+      case CONTEXT_GROUP_TYPE_SYSTEM_PROMPT:
+      case CONTEXT_GROUP_TYPE_RULES:
+        return "system";
+      case CONTEXT_GROUP_TYPE_TOOLS:
+      case CONTEXT_GROUP_TYPE_MCP_TOOLS:
+      case CONTEXT_GROUP_TYPE_SKILLS:
+      case CONTEXT_GROUP_TYPE_SUBAGENTS:
+        return "tools_mcp";
+      case CONTEXT_GROUP_TYPE_CHAT_MESSAGES:
+        return "conversation";
+      case CONTEXT_GROUP_TYPE_UNSPECIFIED:
+        return g.isFixed === false ? "conversation" : "system";
+      default:
+        break;
+    }
+  }
+
+  const lower = g.name.trim().toLowerCase();
+  if (/system|instruction|rule|prompt|memory|context_file|workspace|persona|identity/.test(lower)) {
+    return "system";
+  }
+  if (/^unspecified$/.test(lower)) {
+    return g.isFixed === false ? "conversation" : "system";
+  }
+  if (
+    /^(?:built[-_ ]?in[-_ ]?)?tools?$/.test(lower) ||
+    /mcp|skill|subagent|schema|declaration|tool_?def|definition|plugin/.test(lower) ||
+    (g.isFixed === true && /tool/.test(lower))
+  ) {
+    return "tools_mcp";
+  }
+  if (/think|reason|thought/.test(lower)) {
+    return "thinking";
+  }
+  if (/tool|command|bash|file|search|output|result|diff|browser|artifact/.test(lower)) {
+    return "tool_outputs";
+  }
+  return g.isFixed === true ? "system" : "conversation";
+}
+
 /** 将 agy 原始上下文分组归类为 Apsis 移动端 5 大清晰分类。 */
 export function normalizeAgyContextBreakdown(
   rawGroups: readonly RawContextGroup[],
 ): ContextBreakdownCategory[] {
-  const buckets = new Map<string, { label: string; tokens: number }>([
+  const buckets = new Map<ContextBucketId, { label: string; tokens: number }>([
     ["system", { label: "系统指令与规则", tokens: 0 }],
     ["tools_mcp", { label: "工具与 MCP 定义", tokens: 0 }],
     ["conversation", { label: "对话历史（用户/助手）", tokens: 0 }],
@@ -367,19 +494,45 @@ export function normalizeAgyContextBreakdown(
 
   for (const g of rawGroups) {
     if (!g.tokens || g.tokens <= 0) continue;
-    const lower = g.name.toLowerCase();
-    let key: string;
-    if (/system|instruction|rule|prompt|memory|context_file|workspace|persona/.test(lower)) {
-      key = "system";
-    } else if (/mcp|skill|schema|declaration|tool_def|definition|plugin/.test(lower)) {
-      key = "tools_mcp";
-    } else if (/think|reason|thought/.test(lower)) {
-      key = "thinking";
-    } else if (/tool|command|bash|file|search|output|result|diff|browser|artifact/.test(lower)) {
-      key = "tool_outputs";
-    } else {
-      key = "conversation";
+    const lower = g.name.trim().toLowerCase();
+    const isChatMessagesGroup =
+      g.groupType === CONTEXT_GROUP_TYPE_CHAT_MESSAGES ||
+      (g.groupType === undefined && g.isFixed !== true && /^chat\s*messages?$/.test(lower));
+    const isUnspecifiedGroup =
+      g.groupType === CONTEXT_GROUP_TYPE_UNSPECIFIED ||
+      (g.groupType === undefined && /^unspecified$/.test(lower));
+    const validItems = (g.items ?? []).filter((it) => it.tokens > 0);
+
+    if ((isChatMessagesGroup || isUnspecifiedGroup) && validItems.length > 0) {
+      const classifyItem = isChatMessagesGroup ? classifyChatMessageItemLabel : classifyFixedItemLabel;
+      const itemSum = validItems.reduce((sum, it) => sum + it.tokens, 0);
+      if (itemSum <= g.tokens) {
+        for (const it of validItems) {
+          const key = classifyItem(it.label);
+          buckets.get(key)!.tokens += it.tokens;
+        }
+        const remainder = g.tokens - itemSum;
+        if (remainder > 0) {
+          const defaultKey = isChatMessagesGroup ? "conversation" : classifyContextGroupFallback(g);
+          buckets.get(defaultKey)!.tokens += remainder;
+        }
+      } else {
+        let allocated = 0;
+        for (let i = 0; i < validItems.length; i++) {
+          const it = validItems[i]!;
+          const key = classifyItem(it.label);
+          const share =
+            i === validItems.length - 1
+              ? Math.max(0, g.tokens - allocated)
+              : Math.min(Math.max(0, g.tokens - allocated), Math.round((it.tokens / itemSum) * g.tokens));
+          allocated += share;
+          buckets.get(key)!.tokens += share;
+        }
+      }
+      continue;
     }
+
+    const key = classifyContextGroupFallback(g);
     buckets.get(key)!.tokens += g.tokens;
   }
 
@@ -589,6 +742,26 @@ export async function readLatestAgyStepTelemetry(
   }
 }
 
+function decodeWorkspaceUriToPath(uriText: string): string | null {
+  const trimmed = uriText.trim();
+  if (!trimmed) return null;
+  if (!/^file:\/\//i.test(trimmed)) return trimmed;
+  try {
+    return fileURLToPath(trimmed);
+  } catch {
+    try {
+      const rawPathname = new URL(trimmed).pathname;
+      try {
+        return decodeURIComponent(rawPathname);
+      } catch {
+        return rawPathname;
+      }
+    } catch {
+      return null;
+    }
+  }
+}
+
 export function decodeAgyTrajectoryWorkspaceUris(raw: unknown): {
   readonly sessionId: string | null;
   readonly workspacePaths: readonly string[];
@@ -600,14 +773,12 @@ export function decodeAgyTrajectoryWorkspaceUris(raw: unknown): {
     const limit = buf.length;
     let sessionId: string | null = null;
     const workspacePaths: string[] = [];
+    const seenPaths = new Set<string>();
     const pushUri = (uriText: string) => {
-      const trimmed = uriText.trim();
-      if (!trimmed) return;
-      try {
-        workspacePaths.push(trimmed.startsWith("file://") ? new URL(trimmed).pathname : trimmed);
-      } catch {
-        // ignore malformed URI
-      }
+      const decoded = decodeWorkspaceUriToPath(uriText);
+      if (!decoded || seenPaths.has(decoded)) return;
+      seenPaths.add(decoded);
+      workspacePaths.push(decoded);
     };
     while (cursor.off < limit) {
       const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, limit)));
@@ -666,8 +837,11 @@ export async function readAgySessionWorkspacePaths(
     if (fs.existsSync(metaPath)) {
       try {
         const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { cwd?: unknown };
-        if (typeof meta.cwd === "string" && meta.cwd.trim()) {
-          return [meta.cwd.trim()];
+        if (typeof meta.cwd === "string") {
+          const decodedCwd = decodeWorkspaceUriToPath(meta.cwd);
+          if (decodedCwd) {
+            return [decodedCwd];
+          }
         }
       } catch {
         // ignore broken .meta

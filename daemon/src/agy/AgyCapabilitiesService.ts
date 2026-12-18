@@ -311,6 +311,7 @@ function findGitRoot(cwd: string): string {
 export function scanAgyCustomizations(homePath: string, workspacePath?: string | null): AgyCustomizationItem[] {
   const items: AgyCustomizationItem[] = [];
   const seenPaths = new Set<string>();
+  const scannedSkillDirs = new Set<string>();
 
   const pushFile = (
     kind: AgyCustomizationKind,
@@ -342,6 +343,15 @@ export function scanAgyCustomizations(homePath: string, workspacePath?: string |
   };
 
   const scanSkillDir = (dirPath: string, scope: AgyCustomizationScope) => {
+    let resolvedDir = path.resolve(dirPath);
+    try {
+      resolvedDir = fs.realpathSync(dirPath);
+    } catch {
+      // keep resolved path
+    }
+    const dirKey = `${scope}:${resolvedDir}`;
+    if (scannedSkillDirs.has(dirKey)) return;
+    scannedSkillDirs.add(dirKey);
     for (const entry of safeReadDir(dirPath)) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const skillFile = path.join(dirPath, entry.name, "SKILL.md");

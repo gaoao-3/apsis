@@ -20,6 +20,10 @@ const NATIVE_SESSION_ID_RE = /^[A-Za-z0-9-]+$/;
 
 const API_ERROR_RE = /Error (\d{3}), Message: (.+?), Status: ([A-Z_]+)/s;
 const QUOTA_EXHAUSTED_RE = /\breason:QUOTA_EXHAUSTED\b/;
+const INVALID_THINKING_SIGNATURE_RE =
+  /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
+// 对齐上游 #57144：轨迹里累计的内联媒体超出单次请求预算时，后续每轮都会在发往模型前被直接拦截，需要重建会话以携带文本上下文恢复。
+const INLINE_MEDIA_BUDGET_EXCEEDED_RE = /\bmediaresolve: request inline media budget exceeded\b/;
 const RESET_TIMESTAMP_RE = /\bquotaResetTimeStamp:([^\s\]]+)/;
 const RESET_DELAY_RE = /\bquotaResetDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
 const RETRY_DELAY_RE = /\bretryDelay:((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]])/;
@@ -45,6 +49,8 @@ export interface AgyTurnFailure {
   readonly code: string | null;
   readonly retryable: boolean;
   readonly resetAt: string | null;
+  /** 原生轨迹已不可恢复（如思考签名损坏或内联媒体超预算），需要丢弃旧 `agySessionId` 并在下轮重建会话。 */
+  readonly threadBroken?: boolean;
 }
 
 export interface AgyTurnOutcomeWatcher {
@@ -167,6 +173,26 @@ export function evaluateAgyTurnOutcome(
       code: apiError?.[3] ?? "QUOTA_EXHAUSTED",
       retryable: true,
       resetAt: parseResetAt(text, now),
+    };
+  }
+  if (INVALID_THINKING_SIGNATURE_RE.test(text)) {
+    return {
+      kind: "provider_error",
+      message: "Antigravity 历史思考签名已损坏，已重置底层会话；请重新发送消息继续",
+      code: "INVALID_THINKING_SIGNATURE",
+      retryable: true,
+      resetAt: null,
+      threadBroken: true,
+    };
+  }
+  if (INLINE_MEDIA_BUDGET_EXCEEDED_RE.test(text)) {
+    return {
+      kind: "provider_error",
+      message: "Antigravity 会话累计的图片/音视频已超出单次请求上限，已重置底层会话；请重发消息携带文字上下文继续",
+      code: "INLINE_MEDIA_BUDGET_EXCEEDED",
+      retryable: true,
+      resetAt: null,
+      threadBroken: true,
     };
   }
   if (!apiError) {

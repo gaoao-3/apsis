@@ -555,3 +555,16 @@ test("buildShadowEnv 与 stripAgyHostAuthEnv 剥离宿主机 Google/Vertex/Elect
   assert.equal(shadow.ELECTRON_RUN_AS_NODE, undefined);
   assert.equal(shadow.CUSTOM_KEEP, "yes");
 });
+
+test("buildShadowEnv 在迁移 HOME 时保留宿主机 mise 配置与数据目录", () => {
+  const hostHome = "/tmp/real-mise-home";
+  const shadow = buildShadowEnv("/tmp/shadow-home", {
+    baseEnv: { PATH: "/usr/bin" },
+    hostHome,
+    existsSync: (p) =>
+      p === path.join(hostHome, ".config", "mise") ||
+      p === path.join(hostHome, ".local", "share", "mise"),
+  });
+  assert.equal(shadow.MISE_CONFIG_DIR, path.join(hostHome, ".config", "mise"));
+  assert.equal(shadow.MISE_DATA_DIR, path.join(hostHome, ".local", "share", "mise"));
+});

@@ -283,6 +283,26 @@ export function antigravityAuthUsesBrowser(method: AntigravityAuthMethod): boole
   return method === "oauth-personal" || method === "oauth-business";
 }
 
+/**
+ * agy CLI 1.5.29+ 已移除独立的 `oauth-business` 认证方法，并在 `oauth-personal` Google 登录内统一支持
+ * Gemini Enterprise；若对端 `initialize.authMethods` 未列出 `oauth-business` 则自动回退 `oauth-personal`
+ * （对齐 t3code #53364）。
+ */
+export function resolveEffectiveAgyAuthMethod(
+  authMethod: AntigravityAuthMethod,
+  initializeResult?: { readonly authMethods?: readonly { readonly id?: string }[] } | null,
+): AntigravityAuthMethod {
+  const methods = initializeResult?.authMethods;
+  if (
+    authMethod === "oauth-business" &&
+    Array.isArray(methods) &&
+    !methods.some((method) => method?.id === "oauth-business")
+  ) {
+    return "oauth-personal";
+  }
+  return authMethod;
+}
+
 export function validateAntigravityAuthConfig(
   config: AntigravityManagedConfig,
   apiKey: string,
@@ -718,9 +738,42 @@ export class AntigravityManagedRuntimeService {
     return asset;
   }
 
+  /**
+   * 外部进程或手动升级/回滚 `active.json` 后调用此方法，使内存态 `installProgress` 与磁盘状态对齐
+   * （对齐 t3code #58781）。
+   */
+  syncManagedState(): AntigravityRuntimeStatusSnapshot {
+    return this.getStatus();
+  }
+
+  private syncManagedProgressWithDisk(managed: AntigravityResolvedInstallation | null): void {
+    if (this.installPromise) return;
+    if (this.installProgress.phase !== "ready") return;
+    if (!managed) {
+      this.installProgress = {
+        phase: "idle",
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        message: null,
+      };
+      return;
+    }
+    if (managed.version) {
+      const expectedMsg = `托管运行时 v${managed.version} 已就绪`;
+      if (this.installProgress.message !== expectedMsg) {
+        this.installProgress = {
+          ...this.installProgress,
+          message: expectedMsg,
+        };
+      }
+    }
+  }
+
   getStatus(): AntigravityRuntimeStatusSnapshot {
     const target = antigravityCliTarget(this.platform, this.arch, this.musl);
     const managed = this.resolveManagedInstallation();
+    this.syncManagedProgressWithDisk(managed);
     const active = this.resolveInstallation();
     const config = this.getConfig();
     const publicConfig = this.getPublicConfig();
@@ -1295,21 +1348,35 @@ export class AntigravityManagedRuntimeService {
 
   private syncSymlink(linkPath: string, targetPath: string, kind: "dir" | "junction" | "file"): void {
     try {
+      const parentDir = path.dirname(linkPath);
+      // 若父目录（如 config/）已被用户替换成自定义软链，则不穿越它修改子项（对齐 t3code #59029）。
+      if (parentDir !== this.profileDir) {
+        try {
+          if (fs.lstatSync(parentDir).isSymbolicLink()) return;
+        } catch {
+          /* parent does not exist yet */
+        }
+      }
+
       if (!fs.existsSync(targetPath)) {
         try {
-          if (fs.lstatSync(linkPath).isSymbolicLink()) fs.unlinkSync(linkPath);
+          if (fs.lstatSync(linkPath).isSymbolicLink() && fs.readlinkSync(linkPath) === targetPath) {
+            fs.unlinkSync(linkPath);
+          }
         } catch {
           /* not present */
         }
         return;
       }
+
+      let replacePlaceholderFile = false;
       try {
         const stat = fs.lstatSync(linkPath);
         if (stat.isSymbolicLink()) {
-          const existing = path.resolve(path.dirname(linkPath), fs.readlinkSync(linkPath));
-          if (existing === path.resolve(targetPath)) return;
-          fs.unlinkSync(linkPath);
-        } else if (kind !== "file" && stat.isDirectory()) {
+          // 保留用户自定义的相对/绝对软链，不再用 path.resolve 对比并覆盖（#59029）。
+          return;
+        }
+        if (kind !== "file" && stat.isDirectory()) {
           if (fs.readdirSync(linkPath).length === 0) {
             fs.rmdirSync(linkPath);
           } else {
@@ -1317,13 +1384,19 @@ export class AntigravityManagedRuntimeService {
             syncHostDirectoryChildren(linkPath, targetPath);
             return;
           }
+        } else if (kind === "file" && stat.isFile() && stat.size === 0) {
+          // agy 启动时会在无链接的空 profile 中写下 0 字节占位文件（如 mcp_config.json），可安全替换
+          replacePlaceholderFile = true;
         } else {
           return;
         }
       } catch {
         /* does not exist yet */
       }
-      fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+      if (replacePlaceholderFile) {
+        fs.unlinkSync(linkPath);
+      }
+      fs.mkdirSync(parentDir, { recursive: true });
       fs.symlinkSync(targetPath, linkPath, kind);
     } catch {
       /* non-fatal */

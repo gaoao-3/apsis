@@ -133,6 +133,20 @@ export function buildShadowEnv(
       }
     };
 
+    // 保留宿主机 mise 配置与数据目录：当 agy 是 mise shim 时，改写 HOME 会导致 mise 找不到全局 install（对齐 t3code #59033）。
+    if (process.platform !== "win32") {
+      if (baseEnv.MISE_CONFIG_DIR === undefined && extraEnv.MISE_CONFIG_DIR === undefined) {
+        const xdgCfg = baseEnv.XDG_CONFIG_HOME?.trim() || path.join(hostHome, ".config");
+        const miseCfg = path.join(xdgCfg, "mise");
+        if (exists(miseCfg)) bridged.set("MISE_CONFIG_DIR", miseCfg);
+      }
+      if (baseEnv.MISE_DATA_DIR === undefined && extraEnv.MISE_DATA_DIR === undefined) {
+        const xdgData = baseEnv.XDG_DATA_HOME?.trim() || path.join(hostHome, ".local", "share");
+        const miseData = path.join(xdgData, "mise");
+        if (exists(miseData)) bridged.set("MISE_DATA_DIR", miseData);
+      }
+    }
+
     // 工具链与包管理器缓存（跨账号共享，避免各自重建几 GB）
     setIfAvailable("GRADLE_USER_HOME", ".gradle");
     setIfAvailable("ANDROID_USER_HOME", ".android");

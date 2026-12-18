@@ -6,7 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { KeyCodeDatabase } from "../db.ts";
-import { AgyLogSyncService, resolveAgyLogModelName } from "./agyLogSync.ts";
+import { AgyLogSyncService, extractAgyConversationDbRows, resolveAgyLogModelName } from "./agyLogSync.ts";
+import { readAgySessionWorkspacePaths } from "./telemetryReader.ts";
 
 function encodeVarint(value: number | bigint): number[] {
   let v = typeof value === "bigint" ? value : BigInt(value);
@@ -367,6 +368,79 @@ test("scope=apsis 优先采用 Apsis 会话对应的 agy_log 完整步级用量�
     const allScope = db.getUsageAggregation(7, "all");
     assert.ok(Math.abs(allScope.totalCostUsd - 13.95) < 1e-3, `expected 13.95, got ${allScope.totalCostUsd}`);
     assert.equal(allScope.threads.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extractAgyConversationDbRows 流式扫描并支持 >128KiB 大 blob 按 rowid 单独读取", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-agylog-large-blob-"));
+  try {
+    const dbPath = path.join(dir, "big.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);
+    `);
+
+    const bigPad = new Uint8Array(140 * 1024).fill(0x41);
+    const bigGenBlob = pbFieldBytes(
+      1,
+      concatBytes(
+        pbFieldBytes(99, bigPad),
+        pbFieldBytes(4, concatBytes(pbFieldVarint(2, 1200), pbFieldVarint(3, 300))),
+        pbFieldString(19, "claude-opus-4-6"),
+      ),
+    );
+    db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, bigGenBlob);
+
+    const stepMeta = concatBytes(
+      pbFieldBytes(7, pbFieldVarint(1, Math.floor(Date.now() / 1000))),
+      pbFieldBytes(
+        9,
+        concatBytes(
+          pbFieldString(1, "MODEL_PLACEHOLDER_M999"),
+          pbFieldVarint(2, 1200),
+          pbFieldVarint(3, 300),
+        ),
+      ),
+      pbFieldBytes(20, concatBytes(pbFieldVarint(2, 1), pbFieldVarint(3, 0))),
+    );
+    db.prepare("INSERT INTO steps (idx, metadata) VALUES (?, ?)").run(1, stepMeta);
+    db.close();
+
+    const rows = extractAgyConversationDbRows(dbPath, "sess-big", null, Date.now());
+    assert.ok(rows && rows.length === 1);
+    assert.equal(rows[0]!.inputTokens, 1200);
+    assert.equal(rows[0]!.outputTokens, 300);
+    assert.equal(rows[0]!.modelId, "claude-opus-4-6");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readAgySessionWorkspacePaths 解析 trajectory_metadata_blob 中的工作区路径用于 worktree 防串会话", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-agy-ws-"));
+  try {
+    const sid = "sess-ws-1";
+    const profileDir = path.join(dir, "profile");
+    const dbDir = path.join(profileDir, "antigravity-acp", "conversations");
+    fs.mkdirSync(dbDir, { recursive: true });
+    const dbPath = path.join(dbDir, `${sid}.db`);
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE trajectory_metadata_blob (data BLOB);");
+    const enc = new TextEncoder();
+    const uriBytes = enc.encode("file:///tmp/repo-main");
+    const sidBytes = enc.encode(sid);
+    const metaBlob = Uint8Array.from([
+      ...pbFieldBytes(1, pbFieldBytes(1, uriBytes)),
+      ...pbFieldBytes(6, sidBytes),
+    ]);
+    db.prepare("INSERT INTO trajectory_metadata_blob (data) VALUES (?)").run(metaBlob);
+    db.close();
+
+    const paths = await readAgySessionWorkspacePaths(profileDir, sid);
+    assert.deepEqual(paths, ["/tmp/repo-main"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

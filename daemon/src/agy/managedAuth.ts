@@ -13,6 +13,7 @@ import {
   type AntigravityAuthMethod,
   type AntigravityManagedRuntimeService,
   type AntigravitySpawnSpec,
+  resolveEffectiveAgyAuthMethod,
   validateAntigravityAuthConfig,
 } from "./managedRuntime.ts";
 
@@ -694,7 +695,11 @@ export class AntigravityManagedAuthService {
 
     const authPromise = (async () => {
       await runtime.initialize();
-      await runtime.authenticate(spec.authMethod, AUTH_FLOW_TIMEOUT_MS);
+      const effectiveAuthMethod = resolveEffectiveAgyAuthMethod(
+        spec.authMethod,
+        runtime.initializeResult,
+      );
+      await runtime.authenticate(effectiveAuthMethod, AUTH_FLOW_TIMEOUT_MS);
       if (flow.cancelled || this.activeFlow !== flow) return;
       this.status = {
         ...this.status,
@@ -705,7 +710,7 @@ export class AntigravityManagedAuthService {
       flow.probeSessionId = opened.sessionId;
       await runtime.close(opened.sessionId);
       if (flow.cancelled || this.activeFlow !== flow) return;
-      this.completeFlow(flowId, spec.authMethod, usesBrowser);
+      this.completeFlow(flowId, effectiveAuthMethod, usesBrowser);
     })().catch((err: unknown) => {
       if (flow.cancelled || this.activeFlow !== flow) return;
       this.failFlow(flowId, formatAuthError(err));

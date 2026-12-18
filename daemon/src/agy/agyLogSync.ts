@@ -725,6 +725,54 @@ function toLedgerRows(
   }));
 }
 
+/**
+ * 用 `typeof()`/`length()` 先读 SQLite 记录头再迭代游标（对齐 t3code #58403）：
+ * - 超过 `INLINE_LOG_BLOB_BYTES` (128 KiB) 的大 blob 返回占位 `1`，稍后按 `rowid` 单独拉取，避免整表 `.all()` 把大体积图片/附件一次全拷进内存；
+ * - 非 blob / NULL 类型直接在 SQL 层跳过或返回 `0`。
+ */
+const INLINE_LOG_BLOB_BYTES = 128 * 1024;
+
+function readAgySqliteMetadataRows(
+  db: DatabaseSync,
+  table: "gen_metadata" | "steps",
+  column: "data" | "metadata",
+  skipNull: boolean,
+): Array<{ idx: number; blob: unknown }> {
+  const scanStmt = db.prepare(
+    `SELECT rowid AS row_id, idx,
+      CASE typeof(${column})
+        WHEN 'null' THEN NULL
+        WHEN 'blob' THEN CASE WHEN length(${column}) > ${INLINE_LOG_BLOB_BYTES} THEN 1 ELSE ${column} END
+        ELSE 0
+      END AS data
+    FROM ${table} ORDER BY rowid ASC`,
+  );
+  const entries: Array<{ idx: number; blob: unknown }> = [];
+  const oversized: Array<{ rowId: number; idx: number }> = [];
+  for (const row of scanStmt.iterate() as IterableIterator<{ row_id?: unknown; idx?: unknown; data?: unknown }>) {
+    if (skipNull && (row.data === null || row.data === 0)) continue;
+    const idx = typeof row.idx === "number" ? row.idx : Number(row.idx);
+    if (!Number.isFinite(idx)) continue;
+    if (row.data === 1) {
+      if (typeof row.row_id === "number") oversized.push({ rowId: row.row_id, idx });
+      continue;
+    }
+    if (!row.data || typeof row.data === "number") continue;
+    entries.push({ idx, blob: row.data });
+  }
+  if (oversized.length > 0) {
+    const fetchOversizedStmt = db.prepare(`SELECT ${column} AS data FROM ${table} WHERE rowid = ?`);
+    for (const item of oversized) {
+      const single = fetchOversizedStmt.get(item.rowId) as { data?: unknown } | undefined;
+      if (single?.data && typeof single.data !== "number") {
+        entries.push({ idx: item.idx, blob: single.data });
+      }
+    }
+  }
+  entries.sort((a, b) => a.idx - b.idx);
+  return entries;
+}
+
 export function extractAgyConversationDbRows(
   file: string,
   sessionId: string,
@@ -736,35 +784,26 @@ export function extractAgyConversationDbRows(
   return withReadOnlySqlite(file, (db) => {
     const genMap = new Map<number, DecodedGenMeta>();
     try {
-      const genRows = db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").all() as Array<{
-        idx: number;
-        data: unknown;
-      }>;
-      for (const row of genRows) {
-        const idx = typeof row.idx === "number" ? row.idx : Number(row.idx);
-        if (!Number.isFinite(idx) || !row.data) continue;
-        const decoded = decodeAgyLogGenMetadata(row.data);
-        if (decoded) genMap.set(idx, decoded);
+      for (const row of readAgySqliteMetadataRows(db, "gen_metadata", "data", true)) {
+        const decoded = decodeAgyLogGenMetadata(row.blob);
+        if (decoded) genMap.set(row.idx, decoded);
       }
     } catch {
       // 兼容无 gen_metadata 表的旧库
     }
 
     const placeholderMap = buildPlaceholderMap(genMap.values());
-    let stepRows: Array<{ idx: number; metadata: unknown }> = [];
+    let stepRows: Array<{ idx: number; blob: unknown }> = [];
     try {
-      stepRows = db
-        .prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC")
-        .all() as Array<{ idx: number; metadata: unknown }>;
+      stepRows = readAgySqliteMetadataRows(db, "steps", "metadata", true);
     } catch {
       return [];
     }
 
     const extracted: ExtractedStep[] = [];
     for (const row of stepRows) {
-      const idx = typeof row.idx === "number" ? row.idx : Number(row.idx);
-      if (!Number.isFinite(idx) || !row.metadata) continue;
-      const meta = decodeAgyLogStepMetadata(row.metadata, idx);
+      const idx = row.idx;
+      const meta = decodeAgyLogStepMetadata(row.blob, idx);
       // 跳过从父会话/其他会话克隆来的步骤，杜绝子代理/分支会话重复计数
       if (meta.originCascadeId && meta.originCascadeId !== normCid) continue;
       const usage = meta.modelUsage;

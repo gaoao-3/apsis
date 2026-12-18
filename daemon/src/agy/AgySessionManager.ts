@@ -76,6 +76,7 @@ import {
 } from "./subagentTranscript.ts";
 import {
   estimateContextBreakdownFromMessages,
+  readAgySessionWorkspacePaths,
   readLatestAgyStepTelemetry,
 } from "./telemetryReader.ts";
 import {
@@ -85,6 +86,7 @@ import {
 import {
   buildAntigravitySessionMeta,
   AntigravityManagedRuntimeService,
+  resolveEffectiveAgyAuthMethod,
 } from "./managedRuntime.ts";
 import { type LegacyAgyMigrationResult, runLegacyAgyMigration } from "./legacyMigration.ts";
 import { AntigravityManagedAuthService } from "./managedAuth.ts";
@@ -120,7 +122,8 @@ function parsePositiveDurationMs(envValue: string | undefined, fallbackMs: numbe
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallbackMs;
 }
 
-const IDLE_REAP_MS = parsePositiveDurationMs(process.env.KEYCODE_IDLE_REAP_MS, 10 * 60_000);
+// 对齐上游 #57252：过早回收空闲 `agy` 进程会破坏 prompt cache 粘性并在恢复时注出误导性的重连提示，默认保留 30 分钟。
+const IDLE_REAP_MS = parsePositiveDurationMs(process.env.KEYCODE_IDLE_REAP_MS, 30 * 60_000);
 /** 运行过子代理/swarm 的会话常驻内存显著更高，无运行中子代理且空闲 3 分钟后优先回收整棵进程树。 */
 const SUBAGENT_IDLE_REAP_MS = parsePositiveDurationMs(
   process.env.KEYCODE_SUBAGENT_IDLE_REAP_MS,
@@ -1099,10 +1102,16 @@ function isInlineTextAttachment(mimeType: string, name: string, filePath: string
   return ext.length > 0 && INLINE_TEXT_EXTENSIONS.has(ext);
 }
 
-function buildResumeFallbackContextSeed(messages: readonly ThreadMessage[]): string | null {
-  // 仅取 user/assistant 对话，且若末尾刚落盘的是本轮即将发出的 user 消息，则不重复塞进系统摘要
+function buildResumeFallbackContextSeed(
+  messages: readonly ThreadMessage[],
+  options?: { readonly includeTailUser?: boolean },
+): string | null {
+  // 仅取 user/assistant 对话；默认若末尾刚落盘的是本轮即将发出的 user 消息，则不重复塞进系统摘要
   const dialog = messages.filter((m) => m.role === "user" || m.role === "assistant");
-  const prior = dialog.length > 0 && dialog[dialog.length - 1]?.role === "user" ? dialog.slice(0, -1) : dialog;
+  const prior =
+    !options?.includeTailUser && dialog.length > 0 && dialog[dialog.length - 1]?.role === "user"
+      ? dialog.slice(0, -1)
+      : dialog;
   if (prior.length === 0) return null;
   const lines: string[] = [];
   for (const m of prior) {
@@ -1119,6 +1128,16 @@ function buildResumeFallbackContextSeed(messages: readonly ThreadMessage[]): str
     body = `…（更早的内容已省略）\n\n${body.slice(-maxChars)}`;
   }
   return `下面是这段会话在重建底层运行时之前的历史摘要。请把它当作既有上下文，不要逐条复述；直接接着当前任务继续。\n\n${body}`;
+}
+
+function normalizeWorkspacePathKey(target: string): string {
+  try {
+    const resolved = fs.realpathSync(target);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  } catch {
+    const fallback = path.resolve(target);
+    return process.platform === "win32" ? fallback.toLowerCase() : fallback;
+  }
 }
 
 function isAcpSignInRequiredError(error: unknown): boolean {
@@ -2216,9 +2235,12 @@ export class AgySessionManager {
     let probeSessionId: string | null = null;
     try {
       await runtime.initialize();
-      // 1.5.x CLI + oauth-personal 通过 `--login` 落盘文件 token，session/new 直接读取；其它模式先发 authenticate
+      // 1.5.x CLI + oauth-personal 通过 `--login` 落盘文件 token，session/new 直接读取；其它模式先发 authenticate（并兼容 1.5.29+ oauth-business 回退）
       if (!spec.isCli || spec.authMethod !== "oauth-personal") {
-        await runtime.authenticate(spec.authMethod, 30_000);
+        await runtime.authenticate(
+          resolveEffectiveAgyAuthMethod(spec.authMethod, runtime.initializeResult),
+          30_000,
+        );
       }
       const opened = await runtime.createSession<AgyModel>({
         cwd: probeCwd,
@@ -2701,7 +2723,10 @@ export class AgySessionManager {
       // 1.5.x CLI + oauth-personal 通过 `--login` 落盘独立 token 文件，`session/new` 直接读取并在失效时返回 -32000。
       if (managedSpec && (!managedSpec.isCli || managedSpec.authMethod !== "oauth-personal")) {
         try {
-          await acpRuntime.authenticate(managedSpec.authMethod, 30_000);
+          await acpRuntime.authenticate(
+            resolveEffectiveAgyAuthMethod(managedSpec.authMethod, acpRuntime.initializeResult),
+            30_000,
+          );
         } catch (authErr) {
           const authMsg = authErr instanceof Error ? authErr.message : String(authErr ?? "");
           if (isAcpSignInRequiredError(authErr)) {
@@ -2721,21 +2746,21 @@ export class AgySessionManager {
         readonly result: SessionSetupResult;
       };
       if (summary.agySessionId) {
-        try {
-          opened = await acpRuntime.resumeSession<AgyModel>({
-            sessionId: summary.agySessionId,
-            cwd,
-            mcpServers,
-            additionalDirectories,
-          });
-        } catch (resumeErr) {
-          if (isAcpSignInRequiredError(resumeErr)) {
-            throw resumeErr;
-          }
+        const recordedWorkspaces = await readAgySessionWorkspacePaths(
+          managed.profileDir,
+          summary.agySessionId,
+          managed.homePath,
+        );
+        assertCurrentEpoch();
+        const cwdKey = normalizeWorkspacePathKey(cwd);
+        const belongsToOtherWorkspace =
+          recordedWorkspaces !== null &&
+          recordedWorkspaces.length > 0 &&
+          !recordedWorkspaces.some((ws) => normalizeWorkspacePathKey(ws) === cwdKey);
+        if (belongsToOtherWorkspace) {
+          // 对齐上游 #58438：session/resume 会忽略传入 cwd，若线程已迁往 worktree 等新目录则直接携带上下文新建会话
           console.warn(
-            `[AgySessionManager] 恢复会话失败，回落新建并携带历史摘要 thread=${threadId}: ${
-              resumeErr instanceof Error ? resumeErr.message : String(resumeErr)
-            }`,
+            `[AgySessionManager] 原生会话归属其他工作区（目标=${cwd}），跳过 resume 并重建会话 thread=${threadId}`,
           );
           const fallbackSeed = savedContextSeed ?? buildResumeFallbackContextSeed(this.db.listMessages(threadId));
           opened = await acpRuntime.createSession<AgyModel>({
@@ -2744,6 +2769,31 @@ export class AgySessionManager {
             additionalDirectories,
             contextSeed: fallbackSeed,
           });
+        } else {
+          try {
+            opened = await acpRuntime.resumeSession<AgyModel>({
+              sessionId: summary.agySessionId,
+              cwd,
+              mcpServers,
+              additionalDirectories,
+            });
+          } catch (resumeErr) {
+            if (isAcpSignInRequiredError(resumeErr)) {
+              throw resumeErr;
+            }
+            console.warn(
+              `[AgySessionManager] 恢复会话失败，回落新建并携带历史摘要 thread=${threadId}: ${
+                resumeErr instanceof Error ? resumeErr.message : String(resumeErr)
+              }`,
+            );
+            const fallbackSeed = savedContextSeed ?? buildResumeFallbackContextSeed(this.db.listMessages(threadId));
+            opened = await acpRuntime.createSession<AgyModel>({
+              cwd,
+              mcpServers,
+              additionalDirectories,
+              contextSeed: fallbackSeed,
+            });
+          }
         }
       } else {
         opened = await acpRuntime.createSession<AgyModel>({
@@ -3264,10 +3314,26 @@ export class AgySessionManager {
             this.health.mark(managed.accountId, "disabled", errorMsg.slice(0, 300));
           }
           this.finishTurn(managed, result?.usage ?? null, errorMsg);
-          this.db.updateThread(threadId, { status: "error", lastError: errorMsg });
+          if (silentFailure.threadBroken) {
+            const recoverySeed =
+              this.db.getContextSeed(threadId) ??
+              buildResumeFallbackContextSeed(this.db.listMessages(threadId), { includeTailUser: true });
+            this.db.updateThread(threadId, {
+              agySessionId: null,
+              ...(recoverySeed ? { contextSeed: recoverySeed } : {}),
+              status: "error",
+              lastError: errorMsg,
+            });
+            managed.sessionId = null;
+          } else {
+            this.db.updateThread(threadId, { status: "error", lastError: errorMsg });
+          }
           this.broadcastShellSnapshot();
           this.emitSettled(threadId, "failed", errorMsg);
           managed.lastActivityAt = Date.now();
+          if (silentFailure.threadBroken) {
+            this.disposeSession(threadId);
+          }
           return;
         }
         if (isStandaloneDisabledReplyText(turn.text, turn.toolCalls.size)) {

@@ -20,6 +20,13 @@ const SQLITE_HEADER_BYTES = 100;
 const SQLITE_MIN_BYTES = 4096;
 const SQLITE_WAL_HEADER_BYTES = 32;
 const BUSY_TIMEOUT_MS = 600;
+/** 读取遥测时跳过超过该阈值的超大 metadata/data blob，避免单行大附件拖卡事件循环。 */
+const MAX_TELEMETRY_BLOB_BYTES = 1024 * 1024;
+/** TrajectoryMetadata proto 中记录所属会话 ID 与工作区 URI 的字段号（对齐 t3code #58438）。 */
+const TRAJECTORY_WORKSPACES_FN = 1;
+const WORKSPACE_URI_FN = 1;
+const TRAJECTORY_SESSION_ID_FN = 6;
+const TRAJECTORY_WORKSPACE_URIS_FN = 7;
 
 export interface AgyStepTelemetry {
   readonly stepIndex: number;
@@ -477,23 +484,34 @@ export async function readLatestAgyStepTelemetry(
       // ignore
     }
 
+    // 先用 typeof()/length() 只读记录头过滤，避免把超过 1 MiB 的多模态大 blob 直接搬进 JS 内存。
     const stepRows = db
-      .prepare("SELECT idx, step_type, metadata FROM steps ORDER BY idx DESC LIMIT 20")
-      .all() as Array<{ idx: number; step_type: number; metadata: Uint8Array | null }>;
+      .prepare(
+        `SELECT idx, step_type,
+          CASE WHEN typeof(metadata) = 'blob' AND length(metadata) <= ? THEN metadata ELSE NULL END AS metadata
+         FROM steps ORDER BY idx DESC LIMIT 20`,
+      )
+      .all(MAX_TELEMETRY_BLOB_BYTES) as Array<{ idx: number; step_type: number; metadata: Uint8Array | null }>;
 
     if (stepRows.length === 0) return null;
 
     const getGenByIdx = (genIdx: number): DecodedGenMeta | null => {
       const row = db!
-        .prepare("SELECT data FROM gen_metadata WHERE idx = ?")
-        .get(genIdx) as { data: Uint8Array | null } | undefined;
+        .prepare(
+          `SELECT CASE WHEN typeof(data) = 'blob' AND length(data) <= ? THEN data ELSE NULL END AS data
+           FROM gen_metadata WHERE idx = ?`,
+        )
+        .get(MAX_TELEMETRY_BLOB_BYTES, genIdx) as { data: Uint8Array | null } | undefined;
       return row ? decodeAgyGenMetadataBlob(row.data) : null;
     };
 
     const getLatestGen = (): DecodedGenMeta | null => {
       const row = db!
-        .prepare("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1")
-        .get() as { data: Uint8Array | null } | undefined;
+        .prepare(
+          `SELECT CASE WHEN typeof(data) = 'blob' AND length(data) <= ? THEN data ELSE NULL END AS data
+           FROM gen_metadata ORDER BY idx DESC LIMIT 1`,
+        )
+        .get(MAX_TELEMETRY_BLOB_BYTES) as { data: Uint8Array | null } | undefined;
       return row ? decodeAgyGenMetadataBlob(row.data) : null;
     };
 
@@ -560,6 +578,123 @@ export async function readLatestAgyStepTelemetry(
       };
     }
     return null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function decodeAgyTrajectoryWorkspaceUris(raw: unknown): {
+  readonly sessionId: string | null;
+  readonly workspacePaths: readonly string[];
+} | null {
+  const buf = asBytes(raw);
+  if (!buf || buf.length === 0) return null;
+  try {
+    const cursor: Cursor = { off: 0 };
+    const limit = buf.length;
+    let sessionId: string | null = null;
+    const workspacePaths: string[] = [];
+    const pushUri = (uriText: string) => {
+      const trimmed = uriText.trim();
+      if (!trimmed) return;
+      try {
+        workspacePaths.push(trimmed.startsWith("file://") ? new URL(trimmed).pathname : trimmed);
+      } catch {
+        // ignore malformed URI
+      }
+    };
+    while (cursor.off < limit) {
+      const tag = Number(BigInt.asUintN(32, readVarint(buf, cursor, limit)));
+      const fn = tag >>> 3;
+      const wt = tag & 7;
+      if (fn === 0) break;
+      if (fn === TRAJECTORY_SESSION_ID_FN && wt === 2) {
+        const val = readString(buf, cursor, limit).trim();
+        if (val && !sessionId) sessionId = val;
+      } else if (fn === TRAJECTORY_WORKSPACES_FN && wt === 2) {
+        const end = readSubLimit(buf, cursor, limit);
+        while (cursor.off < end) {
+          const nTag = Number(BigInt.asUintN(32, readVarint(buf, cursor, end)));
+          const nFn = nTag >>> 3;
+          const nWt = nTag & 7;
+          if (nFn === 0) break;
+          if (nFn === WORKSPACE_URI_FN && nWt === 2) {
+            pushUri(readString(buf, cursor, end));
+          } else {
+            skipField(buf, cursor, nWt, end);
+          }
+        }
+        cursor.off = end;
+      } else if (fn === TRAJECTORY_WORKSPACE_URIS_FN && wt === 2) {
+        pushUri(readString(buf, cursor, limit));
+      } else {
+        skipField(buf, cursor, wt, limit);
+      }
+    }
+    return { sessionId, workspacePaths };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 读取 Antigravity 原生会话绑定的工作区路径（先查 `.meta`，缺失时查 `.db` 的 `trajectory_metadata_blob`）。
+ * 返回 `null` 表示未记录或无法读取，调用方保守放行恢复。
+ */
+export async function readAgySessionWorkspacePaths(
+  profileDir: string | null | undefined,
+  sessionId: string,
+  homePath?: string | null,
+): Promise<readonly string[] | null> {
+  if (!sessionId || !/^[a-zA-Z0-9._-]+$/.test(sessionId)) return null;
+  const bases: string[] = [];
+  if (profileDir?.trim()) {
+    bases.push(path.join(profileDir.trim(), "antigravity-acp", "conversations", sessionId));
+  }
+  if (homePath?.trim()) {
+    bases.push(path.join(homePath.trim(), ".gemini", "antigravity-cli", "conversations", sessionId));
+  }
+
+  for (const base of bases) {
+    const metaPath = `${base}.meta`;
+    if (fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { cwd?: unknown };
+        if (typeof meta.cwd === "string" && meta.cwd.trim()) {
+          return [meta.cwd.trim()];
+        }
+      } catch {
+        // ignore broken .meta
+      }
+    }
+  }
+
+  const dbPath = resolveAgyConversationDbPath(homePath ?? "", sessionId, profileDir);
+  if (!isSqliteReadyForRead(dbPath)) return null;
+
+  const { DatabaseSync } = await import("node:sqlite");
+  let db: InstanceType<typeof DatabaseSync> | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+    try {
+      db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+    } catch {
+      // ignore
+    }
+    const rows = db
+      .prepare("SELECT data FROM trajectory_metadata_blob WHERE length(data) <= ? LIMIT 2")
+      .all(MAX_TELEMETRY_BLOB_BYTES) as Array<{ data?: unknown }>;
+    if (rows.length !== 1) return null;
+    const decoded = decodeAgyTrajectoryWorkspaceUris(rows[0]?.data);
+    if (!decoded || decoded.workspacePaths.length === 0) return null;
+    if (decoded.sessionId && decoded.sessionId !== sessionId) return null;
+    return decoded.workspacePaths;
   } catch {
     return null;
   } finally {

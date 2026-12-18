@@ -13,6 +13,7 @@ import {
   buildAntigravitySessionMeta,
   isAgyCliBinaryName,
   parseAntigravityCliRelease,
+  resolveEffectiveAgyAuthMethod,
 } from "./managedRuntime.ts";
 
 function makeTempDir(): { readonly dir: string; readonly cleanup: () => void } {
@@ -514,4 +515,107 @@ test("antigravitySupportsEagerMcpServers 与 buildAntigravitySessionMeta 按版�
       },
     },
   );
+});
+
+test("resolveEffectiveAgyAuthMethod 在 1.5.29+ 缺少 oauth-business 时自动回退 oauth-personal", () => {
+  assert.equal(
+    resolveEffectiveAgyAuthMethod("oauth-business", {
+      authMethods: [{ id: "oauth-personal" }, { id: "gemini-api-key" }],
+    }),
+    "oauth-personal",
+  );
+  assert.equal(
+    resolveEffectiveAgyAuthMethod("oauth-business", {
+      authMethods: [{ id: "oauth-business" }, { id: "oauth-personal" }],
+    }),
+    "oauth-business",
+  );
+  assert.equal(resolveEffectiveAgyAuthMethod("agent-platform", { authMethods: [{ id: "oauth-personal" }] }), "agent-platform");
+});
+
+test("syncUserConfigIntoProfile 保留自定义软链、尊重父目录软链并替换 0 字节占位文件", () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const userHome = path.join(dir, "home");
+    const dataDir = path.join(dir, "data");
+    fs.mkdirSync(path.join(userHome, ".gemini", "config"), { recursive: true });
+    fs.mkdirSync(path.join(userHome, ".gemini", "rules"), { recursive: true });
+    fs.writeFileSync(path.join(userHome, ".gemini", "config", "mcp_config.json"), '{"mcpServers":{"x":{}}}\n');
+
+    const svc = new AntigravityManagedRuntimeService({
+      dataDir,
+      userHome,
+      platform: "linux",
+      discoverPathCli: () => null,
+    });
+
+    // 1. 预置一个自定义 rules 软链（带 .. 相对路径）+ 一个 0 字节 mcp_config.json 占位文件
+    const customRulesTarget = path.join(dir, "custom-rules");
+    fs.mkdirSync(customRulesTarget, { recursive: true });
+    fs.mkdirSync(path.join(svc.profileDir, "config"), { recursive: true });
+    fs.symlinkSync("../custom-rules", path.join(svc.profileDir, "rules"));
+    fs.writeFileSync(path.join(svc.profileDir, "config", "mcp_config.json"), "");
+
+    svc.syncUserConfigIntoProfile();
+
+    // 自定义相对软链应原封不动保留，0 字节占位应被替换为指向宿主 mcp_config.json 的软链
+    assert.equal(fs.readlinkSync(path.join(svc.profileDir, "rules")), "../custom-rules");
+    assert.equal(
+      fs.lstatSync(path.join(svc.profileDir, "config", "mcp_config.json")).isSymbolicLink(),
+      true,
+    );
+    assert.equal(
+      fs.readlinkSync(path.join(svc.profileDir, "config", "mcp_config.json")),
+      path.join(userHome, ".gemini", "config", "mcp_config.json"),
+    );
+
+    // 若宿主目标被移除，自定义软链也不能被误删
+    fs.rmSync(path.join(userHome, ".gemini", "rules"), { recursive: true, force: true });
+    svc.syncUserConfigIntoProfile();
+    assert.equal(fs.readlinkSync(path.join(svc.profileDir, "rules")), "../custom-rules");
+  } finally {
+    cleanup();
+  }
+});
+
+test("syncManagedState 在外部修改 active.json 后刷新安装态与就绪文案", async () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    const dataDir = path.join(dir, "data");
+    const v1Bin = path.join(dataDir, "antigravity", "runtime", "1.5.32", "antigravity");
+    const v2Bin = path.join(dataDir, "antigravity", "runtime", "1.6.0", "antigravity");
+    for (const p of [v1Bin, v2Bin]) {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    const activeJson = path.join(dataDir, "antigravity", "runtime", "active.json");
+    fs.writeFileSync(activeJson, JSON.stringify({ version: "1.5.32", executableName: "antigravity" }));
+
+    const svc = new AntigravityManagedRuntimeService({
+      dataDir,
+      platform: "linux",
+      arch: "x64",
+      musl: false,
+      discoverPathCli: () => null,
+      fetchLatestRelease: async () => ({
+        version: "1.5.32",
+        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-1/linux-x64/cli_linux_x64.tar.gz",
+        sha512: "a".repeat(128),
+        format: "tar.gz",
+        executable: { name: "antigravity" },
+      }),
+    });
+
+    const first = await svc.startInstall();
+    assert.equal(first.activeVersion, "1.5.32");
+    assert.equal(first.install.message, "托管运行时 v1.5.32 已就绪");
+
+    // 外部进程升级 active.json 到 1.6.0
+    fs.writeFileSync(activeJson, JSON.stringify({ version: "1.6.0", executableName: "antigravity" }));
+    const synced = svc.syncManagedState();
+    assert.equal(synced.activeVersion, "1.6.0");
+    assert.equal(synced.install.message, "托管运行时 v1.6.0 已就绪");
+  } finally {
+    cleanup();
+  }
 });

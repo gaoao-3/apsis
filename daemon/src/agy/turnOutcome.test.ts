@@ -130,3 +130,40 @@ test("watchAgyTurnOutcome 无数据库时也能靠 stopReason=refusal 判定配�
     cleanup();
   }
 });
+
+test("watchAgyTurnOutcome 识别内联媒体超预算与思考签名损坏并标记 threadBroken", () => {
+  const { home, cleanup } = makeTempHome();
+  try {
+    const mediaSession = "sess-media-budget";
+    const mediaDb = createConversationDb(home, mediaSession);
+    const w1 = watchAgyTurnOutcome(home, mediaSession);
+    insertStep(
+      mediaDb,
+      1,
+      17,
+      "Error 400, Message: mediaresolve: request inline media budget exceeded, Status: INVALID_ARGUMENT",
+    );
+    const f1 = w1.check("end_turn");
+    assert.ok(f1);
+    assert.equal(f1.kind, "provider_error");
+    assert.equal(f1.code, "INLINE_MEDIA_BUDGET_EXCEEDED");
+    assert.equal(f1.retryable, true);
+    assert.equal(f1.threadBroken, true);
+
+    const sigSession = "sess-bad-sig";
+    const sigDb = createConversationDb(home, sigSession);
+    const w2 = watchAgyTurnOutcome(home, sigSession);
+    insertStep(
+      sigDb,
+      1,
+      17,
+      "messages.1.content.0.thinking.signature: Field required",
+    );
+    const f2 = w2.check("end_turn");
+    assert.ok(f2);
+    assert.equal(f2.code, "INVALID_THINKING_SIGNATURE");
+    assert.equal(f2.threadBroken, true);
+  } finally {
+    cleanup();
+  }
+});

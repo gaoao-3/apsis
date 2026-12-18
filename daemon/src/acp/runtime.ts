@@ -118,6 +118,11 @@ export class AcpSessionRuntime {
     return this.negotiatedCapabilities;
   }
 
+  /** initialize 原始响应（用于判定对端声明的 `authMethods` 等元数据）。 */
+  get initializeResult(): AcpInitializeResult | null {
+    return this.initResult;
+  }
+
   /**
    * 对端是否声明了某项 session 能力。
    * undefined = 还没协商（保守放行，兼容老版本）；

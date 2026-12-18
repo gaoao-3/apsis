@@ -1,137 +1,157 @@
 <div align="center">
 
+<img src="./docs/assets/apsis-icon.svg" width="92" height="92" alt="Apsis Logo" />
+
 # Apsis
 
-> 原名 KeyCode · 把手机变成宿主机 AI 编程智能体的遥控器。
+**把手机变成宿主机 AI 编程智能体的原生遥控器**
 
-跑在开发机上的 Node 守护进程 + 原生 Android Compose 客户端。
-所有推理、文件读写、命令执行、Git 操作都发生在你的机器上，手机只负责显示与输入。
+<sub>原名 KeyCode · 所有推理、文件读写、命令执行与 Git 操作均在开发机完成，手机只负责实时呈现与交互</sub>
 
-[架构文档](./docs/ARCHITECTURE.md) · [运维手册](./ops/README.md) · [Releases](https://github.com/gaoao-3/apsis/releases)
+<br />
 
-[![Release](https://img.shields.io/github/v/release/gaoao-3/apsis?display_name=tag&label=Release&color=2ea44f)](https://github.com/gaoao-3/apsis/releases)
-[![Node](https://img.shields.io/badge/Node-%E2%89%A522.6-339933?logo=node.js&logoColor=white)](#2-启动守护进程)
-[![Android](https://img.shields.io/badge/Android-26%2B-3DDC84?logo=android&logoColor=white)](#4-安装客户端)
-[![License](https://img.shields.io/badge/License-Private-blue)](#许可)
+[![Release](https://img.shields.io/github/v/release/gaoao-3/apsis?display_name=tag&label=Release&style=flat-square&color=38BDF8)](https://github.com/gaoao-3/apsis/releases)
+![Node](https://img.shields.io/badge/Node-%E2%89%A524-339933?style=flat-square&logo=node.js&logoColor=white)
+![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%E2%80%9336)-3DDC84?style=flat-square&logo=android&logoColor=white)
+![Engines](https://img.shields.io/badge/Engines-Pi%20%C2%B7%20Agy%20%C2%B7%20Claude%20%C2%B7%20Codex-6366F1?style=flat-square)
+![License](https://img.shields.io/badge/License-Self--Hosted-1E293B?style=flat-square)
+
+<br />
+
+[定位与边界](#定位与边界) ·
+[核心亮点](#核心亮点) ·
+[智能体引擎](#支持的智能体引擎) ·
+[架构总览](#架构总览) ·
+[快速开始](#快速开始) ·
+[目录结构](#目录结构) ·
+[配置与运维](#配置与运维) ·
+[构建与发布](#构建与发布)
+
+[架构文档](./docs/ARCHITECTURE.md) · [运维手册](./ops/README.md) · [内置 Tailscale](./tsnetbridge/README.md) · [Releases](https://github.com/gaoao-3/apsis/releases)
 
 </div>
 
 ---
 
-## 目录
+## 定位与边界
 
-- [它是什么 / 不是什么](#它是什么--不是什么)
-- [架构总览](#架构总览)
-- [功能](#功能)
-- [快速开始](#快速开始)
-- [目录结构](#目录结构)
-- [配置项](#配置项)
-- [运维手册](#运维手册)
-- [已知限制](#已知限制)
-- [构建与发布](#构建与发布)
-- [深入阅读](#深入阅读)
+| ✅ 它是 | ❌ 它不是 |
+|---|---|
+| 自托管的宿主机 AI 编程代理与移动端遥控中枢 | 通用 SSH 终端客户端（终端仅作用于会话工作目录） |
+| `Node + Hono + SQLite` 守护进程与原生 `Kotlin + Compose` 客户端 | 多租户 SaaS 系统（一台宿主机 = 一个独立 `environment`，可配多台设备） |
+| 面向可信内网 / Tailscale 隧道的轻量实时控制面板 | 自建公网 TLS / 网关设施（安全边界由 Tailscale 或外部反代提供） |
 
 ---
 
-## 它是什么 / 不是什么
+## 核心亮点
 
-**是**：把 [`pi`](https://github.com/earendil-works/pi) 的 agent 能力接到手机上的自托管远程前端。
-手机端不做推理，只做 UI + 客户端；每条会话由守护进程派生一个 `pi --mode rpc` 子进程驱动，
-通过 HTTP / SSE / WebSocket 把流式输出、工具调用、Git 状态与终端镜像到手机上。
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🧠 多引擎统一编排</h3>
+      <ul>
+        <li><strong>四引擎路由</strong>：统一调度 <code>pi</code>、<code>agy</code>（Antigravity ACP）、<code>claude</code> 与 <code>codex</code>，前端接口完全解耦。</li>
+        <li><strong>无感跨引擎切换</strong>：支持同会话切换引擎/渠道并自动压入最近对话摘要，保留各自模型选择与上下文。</li>
+        <li><strong>Antigravity 深度适配</strong>：单实例托管运行时、纯 ACP 登录态、原生 <code>/usage</code> 配额遥测、有效上下文校准与沙盒白名单同步。</li>
+        <li><strong>长会话稳定保障</strong>：原生分叉、回合看门狗自动兜底、消息排队调度，以及本地历史会话与用量账本同步。</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>✨ 原生质感与主题工坊</h3>
+      <ul>
+        <li><strong>液态玻璃与动效</strong>：基于 <code>backdrop</code> 打造液态玻璃浮层、Y2K 亚克力气泡与自绘双色 SVG 图标。</li>
+        <li><strong>8 套预设 + 自定义调色</strong>：内置 T3 Code / Graphite Pro / T3 Chat / Grove / Ocean / Ember / Iris / Material You，支持 OLED 纯黑与自定义字体。</li>
+        <li><strong>Theme Workshop</strong>：支持本地仓库、在线订阅源与 <code>apsis://theme?...</code> / 图种卡一键导入，内置 <code>apsis-theme-maker</code> 技能。</li>
+        <li><strong>高刷性能调度</strong>：120Hz 动态刷新率控制、ADPF 4-lane 线程调度与高负载静帧优化。</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>📱 随时随地交互体验</h3>
+      <ul>
+        <li><strong>免 VPN 槽内置 Tailscale</strong>：集成 Go <code>tsnetbridge</code>，在 App 内建网并自动优选最快宿主机地址，多宿主机 1 秒热切换。</li>
+        <li><strong>端侧离线语音输入</strong>：集成 <code>sherpa-onnx</code> 本地语音识别与 Whisper API，支持连续语音转写。</li>
+        <li><strong>系统级实况触达</strong>：流体云实时状态胶囊、FCM 后台推送通知（快捷回复/直接审批）与桌面 LCD 会话/配额小组件。</li>
+        <li><strong>富文本与互动产物</strong>：后台解析 Markdown、KaTeX 离线公式、Mermaid/SVG 图表、互动 HTML Artifacts 与微信式长按分段选区。</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🛠️ 完整宿主机工作区</h3>
+      <ul>
+        <li><strong>Git 与 Worktree</strong>：文件/Hunk 级精准暂存与撤销、提交记录与 Diff 审阅、回合 Checkpoint 回滚及 Worktree 隔离开发。</li>
+        <li><strong>沙箱文件与快捷脚本</strong>：目录树浏览、全文搜索、带乐观锁的安全编辑，自动探测项目快捷命令。</li>
+        <li><strong>PTY 终端与端口反代</strong>：真实 <code>bash</code> 双向 PTY 终端，以及带防递归与敏感端口保护的宿主机 Web 服务预览代理。</li>
+        <li><strong>定时巡检与更新中心</strong>：内置 Cron 定时任务与运行日志，一键检查并升级宿主机 Agent CLI、Pi 扩展及 Android 客户端。</li>
+      </ul>
+    </td>
+  </tr>
+</table>
 
-**不是**：
+---
 
-- ❌ 不是通用 SSH 客户端 —— 终端只是会话工作目录上的附加能力
-- ❌ 不是多用户系统 —— 一台宿主机 = 一个 environment，可配多台设备
-- ❌ 不内置 TLS —— 安全边界交给 Tailscale / WireGuard 等外部隧道
+## 支持的智能体引擎
+
+| 引擎 | 底层协议 | 核心能力与特性 |
+|---|---|---|
+| **`pi`**（默认） | `pi --mode rpc`（JSONL） | 完整工具链、运行中 steering 纠偏、上下文压缩、thinking 档位、Todo 投影、扩展包管理与自定义 API Provider |
+| **`agy`** | ACP（JSON-RPC 2.0 over stdio） | Antigravity 单实例托管运行时、4 档运行模式（含沙盒隔离）、原生 `/usage` 配额同步、`session/fork` 分叉与 `keycode_*` MCP 工具桥接 |
+| **`claude`** | Claude Code CLI Harness | 复用宿主机 Claude Code CLI、流式输出、权限审批与模型/模式切换 |
+| **`codex`** | OpenAI Codex CLI Harness | 复用宿主机 Codex CLI、流式输出、权限审批与工作区读写控制 |
+
+> [!NOTE]
+> 在会话内通过引擎切换面板改变驱动时，守护进程会安全终止旧引擎子进程，并将近期对话压成摘要写入 `threads.context_seed` 注入新引擎；若切往无 steering 能力的引擎（如 `agy`），运行期间发送的新消息会自动进入队列等待下一轮。更多协议细节见 [架构文档](./docs/ARCHITECTURE.md)。
 
 ---
 
 ## 架构总览
 
-```text
-┌─────────────────────────────┐            ┌──────────────────────────────────────────┐
-│  Android (Kotlin + Compose) │            │  Daemon (Node + Hono, 默认 :3888)        │
-│                             │            │                                          │
-│  MainActivity               │  HTTP/SSE  │  index.ts     入口：serve / pair         │
-│   └─ KeyCodeStore (单一状态源)│  / WS     │  routes.ts    REST：线程/文件/Git/用量   │
-│       ├─ KeyCodeApi (OkHttp) │◀──────────▶│  ws.ts        WS 订阅与广播（thread 粒度）│
-│       └─ PreferencesStore    │            │  auth.ts      配对码 → 设备 Token        │
-│  Screens: Home / Chat /      │            │  db.ts        SQLite（10 张表）          │
-│  Git / Files / Worktrees /   │            │  PiSessionManager                        │
-│  Browser / Settings / Pairing│            │   └─ PiRpcProcess ──▶ pi --mode rpc      │
-│                              │            │  GitService / FileService               │
-└─────────────────────────────┘            └──────────────────────────────────────────┘
-                                                        │
-                                                        ▼
-                                              ~/.keycode/
-                                              ├─ keycode.sqlite   状态与历史
-                                              ├─ sessions/        pi 会话 JSONL
-                                              ├─ worktrees/       隔离检出
-                                              └─ uploads/         附件
+```mermaid
+flowchart LR
+    subgraph Android["Android 客户端 · dev.apsis.app"]
+        UI["Compose Screens\n(Home / Chat / Git / Files / Workshop)"]
+        Store["KeyCodeStore\n(单一状态源 StateFlow)"]
+        Voice["Sherpa-ONNX 离线语音 / Whisper"]
+        Net["KeyCodeApi · SseClient\nTsnetTunnel (Go tsnet)"]
+        UI <--> Store <--> Net
+        Voice --> UI
+    end
+
+    subgraph Daemon["宿主机 Daemon · Node + Hono (:3888)"]
+        API["routes.ts / ws.ts / sse.ts\nBearer Auth · Gzip · Cursor Paging"]
+        Router["EngineRouter\n(engines.ts)"]
+        Workspace["Git · Files · PTY Terminal\nArtifacts · Cron · Preview · FCM"]
+        DB[("SQLite (19 张表)\n~/.keycode/keycode.sqlite")]
+        API --> Router
+        API --> Workspace
+        Router --> DB
+        Workspace --> DB
+    end
+
+    subgraph Agents["宿主机智能体进程"]
+        Pi["pi --mode rpc"]
+        Agy["agy acp (托管运行时)"]
+        Claude["claude CLI"]
+        Codex["codex CLI"]
+    end
+
+    Net <-->|"HTTP / SSE / WebSocket\n(直连或内置 Tailscale SOCKS5)"| API
+    Router --> Pi
+    Router --> Agy
+    Router --> Claude
+    Router --> Codex
 ```
 
-### 关键设计
+### 关键设计决策
 
 | 决策 | 原因 |
 |---|---|
-| 每个线程一个子进程（pi JSONL RPC / agy ACP） | 会话隔离、可单独 abort，崩溃互不影响 |
-| 引擎按会话分派（`threads.engine`） | pi 与 agy 共用同一套 HTTP/WS 接口与消息模型 |
-| 事件双写：SQLite + SSE/WS 广播 | 冷启动可回放历史，前台可秒级增量渲染 |
-| 消息按游标分页 + gzip 下发 | 千条会话打开只取最近 60 条，上滚再翻历史，9 MB → 66 KB |
-| 配对码换 Bearer Token（`sha256` 落库） | 手机上无需保存宿主机账号，Token 可单独吊销 |
-| 流式渲染做节流与「静帧」 | 手机 GPU 与 Compose 重组成本高 |
-| WebView 只在需要时挂载 | 避免空闲时持续重绘 |
-
-> 详细分层、数据模型与事件协议见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
-
----
-
-## 功能
-
-### 会话与智能体
-
-- 多项目 / 多会话，置顶、重命名、归档、按天自动归结
-- 流式文本 + 可折叠的思考过程 + 工具调用卡片（参数、结果、耗时）
-- 多轮工具调用与多阶段 thinking 合并为单条消息；agy 子代理与后台任务展示独立任务项
-- Todo 列表卡片、上下文占用与缓存命中率、单轮/累计用量与成本
-- 中断、压缩上下文、清空上下文、切换模型与 thinking 等级
-- 交互式确认（select / confirm / input / editor）在手机上应答
-- 附件上传（图片等），支持图片输入模型
-- 历史分页：打开只取最近 60 条，上滚自动/手动补 40 条/页，视口保持不动
-
-### 会话引擎
-
-| 引擎 | 协议 | 说明 |
-|---|---|---|
-| **pi**（默认） | `pi --mode rpc` | 原有引擎：steering、压缩上下文、thinking 档位、Todo 投影 |
-| **agy** | ACP（`agy acp`） | 直连本机 Antigravity CLI：一个会话一个子进程，按影子 HOME 隔离账号，不经任何反代 |
-
-agy 引擎的特点：
-
-- 新建会话时可选引擎与 **Antigravity 账号**（每个影子 HOME 一份登录态，互不踢线）
-- 已有会话可随时 **切换引擎**（pi ⇄ agy）：默认把最近 40 条对话压成摘要注入新引擎的系统提示，
-  pi 侧的模型选择会被记住，切回来自动还原
-- 工具调用、思考流、用量、上下文占用都映射到与 pi 相同的卡片与统计
-- 权限请求（`session/request_permission`）会变成手机端的「批准/确认 / 拒绝」卡片
-- ACP 没有 steering 与压缩：跑着时的消息排队到下一轮，`/compact` 会提示改用 `/clear`
-- 被 Google 停用的账号会被标记并从选择器里隐藏（`~/.keycode/agy-account-health.json`）
-
-### 工作区
-
-- **Git**：状态、diff、分支列表、提交、创建 worktree 并隔离运行
-- **文件**：目录树、内容查看、全文搜索（宿主侧执行）
-- **终端**：真实 PTY 的 `bash`，双向流式，按线程工作目录打开
-- **浏览器**：内置 WebView 浏览
-- **HTML 预览**：Chromium WebView 渲染 agent 产出的页面，支持全屏与 JS console
-
-### 客户端体验
-
-- 7 套主题（T3 Code / T3 Chat / Grove / Ocean / Ember / Iris / Material You）+ 动态取色
-- 玻璃拟态背景、弹性动效、可拖动滚动条、吸底与「回到底部」浮标
-- Markdown 渲染（后台线程解析）、KaTeX 离线数学公式、代码块换行/横向滚动
-- 后台保活前台服务 + 完成/异常/待确认通知（可分别开关）
-- 扫码或深链配对，多宿主机保存与切换，连接延迟显示
+| **每会话独立子进程** | 会话隔离、可单独中断，单个 Agent 进程崩溃不波及其他在线会话 |
+| **`EngineRouter` 统一抽象** | `pi` / `agy` / `claude` / `codex` 共用同一套 HTTP/WS/SSE 接口与消息卡片模型 |
+| **SQLite + SSE/WS 双写** | 冷启动即可回放完整历史，前台通过 WebSocket / SSE 秒级增量渲染 |
+| **游标分页 + Gzip 下发** | 大会话打开默认仅拉取最近 60 条消息，上滑再分页补齐，显著降低首屏流量 |
+| **配对码换 Bearer Token** | 手机端不存宿主机密码，Token 以 `sha256` 落库，支持单设备随时吊销 |
+| **流式节流与按需 WebView** | 合并高频流式 delta 并对代码块/图表/WebView 做静帧与生命周期回收，保障 120Hz 流畅度 |
 
 ---
 
@@ -139,11 +159,11 @@ agy 引擎的特点：
 
 ### 1. 宿主机准备
 
-```bash
-# 必要：Node ≥ 22.6（当前生产环境为 v26，直接运行 TypeScript，无需构建）
-node -v
+- **Node.js ≥ 24**（守护进程直接运行 `.ts` 源码，无需预编译构建）
+- **至少一个已配置可用的智能体 CLI**（例如 `pi`、`agy`、`claude` 或 `codex`）
 
-# 必要：pi CLI 在 PATH 中，且已配置好可用的 provider / model
+```bash
+node -v
 which pi && pi --version
 ```
 
@@ -151,243 +171,195 @@ which pi && pi --version
 
 ```bash
 cd daemon
-npm install          # 或 pnpm install
-npm start            # 生产：直接跑 src/index.ts
+pnpm install          # 或 npm install
+npm start             # 生产模式：直接运行 src/index.ts
 # 或
-npm run dev          # 开发：node --watch
+npm run dev           # 开发模式：node --watch src/index.ts
 ```
 
-首次启动会创建 `~/.keycode/`（SQLite、sessions、worktrees、uploads），并打印可用地址：
+首次启动会自动初始化 `~/.keycode/`（SQLite 数据库、会话日志、Worktrees、上传附件与主题目录）并输出监听地址：
 
 ```text
-[KeyCode Daemon] 已启动 · 环境=49819dd6 (hina-SER)
+[Apsis Daemon] 已启动 · 环境=49819dd6 (hina-SER)
   → http://100.120.121.32:3888
   → http://192.168.1.141:3888
   → http://127.0.0.1:3888
 ```
 
-### 3. 配对手机
+### 3. 生成配对凭证
 
 ```bash
 cd daemon
 node src/index.ts pair --label "我的手机"
 ```
 
-终端会打印 **12 位配对码**、有效期（默认 30 分钟）以及 `keycode://pair?...` 深链。
-手机端「配对」页扫码即可，也可手动输入地址 + 配对码。
+终端会打印 **12 位配对码**（默认 30 分钟有效）、`apsis://pair?...` 深链（亦兼容旧版 `keycode://pair?...`）及终端二维码。打开手机端「配对」页扫码或粘贴链接，即可换取 `kc_...` Bearer Token 完成绑定。
 
-配对成功后手机拿到 `kc_...` Bearer Token，之后所有 REST 与 WS 请求都带它。
+### 4. 安装 Android 客户端
 
-### 4. 安装客户端
-
-**直接下载**：[Releases 页](https://github.com/gaoao-3/apsis/releases) 取最新 APK，或：
-
-```bash
-# 最新版（0.9.25）
-https://github.com/gaoao-3/apsis/releases/latest
-```
-
-**自己构建**（需要 JDK 17+ 与 Android SDK）：
+- **直接安装（推荐）**：前往 [GitHub Releases](https://github.com/gaoao-3/apsis/releases/latest) 下载最新的 `Apsis-v*.apk`。
+- **本地构建**（需 JDK 17+ 与 Android SDK）：
+  - `android/app/libs/` 中的 `tsnetbridge.aar` 与 `sherpa-onnx.aar` 不入库，本地构建前请参考 [`tsnetbridge/README.md`](./tsnetbridge/README.md) 与 [`.github/workflows/build.yml`](./.github/workflows/build.yml) 准备对应 `.aar` 依赖。
 
 ```bash
 cd android
-./gradlew assembleRelease      # 产物：app/build/outputs/apk/release/
-./gradlew assembleDebug        # debug 后缀 .debug，可与正式版共存
+./gradlew assembleRelease      # 产物：app/build/outputs/apk/release/app-release.apk
+./gradlew assembleDebug        # Debug 版使用 .debug 后缀，可与正式版共存
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
-
-> 首次连接需在手机上允许 USB 调试，否则 `adb` 会显示 `unauthorized`。
 
 ---
 
 ## 目录结构
 
 ```text
-keycode/
-├── android/                     # Kotlin + Compose 客户端
+.
+├── android/                          # Kotlin + Jetpack Compose 原生客户端 (dev.apsis.app)
 │   ├── app/src/main/java/dev/keycode/app/
-│   │   ├── MainActivity.kt       # 单 Activity，Compose Navigation 路由
-│   │   ├── KeyCodeApp.kt         # Application，持有 KeyCodeStore
-│   │   ├── data/                 # Store / API / 模型 / 偏好
-│   │   ├── service/              # 前台保活 + 通知
+│   │   ├── MainActivity.kt           # 单 Activity、NavHost 路由、深链与刷新率监控
+│   │   ├── KeyCodeApp.kt             # Application 与全局生命周期
+│   │   ├── data/                     # KeyCodeStore / KeyCodeApi / Models / TsnetTunnel / 加密存储
+│   │   ├── service/                  # 前台保活、流体云实况通知、FCM 推送、应用内更新
+│   │   ├── share/                    # 系统分享接收入口 (ShareActivity)
+│   │   ├── voice/                    # Sherpa-ONNX 离线识别与 Whisper 录音封装
+│   │   ├── widget/                   # 桌面 LCD 会话与配额小组件
 │   │   └── ui/
-│   │       ├── screens/          # Home / Chat / Git / Files / ...
-│   │       ├── components/       # 玻璃拟态、Markdown、HTML 预览、输入框、滚动条
-│   │       └── theme/            # 调色板、主题预设、动效令牌
-│   ├── app/src/main/assets/katex # 离线公式渲染资源
-│   └── gradle/libs.versions.toml # 依赖版本集中管理
-├── daemon/                      # TypeScript 守护进程
+│   │       ├── screens/              # Home / Chat / Git / Files / Browser / ThemeWorkshop / Usage / Settings
+│   │       ├── components/           # 液态玻璃、Markdown/KaTeX、Mermaid/SVG、Artifact 预览、浮动输入栏
+│   │       └── theme/                # 调色板、主题包引擎、字体与 ADPF 调度器
+│   └── gradle/libs.versions.toml     # Android 依赖版本目录
+├── daemon/                           # Node + Hono + TypeScript 守护进程 (默认 :3888)
+│   ├── builtin/skills/               # 内置技能（如 apsis-theme-maker），启动时自动同步到宿主目录
+│   ├── scripts/test.sh               # Daemon 统一验证脚本（Node ≥ 24 类型检查 + 全量单测）
 │   └── src/
-│       ├── index.ts              # 入口：serve / pair，WS 主通道
-│       ├── routes.ts             # REST 路由（鉴权、线程、文件、Git、用量、附件）
-│       ├── db.ts                 # SQLite 访问层（10 张表）
-│       ├── auth.ts               # 配对码、Token、哈希
-│       ├── config.ts             # 环境变量、数据目录、地址探测
-│       ├── ws.ts / sse.ts        # WS 订阅广播 / SSE 流与事件回放
-│       ├── types.ts              # 共享类型（前后端契约）
-│       ├── pi/                   # RPC 进程、会话管理、事件处理器（handlers/）、用量与提交
-│       ├── git/                  # Git 状态 / diff / worktree / commit
-│       ├── files/                # 目录浏览、读取、搜索（根目录沙箱）
-├── docs/                        # 架构与运维文档
-├── ops/                         # systemd 单元、日志轮转脚本与说明
-└── dist/                        # APK 输出（git 忽略）
+│       ├── index.ts / routes.ts      # CLI 入口（serve / pair）与 REST API
+│       ├── ws.ts / sse.ts / auth.ts  # WS/SSE 广播回放与配对鉴权
+│       ├── db.ts / types.ts          # SQLite 访问层（19 张表）与前后端契约类型
+│       ├── engines.ts                # EngineRouter 多引擎统一分派与跨引擎切换
+│       ├── pi/                       # Pi RPC 进程、事件处理器、Todo 投影与看门狗
+│       ├── agy/                      # Antigravity ACP 托管运行时、配额遥测、沙盒与 MCP 工具桥
+│       ├── acp/ / harness/           # 通用 ACP 运行时封装与 Claude / Codex CLI Harness
+│       ├── channels/ / agents/       # 渠道档案注册表与 Agent / Pi 插件统一更新
+│       ├── git/ / files/ / terminal/ # Git 暂存与 Worktree、沙箱文件、PTY 终端
+│       ├── preview/ / scheduler/     # 本机端口反代预览、Cron 定时巡检任务
+│       ├── themes/ / artifacts.ts    # Theme Workshop 服务端目录与互动页面产物
+│       └── fcm.ts / update.ts        # Firebase 推送与 Daemon 自更新
+├── tsnetbridge/                      # Go + gomobile 内置 Tailscale (userspace netstack) 模块
+├── docs/                             # 架构设计文档与品牌矢量图标资源
+├── ops/                              # systemd 单元、copytruncate 日志轮转、Caddy HTTPS 与工具脚本
+└── .github/workflows/build.yml       # 自动发版与 CI 构建流水线
 ```
 
 ---
 
-## 配置项
+## 配置与运维
 
-守护进程只读环境变量，不读配置文件：
+<details>
+<summary><strong>⚙️ 守护进程环境变量一览（展开查看）</strong></summary>
+
+> [!NOTE]
+> 为保证现有部署脚本、持久化数据目录与宿主机配置文件平滑兼容，宿主机数据目录（`~/.keycode/`）、systemd 服务名（`keycode.service`）及以下环境变量继续保留 `KEYCODE_*` 前缀。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `KEYCODE_HOME` | `~/.keycode` | 数据根目录（SQLite / sessions / worktrees / uploads） |
-| `KEYCODE_PORT` | `3888` | HTTP + WS 监听端口 |
-| `KEYCODE_HOST` | `0.0.0.0` | 监听地址 |
-| `KEYCODE_PI_BIN` | `pi` | `pi` 可执行文件路径或名称 |
-| `KEYCODE_AGY_BIN` | `agy` | Antigravity CLI 路径（ACP 引擎用） |
-| `KEYCODE_AGY_ACCOUNTS_DIR` | `~/.local/state/magpie-agy-bridge/accounts` | 每个账号一个影子 HOME 的目录 |
-| `KEYCODE_AGY_ACCOUNT` | 空 | 默认 Antigravity 账号目录名 |
-| `KEYCODE_AGY_AUTO_APPROVE` | 空 | 设为 `1` 时自动批准 agy 的工具权限请求 |
-| `KEYCODE_TURN_STALL_MS` | `120000` | 回合静默多久后探查是否卡死（看门狗） |
+| `KEYCODE_HOME` | `~/.keycode` | 数据根目录（`keycode.sqlite` / `sessions` / `worktrees` / `uploads` / `themes`） |
+| `KEYCODE_PORT` | `3888` | HTTP 与 WebSocket 监听端口 |
+| `KEYCODE_HOST` | `0.0.0.0` | HTTP 服务监听地址 |
+| `KEYCODE_PI_BIN` | `pi` | `pi` CLI 可执行文件路径 |
+| `KEYCODE_AGY_BIN` | `agy` | Antigravity CLI 可执行文件路径 |
+| `KEYCODE_CLAUDE_BIN` | `claude` | Claude Code CLI 可执行文件路径 |
+| `KEYCODE_CODEX_BIN` | `codex` | OpenAI Codex CLI 可执行文件路径 |
+| `KEYCODE_AGY_AUTO_APPROVE` | 空 | 设为 `1` 时自动批准 `agy` 权限请求 |
+| `KEYCODE_AGY_PROCESS_PER_SESSION` | 空 | 设为 `1` 时为每个 `agy acp` 会话启用独立 worker 进程隔离 |
+| `KEYCODE_TURN_STALL_MS` | `120000` | 回合静默探查超时阈值（毫秒，看门狗用） |
+| `KEYCODE_FCM_SERVICE_ACCOUNT` | `~/.keycode/fcm-service-account.json` | Firebase Admin SDK 服务账号 JSON 路径 |
+| `KEYCODE_THEMES_DIR` | `~/.keycode/themes` | 宿主机 Theme Workshop 主题包目录 |
+| `KEYCODE_TRUST_PROXY` | 空 | 设为 `1` 时信任反向代理传递的 `X-Forwarded-For` |
 
-客户端配置全部存在 Android DataStore（`PreferencesStore`）中：连接凭证、主题、字号、
-通知开关、工具显示模式、代码换行、流式显示模式、自动归档天数、worktree 策略等。
+其余微调变量（如 `KEYCODE_MAX_IDLE_PI_SESSIONS`、`KEYCODE_MAX_IDLE_AGY_SESSIONS`、`KEYCODE_AGY_PROMPT_TIMEOUT_MS`、`KEYCODE_NPM_REGISTRY`、`KEYCODE_UPDATE_REPO` 等）见 [`daemon/src/config.ts`](./daemon/src/config.ts) 与对应服务源码。
 
----
+</details>
 
-## 运维手册
+<details>
+<summary><strong>🩺 生产运维、日志轮转与 SQLite 备份（展开查看）</strong></summary>
 
-### 服务管理
-
-当前生产部署（`systemd --user`）：
+### 服务管理（`systemd --user`）
 
 ```bash
-systemctl --user status keycode.service      # 状态 / 内存 / 子进程
-systemctl --user restart keycode.service     # 重启（会杀掉所有正在跑的 pi 会话！）
-tail -f ~/.keycode/daemon.log                # 当前为 append 文件输出
+systemctl --user status keycode.service      # 查看服务状态、内存与子进程树
+systemctl --user restart keycode.service     # 重启 daemon（会终止正在运行的子进程！）
+tail -f ~/.keycode/daemon.log                # 实时查看守护进程输出
 ```
 
-> ⚠️ **重启 daemon 会终止所有在线会话**，包括正通过手机进行的对话。
+> [!WARNING]
+> **重启 `keycode.service` 会杀掉所有活跃中的 Agent 子进程与在线会话**。日志轮转请始终使用 `copytruncate` 方案，切勿通过重启服务切割日志。
 
-### 日志轮转
-
-`daemon.log` 由 `keycode-logrotate.timer` 每天轮转一次（copytruncate，**不重启服务**）：
+### 日志轮转（无重启 `copytruncate`）
 
 ```bash
 systemctl --user list-timers keycode-logrotate.timer
-systemctl --user start keycode-logrotate.service   # 立即执行一次
-ls ~/.keycode/logs/                                # 归档（保留最近 10 份）
+systemctl --user start keycode-logrotate.service
+ls -lh ~/.keycode/logs/
 ```
 
-阈值 5 MiB，可通过 `KEYCODE_LOG_MAX_BYTES` / `KEYCODE_LOG_KEEP` / `KEYCODE_LOG_ARCHIVE` 覆盖，
-脚本与说明见 [`ops/`](./ops/README.md)。
+默认每 5 MiB 触发归档、保留最近 10 份，可通过 `KEYCODE_LOG_MAX_BYTES` / `KEYCODE_LOG_KEEP` / `KEYCODE_LOG_ARCHIVE` 调整。完整部署清单与排障笔记见 [`ops/README.md`](./ops/README.md)。
 
-### 备份
+### 数据备份
 
-- **代码**：私有仓库 `origin`（`git push` 即可）
-- **运行数据**：`~/.keycode/keycode.sqlite*` + `~/.keycode/sessions/`
-- **历史 APK**：GitHub Releases（不入库），本地归档 `~/数据盘/backups/keycode-apk/`
+```bash
+sqlite3 ~/.keycode/keycode.sqlite "PRAGMA wal_checkpoint(TRUNCATE);"
+```
 
-备份 SQLite 时建议先 `sqlite3 keycode.sqlite "PRAGMA wal_checkpoint(TRUNCATE);"`，
-或直接停服复制（注意上面的重启风险）。
+核心状态集中在 `~/.keycode/keycode.sqlite*` 与 `~/.keycode/sessions/`，执行 checkpoint 后即可安全快照备份。
 
-### 排查：上下文占用显示 100%
-
-如果「上下文与缓存详情」里出现 `217.8K / 128.0K`、占用恒为 100%，说明 daemon 的
-**模型目录是空的**（首次冷启动 `get_available_models` 超时，旧版本只试一次就标记为已加载），
-窗口只能退回 128k 兜底，而该模型真实窗口可能是 1M。
-
-- **立即修复（不重启）**：在 App 的模型选择里刷新一次，或 `POST /api/catalog/refresh`，
-  下一轮对话的占用就会算对
-- **当前版本已修**：warmCatalog 会重试 3 次（15s / 30s / 45s），并且窗口以 pi `get_state`
-  汇报的真实值为准，不再依赖目录是否加载成功
-
----
-
-## 已知限制
-
-1. **无内置 TLS**：Bearer Token 明文走 HTTP，请只在可信网络（Tailscale / 局域网）使用。
-2. **单环境多设备**：`environmentId` 标识一台宿主机，跨机器需分别配对。
-3. **Node 版本耦合**：daemon 直接运行 `.ts`（Node 类型擦除），需 Node ≥ 22.6。
-4. **单进程事件循环**：所有 pi 子进程的 stdout 解析都在主线程，线程极多时需考虑限流。
-5. **大会话按需分页**：消息层已做游标分页；`/api/bootstrap` 仍返回全部未归档线程摘要。
+</details>
 
 ---
 
 ## 构建与发布
 
-### 版本
+<details>
+<summary><strong>🚀 本地验证、Release 签名与自动发版流水线（展开查看）</strong></summary>
 
-- 当前客户端：`versionName 0.9.25` / `versionCode 65`
-- 版本号维护在 `android/app/build.gradle.kts` 的 `defaultConfig` 中
-- 提交信息遵循 `type(scope): 摘要` 风格，摘要写清用户可见的变化
+### 版本与验证基线
 
-### 本地验证基线
+- **当前基线**：`v0.9.67`（`versionCode 107` · 包名 `dev.apsis.app`），维护于 [`android/app/build.gradle.kts`](./android/app/build.gradle.kts)。
+- **Daemon 验证**（强制选择 Node ≥ 24 执行类型检查与全量单测）：
+  ```bash
+  bash daemon/scripts/test.sh
+  ```
+- **Android 单元测试**：
+  ```bash
+  cd android && ANDROID_HOME=/opt/android-sdk ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2
+  ```
 
-```bash
-# daemon
-cd daemon && npx tsc --noEmit && node --test src/*.test.ts src/pi/*.test.ts
+### Release 签名
 
-# 客户端
-cd android && ./gradlew testDebugUnitTest assembleDebug assembleRelease lintDebug
-```
+正式签名配置依次读取环境变量（`KEYCODE_KEYSTORE_PATH` / `KEYCODE_KEYSTORE_PASSWORD` / `KEYCODE_KEY_ALIAS` / `KEYCODE_KEY_PASSWORD`）或 `android/keystore.properties` / `~/.keycode/keystore.properties`。未配置时会自动回退到 debug 签名以便本地验证。
 
-### 签名
+### 自动发版（GitHub Actions）
 
-Release 正式签名位于 `~/.keycode/keycode-release.jks`，通过
-`~/.keycode/keystore.properties` 或环境变量
-（`KEYCODE_KEYSTORE_PATH` / `KEYCODE_KEYSTORE_PASSWORD` / `KEYCODE_KEY_ALIAS` / `KEYCODE_KEY_PASSWORD`）
-提供，本地与 CI 产物签名一致。未配置时回退 debug 签名，仅供本地验证。
-
-### CI / 发版
-
-**自动发包**：改完 `versionCode` / `versionName` 直接推 `main` 即可。
-
-```
-推 main → 读 versionName → tag v<version> 已存在？
-                              ├─ 是 → 只跑 CI
-                              └─ 否 → 构建 + 建 tag + 发布 Release
-```
-
-判定逻辑在 `release-plan` job（`.github/workflows/build.yml`）：
+[`.github/workflows/build.yml`](./.github/workflows/build.yml) 会在推送 `main` 时自动检测 `versionName` 是否已有对应 tag：
 
 | 触发方式 | 行为 |
 |---|---|
-| push `main`，版本号对应的 tag 不存在 | **自动建 tag + 发包** |
-| push `main`，tag 已存在 | 只跑 CI，不重复发包 |
-| push `v*` tag | 用该 tag 发包（兼容旧流程） |
-| 手动 `workflow_dispatch` | 勾选 `create_release` 才发包，tag 形如 `v0.9.18-<sha>` |
-| Pull Request | 只跑 CI |
+| `push main`（`versionName` 对应 `vX.Y.Z` tag 不存在） | 运行校验、现编 `tsnetbridge.aar`、构建签名 APK、自动建 tag 并发布 GitHub Release |
+| `push main`（对应 tag 已存在） | 仅执行 CI 验证与构建，不重复发包 |
+| `push v*` tag | 直接使用该 tag 发布 Release |
+| `workflow_dispatch` | 可选同时产出 Debug APK 与创建临时 Release |
+| Pull Request | 仅执行 Daemon 检查与 Android 构建校验 |
 
-发一版完整流程：
-
-```bash
-# 1. 改 android/app/build.gradle.kts 的 versionCode / versionName
-# 2. 提交并推送
-git push origin main
-# 3. 完事 —— CI 跑完自动出现在 Releases 页
-```
-
-需要手动指定 tag 时仍然可以：
-
-```bash
-git tag -a v0.9.x -m "KeyCode v0.9.x: ..."
-git push origin v0.9.x
-```
+</details>
 
 ---
 
 ## 深入阅读
 
-- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — 分层设计、pi RPC 生命周期、WS 事件协议、
-  SQLite 表结构、Android 状态管理
-- [ops/README.md](./ops/README.md) — systemd 部署、日志轮转、备份细节
-- `daemon/src/types.ts` — 前后端共享契约（改动从这里开始看）
-- `android/.../data/Models.kt` — 客户端侧序列化模型
-
----
+- [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — 分层架构、引擎协议映射、SQLite 表设计与前后端同步机制
+- [`ops/README.md`](./ops/README.md) — systemd 生产单元、copytruncate 日志轮转与排障记录
+- [`tsnetbridge/README.md`](./tsnetbridge/README.md) — 内置 Tailscale（userspace netstack）AAR 编译与调测说明
+- [`daemon/src/types.ts`](./daemon/src/types.ts) & [`android/.../Models.kt`](./android/app/src/main/java/dev/keycode/app/data/Models.kt) — 前后端共享数据契约唯一真相源
 
 ## 许可
 
-个人自托管项目，未开源授权；请在使用前确认你有权分发与修改本仓库内容。
+个人自托管项目，未提供开源许可证；使用或再分发前请确认已获得相应授权。

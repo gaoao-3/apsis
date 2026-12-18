@@ -241,7 +241,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     const isAuthed = Boolean(bearer && ctx.db.findDeviceByTokenHash(sha256(bearer)));
     return c.json({
       ok: true,
-      name: "keycode-daemon",
+      name: "apsis-daemon",
       version: "0.1.0",
       environmentId: ctx.environmentId,
       hostname: isAuthed ? os.hostname() : "",
@@ -382,7 +382,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       code,
       expiresAt,
       urls,
-      pairLink: `keycode://pair?url=${encodeURIComponent(urls[0] ?? "")}&code=${encodeURIComponent(code)}`,
+      pairLink: `apsis://pair?url=${encodeURIComponent(urls[0] ?? "")}&code=${encodeURIComponent(code)}`,
     });
   });
 

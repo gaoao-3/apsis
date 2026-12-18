@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# KeyCode daemon 日志轮转（copytruncate 方案）
+# Apsis daemon 日志轮转（copytruncate 方案）
 #
 # 为什么不用 logrotate:
 #   1. 本机未安装 logrotate，安装需要 sudo；

@@ -956,7 +956,7 @@ class FluidCloudLiveUpdates(private val context: Context) {
         val openIntent = if (!snap.threadId.isNullOrBlank() && !snap.isMultiSession) {
             Intent(
                 Intent.ACTION_VIEW,
-                Uri.parse("keycode://threads/${Uri.encode(snap.threadId)}"),
+                Uri.parse("apsis://threads/${Uri.encode(snap.threadId)}"),
                 context,
                 MainActivity::class.java,
             ).apply {

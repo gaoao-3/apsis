@@ -266,17 +266,17 @@ function buildTools(handlers: AgyToolBridgeHandlers): readonly ToolDefinition[] 
   return [
     {
       name: "keycode_thread_info",
-      title: "KeyCode 会话信息",
+      title: "Apsis 会话信息",
       description:
-        "读取当前 KeyCode 会话的工程路径、分支、引擎、模型与权限策略。需要确认自己在哪个工作区/哪个引擎时调用。",
+        "读取当前 Apsis 会话的工程路径、分支、引擎、模型与权限策略。需要确认自己在哪个工作区/哪个引擎时调用。",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       run: (threadId) => handlers.threadInfo(threadId),
     },
     {
       name: "keycode_host_info",
-      title: "KeyCode 主机与账号概览",
+      title: "Apsis 主机与账号概览",
       description:
-        "读取 KeyCode 宿主机信息：环境、Antigravity 账号列表（邮箱/是否默认/是否停用）与最近额度摘要。避免自己去翻 ~/.gemini 目录。",
+        "读取 Apsis 宿主机信息：环境、Antigravity 账号列表（邮箱/是否默认/是否停用）与最近额度摘要。避免自己去翻 ~/.gemini 目录。",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       run: () => handlers.hostInfo(),
     },
@@ -284,7 +284,7 @@ function buildTools(handlers: AgyToolBridgeHandlers): readonly ToolDefinition[] 
       name: "keycode_create_artifact",
       title: "创建页面产物",
       description:
-        "把一段自包含 HTML 存成 KeyCode 页面产物，返回 id 与 apsis://artifact/<id> 深链，手机端可直接打开互动。适合报告、对比页、可视化。",
+        "把一段自包含 HTML 存成 Apsis 页面产物，返回 id 与 apsis://artifact/<id> 深链，手机端可直接打开互动。适合报告、对比页、可视化。",
       inputSchema: {
         type: "object",
         properties: {

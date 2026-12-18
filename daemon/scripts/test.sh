@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# KeyCode daemon 的统一验证入口：必须显式选择 Node >= 24，不能依赖沙盒/宿主默认 node。
+# Apsis daemon 的统一验证入口：必须显式选择 Node >= 24，不能依赖沙盒/宿主默认 node。
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -22,7 +22,7 @@ if [[ -z "$node_bin" || ! -x "$node_bin" ]]; then
 fi
 
 if ! "$node_bin" -e 'const major = Number(process.versions.node.split(".")[0]); if (major < 24) process.exit(1)' ; then
-  echo "Node.js 版本过低：$("$node_bin" --version)，KeyCode daemon 测试需要 Node >= 24。" >&2
+  echo "Node.js 版本过低：$("$node_bin" --version)，Apsis daemon 测试需要 Node >= 24。" >&2
   echo "可设置 KEYCODE_NODE_BIN=/path/to/node24 后重试。" >&2
   exit 1
 fi

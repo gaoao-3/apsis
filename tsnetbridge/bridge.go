@@ -1,4 +1,4 @@
-// Package tsnetbridge 把 Tailscale（tsnet）嵌进 KeyCode App 进程。
+// Package tsnetbridge 把 Tailscale（tsnet）嵌进 Apsis App 进程。
 //
 // 供 gomobile bind 生成 AAR；宿主机调试用 cmd/probe。
 //

@@ -1,12 +1,12 @@
 # tsnetbridge — 内置 Tailscale（tsnet）
 
-把 Tailscale 节点嵌进 KeyCode App 进程，**不申请 `VpnService`**：tsnet 用 userspace netstack
+把 Tailscale 节点嵌进 Apsis App 进程，**不申请 `VpnService`**：tsnet 用 userspace netstack
 做全部收发，没有 TUN、不改系统路由、不占 Android 唯一的 VPN 槽，可以和别的 VPN 共存。
 
 ## 形态
 
 ```
-KeyCode App (Kotlin)
+Apsis App (Kotlin)
  └─ tsnetbridge AAR (Go, gomobile bind)
      ├─ tsnet.Server{ Dir=filesDir/tsnet, Hostname=keycode-phone, AuthKey=... }
      └─ 127.0.0.1:<随机端口> 上的 SOCKS5 代理（无认证）

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import kotlinx.coroutines.isActive
+import dev.keycode.app.ApsisDeepLinkParser
 import dev.keycode.app.service.AgentKeepAliveService
 import dev.keycode.app.service.AppUpdateController
 import dev.keycode.app.service.ApsisPushManager
@@ -722,16 +723,7 @@ class KeyCodeStore(private val appContext: Context) {
         syncHomeScreenWidgets(_state.value)
     }
 
-    fun parsePairingInput(raw: String): Pair<String, String>? {
-        val trimmed = raw.trim()
-        if (trimmed.startsWith("keycode://", ignoreCase = true)) {
-            val uri = Uri.parse(trimmed)
-            val url = uri.getQueryParameter("url")?.trim().orEmpty()
-            val code = uri.getQueryParameter("code")?.trim().orEmpty()
-            if (url.isNotEmpty() && code.isNotEmpty()) return url to code
-        }
-        return null
-    }
+    fun parsePairingInput(raw: String): Pair<String, String>? = ApsisDeepLinkParser.parsePairingInput(raw)
 
     suspend fun pairWithHost(rawUrl: String, code: String): Result<ConnectionCredentials> = runCatching {
         val normalizedUrl = rawUrl.trim().trimEnd('/').let {

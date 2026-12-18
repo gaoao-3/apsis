@@ -179,7 +179,7 @@ export async function fetchLatestGitHubRelease(
   const resp = await fetch(url, {
     headers: {
       Accept: "application/vnd.github+json",
-      "User-Agent": "keycode-daemon-updater",
+      "User-Agent": "apsis-daemon-updater",
     },
     signal: AbortSignal.timeout(12_000),
   });

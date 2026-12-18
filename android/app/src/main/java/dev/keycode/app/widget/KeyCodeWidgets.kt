@@ -180,7 +180,7 @@ object WidgetSnapshotStore {
             1002,
             Intent(
                 Intent.ACTION_VIEW,
-                Uri.parse("keycode://new-session"),
+                Uri.parse("apsis://new-session"),
                 context,
                 MainActivity::class.java,
             ).apply {
@@ -286,7 +286,7 @@ object WidgetSnapshotStore {
                             1100 + idx,
                             Intent(
                                 Intent.ACTION_VIEW,
-                                Uri.parse("keycode://threads/${Uri.encode(item.id)}"),
+                                Uri.parse("apsis://threads/${Uri.encode(item.id)}"),
                                 context,
                                 MainActivity::class.java,
                             ).apply {

@@ -1,5 +1,5 @@
 [Unit]
-Description=Rotate KeyCode daemon log (copytruncate, no restart)
+Description=Rotate Apsis daemon log (copytruncate, no restart)
 
 [Service]
 Type=oneshot

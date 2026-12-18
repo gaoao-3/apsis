@@ -2021,10 +2021,10 @@ if (args[0] === "models") {
   }
 });
 
-test("buildAgyClientInfo 在 agy 1.5.1 之前伪装 Zed，其余如实上报 KeyCode", () => {
+test("buildAgyClientInfo 在 agy 1.5.1 之前伪装 Zed，其余如实上报 Apsis", () => {
   // 1.5.1 起 agy 对所有客户端开放非 Gemini 模型，无需再伪装
-  assert.deepEqual(buildAgyClientInfo("1.5.29"), { name: "keycode", title: "KeyCode", version: "0.9.16" });
-  assert.equal(buildAgyClientInfo("1.5.1").name, "keycode");
+  assert.deepEqual(buildAgyClientInfo("1.5.29"), { name: "apsis", title: "Apsis", version: "0.9.16" });
+  assert.equal(buildAgyClientInfo("1.5.1").name, "apsis");
   // 早于 1.5.1 只放行 Zed 之类白名单客户端
   assert.deepEqual(buildAgyClientInfo("1.4.9"), { name: "zed", version: "0.0.0" });
   assert.deepEqual(buildAgyClientInfo("1.5.0"), { name: "zed", version: "0.0.0" });

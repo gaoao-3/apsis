@@ -174,7 +174,7 @@ test("keycode_send_to_user 写进会话并推送通知，空文本与超长被�
   assert.equal(res.messageId, "msg-1");
   assert.deepEqual(appended, ["thread-1:进度 50%"]);
   // 默认标题用会话标题
-  assert.deepEqual(pushed, [{ title: "KeyCode · 长任务", body: "进度 50%" }]);
+  assert.deepEqual(pushed, [{ title: "Apsis · 长任务", body: "进度 50%" }]);
 
   // 自定义标题优先
   await handlers.sendToUser("thread-1", { text: "完成了", title: "构建结果" });

@@ -1,6 +1,6 @@
-# KeyCode 架构设计
+# Apsis 架构设计
 
-本文档描述 KeyCode 的运行时结构、协议与数据模型。目标读者是需要在 daemon 或客户端上继续开发的工程师。
+本文档描述 Apsis 的运行时结构、协议与数据模型。目标读者是需要在 daemon 或客户端上继续开发的工程师。
 
 - 客户端契约的唯一真相源：`daemon/src/types.ts`（daemon）与 `android/.../data/Models.kt`（客户端）。
 - 两个文件必须同步修改，字段名一律 `camelCase`，SQL 列一律 `snake_case`，转换只发生在 `db.ts` 的 mapper 层。
@@ -45,7 +45,7 @@
 
 agy 引擎的 ACP 映射：
 
-| ACP | KeyCode |
+| ACP | Apsis |
 |---|---|
 | `agent_message_chunk` | liveStream.text |
 | `agent_thought_chunk` | liveStream.thinking |
@@ -88,7 +88,7 @@ agy 终端沙盒边界（`--sandbox` / `auto` 模式的前提）：
 
 | 维度 | 事实 | 后果 |
 |---|---|---|
-| 网络命名空间 | 独立 netns：DNS 解析失败（`EAI_AGAIN`）、任意公网 IP 报 `Network is unreachable`、宿主机 `127.0.0.1` 上的服务（mihomo、KeyCode 3888）不可见 | 只能走 agy 注入的 HTTP(S) 代理 |
+| 网络命名空间 | 独立 netns：DNS 解析失败（`EAI_AGAIN`）、任意公网 IP 报 `Network is unreachable`、宿主机 `127.0.0.1` 上的服务（mihomo、Apsis 3888）不可见 | 只能走 agy 注入的 HTTP(S) 代理 |
 | 出网白名单 | 代理按 `read_url(<domain>)` 放行，子域自动继承，未列域名一律 403 | 非 HTTP 协议（SSH、docker、数据库、adb）**不可能**在沙盒内跑通，只能 `BypassSandbox` 或配 `command(...)` 规则到沙盒外执行 |
 | `$HOME` | 沙盒内是只含 `.gemini` / `.gitconfig` / `.nvm` 的只读视图 | 工具必须靠 `buildShadowEnv` 桥接的环境变量（`GRADLE_USER_HOME`、`npm_config_cache`、`GOCACHE`…）定位缓存，别指望写 `$HOME` |
 | 宿主目录 | `write_file(...)` 授权的宿主路径按真实路径挂载为 rw（`~/.gradle`、`~/.android`、`~/.npm`、`~/.cache`…），但影子 HOME 里指向它们的软链在沙盒内是断链 | 缓存走环境变量，不要走 `~/.xxx` 软链 |
@@ -197,7 +197,7 @@ POST /api/threads/:id/messages
 
 ### 3.1 回合提交策略（关键不变量）
 
-一个用户输入可能触发多轮「模型输出 → 工具执行 → 再输出」。KeyCode 的取舍是：
+一个用户输入可能触发多轮「模型输出 → 工具执行 → 再输出」。Apsis 的取舍是：
 
 - **DB 层只有一条 assistant 消息**（`activeTurn` 累积 text/thinking/toolCalls），避免手机端出现一串碎片气泡。
 - 判定「回合结束」的条件：`message_end` 且 `stopReason` 不是 `tool_use`/`tool_calls`，或收到 `agent_end`/`agent_settled`。

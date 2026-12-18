@@ -1,4 +1,4 @@
-name: KeyCode Build & Release
+name: Apsis Build & Release
 
 on:
   push:
@@ -23,7 +23,7 @@ on:
         default: false
 
 concurrency:
-  group: keycode-${{ github.workflow }}-${{ github.ref }}
+  group: apsis-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
@@ -247,12 +247,12 @@ jobs:
           mkdir -p dist-ci
           VERSION="${{ steps.meta.outputs.version_name }}"
           SHA="${{ steps.meta.outputs.short_sha }}"
-          REL_APK="dist-ci/KeyCode-v${VERSION}-${SHA}-release.apk"
+          REL_APK="dist-ci/Apsis-v${VERSION}-${SHA}-release.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "$REL_APK"
           if [ "${{ inputs.build_debug }}" = "true" ] && \
              [ -f android/app/build/outputs/apk/debug/app-debug.apk ]; then
             cp android/app/build/outputs/apk/debug/app-debug.apk \
-              "dist-ci/KeyCode-v${VERSION}-${SHA}-debug.apk"
+              "dist-ci/Apsis-v${VERSION}-${SHA}-debug.apk"
           fi
           (cd dist-ci && sha256sum *.apk > SHA256SUMS.txt)
           APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" \
@@ -266,7 +266,7 @@ jobs:
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: keycode-apk-v${{ steps.meta.outputs.version_name }}-${{ steps.meta.outputs.short_sha }}
+          name: apsis-apk-v${{ steps.meta.outputs.version_name }}-${{ steps.meta.outputs.short_sha }}
           path: dist-ci/*
           retention-days: 14
           if-no-files-found: error
@@ -295,7 +295,7 @@ jobs:
       - name: Download APK artifacts
         uses: actions/download-artifact@v8
         with:
-          name: keycode-apk-v${{ needs.android-build.outputs.version_name }}-${{ needs.android-build.outputs.short_sha }}
+          name: apsis-apk-v${{ needs.android-build.outputs.version_name }}-${{ needs.android-build.outputs.short_sha }}
           path: release-assets
 
       - name: Recompute APK SHA-256 checksums
@@ -370,7 +370,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.rel.outputs.tag }}
-          name: KeyCode ${{ steps.rel.outputs.tag }}
+          name: Apsis ${{ steps.rel.outputs.tag }}
           files: release-assets/*
           body_path: RELEASE_NOTES.md
           generate_release_notes: false

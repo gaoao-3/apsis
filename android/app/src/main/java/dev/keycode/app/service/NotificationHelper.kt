@@ -413,7 +413,7 @@ object NotificationHelper {
         } else {
             Intent(
                 Intent.ACTION_VIEW,
-                Uri.parse("keycode://threads/${Uri.encode(alert.threadId)}"),
+                Uri.parse("apsis://threads/${Uri.encode(alert.threadId)}"),
                 context,
                 MainActivity::class.java,
             ).apply {
@@ -627,7 +627,7 @@ object NotificationHelper {
         val accent = if (success) COLOR_COMPLETED else COLOR_FAILED
         val deepLinkIntent = Intent(
             Intent.ACTION_VIEW,
-            Uri.parse("keycode://threads/${Uri.encode(threadId)}"),
+            Uri.parse("apsis://threads/${Uri.encode(threadId)}"),
             context,
             MainActivity::class.java,
         ).apply {

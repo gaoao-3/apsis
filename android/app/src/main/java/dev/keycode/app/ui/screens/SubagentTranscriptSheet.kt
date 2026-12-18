@@ -1533,7 +1533,7 @@ private fun SubagentImageLightboxDialog(
         }.onFailure { err ->
             val msg = err.message.orEmpty()
             errorMsg = if (msg.contains("(404)")) {
-                "宿主机服务尚未加载图片预览接口，请重启 keycode 服务后重试"
+                "宿主机服务尚未加载图片预览接口，请重启 Apsis 宿主机服务后重试"
             } else {
                 "图片加载失败"
             }

@@ -112,7 +112,7 @@ fun WorktreesScreen(
             // Section 2: Worktree 子模块策略
             WorktreeSectionCard("Worktree 子模块") {
                 val submoduleOptions = listOf(
-                    Triple("inherit", "继承", "优先按仓库 keycode.json 配置，否则递归初始化子模块。"),
+                    Triple("inherit", "继承", "优先按仓库 apsis.json 配置，否则递归初始化子模块。"),
                     Triple("recursive", "递归初始化", "同时初始化嵌套子模块。"),
                     Triple("top-level", "仅顶层", "跳过嵌套在其他子模块内部的深层子模块。"),
                     Triple("skip", "跳过", "保留子模块为空，交由初始化脚本处理。"),

@@ -1,6 +1,6 @@
 ---
 name: apsis-theme-maker
-description: Design, build, validate, and publish Apsis schema v3 theme packs (.apsis-theme.zip & polyglot PNG cards) directly into the host Theme Workshop (~/.keycode/themes/) for one-tap installation on Android. Use whenever the user asks to create, redesign, upgrade, or customize an Apsis/KeyCode theme pack, bubble crest, icon set, or color palette.
+description: Design, build, validate, and publish Apsis schema v3 theme packs (.apsis-theme.zip & polyglot PNG cards) directly into the host Theme Workshop (~/.keycode/themes/) for one-tap installation on Android. Use whenever the user asks to create, redesign, upgrade, or customize an Apsis theme pack, bubble crest, icon set, or color palette.
 ---
 
 # Apsis Theme Maker

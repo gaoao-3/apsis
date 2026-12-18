@@ -119,7 +119,7 @@ export function buildAgyToolHandlers(deps: AgyToolHandlerDeps): AgyToolBridgeHan
         ? await deps.appendUserFacingMessage(threadId, text)
         : null;
       const thread = deps.db.getThreadSummary(threadId);
-      const title = input.title?.trim() || `KeyCode · ${thread?.title ?? "会话"}`;
+      const title = input.title?.trim() || `Apsis · ${thread?.title ?? "会话"}`;
       if (deps.pushNotification) {
         // 推送失败不该让工具调用失败：消息已经落库，用户回到 App 仍能看到。
         await deps.pushNotification(threadId, title, text.slice(0, 180)).catch(() => {});

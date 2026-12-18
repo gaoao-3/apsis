@@ -81,7 +81,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * 系统分享入口（参考 Kettu ShareActivity）：
- * 从任意 App 分享文本、链接、图片或文件到 KeyCode，可选择写入最近会话草稿或直接新建会话。
+ * 从任意 App 分享文本、链接、图片或文件到 Apsis，可选择写入最近会话草稿或直接新建会话。
  */
 class ShareActivity : ComponentActivity() {
     private val copiesModel: SharedCopiesModel by viewModels()
@@ -176,7 +176,7 @@ class ShareActivity : ComponentActivity() {
                         startActivity(
                             Intent(
                                 Intent.ACTION_VIEW,
-                                Uri.parse("keycode://threads/${Uri.encode(threadId)}"),
+                                Uri.parse("apsis://threads/${Uri.encode(threadId)}"),
                                 this,
                                 MainActivity::class.java,
                             ).apply {
@@ -297,7 +297,7 @@ private fun ShareSheetScreen(
                 Text("取消", color = palette.secondaryText)
             }
             Text(
-                text = "分享到 KeyCode",
+                text = "分享到 Apsis",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.foreground,
                 modifier = Modifier
@@ -448,7 +448,7 @@ private fun ShareSheetScreen(
 
             if (state.preferences.credentials == null) {
                 Text(
-                    text = "KeyCode 尚未配对宿主机，请先打开主应用完成配对。",
+                    text = "Apsis 尚未配对宿主机，请先打开主应用完成配对。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.danger,
                 )

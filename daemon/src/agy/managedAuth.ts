@@ -578,7 +578,7 @@ export class AntigravityManagedAuthService {
         rawEnv: spec.env,
       });
       const runtime = new AcpSessionRuntime(verifyProc, {
-        clientInfo: { name: "keycode", title: "KeyCode", version: "0.9.60" },
+        clientInfo: { name: "apsis", title: "Apsis", version: "0.9.60" },
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
@@ -686,7 +686,7 @@ export class AntigravityManagedAuthService {
       clientInfo:
         !spec.version || compareVersions(spec.version, "1.5.1") < 0
           ? { name: "zed", version: "0.0.0" }
-          : { name: "keycode", title: "KeyCode", version: "0.9.60" },
+          : { name: "apsis", title: "Apsis", version: "0.9.60" },
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
@@ -873,7 +873,7 @@ export class AntigravityManagedAuthService {
         clientInfo:
           !spec.version || compareVersions(spec.version, "1.5.1") < 0
             ? { name: "zed", version: "0.0.0" }
-            : { name: "keycode", title: "KeyCode", version: "0.9.60" },
+            : { name: "apsis", title: "Apsis", version: "0.9.60" },
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,

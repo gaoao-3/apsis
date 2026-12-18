@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily KeyCode daemon log rotation
+Description=Daily Apsis daemon log rotation
 
 [Timer]
 OnCalendar=daily

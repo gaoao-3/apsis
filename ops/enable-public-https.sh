@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键开启 KeyCode 公网 HTTPS。
+# 一键开启 Apsis 公网 HTTPS。
 #
 # 本机实测结论：运营商封了 80/443 入站，Let's Encrypt 的 HTTP-01 / TLS-ALPN-01 一律超时，
 # 所以这里改用 **Cloudflare DNS-01**（acme.sh）+ **非标端口**，全程不需要 80/443。

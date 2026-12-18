@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# KeyCode 公网证书续期：acme.sh（Cloudflare DNS-01）→ /etc/caddy/ssl → reload caddy。
+# Apsis 公网证书续期：acme.sh（Cloudflare DNS-01）→ /etc/caddy/ssl → reload caddy。
 #
 # 安装位置：/usr/local/bin/keycode-cert-renew.sh（root 执行）
 # 触发：/etc/cron.d/keycode-cert（每天 4 次），或手动 `sudo keycode-cert-renew.sh`

@@ -495,7 +495,7 @@ export async function defaultFetchNpmLatest(pkgName: string): Promise<RegistryPa
   const resp = await fetch(url, {
     headers: {
       Accept: "application/json",
-      "User-Agent": "keycode-agent-updater",
+      "User-Agent": "apsis-agent-updater",
     },
     signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS),
   });

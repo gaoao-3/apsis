@@ -43,9 +43,9 @@ function main(): void {
     const { code, expiresAt } = mintPairingToken(db, label, 30);
     const urls = detectAdvertiseUrls(config.port);
     const primaryUrl = urls[0] ?? `http://127.0.0.1:${config.port}`;
-    const pairUri = `keycode://pair?url=${encodeURIComponent(primaryUrl)}&code=${encodeURIComponent(code)}`;
+    const pairUri = `apsis://pair?url=${encodeURIComponent(primaryUrl)}&code=${encodeURIComponent(code)}`;
 
-    console.log("\n=== KeyCode 配对凭证（30 分钟有效）===");
+    console.log("\n=== Apsis 配对凭证（30 分钟有效）===");
     console.log("设备标签 :", label);
     console.log("配对码   :", code);
     console.log("有效期至 :", expiresAt);
@@ -262,7 +262,7 @@ function main(): void {
     },
     (info) => {
       const urls = detectAdvertiseUrls(info.port);
-      console.log(`[KeyCode Daemon] 已启动 · 环境=${environmentId.slice(0, 8)} (${os.hostname()})`);
+      console.log(`[Apsis Daemon] 已启动 · 环境=${environmentId.slice(0, 8)} (${os.hostname()})`);
       for (const u of urls) {
         console.log(`  → ${u}`);
       }

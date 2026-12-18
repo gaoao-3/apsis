@@ -372,7 +372,7 @@ export async function proxyLoopbackRequest(
     });
   }
   if (port === opts.selfPort) {
-    return new Response(JSON.stringify({ error: "禁止递归代理 KeyCode 守护进程自身端口" }), {
+    return new Response(JSON.stringify({ error: "禁止递归代理 Apsis 守护进程自身端口" }), {
       status: 403,
       headers: { "content-type": "application/json; charset=utf-8" },
     });

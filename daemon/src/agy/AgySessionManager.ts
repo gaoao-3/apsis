@@ -172,7 +172,7 @@ const VALID_THINKING_LEVELS = new Set<string>([
 const AGY_LONG_COMMAND_INSTRUCTIONS = `执行构建、测试、安装依赖等可能耗时较长的命令时：
 1. run_command 必须设置 WaitMsBeforeAsync=1800000、RunPersistent=false，不得使用 &、nohup 或主动转后台。
 2. 若工具仍将命令转为后台，必须持续读取输出并等待进程退出；未获得最终退出码和成功/失败结果前，不得结束回合，也不得仅回复“仍在运行”。
-3. 在 KeyCode 仓库验证 daemon 时，统一执行 daemon/scripts/test.sh，不要依赖沙盒默认的 node/npx 版本。
+3. 在 Apsis 仓库验证 daemon 时，统一执行 daemon/scripts/test.sh，不要依赖沙盒默认的 node/npx 版本。
 4. 通过 invoke_subagent 派发的子代理在任务完成且结果已汇总、改动已合并后，若无需继续追问，应及时调用 manage_subagents(action="kill") 主动回收闲置子代理并释放其工作区与内存。
 
 ${APSIS_CLIENT_RENDER_INSTRUCTIONS}`;
@@ -1007,7 +1007,7 @@ const EXT_TO_MEDIA_MIME: Readonly<Record<string, string>> = {
  *
  * agy 1.5.1 之前只对 Zed 等白名单客户端开放非 Gemini 模型（T3 Code 同样按
  * `OPEN_MODEL_ACCESS_RELEASE = 1.5.1` 判断），此时伪装成 `zed/0.0.0` 才能看到全部模型；
- * 1.5.1 起所有客户端一视同仁，如实上报 KeyCode 即可。
+ * 1.5.1 起所有客户端一视同仁，如实上报 Apsis 即可。
  */
 export function buildAgyClientInfo(
   agyVersion: string | null,
@@ -1017,7 +1017,7 @@ export function buildAgyClientInfo(
   if (!agyVersion || compareVersions(agyVersion, AGY_OPEN_MODEL_ACCESS_VERSION) < 0) {
     return { name: "zed", version: "0.0.0" };
   }
-  return { name: "keycode", title: "KeyCode", version: keycodeVersion };
+  return { name: "apsis", title: "Apsis", version: keycodeVersion };
 }
 
 /** 从 `initialize` 响应解析 `agentCapabilities.promptCapabilities`（兼容驼峰与蛇形键）。 */

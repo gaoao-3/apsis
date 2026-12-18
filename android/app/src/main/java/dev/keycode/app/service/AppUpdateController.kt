@@ -159,7 +159,7 @@ sealed class AppUpdateState {
 }
 
 /**
- * KeyCode Android 应用内更新控制器（参考 Kettu AppUpdateController）：
+ * Apsis Android 应用内更新控制器（参考 Kettu AppUpdateController）：
  * - 对接 GitHub Releases (`gaoao-3/apsis`)，自动 6 小时节流或手动触发检查；
  * - 流式下载 APK 并实时回报进度，若有 SHA256SUMS 资产则自动校验；
  * - 自动引导未知来源安装权限，并在返回前台时自动续拉系统安装器。
@@ -203,10 +203,15 @@ class AppUpdateController(
                 if (!updatesDir.exists()) return@runCatching
                 val current = BuildConfig.VERSION_NAME
                 updatesDir.listFiles()?.forEach { file ->
+                    val prefix = when {
+                        file.name.startsWith("Apsis-") -> "Apsis-"
+                        file.name.startsWith("KeyCode-") -> "KeyCode-"
+                        else -> null
+                    }
                     if (file.name.endsWith(".part")) {
                         file.delete()
-                    } else if (file.name.startsWith("KeyCode-") && file.name.endsWith(".apk")) {
-                        val ver = file.name.removePrefix("KeyCode-").removeSuffix(".apk")
+                    } else if (prefix != null && file.name.endsWith(".apk")) {
+                        val ver = file.name.removePrefix(prefix).removeSuffix(".apk")
                         if (!AppUpdateHelper.isNewer(ver, current)) {
                             file.delete()
                         }
@@ -294,7 +299,7 @@ class AppUpdateController(
         activeJob?.cancel()
         _dialogVisible.value = true
         activeJob = scope.launch {
-            val targetApk = File(updatesDir, "KeyCode-${release.version}.apk")
+            val targetApk = File(updatesDir, "Apsis-${release.version}.apk")
             val expectedSha = release.sha256 ?: withContext(Dispatchers.IO) { fetchSha256IfAvailable(release) }
 
             val cachedOk = withContext(Dispatchers.IO) {
@@ -317,12 +322,12 @@ class AppUpdateController(
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     updatesDir.mkdirs()
-                    val partFile = File(updatesDir, "KeyCode-${release.version}.apk.part")
+                    val partFile = File(updatesDir, "Apsis-${release.version}.apk.part")
                     if (partFile.exists()) partFile.delete()
 
                     val req = Request.Builder()
                         .url(release.apkUrl)
-                        .header("User-Agent", "KeyCode-Android/${BuildConfig.VERSION_NAME}")
+                        .header("User-Agent", "Apsis-Android/${BuildConfig.VERSION_NAME}")
                         .get()
                         .build()
 
@@ -458,7 +463,7 @@ class AppUpdateController(
         val req = Request.Builder()
             .url(releasesApiUrl)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "KeyCode-Android/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "Apsis-Android/${BuildConfig.VERSION_NAME}")
             .header("Cache-Control", "no-cache")
             .get()
             .build()
@@ -476,7 +481,7 @@ class AppUpdateController(
         return runCatching {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "KeyCode-Android/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", "Apsis-Android/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->

@@ -882,7 +882,7 @@ fun HostFleetSheet(
                                 manualCode = c
                             }
                         },
-                        label = { Text("粘贴配对链接（keycode://...，可选）") },
+                        label = { Text("粘贴配对链接（apsis://...，可选）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

@@ -1,5 +1,5 @@
 [Unit]
-Description=KeyCode Daemon Service
+Description=Apsis Daemon Service
 After=network.target
 
 [Service]

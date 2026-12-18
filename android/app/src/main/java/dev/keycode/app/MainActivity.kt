@@ -61,6 +61,7 @@ import dev.keycode.app.ui.theme.KeyCodeMotionScheduler
 import dev.keycode.app.ui.theme.KeyCodeTheme
 import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionTokens
+import java.net.URLDecoder
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -146,16 +147,14 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(deepLink, state.preferences.credentials) {
                 val uriStr = deepLink ?: return@LaunchedEffect
                 if (state.preferences.credentials == null) return@LaunchedEffect
+                val threadId = ApsisDeepLinkParser.parseThreadId(uriStr)
                 when {
-                    uriStr.startsWith("keycode://threads/", ignoreCase = true) -> {
-                        val threadId = uriStr.removePrefix("keycode://threads/").substringBefore('?')
-                        if (threadId.isNotBlank()) {
-                            pendingDeepLink.value = null
-                            store.requestOpenThreadInShell(threadId)
-                            navController.popBackStack("home", inclusive = false)
-                        }
+                    threadId != null -> {
+                        pendingDeepLink.value = null
+                        store.requestOpenThreadInShell(threadId)
+                        navController.popBackStack("home", inclusive = false)
                     }
-                    uriStr.startsWith("keycode://new-session", ignoreCase = true) -> {
+                    ApsisDeepLinkParser.isNewSession(uriStr) -> {
                         pendingDeepLink.value = null
                         store.requestOpenNewSessionInShell()
                         navController.popBackStack("home", inclusive = false)
@@ -586,5 +585,49 @@ class MainActivity : ComponentActivity() {
         frameMetricsThread?.quitSafely()
         frameMetricsThread = null
         super.onDestroy()
+    }
+}
+
+/** 统一解析深链并双兼容 `apsis://` 与旧版 `keycode://`。 */
+internal object ApsisDeepLinkParser {
+    private val THREAD_PREFIXES = listOf("apsis://threads/", "keycode://threads/")
+    private val NEW_SESSION_PREFIXES = listOf("apsis://new-session", "keycode://new-session")
+    private val SCHEME_PREFIXES = listOf("apsis://", "keycode://")
+
+    fun parseThreadId(uriStr: String?): String? {
+        val clean = uriStr?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val prefix = THREAD_PREFIXES.firstOrNull { clean.startsWith(it, ignoreCase = true) } ?: return null
+        val rawId = clean.substring(prefix.length).substringBefore('?').substringBefore('#').trim()
+        if (rawId.isEmpty()) return null
+        val decoded = runCatching { URLDecoder.decode(rawId.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawId)
+        return decoded.trim().takeIf { it.isNotEmpty() }
+    }
+
+    fun isNewSession(uriStr: String?): Boolean {
+        val clean = uriStr?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val prefix = NEW_SESSION_PREFIXES.firstOrNull { clean.startsWith(it, ignoreCase = true) } ?: return false
+        val rest = clean.substring(prefix.length)
+        return rest.isEmpty() || rest.startsWith("?") || rest.startsWith("#") || rest.startsWith("/")
+    }
+
+    fun parsePairingInput(raw: String): Pair<String, String>? {
+        val trimmed = raw.trim()
+        if (SCHEME_PREFIXES.none { trimmed.startsWith(it, ignoreCase = true) }) return null
+        val query = trimmed.substringAfter('?', "").substringBefore('#')
+        if (query.isEmpty()) return null
+        var url = ""
+        var code = ""
+        for (part in query.split('&')) {
+            val idx = part.indexOf('=')
+            if (idx <= 0) continue
+            val key = part.substring(0, idx)
+            val rawVal = part.substring(idx + 1)
+            val value = runCatching { URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal).trim()
+            when (key) {
+                "url" -> if (url.isEmpty()) url = value
+                "code" -> if (code.isEmpty()) code = value
+            }
+        }
+        return if (url.isNotEmpty() && code.isNotEmpty()) url to code else null
     }
 }

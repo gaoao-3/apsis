@@ -87,6 +87,7 @@ import type { SseHub, ThreadStreamEvent } from "./sse.ts";
 import { TerminalService } from "./terminal/TerminalService.ts";
 import { MAX_THEME_UPLOAD_BYTES, ThemeCatalogService } from "./themes/ThemeCatalogService.ts";
 import type { ThreadTitleService } from "./titles/ThreadTitleService.ts";
+import { WebParseError, parseWebPage } from "./web/webParserService.ts";
 import type {
   ChannelConfig,
   ChannelDriverId,
@@ -1534,6 +1535,36 @@ export function createApiRouter(ctx: AppContext): Hono {
       ? rawUrl.pathname.slice(prefix.length) || "/"
       : "/";
     return handlePreviewProxy(c, restPath);
+  });
+
+  // --- Web Page Reader / Parser ---
+
+  app.post("/api/web/parse", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      url?: unknown;
+      html?: unknown;
+      maxChars?: unknown;
+    };
+    const url = typeof body.url === "string" ? body.url : "";
+    const html = typeof body.html === "string" ? body.html : undefined;
+    const maxChars = typeof body.maxChars === "number" ? body.maxChars : undefined;
+    try {
+      const page = await parseWebPage({
+        url,
+        html,
+        maxChars,
+        selfPort: ctx.config.port,
+      });
+      return c.json(page);
+    } catch (err) {
+      if (err instanceof WebParseError) {
+        return c.json({ error: err.message }, err.status as 400 | 403 | 413 | 415 | 502 | 504);
+      }
+      return c.json(
+        { error: err instanceof Error ? err.message : "网页解析失败" },
+        502,
+      );
+    }
   });
 
   // --- Host folder browser & projects ---

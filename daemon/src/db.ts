@@ -199,7 +199,7 @@ function mapChannelRow(row: ChannelRow): ChannelRecord {
     config: parseJsonSafe<ChannelConfig>(row.config_json, {}),
     capabilities: parseJsonSafe<ChannelCapabilities>(row.capabilities_json, {
       streaming: true,
-      steering: driver === "pi",
+      steering: driver === "pi" || driver === "agy",
       compact: driver === "pi" || driver === "agy",
       multiAccount: false,
       apiProviders: driver === "pi",

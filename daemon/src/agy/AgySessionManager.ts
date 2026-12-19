@@ -209,6 +209,31 @@ interface AcpToolCall {
   readonly _meta?: Readonly<Record<string, unknown>>;
 }
 
+interface AcpPromptSlot {
+  readonly seq: number;
+  readonly isSteer: boolean;
+  readonly promise: Promise<AcpPromptResult>;
+  settled: boolean;
+}
+
+/** 合并被 steer 切分的多个 `session/prompt` 回包 usage（累加所有有限非负数键）。 */
+export function mergeAcpUsageRecords(
+  base: Record<string, number> | null | undefined,
+  incoming: Record<string, number> | null | undefined,
+): Record<string, number> | null {
+  const merged: Record<string, number> = {};
+  let hasAny = false;
+  for (const source of [base, incoming]) {
+    if (!source) continue;
+    for (const [key, rawValue] of Object.entries(source)) {
+      if (typeof rawValue !== "number" || !Number.isFinite(rawValue) || rawValue < 0) continue;
+      merged[key] = (merged[key] ?? 0) + rawValue;
+      hasAny = true;
+    }
+  }
+  return hasAny ? merged : null;
+}
+
 interface ActiveTurn {
   readonly messageId: string;
   text: string;
@@ -225,6 +250,18 @@ interface ActiveTurn {
   /** session/prompt 已返回但后台工具尚未结束时，先保存结果并继续等工具。 */
   promptCompleted: boolean;
   promptUsage: Record<string, number> | null;
+  /** 本回合内递增的 prompt 序号；steer 会递增序号并接管回合完成归属。 */
+  promptSeq?: number;
+  /** 本回合挂接的所有 `session/prompt` 槽位（按 seq 顺序），用于 steer 失败时回退归属。 */
+  promptSlots?: AcpPromptSlot[];
+  /** 被 steer 提前让位的旧 `session/prompt` 返回的阶段性 usage 累加。 */
+  steeredUsage?: Record<string, number> | null;
+  /** 本回合的本地轨迹失败监视器（由最新接管的 prompt 在真正结束时检查）。 */
+  turnOutcome?: ReturnType<typeof watchAgyTurnOutcome>;
+  /** steer 发生在已有正文后，下一个正文分片前插入段落分隔。 */
+  needsParagraphBreak?: boolean;
+  /** steer 发生在已有思考后，下一个思考分片前插入分隔线。 */
+  needsThinkingBreak?: boolean;
   contextUsed: number;
   contextWindow: number;
 }
@@ -1340,7 +1377,7 @@ interface SessionSetupResult {
   };
 }
 
-/** ACP 不支持 steering，跑着时的消息先排队，当前回合完成后自动按序发出。 */
+/** 显式 follow_up、运行中斜杠命令或旧版 agy 不支持 steering 时的待发队列。 */
 interface QueuedPrompt {
   readonly text: string;
   readonly media?: readonly AcpPromptMediaBlock[];
@@ -1372,6 +1409,10 @@ interface ManagedAgySession {
   activeTurn: ActiveTurn | null;
   /** 当前在途的 `session/prompt` Promise，用于 cancel 后等待上一轮收口。 */
   inFlightPrompt?: Promise<unknown> | null;
+  /** 当前进程所有未结算的 `session/prompt` Promise（含 steering 并发请求）。 */
+  inFlightPrompts?: Set<Promise<unknown>>;
+  /** 该进程是否支持运行中 steering；仅当对端拒绝并发 steer 且原 prompt 仍在途时降级为 false。 */
+  steeringSupported?: boolean;
   /** `abortThread` 发完 `session/cancel` 后的短暂收口等待句柄。 */
   cancelWaitPromise?: Promise<void> | null;
   models: readonly AgyModel[];
@@ -2915,6 +2956,8 @@ export class AgySessionManager {
       lastActivityAt: Date.now(),
       activeTurn: null,
       inFlightPrompt: null,
+      inFlightPrompts: new Set(),
+      steeringSupported: true,
       cancelWaitPromise: null,
       models: [],
       promptCapabilities: DEFAULT_ACP_PROMPT_CAPABILITIES,
@@ -3424,15 +3467,54 @@ export class AgySessionManager {
     });
 
     if (managed.activeTurn) {
-      // ACP 没有 steering：跑着的时候先排队，当前回合结束后由 drainQueue 发出。
+      const canSteer =
+        input.mode !== "follow_up" &&
+        !trimmedText.startsWith("/") &&
+        managed.steeringSupported !== false &&
+        !managed.activeTurn.promptCompleted &&
+        Boolean(managed.sessionId) &&
+        Boolean(managed.inFlightPrompt);
+      if (canSteer) {
+        this.steerTurn(managed, payload);
+        return { disposition: "steered", message: userMsg };
+      }
       managed.queue.push(payload);
-      this.db.updateThread(threadId, { status: "running", lastError: null });
-      this.broadcastShellSnapshot();
+      if (managed.pendingPermissions.size === 0 && managed.pendingElicitations.size === 0) {
+        this.db.updateThread(threadId, { status: "running", lastError: null });
+        this.broadcastShellSnapshot();
+      }
       return { disposition: "queued", message: userMsg };
     }
 
     this.startTurn(managed, payload);
     return { disposition: "started", message: userMsg };
+  }
+
+  private sendAcpPrompt(
+    managed: ManagedAgySession,
+    sessionId: string,
+    input: QueuedPrompt,
+  ): Promise<AcpPromptResult> {
+    return managed.runtime
+      ? managed.runtime.prompt({
+          sessionId,
+          text: input.text,
+          media: input.media,
+          images: input.images,
+          timeoutMs: PROMPT_TIMEOUT_MS,
+        })
+      : managed.proc.request<AcpPromptResult>(
+          "session/prompt",
+          {
+            sessionId,
+            prompt: buildPromptBlocks({
+              text: input.text,
+              media: input.media,
+              images: input.images,
+            }),
+          },
+          PROMPT_TIMEOUT_MS,
+        );
   }
 
   /** 发起一轮 ACP 回合。 */
@@ -3442,7 +3524,14 @@ export class AgySessionManager {
     this.broadcastShellSnapshot();
 
     managed.settledExternally = false;
+    const promptSessionId = managed.sessionId;
+    if (!promptSessionId) throw new Error("会话尚未建立");
     const previousStats = this.db.getContextStats(threadId);
+    const turnOutcome = watchAgyTurnOutcome(
+      managed.homePath ?? null,
+      promptSessionId,
+      managed.profileDir ?? null,
+    );
     const turn: ActiveTurn = {
       messageId: crypto.randomUUID(),
       text: "",
@@ -3454,6 +3543,10 @@ export class AgySessionManager {
       usage: null,
       promptCompleted: false,
       promptUsage: null,
+      promptSeq: 1,
+      promptSlots: [],
+      steeredUsage: null,
+      turnOutcome,
       contextUsed: previousStats.contextTokens,
       contextWindow:
         previousStats.contextWindow ||
@@ -3464,43 +3557,67 @@ export class AgySessionManager {
     };
     managed.activeTurn = turn;
 
+    this.attachPromptToTurn(managed, turn, input, false);
+  }
+
+  /** 在当前活跃回合内发送并发 `session/prompt` 实现 ACP steering（插话纠偏）。 */
+  private steerTurn(managed: ManagedAgySession, input: QueuedPrompt): void {
+    const turn = managed.activeTurn;
+    if (!turn || !managed.sessionId) return;
+    if (turn.text.length > 0) turn.needsParagraphBreak = true;
+    if (turn.thinking.length > 0) turn.needsThinkingBreak = true;
+    turn.promptSeq = (turn.promptSeq ?? 1) + 1;
+    managed.lastActivityAt = Date.now();
+    if (managed.pendingPermissions.size === 0 && managed.pendingElicitations.size === 0) {
+      this.db.updateThread(managed.threadId, { status: "running", lastError: null });
+      this.broadcastShellSnapshot();
+    }
+    this.attachPromptToTurn(managed, turn, input, true);
+  }
+
+  /**
+   * 挂接一个 `session/prompt` 到当前回合：
+   * - `agy acp` 收到并发 steer 后会让旧 prompt 提前返回 `end_turn` 并携带阶段性 usage；
+   * - 仅最新 `promptSeq` 拥有回合完成权，旧 prompt 只累加 usage 后静默让位；
+   * - 若 steer 请求本身被旧版/异常进程拒绝且仍有在途 prompt，则把归属回退并降级入队。
+   */
+  private attachPromptToTurn(
+    managed: ManagedAgySession,
+    turn: ActiveTurn,
+    input: QueuedPrompt,
+    isSteer: boolean,
+  ): void {
+    const threadId = managed.threadId;
     const promptSessionId = managed.sessionId;
     if (!promptSessionId) throw new Error("会话尚未建立");
-    const turnOutcome = watchAgyTurnOutcome(
-      managed.homePath ?? null,
-      promptSessionId,
-      managed.profileDir ?? null,
-    );
-    const promptRequest: Promise<AcpPromptResult> = managed.runtime
-      ? managed.runtime.prompt({
-          sessionId: promptSessionId,
-          text: input.text,
-          media: input.media,
-          images: input.images,
-          timeoutMs: PROMPT_TIMEOUT_MS,
-        })
-      : managed.proc.request<AcpPromptResult>(
-          "session/prompt",
-          {
-            sessionId: promptSessionId,
-            prompt: buildPromptBlocks({
-              text: input.text,
-              media: input.media,
-              images: input.images,
-            }),
-          },
-          PROMPT_TIMEOUT_MS,
-        );
+    const mySeq = turn.promptSeq ?? 1;
+    const promptRequest = this.sendAcpPrompt(managed, promptSessionId, input);
+    const slot: AcpPromptSlot = {
+      seq: mySeq,
+      isSteer,
+      promise: promptRequest,
+      settled: false,
+    };
+    (turn.promptSlots ??= []).push(slot);
     managed.inFlightPrompt = promptRequest;
+    (managed.inFlightPrompts ??= new Set()).add(promptRequest);
 
     void promptRequest
       .then((result) => {
+        slot.settled = true;
         // 用 turn 引用身份判定归属：即使外部中断/收尾后立刻起了下一轮，旧回合迟到的回包也不能误伤新回合。
         if (managed.activeTurn !== turn || managed.settledExternally) return;
+        if ((turn.promptSeq ?? mySeq) !== mySeq) {
+          // 已被更新的 steer 接管：累计阶段性 usage，绝不提前提交回合或出队。
+          turn.steeredUsage = mergeAcpUsageRecords(turn.steeredUsage, result?.usage ?? null);
+          managed.lastActivityAt = Date.now();
+          return;
+        }
+        const totalUsage = mergeAcpUsageRecords(turn.steeredUsage, result?.usage ?? null);
         const stopReason = typeof result?.stopReason === "string" ? result.stopReason.trim().toLowerCase() : "";
         if (stopReason === "cancelled" || stopReason === "canceled") {
           managed.queue.length = 0;
-          this.finishTurn(managed, result?.usage ?? null, "回合已取消");
+          this.finishTurn(managed, totalUsage, "回合已取消");
           this.db.updateThread(threadId, { status: "interrupted", lastError: null });
           this.broadcastShellSnapshot();
           managed.lastActivityAt = Date.now();
@@ -3509,21 +3626,21 @@ export class AgySessionManager {
         if (stopReason === "error") {
           const errorMsg = "Antigravity 因上游错误中止了本轮回复";
           managed.queue.length = 0;
-          this.finishTurn(managed, result?.usage ?? null, errorMsg);
+          this.finishTurn(managed, totalUsage, errorMsg);
           this.db.updateThread(threadId, { status: "error", lastError: errorMsg });
           this.broadcastShellSnapshot();
           this.emitSettled(threadId, "failed", errorMsg);
           managed.lastActivityAt = Date.now();
           return;
         }
-        const silentFailure = turnOutcome.check(result?.stopReason);
+        const silentFailure = turn.turnOutcome?.check(result?.stopReason) ?? null;
         if (silentFailure) {
           const errorMsg = formatAgyTurnFailureMessage(silentFailure);
           managed.queue.length = 0;
           if (isAccountDisabledError(silentFailure.message) || isAccountDisabledError(turn.text)) {
             this.health.mark(managed.accountId, "disabled", errorMsg.slice(0, 300));
           }
-          this.finishTurn(managed, result?.usage ?? null, errorMsg);
+          this.finishTurn(managed, totalUsage, errorMsg);
           if (silentFailure.threadBroken) {
             const recoverySeed =
               this.db.getContextSeed(threadId) ??
@@ -3554,12 +3671,30 @@ export class AgySessionManager {
         // agy 可能先让 prompt 返回、把长命令留作后台任务。只要还有 running 工具，
         // 就不能提交回合或触发 drainQueue，否则 Android 端会提前看到“仍在运行”的假完成。
         turn.promptCompleted = true;
-        turn.promptUsage = result?.usage ?? null;
+        turn.promptUsage = totalUsage;
         this.finishPromptWhenReady(managed);
       })
       .catch((error: unknown) => {
+        slot.settled = true;
         if (managed.activeTurn !== turn || managed.settledExternally) return;
         const message = error instanceof Error ? error.message : String(error);
+        const liveSlot =
+          [...(turn.promptSlots ?? [])].reverse().find((candidate) => !candidate.settled) ?? null;
+        if (isSteer && liveSlot && !managed.proc.isClosed) {
+          if ((turn.promptSeq ?? mySeq) === mySeq) {
+            turn.promptSeq = liveSlot.seq;
+            managed.inFlightPrompt = liveSlot.promise;
+          }
+          managed.queue.push(input);
+          if (!isAcpSignInRequiredError(error) && !isAccountDisabledError(message)) {
+            managed.steeringSupported = false;
+          }
+          console.warn(
+            `[AgySessionManager] steering 失败，已回退排队等待当前回合结束 (${threadId}): ${message}`,
+          );
+          return;
+        }
+        if ((turn.promptSeq ?? mySeq) !== mySeq) return;
         managed.queue.length = 0;
         if (managed.profileDir && isAcpSignInRequiredError(error)) {
           this.managedAuth.markAuthRequired(message);
@@ -3567,13 +3702,14 @@ export class AgySessionManager {
         if (isAccountDisabledError(message)) {
           this.health.mark(managed.accountId, "disabled", message);
         }
-        this.finishTurn(managed, null, message);
+        this.finishTurn(managed, turn.steeredUsage ?? null, message);
         this.db.updateThread(threadId, { status: "error", lastError: message });
         this.broadcastShellSnapshot();
         this.emitSettled(threadId, "failed", message);
         managed.lastActivityAt = Date.now();
       })
       .finally(() => {
+        managed.inFlightPrompts?.delete(promptRequest);
         if (managed.inFlightPrompt === promptRequest) {
           managed.inFlightPrompt = null;
         }
@@ -3625,7 +3761,16 @@ export class AgySessionManager {
       payload: { threadId, request: null },
     });
     managed.queue.length = 0;
-    const pendingPrompt = managed.inFlightPrompt ?? null;
+    const unsettledPrompts =
+      managed.inFlightPrompts && managed.inFlightPrompts.size > 0
+        ? [...managed.inFlightPrompts]
+        : managed.inFlightPrompt
+          ? [managed.inFlightPrompt]
+          : [];
+    const pendingPrompt =
+      unsettledPrompts.length > 1
+        ? Promise.allSettled(unsettledPrompts)
+        : (unsettledPrompts[0] ?? null);
     if (managed.sessionId) {
       if (managed.runtime) managed.runtime.cancel(managed.sessionId);
       else managed.proc.notify("session/cancel", { sessionId: managed.sessionId });
@@ -4160,6 +4305,12 @@ export class AgySessionManager {
     if (kind === "agent_message_chunk") {
       const text = chunkText(update.content);
       if (turn && text) {
+        if (turn.needsParagraphBreak) {
+          turn.needsParagraphBreak = false;
+          if (turn.text.length > 0 && !turn.text.endsWith("\n\n")) {
+            turn.text += turn.text.endsWith("\n") ? "\n" : "\n\n";
+          }
+        }
         turn.text += text;
         this.scheduleStreamFlush(managed);
       }
@@ -4169,6 +4320,12 @@ export class AgySessionManager {
     if (kind === "agent_thought_chunk") {
       const text = chunkText(update.content);
       if (turn && text) {
+        if (turn.needsThinkingBreak) {
+          turn.needsThinkingBreak = false;
+          if (turn.thinking.length > 0) {
+            turn.thinking += "\n\n---\n\n";
+          }
+        }
         turn.thinking += text;
         this.scheduleStreamFlush(managed);
       }

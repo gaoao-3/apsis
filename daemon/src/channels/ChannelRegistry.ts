@@ -17,7 +17,7 @@ export function getDriverCapabilities(driver: ChannelDriverId): ChannelCapabilit
   if (driver === "agy") {
     return {
       streaming: true,
-      steering: false,
+      steering: true,
       compact: true,
       multiAccount: false,
       apiProviders: false,

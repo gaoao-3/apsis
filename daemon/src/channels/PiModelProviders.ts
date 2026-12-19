@@ -53,6 +53,16 @@ export interface TestPiProviderInput {
   readonly headers?: Readonly<Record<string, string>>;
 }
 
+export interface PiProviderInferenceConfig {
+  readonly id: string;
+  readonly api: string;
+  readonly baseUrl: string;
+  readonly apiKey: string | null;
+  readonly authHeader: boolean;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly models: readonly PiModelEntry[];
+}
+
 export function resolvePiAgentDir(overrideDir?: string): string {
   if (overrideDir?.trim()) return path.resolve(overrideDir.trim());
   const envDir = process.env.PI_CODING_AGENT_DIR?.trim();
@@ -266,6 +276,51 @@ export class PiModelProviderStore {
     const raw = file.providers?.[id];
     if (!raw) return null;
     return toSummary(id, raw, this.readAuthMap());
+  }
+
+  getAuthCredential(id: string): string | null {
+    const authEntry = this.readAuthMap()[id];
+    if (!authEntry || typeof authEntry !== "object") return null;
+    for (const key of ["key", "apiKey", "access", "token"]) {
+      const val = authEntry[key];
+      if (typeof val === "string" && val.trim().length > 0) {
+        return val.trim();
+      }
+    }
+    return null;
+  }
+
+  getProviderInferenceConfig(id: string): PiProviderInferenceConfig | null {
+    const file = this.readModelsFile();
+    const raw = file.providers?.[id];
+    if (!raw) return null;
+    const baseUrl = (raw.baseUrl?.trim() || "").replace(/\/+$/, "");
+    if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return null;
+
+    const resolved = resolveKeyValue(raw.apiKey);
+    const apiKey = resolved.error ? null : (resolved.value ?? this.getAuthCredential(id));
+    const models: PiModelEntry[] = Array.isArray(raw.models)
+      ? raw.models
+          .filter((m) => m && typeof m.id === "string" && m.id.trim().length > 0)
+          .map((m) => ({
+            id: m.id,
+            ...(m.name ? { name: m.name } : {}),
+            ...(m.reasoning !== undefined ? { reasoning: Boolean(m.reasoning) } : {}),
+            ...(Array.isArray(m.input) ? { input: m.input } : {}),
+            ...(typeof m.contextWindow === "number" ? { contextWindow: m.contextWindow } : {}),
+            ...(typeof m.maxTokens === "number" ? { maxTokens: m.maxTokens } : {}),
+          }))
+      : [];
+
+    return {
+      id,
+      api: (raw.api?.trim() || "openai-completions").toLowerCase(),
+      baseUrl,
+      apiKey,
+      authHeader: Boolean(raw.authHeader),
+      headers: raw.headers ?? {},
+      models,
+    };
   }
 
   upsertProvider(input: UpsertPiProviderInput): PiModelProviderSummary {

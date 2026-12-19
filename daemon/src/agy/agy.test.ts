@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { removeTempDirAsync, writeFakeNodeBin, writeFakeNodeWrapper } from "../testUtils.ts";
 
 import { AcpJsonRpcError, AgyAcpProcess, sanitizeAcpStderrExcerpt } from "./AgyAcpProcess.ts";
 import {
@@ -1375,14 +1377,14 @@ test("buildAgyPromptPayload 按协商能力封装 image/audio/pdf/video 并在�
     });
     assert.deepEqual(full.media[2], {
       type: "resource_link",
-      uri: `file://${path.resolve(pdfPath)}`,
+      uri: pathToFileURL(path.resolve(pdfPath)).href,
       name: "report.pdf",
       mimeType: "application/pdf",
       size: 8,
     });
     assert.deepEqual(full.media[3], {
       type: "resource_link",
-      uri: `file://${path.resolve(videoPath)}`,
+      uri: pathToFileURL(path.resolve(videoPath)).href,
       name: "demo.mp4",
       mimeType: "video/mp4",
       size: 8,
@@ -1390,7 +1392,7 @@ test("buildAgyPromptPayload 按协商能力封装 image/audio/pdf/video 并在�
     assert.deepEqual(full.media[4], {
       type: "resource",
       resource: {
-        uri: `file://${path.resolve(txtPath)}`,
+        uri: pathToFileURL(path.resolve(txtPath)).href,
         mimeType: "text/plain",
         text: "plain text",
       },
@@ -1462,11 +1464,10 @@ test("buildAgyPromptPayload 按协商能力封装 image/audio/pdf/video 并在�
 test("AgySessionManager.sendMessage 协商 initialize 能力后发送 audio/pdf/video 多模态 prompt", async () => {
   const { dir, cleanup } = makeAccountsDir();
   const capturedPath = path.join(dir, "captured-prompt.json");
-  const fakeAgyScript = path.join(dir, "fake-agy.mjs");
-  fs.writeFileSync(
-    fakeAgyScript,
-    `#!/usr/bin/env node
-import fs from "node:fs";
+  const fakeAgyScript = writeFakeNodeBin(
+    dir,
+    "fake-agy",
+    `import fs from "node:fs";
 import readline from "node:readline";
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -1505,7 +1506,6 @@ rl.on("line", (line) => {
   }
 });
 `,
-    { mode: 0o755 },
   );
 
   const testCtx = makeTestManager({ agyBin: fakeAgyScript });
@@ -1559,21 +1559,22 @@ rl.on("line", (line) => {
     });
     assert.deepEqual(captured.prompt[2], {
       type: "resource_link",
-      uri: `file://${path.resolve(pdfFile)}`,
+      uri: pathToFileURL(path.resolve(pdfFile)).href,
       name: "doc.pdf",
       mimeType: "application/pdf",
       size: 8,
     });
     assert.deepEqual(captured.prompt[3], {
       type: "resource_link",
-      uri: `file://${path.resolve(videoFile)}`,
+      uri: pathToFileURL(path.resolve(videoFile)).href,
       name: "clip.mp4",
       mimeType: "video/mp4",
       size: 9,
     });
   } finally {
-    testCtx.cleanup();
-    cleanup();
+    testCtx.manager.shutdown();
+    await removeTempDirAsync(testCtx.dir);
+    await removeTempDirAsync(dir);
   }
 });
 
@@ -1870,11 +1871,10 @@ test("isStandaloneDisabledReplyText 与 isQuotaBlockedError 精确识别独立�
 
 test("startTurn 遇到独立 ToS 封号文本回复时标记 disabled，resolveDefaultAccountId 自动跳过受限号", async () => {
   const { dir, cleanup: cleanScriptDir } = makeAccountsDir();
-  const fakeAgyScript = path.join(dir, "fake-agy-tos.mjs");
-  fs.writeFileSync(
-    fakeAgyScript,
-    `#!${process.execPath}
-import readline from "node:readline";
+  const fakeAgyScript = writeFakeNodeBin(
+    dir,
+    "fake-agy-tos",
+    `import readline from "node:readline";
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
   if (!line.trim()) return;
@@ -1906,7 +1906,6 @@ rl.on("line", (line) => {
   }
 });
 `,
-    { mode: 0o755 },
   );
 
   const testCtx = makeTestManager({ agyBin: fakeAgyScript });
@@ -1945,19 +1944,19 @@ rl.on("line", (line) => {
     // 默认账号自动避开已被标记 disabled 的 acct-alpha，回退到 acct-beta
     assert.equal(testCtx.manager.getDefaultAccountId(), "acct-beta");
   } finally {
-    testCtx.cleanup();
-    cleanScriptDir();
+    testCtx.manager.shutdown();
+    await removeTempDirAsync(testCtx.dir);
+    await removeTempDirAsync(dir);
   }
 });
 
 test("listModels 跳过受限账号、具备 singleflight 并发去重，且后台刷新跳过 403 账号", async () => {
   const { dir, cleanup: cleanScriptDir } = makeAccountsDir();
   const callsLog = path.join(dir, "models-calls.jsonl");
-  const fakeAgyScript = path.join(dir, "fake-agy-models.mjs");
-  fs.writeFileSync(
-    fakeAgyScript,
-    `#!${process.execPath}
-import fs from "node:fs";
+  const fakeAgyScript = writeFakeNodeBin(
+    dir,
+    "fake-agy-models",
+    `import fs from "node:fs";
 import path from "node:path";
 const args = process.argv.slice(2);
 const home = process.env.HOME || "";
@@ -1969,7 +1968,6 @@ if (args[0] === "models") {
   }, 80);
 }
 `,
-    { mode: 0o755 },
   );
 
   const testCtx = makeTestManager({ agyBin: fakeAgyScript });
@@ -2041,11 +2039,10 @@ test("AgyAcpProcess 保留脱敏 stderr 尾部摘录，并在 onRequest 抛错�
 
   const { dir, cleanup } = makeAccountsDir();
   const capturedPath = path.join(dir, "rpc-error-response.json");
-  const script = path.join(dir, "fake-rpc-err.mjs");
-  fs.writeFileSync(
-    script,
-    `#!/usr/bin/env node
-import fs from "node:fs";
+  const script = writeFakeNodeBin(
+    dir,
+    "fake-rpc-err",
+    `import fs from "node:fs";
 import readline from "node:readline";
 
 process.stderr.write("boot failed: Bearer super_secret_token_value_999\\n");
@@ -2064,7 +2061,6 @@ rl.on("line", (line) => {
   }
 });
 `,
-    { mode: 0o755 },
   );
 
   try {
@@ -2491,15 +2487,23 @@ test("AgySessionManager 默认优先使用已安装的托管版 agy_acp_server.p
     const capturedPath = path.join(testCtx.dir, "managed-e2e.json");
     const runtimeDir = path.join(testCtx.dir, "antigravity", "runtime", "1.4.5");
     fs.mkdirSync(runtimeDir, { recursive: true });
-    const fakePar = path.join(runtimeDir, "agy_acp_server.par");
-    const fakeParScript = path.join(runtimeDir, "fake-managed.mjs");
-    const fakeHarness = path.join(runtimeDir, "localharness_external");
-    fs.writeFileSync(fakeHarness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    fs.writeFileSync(
-      fakePar,
-      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeParScript)} "$@"\n`,
-      { mode: 0o755 },
+    const fakePar = path.join(
+      runtimeDir,
+      process.platform === "win32" ? "agy_acp_server.cmd" : "agy_acp_server.par",
     );
+    const fakeParScript = path.join(runtimeDir, "fake-managed.mjs");
+    const fakeHarness = path.join(
+      runtimeDir,
+      process.platform === "win32" ? "localharness_external.exe" : "localharness_external",
+    );
+    fs.writeFileSync(fakeHarness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFakeNodeWrapper(fakePar, fakeParScript);
+    if (process.platform === "win32") {
+      fs.writeFileSync(
+        path.join(testCtx.dir, "antigravity", "runtime", "active.json"),
+        JSON.stringify({ version: "1.4.5", executableName: "agy_acp_server.cmd" }),
+      );
+    }
     fs.writeFileSync(
       fakeParScript,
       `import fs from "node:fs";
@@ -2583,7 +2587,8 @@ rl.on("line", (line) => {
     assert.deepEqual(meta?.antigravity?.disabledTools, ["run_workflow"]);
     assert.ok(meta?.antigravity?.systemPrompt?.append);
   } finally {
-    testCtx.cleanup();
+    testCtx.manager.shutdown();
+    await removeTempDirAsync(testCtx.dir);
   }
 });
 
@@ -2658,8 +2663,16 @@ test("AgySessionManager 消费 ACP compaction_update/compaction_summary_chunk �
     // 2. 托管版手动 compactThread：跳过 CLI，直接浓缩历史消息写入 contextSeed、重置 agySessionId 并落系统提示
     const runtimeDir = path.join(dir, "antigravity", "runtime", "1.4.5");
     fs.mkdirSync(runtimeDir, { recursive: true });
-    fs.writeFileSync(path.join(runtimeDir, "agy_acp_server.par"), "#!/bin/sh\n", { mode: 0o755 });
-    fs.writeFileSync(path.join(runtimeDir, "localharness_external"), "#!/bin/sh\n", { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(runtimeDir, process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par"),
+      "#!/bin/sh\n",
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(runtimeDir, process.platform === "win32" ? "localharness_external.exe" : "localharness_external"),
+      "#!/bin/sh\n",
+      { mode: 0o755 },
+    );
 
     db.updateThread(thread.id, { agySessionId: "s-old-managed" });
     db.appendMessage({
@@ -2739,15 +2752,23 @@ test("AgySessionManager 托管版 isAvailable、分组模型 ACP 探针与托管
 
     const binDir = path.join(dir, "antigravity", "runtime", "1.4.5");
     fs.mkdirSync(binDir, { recursive: true });
-    const fakeServer = path.join(binDir, "agy_acp_server.par");
-    const fakeScript = path.join(binDir, "probe-server.mjs");
-    const fakeHarness = path.join(binDir, "localharness_external");
-    fs.writeFileSync(fakeHarness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    fs.writeFileSync(
-      fakeServer,
-      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeScript)} "$@"\n`,
-      { mode: 0o755 },
+    const fakeServer = path.join(
+      binDir,
+      process.platform === "win32" ? "agy_acp_server.cmd" : "agy_acp_server.par",
     );
+    const fakeScript = path.join(binDir, "probe-server.mjs");
+    const fakeHarness = path.join(
+      binDir,
+      process.platform === "win32" ? "localharness_external.exe" : "localharness_external",
+    );
+    fs.writeFileSync(fakeHarness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFakeNodeWrapper(fakeServer, fakeScript);
+    if (process.platform === "win32") {
+      fs.writeFileSync(
+        path.join(dir, "antigravity", "runtime", "active.json"),
+        JSON.stringify({ version: "1.4.5", executableName: "agy_acp_server.cmd" }),
+      );
+    }
     const probeSid = "12345678-1234-4123-8123-1234567890ab";
     fs.writeFileSync(
       fakeScript,
@@ -2827,7 +2848,8 @@ rl.on("line", (line) => {
     const probeDb = path.join(manager.managedRuntime.acpDir, "conversations", `${probeSid}.db`);
     assert.equal(fs.existsSync(probeDb), false);
   } finally {
-    cleanup();
+    manager.shutdown();
+    await removeTempDirAsync(dir);
   }
 });
 

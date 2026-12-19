@@ -29,18 +29,26 @@ import {
   discardFileChanges,
   getGitStatus,
   getWorkingTreeDiff,
+  isManagedWorktreePath,
   listBranches,
   listStashes,
   listWorktrees,
   mergeWorktreeBranch,
+  normalizePathForCompare,
   pullChanges,
   pushChanges,
   removeWorktree,
+  sameResolvedPath,
   stageFileChanges,
   stageHunkPatch,
   stashPop,
   stashPush,
 } from "./git/GitService.ts";
+import {
+  loadRepoWorktreeConfig,
+  normalizeBranchNamingStrategy,
+  normalizeSubmodulePolicy,
+} from "./git/worktreeExtras.ts";
 import type { ChannelRegistry } from "./channels/ChannelRegistry.ts";
 import type { PiModelProviderStore } from "./channels/PiModelProviders.ts";
 import type { EngineRouter } from "./engines.ts";
@@ -78,13 +86,18 @@ import type { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
 import { TerminalService } from "./terminal/TerminalService.ts";
 import { MAX_THEME_UPLOAD_BYTES, ThemeCatalogService } from "./themes/ThemeCatalogService.ts";
+import type { ThreadTitleService } from "./titles/ThreadTitleService.ts";
 import type {
   ChannelConfig,
   ChannelDriverId,
+  GitWorktreeItem,
   PiModelEntry,
   ThinkingLevel,
   ThreadDetail,
   ThreadSummary,
+  WorktreeBranchNamingStrategy,
+  WorktreeOperationMeta,
+  WorktreeSubmodulePolicy,
 } from "./types.ts";
 import type { WsHub } from "./ws.ts";
 
@@ -113,6 +126,7 @@ export interface AppContext {
   readonly agentUpdater?: AgentUpdateService;
   readonly piPackages?: PiPackagesService;
   readonly themeCatalog?: ThemeCatalogService;
+  readonly titleService?: ThreadTitleService;
   readonly environmentId: string;
   /** 仅限本机 Agent 子进程调用 /api/artifacts* 的最小权限临时令牌。 */
   readonly localArtifactToken?: string;
@@ -407,6 +421,65 @@ export function createApiRouter(ctx: AppContext): Hono {
       channels: ctx.channels.listChannels(),
       piProviders: ctx.providers.listProviders(),
       harnessModels: ctx.engines.listHarnessModels(),
+      titleNaming: ctx.titleService?.getSettings() ?? {
+        mode: "smart",
+        channelId: null,
+        provider: null,
+        modelId: null,
+        customPrompt: null,
+      },
+      titleCandidateModels: ctx.titleService?.listCandidateModels() ?? [],
+    });
+  });
+
+  app.get("/api/settings/title-naming", async (c) => {
+    if (!ctx.titleService) {
+      return c.json({
+        settings: { mode: "smart", channelId: null, provider: null, modelId: null, customPrompt: null },
+        candidates: [],
+      });
+    }
+    const forceRefresh = c.req.query("refresh") === "1";
+    const hydrate = c.req.query("hydrate") === "1";
+    const candidates =
+      forceRefresh || hydrate
+        ? await ctx.titleService.refreshCandidateModels(forceRefresh)
+        : ctx.titleService.listCandidateModels();
+    return c.json({
+      settings: ctx.titleService.getSettings(),
+      candidates,
+    });
+  });
+
+  app.put("/api/settings/title-naming", async (c) => {
+    if (!ctx.titleService) {
+      return c.json({ error: "标题命名服务未初始化" }, 503);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      mode?: string;
+      channelId?: string | null;
+      provider?: string | null;
+      modelId?: string | null;
+      customPrompt?: string | null;
+    };
+    if (
+      body.mode !== undefined &&
+      body.mode !== "smart" &&
+      body.mode !== "model" &&
+      body.mode !== "manual"
+    ) {
+      return c.json({ error: "mode 必须是 smart / model / manual" }, 400);
+    }
+    const settings = ctx.titleService.updateSettings({
+      mode: body.mode,
+      channelId: body.channelId,
+      provider: body.provider,
+      modelId: body.modelId,
+      customPrompt: body.customPrompt,
+    });
+    return c.json({
+      settings,
+      candidates: ctx.titleService.listCandidateModels(),
     });
   });
 
@@ -490,6 +563,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       apiKey?: string | null;
       gcpProject?: string;
       gcpLocation?: string;
+      orchestrator?: { planner?: string; executor?: string } | null;
     };
     const rt = ctx.engines.getAntigravityManagedRuntime();
     try {
@@ -1495,6 +1569,78 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json({ ok: true });
   });
 
+  async function buildEnrichedWorktrees(cwd: string): Promise<{
+    readonly isRepo: boolean;
+    readonly mainRoot: string | null;
+    readonly worktrees: GitWorktreeItem[];
+    readonly hasSetupScript: boolean;
+    readonly setupScriptPreview: string | null;
+    readonly repoSubmodulePolicy: WorktreeSubmodulePolicy | null;
+  }> {
+    const info = await listWorktrees(cwd);
+    const allThreads = ctx.db.listThreadSummaries(true);
+    const byPath = new Map<string, { id: string; title: string; isArchived: boolean; count: number }>();
+    for (const t of allThreads) {
+      const target = t.worktreePath || t.cwd;
+      const key = normalizePathForCompare(target);
+      const isArchived = t.archivedAt !== null;
+      const prev = byPath.get(key);
+      if (!prev) {
+        byPath.set(key, { id: t.id, title: t.title, isArchived, count: 1 });
+      } else {
+        const useCurrent = prev.isArchived && !isArchived;
+        byPath.set(key, {
+          id: useCurrent ? t.id : prev.id,
+          title: useCurrent ? t.title : prev.title,
+          isArchived: useCurrent ? isArchived : prev.isArchived,
+          count: prev.count + 1,
+        });
+      }
+    }
+    const worktrees: GitWorktreeItem[] = info.worktrees.map((w) => {
+      const key = normalizePathForCompare(w.path);
+      const linked = byPath.get(key);
+      return {
+        ...w,
+        isManaged: !w.isMain && isManagedWorktreePath(w.path, ctx.config.worktreesDir),
+        threadId: linked?.id ?? null,
+        threadTitle: linked?.title ?? null,
+        linkedThreadCount: linked?.count ?? 0,
+      };
+    });
+    const repoCfg = info.mainRoot ? loadRepoWorktreeConfig(info.mainRoot) : null;
+    const setupScriptPreview =
+      repoCfg && repoCfg.setupCommands.length > 0 ? repoCfg.setupCommands.join(" && ") : null;
+    return {
+      isRepo: info.isRepo,
+      mainRoot: info.mainRoot,
+      worktrees,
+      hasSetupScript: Boolean(setupScriptPreview),
+      setupScriptPreview,
+      repoSubmodulePolicy: repoCfg?.submodules ?? null,
+    };
+  }
+
+  app.get("/api/projects/:id/git/worktree-options", async (c) => {
+    const project = ctx.db.getProject(c.req.param("id"));
+    if (!project) return c.json({ error: "项目不存在" }, 404);
+    const [wtInfo, branches, status] = await Promise.all([
+      buildEnrichedWorktrees(project.rootPath),
+      listBranches(project.rootPath),
+      getGitStatus(project.rootPath),
+    ]);
+    return c.json({
+      isRepo: wtInfo.isRepo,
+      mainRoot: wtInfo.mainRoot,
+      currentBranch: status.branch,
+      branches,
+      worktrees: wtInfo.worktrees,
+      hasSetupScript: wtInfo.hasSetupScript,
+      setupScriptPreview: wtInfo.setupScriptPreview,
+      repoSubmodulePolicy: wtInfo.repoSubmodulePolicy,
+    });
+  });
+
   // --- Threads ---
 
   app.post("/api/threads", async (c) => {
@@ -1502,8 +1648,15 @@ export function createApiRouter(ctx: AppContext): Hono {
       projectId?: string | null;
       title?: string;
       cwd?: string;
+      createWorktree?: boolean;
       createWorktreeBranch?: string | null;
-      baseRef?: string;
+      baseRef?: string | null;
+      startFromOrigin?: boolean;
+      submodulePolicy?: WorktreeSubmodulePolicy;
+      branchNamingStrategy?: WorktreeBranchNamingStrategy;
+      branchPrefix?: string | null;
+      runSetupScript?: boolean;
+      attachWorktreePath?: string | null;
       provider?: string | null;
       modelId?: string | null;
       thinkingLevel?: ThinkingLevel;
@@ -1536,19 +1689,39 @@ export function createApiRouter(ctx: AppContext): Hono {
     let cwd = body.cwd?.trim() || project?.rootPath || os.homedir();
     let worktreePath: string | null = null;
     let branch: string | null = null;
+    let worktreeMeta: WorktreeOperationMeta | undefined;
 
     if (!fs.existsSync(cwd)) {
       return c.json({ error: "工作目录不存在" }, 400);
     }
 
     const tempId = crypto.randomUUID();
-    if (body.createWorktreeBranch?.trim()) {
+    if (body.attachWorktreePath?.trim()) {
+      const wtInfo = await listWorktrees(cwd);
+      const matched = wtInfo.worktrees.find((w) =>
+        sameResolvedPath(w.path, body.attachWorktreePath!.trim()),
+      );
+      if (!matched) {
+        return c.json({ error: "指定的 Worktree 不属于当前仓库" }, 400);
+      }
+      cwd = matched.path;
+      worktreePath = matched.isMain ? null : matched.path;
+      branch = matched.branch;
+    } else if (body.createWorktree === true || body.createWorktreeBranch?.trim()) {
       const wt = await createWorktree({
         repoCwd: cwd,
         worktreesBaseDir: ctx.config.worktreesDir,
         threadId: tempId,
-        branchName: body.createWorktreeBranch.trim(),
-        baseRef: body.baseRef,
+        branchName: body.createWorktreeBranch?.trim() || undefined,
+        baseRef: body.baseRef?.trim() || undefined,
+        startFromOrigin: typeof body.startFromOrigin === "boolean" ? body.startFromOrigin : undefined,
+        submodulePolicy: normalizeSubmodulePolicy(body.submodulePolicy) ?? undefined,
+        branchNamingStrategy: body.branchNamingStrategy
+          ? normalizeBranchNamingStrategy(body.branchNamingStrategy)
+          : undefined,
+        branchPrefix: body.branchPrefix ?? null,
+        branchHint: body.title ?? null,
+        runSetupScript: body.runSetupScript,
       });
       if (!wt.ok) {
         return c.json({ error: wt.error }, 400);
@@ -1556,6 +1729,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       worktreePath = wt.worktreePath;
       branch = wt.branch;
       cwd = wt.worktreePath;
+      worktreeMeta = wt.meta;
     } else {
       const git = await getGitStatus(cwd);
       branch = git.branch;
@@ -1606,7 +1780,7 @@ export function createApiRouter(ctx: AppContext): Hono {
       payload: { threads: ctx.db.listThreadSummaries(false) },
     });
 
-    return c.json({ thread });
+    return c.json({ thread, ...(worktreeMeta ? { worktreeMeta } : {}) });
   });
 
   app.get("/api/threads/:id", (c) => {
@@ -1820,17 +1994,83 @@ export function createApiRouter(ctx: AppContext): Hono {
     return c.json({ thread: updated });
   });
 
-  app.delete("/api/threads/:id", (c) => {
+  app.post("/api/threads/:id/title/summarize", async (c) => {
     const id = c.req.param("id");
+    if (!ctx.titleService) {
+      return c.json({ error: "标题命名服务未初始化" }, 503);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      channelId?: string | null;
+      provider?: string | null;
+      modelId?: string | null;
+      mode?: string | null;
+      dryRun?: boolean;
+    };
+    try {
+      const requestedMode = body.mode === "smart" || body.mode === "model" ? body.mode : null;
+      const result = await ctx.titleService.summarizeThread(id, {
+        channelId: body.channelId,
+        provider: body.provider,
+        modelId: body.modelId,
+        mode: requestedMode,
+        dryRun: body.dryRun,
+      });
+      return c.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "总结标题失败";
+      return c.json({ error: message }, message.includes("不存在") ? 404 : 400);
+    }
+  });
+
+  app.delete("/api/threads/:id", async (c) => {
+    const id = c.req.param("id");
+    const existing = ctx.db.getThreadSummary(id);
+    const removeWt = c.req.query("removeWorktree") === "1";
+    const force = c.req.query("force") === "1";
+    const deleteBranch = c.req.query("deleteBranch") === "1";
+
     ctx.engines.disposeSession(id);
     ctx.engines.revokeAgyTools(id);
     ctx.db.deleteThread(id);
     ctx.sseHub.clearThread(id);
+
+    let worktreeRemoved = false;
+    let branchDeleted = false;
+    let worktreeError: string | undefined;
+    if (removeWt && existing?.worktreePath) {
+      const sharedWithOther = ctx.db
+        .listThreadSummaries(true)
+        .some((t) => sameResolvedPath(t.worktreePath || t.cwd, existing.worktreePath!));
+      if (sharedWithOther) {
+        worktreeError = "仍有其他会话使用该 Worktree，已保留目录";
+      } else {
+        const res = await removeWorktree({
+          repoCwd: existing.worktreePath,
+          worktreePath: existing.worktreePath,
+          worktreesBaseDir: ctx.config.worktreesDir,
+          force,
+          deleteBranch,
+          branchName: existing.branch,
+        });
+        if (res.ok) {
+          worktreeRemoved = true;
+          branchDeleted = res.branchDeleted;
+        } else {
+          worktreeError = res.error;
+        }
+      }
+    }
+
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
       payload: { threads: ctx.db.listThreadSummaries(false) },
     });
-    return c.json({ ok: true });
+    return c.json({
+      ok: true,
+      worktreeRemoved,
+      branchDeleted,
+      ...(worktreeError ? { worktreeError } : {}),
+    });
   });
 
   // --- Messaging & Session Controls ---
@@ -2319,15 +2559,61 @@ export function createApiRouter(ctx: AppContext): Hono {
     const thread = ctx.db.getThreadSummary(id);
     if (!thread) return c.json({ error: "会话不存在" }, 404);
     const body = (await c.req.json().catch(() => ({}))) as {
-      branchName?: string;
-      baseRef?: string;
+      branchName?: string | null;
+      baseRef?: string | null;
+      startFromOrigin?: boolean;
+      submodulePolicy?: WorktreeSubmodulePolicy;
+      branchNamingStrategy?: WorktreeBranchNamingStrategy;
+      branchPrefix?: string | null;
+      runSetupScript?: boolean;
+      carryUncommittedChanges?: boolean;
+      attachWorktreePath?: string | null;
     };
+    const activeCwd = thread.worktreePath || thread.cwd;
+
+    if (body.attachWorktreePath?.trim()) {
+      const wtInfo = await listWorktrees(activeCwd);
+      const matched = wtInfo.worktrees.find((w) =>
+        sameResolvedPath(w.path, body.attachWorktreePath!.trim()),
+      );
+      if (!matched) {
+        return c.json({ error: "指定的 Worktree 不属于当前仓库" }, 400);
+      }
+      ctx.engines.disposeSession(id);
+      ctx.db.updateThread(id, {
+        cwd: matched.path,
+        worktreePath: matched.isMain ? null : matched.path,
+        branch: matched.branch,
+      });
+      const updated = ctx.db.getThreadSummary(id)!;
+      ctx.wsHub.broadcastAll({
+        type: "shell.snapshot",
+        payload: { threads: ctx.db.listThreadSummaries(false) },
+      });
+      if (ctx.sseHub.listenerCount(id) > 0) {
+        ctx.sseHub.publish(id, {
+          type: "thread.updated",
+          payload: { threadId: id, thread: updated },
+        });
+      }
+      return c.json({ thread: updated });
+    }
+
     const res = await createWorktree({
-      repoCwd: thread.cwd,
+      repoCwd: activeCwd,
       worktreesBaseDir: ctx.config.worktreesDir,
       threadId: id,
-      branchName: body.branchName ?? "",
-      baseRef: body.baseRef,
+      branchName: body.branchName?.trim() || undefined,
+      baseRef: body.baseRef?.trim() || undefined,
+      startFromOrigin: typeof body.startFromOrigin === "boolean" ? body.startFromOrigin : undefined,
+      submodulePolicy: normalizeSubmodulePolicy(body.submodulePolicy) ?? undefined,
+      branchNamingStrategy: body.branchNamingStrategy
+        ? normalizeBranchNamingStrategy(body.branchNamingStrategy)
+        : undefined,
+      branchPrefix: body.branchPrefix ?? null,
+      branchHint: thread.title,
+      runSetupScript: body.runSetupScript,
+      carryUncommittedChanges: body.carryUncommittedChanges === true,
     });
     if (!res.ok) return c.json({ error: res.error }, 400);
 
@@ -2337,11 +2623,18 @@ export function createApiRouter(ctx: AppContext): Hono {
       worktreePath: res.worktreePath,
       branch: res.branch,
     });
+    const updated = ctx.db.getThreadSummary(id)!;
     ctx.wsHub.broadcastAll({
       type: "shell.snapshot",
       payload: { threads: ctx.db.listThreadSummaries(false) },
     });
-    return c.json({ thread: ctx.db.getThreadSummary(id) });
+    if (ctx.sseHub.listenerCount(id) > 0) {
+      ctx.sseHub.publish(id, {
+        type: "thread.updated",
+        payload: { threadId: id, thread: updated },
+      });
+    }
+    return c.json({ thread: updated, worktreeMeta: res.meta });
   });
 
   app.post("/api/threads/:id/git/commit", async (c) => {
@@ -2482,37 +2775,18 @@ export function createApiRouter(ctx: AppContext): Hono {
     const thread = ctx.db.getThreadSummary(c.req.param("id"));
     if (!thread) return c.json({ error: "会话不存在" }, 404);
     const cwd = thread.worktreePath || thread.cwd;
-    const info = await listWorktrees(cwd);
-    const allThreads = ctx.db.listThreadSummaries(true);
-    const byPath = new Map<string, { id: string; title: string }>();
-    for (const t of allThreads) {
-      const target = t.worktreePath || t.cwd;
-      try {
-        const real = fs.realpathSync(target);
-        if (!byPath.has(real)) byPath.set(real, { id: t.id, title: t.title });
-      } catch {
-        const resolved = path.resolve(target);
-        if (!byPath.has(resolved)) byPath.set(resolved, { id: t.id, title: t.title });
-      }
-    }
-    const worktrees = info.worktrees.map((w) => {
-      let key = path.resolve(w.path);
-      try {
-        key = fs.realpathSync(w.path);
-      } catch {
-        // fallback to resolved
-      }
-      const linked = byPath.get(key);
-      return {
-        ...w,
-        threadId: linked?.id ?? null,
-        threadTitle: linked?.title ?? null,
-      };
-    });
+    const [wtInfo, branches] = await Promise.all([
+      buildEnrichedWorktrees(cwd),
+      listBranches(cwd),
+    ]);
     return c.json({
-      isRepo: info.isRepo,
-      mainRoot: info.mainRoot,
-      worktrees,
+      isRepo: wtInfo.isRepo,
+      mainRoot: wtInfo.mainRoot,
+      worktrees: wtInfo.worktrees,
+      branches,
+      hasSetupScript: wtInfo.hasSetupScript,
+      setupScriptPreview: wtInfo.setupScriptPreview,
+      repoSubmodulePolicy: wtInfo.repoSubmodulePolicy,
     });
   });
 
@@ -2554,9 +2828,8 @@ export function createApiRouter(ctx: AppContext): Hono {
     if (!res.ok) return c.json({ error: res.error }, 400);
 
     // 若有会话仍绑定到被移除的 Worktree，自动安全回退到主工作区
-    const removedNorm = path.resolve(res.removedPath);
     for (const t of ctx.db.listThreadSummaries(true)) {
-      if (t.worktreePath && path.resolve(t.worktreePath) === removedNorm) {
+      if (t.worktreePath && sameResolvedPath(t.worktreePath, res.removedPath)) {
         ctx.engines.disposeSession(t.id);
         ctx.db.updateThread(t.id, {
           cwd: res.mainRoot,
@@ -3048,6 +3321,11 @@ export function createApiRouter(ctx: AppContext): Hono {
       createWorktree?: boolean;
       branchName?: string | null;
       baseRef?: string | null;
+      startFromOrigin?: boolean;
+      submodulePolicy?: WorktreeSubmodulePolicy;
+      branchNamingStrategy?: WorktreeBranchNamingStrategy;
+      branchPrefix?: string | null;
+      runSetupScript?: boolean;
     };
     try {
       const result = await forkThread(ctx.db, {
@@ -3058,6 +3336,13 @@ export function createApiRouter(ctx: AppContext): Hono {
         worktreesBaseDir: ctx.config.worktreesDir,
         branchName: body.branchName ?? null,
         baseRef: body.baseRef ?? null,
+        startFromOrigin: typeof body.startFromOrigin === "boolean" ? body.startFromOrigin : undefined,
+        submodulePolicy: normalizeSubmodulePolicy(body.submodulePolicy) ?? undefined,
+        branchNamingStrategy: body.branchNamingStrategy
+          ? normalizeBranchNamingStrategy(body.branchNamingStrategy)
+          : undefined,
+        branchPrefix: body.branchPrefix ?? null,
+        runSetupScript: body.runSetupScript,
         nativeFork: async (sourceThreadId, targetCwd) =>
           ctx.engines.forkAgyNativeSession(sourceThreadId, targetCwd),
       });

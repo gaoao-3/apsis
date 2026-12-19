@@ -2,7 +2,12 @@ import crypto from "node:crypto";
 import type { KeyCodeDatabase } from "../db.ts";
 import { buildContextSeed } from "../engines.ts";
 import { createWorktree } from "../git/GitService.ts";
-import type { ThreadSummary } from "../types.ts";
+import type {
+  ThreadSummary,
+  WorktreeBranchNamingStrategy,
+  WorktreeOperationMeta,
+  WorktreeSubmodulePolicy,
+} from "../types.ts";
 
 export interface ForkThreadInput {
   readonly sourceThreadId: string;
@@ -12,6 +17,11 @@ export interface ForkThreadInput {
   readonly worktreesBaseDir?: string;
   readonly branchName?: string | null;
   readonly baseRef?: string | null;
+  readonly startFromOrigin?: boolean;
+  readonly submodulePolicy?: WorktreeSubmodulePolicy;
+  readonly branchNamingStrategy?: WorktreeBranchNamingStrategy;
+  readonly branchPrefix?: string | null;
+  readonly runSetupScript?: boolean;
   /**
    * 可选：ACP 原生 `session/fork` 回调。返回新的 agySessionId 时，新线程会直接
    * resume 这个会话（保留 agy 的 continuation key），不再生成预算化 contextSeed；
@@ -27,6 +37,7 @@ export interface ForkThreadResult {
   readonly upToMessageId: string | null;
   /** 是否走了 agy 的原生 session/fork（便于日志与测试观察）。 */
   readonly nativeForked: boolean;
+  readonly worktreeMeta?: WorktreeOperationMeta;
 }
 
 /**
@@ -48,6 +59,7 @@ export async function forkThread(
   let targetCwd = source.cwd;
   let targetWorktreePath: string | null = source.worktreePath;
   let targetBranch: string | null = source.branch;
+  let worktreeMeta: WorktreeOperationMeta | undefined;
 
   const newThreadId = crypto.randomUUID();
   if (input.createWorktree) {
@@ -56,13 +68,21 @@ export async function forkThread(
     }
     const rawBranch =
       input.branchName?.trim() ||
-      `fork-${new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 12)}`;
+      (input.branchNamingStrategy
+        ? undefined
+        : `fork-${new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 12)}`);
     const wt = await createWorktree({
       repoCwd: source.worktreePath || source.cwd,
       worktreesBaseDir: input.worktreesBaseDir,
       threadId: newThreadId,
       branchName: rawBranch,
       baseRef: input.baseRef?.trim() || undefined,
+      startFromOrigin: input.startFromOrigin,
+      submodulePolicy: input.submodulePolicy,
+      branchNamingStrategy: input.branchNamingStrategy,
+      branchPrefix: input.branchPrefix,
+      branchHint: input.title?.trim() || source.title,
+      runSetupScript: input.runSetupScript,
     });
     if (!wt.ok) {
       throw new Error(wt.error);
@@ -70,6 +90,7 @@ export async function forkThread(
     targetCwd = wt.worktreePath;
     targetWorktreePath = wt.worktreePath;
     targetBranch = wt.branch;
+    worktreeMeta = wt.meta;
   }
 
   const baseTitle = source.title.replace(/\s*\(分叉(?:\s*\d+)?\)\s*$/, "").trim() || "新会话";
@@ -126,6 +147,7 @@ export async function forkThread(
       sourceThreadId: source.id,
       upToMessageId: input.upToMessageId?.trim() || null,
       nativeForked: nativeSessionId !== null,
+      ...(worktreeMeta ? { worktreeMeta } : {}),
     };
   } catch (err) {
     db.deleteThread(forked.id);

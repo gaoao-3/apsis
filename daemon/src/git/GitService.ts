@@ -1,7 +1,19 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import type {
+  WorktreeBranchNamingStrategy,
+  WorktreeOperationMeta,
+  WorktreeSubmodulePolicy,
+} from "../types.ts";
+import {
+  loadRepoWorktreeConfig,
+  normalizeSubmodulePolicy,
+  runWorktreeSetupScript,
+  suggestWorktreeBranchName,
+} from "./worktreeExtras.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -35,12 +47,17 @@ export interface GitDiffFile {
 async function runGit(
   cwd: string,
   args: readonly string[],
+  options?: {
+    readonly timeoutMs?: number;
+    readonly env?: NodeJS.ProcessEnv;
+  },
 ): Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }> {
   try {
     const { stdout, stderr } = await execFileAsync("git", [...args], {
       cwd,
+      timeout: options?.timeoutMs,
       maxBuffer: 10 * 1024 * 1024,
-      env: { ...process.env, LC_ALL: "C" },
+      env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", ...options?.env },
     });
     return { ok: true, stdout, stderr };
   } catch (error) {
@@ -259,40 +276,316 @@ export async function getWorkingTreeDiff(cwd: string): Promise<GitDiffFile[]> {
   return files;
 }
 
+async function resolveWorktreeBaseRef(
+  repoRoot: string,
+  requestedBase?: string,
+  startFromOrigin?: boolean,
+): Promise<{ readonly ref: string; readonly startedFromOrigin: boolean }> {
+  const explicit = requestedBase?.trim();
+  if (!startFromOrigin) {
+    return { ref: explicit || "HEAD", startedFromOrigin: false };
+  }
+
+  let localBase = explicit && explicit !== "HEAD" ? explicit : "";
+  if (!localBase) {
+    const headRes = await runGit(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const current = headRes.ok ? headRes.stdout.trim() : "";
+    if (!current || current === "HEAD") {
+      return { ref: "HEAD", startedFromOrigin: false };
+    }
+    localBase = current;
+  }
+
+  if (localBase.startsWith("origin/")) {
+    const remoteBranch = localBase.slice("origin/".length);
+    if (remoteBranch) {
+      await runGit(
+        repoRoot,
+        ["fetch", "--no-tags", "--quiet", "origin", remoteBranch],
+        { timeoutMs: 15_000 },
+      );
+    }
+    const verify = await runGit(repoRoot, ["rev-parse", "--verify", "--quiet", localBase]);
+    if (verify.ok) {
+      return { ref: localBase, startedFromOrigin: true };
+    }
+    return { ref: "HEAD", startedFromOrigin: false };
+  }
+
+  const upstreamRes = await runGit(repoRoot, [
+    "rev-parse",
+    "--abbrev-ref",
+    "--symbolic-full-name",
+    `${localBase}@{u}`,
+  ]);
+  const upstream = upstreamRes.ok ? upstreamRes.stdout.trim() : "";
+  const slashIdx = upstream.indexOf("/");
+  if (upstream && slashIdx > 0) {
+    const remote = upstream.slice(0, slashIdx);
+    const remoteBranch = upstream.slice(slashIdx + 1);
+    if (remote && remoteBranch) {
+      await runGit(
+        repoRoot,
+        ["fetch", "--no-tags", "--quiet", remote, remoteBranch],
+        { timeoutMs: 15_000 },
+      );
+      const verifyUpstream = await runGit(repoRoot, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        upstream,
+      ]);
+      if (verifyUpstream.ok) {
+        return { ref: upstream, startedFromOrigin: true };
+      }
+    }
+  }
+
+  const originUrl = await runGit(repoRoot, ["remote", "get-url", "origin"]);
+  if (originUrl.ok) {
+    await runGit(
+      repoRoot,
+      ["fetch", "--no-tags", "--quiet", "origin", localBase],
+      { timeoutMs: 15_000 },
+    );
+    const originRef = `origin/${localBase}`;
+    const verifyOrigin = await runGit(repoRoot, ["rev-parse", "--verify", "--quiet", originRef]);
+    if (verifyOrigin.ok) {
+      return { ref: originRef, startedFromOrigin: true };
+    }
+  }
+
+  const verifyLocal = await runGit(repoRoot, ["rev-parse", "--verify", "--quiet", localBase]);
+  return {
+    ref: verifyLocal.ok ? localBase : "HEAD",
+    startedFromOrigin: false,
+  };
+}
+
+async function findStashRefBySha(cwd: string, sha: string): Promise<string | null> {
+  if (!sha) return null;
+  const listRes = await runGit(cwd, ["stash", "list", "--format=%gd\t%H"]);
+  if (!listRes.ok) return null;
+  for (const line of listRes.stdout.split(/\r?\n/)) {
+    const [ref = "", hash = ""] = line.split("\t");
+    if (hash.trim() === sha && /^stash@\{\d+\}$/.test(ref.trim())) {
+      return ref.trim();
+    }
+  }
+  return null;
+}
+
+async function transferUncommittedChangesToWorktree(
+  sourceCwd: string,
+  targetWorktreePath: string,
+  marker: string,
+): Promise<{ readonly transferred: boolean; readonly ok: boolean; readonly error?: string }> {
+  const statusRes = await runGit(sourceCwd, ["status", "--porcelain=v1"]);
+  if (!statusRes.ok) {
+    return { transferred: false, ok: false, error: statusRes.stderr.trim() || "读取原工作区状态失败" };
+  }
+  if (!statusRes.stdout.trim()) {
+    return { transferred: false, ok: true };
+  }
+
+  const pushRes = await runGit(sourceCwd, ["stash", "push", "--include-untracked", "-m", marker]);
+  if (!pushRes.ok) {
+    return {
+      transferred: false,
+      ok: false,
+      error: pushRes.stderr.trim() || pushRes.stdout.trim() || "暂存原工作区未提交改动失败",
+    };
+  }
+
+  const shaRes = await runGit(sourceCwd, ["rev-parse", "--verify", "stash@{0}"]);
+  const stashSha = shaRes.ok ? shaRes.stdout.trim() : "";
+  if (!stashSha) {
+    return { transferred: false, ok: false, error: "无法定位临时暂存记录" };
+  }
+
+  let applied = (await runGit(targetWorktreePath, ["stash", "apply", "--index", stashSha])).ok;
+  if (!applied) {
+    await runGit(targetWorktreePath, ["reset", "--hard", "HEAD"]);
+    await runGit(targetWorktreePath, ["clean", "-fd"]);
+    applied = (await runGit(targetWorktreePath, ["stash", "apply", stashSha])).ok;
+  }
+
+  const matchedRef = await findStashRefBySha(sourceCwd, stashSha);
+  if (applied) {
+    if (matchedRef) {
+      await runGit(sourceCwd, ["stash", "drop", matchedRef]);
+    }
+    return { transferred: true, ok: true };
+  }
+
+  await runGit(targetWorktreePath, ["reset", "--hard", "HEAD"]);
+  await runGit(targetWorktreePath, ["clean", "-fd"]);
+  if (matchedRef) {
+    const popIdx = await runGit(sourceCwd, ["stash", "pop", "--index", matchedRef]);
+    if (!popIdx.ok) {
+      const popPlain = await runGit(sourceCwd, ["stash", "pop", matchedRef]);
+      if (!popPlain.ok) {
+        await runGit(sourceCwd, ["stash", "apply", matchedRef]);
+      }
+    }
+  }
+  return {
+    transferred: false,
+    ok: false,
+    error: "转移未提交改动到新 Worktree 时发生冲突，改动已安全保留在原工作区",
+  };
+}
+
 export async function createWorktree(input: {
   readonly repoCwd: string;
   readonly worktreesBaseDir: string;
   readonly threadId: string;
-  readonly branchName: string;
+  readonly branchName?: string | null;
   readonly baseRef?: string;
-}): Promise<{ readonly ok: true; readonly worktreePath: string; readonly branch: string } | { readonly ok: false; readonly error: string }> {
-  const cleanBranch = input.branchName.trim();
-  if (!cleanBranch || cleanBranch.startsWith("-") || /[\s~^:?*\[\\]/.test(cleanBranch)) {
-    return { ok: false, error: "分支名格式无效" };
-  }
+  readonly startFromOrigin?: boolean;
+  readonly submodulePolicy?: WorktreeSubmodulePolicy;
+  readonly branchNamingStrategy?: WorktreeBranchNamingStrategy;
+  readonly branchPrefix?: string | null;
+  readonly branchHint?: string | null;
+  readonly runSetupScript?: boolean;
+  readonly carryUncommittedChanges?: boolean;
+}): Promise<
+  | {
+      readonly ok: true;
+      readonly worktreePath: string;
+      readonly branch: string;
+      readonly meta: WorktreeOperationMeta;
+    }
+  | { readonly ok: false; readonly error: string }
+> {
   const rootRes = await runGit(input.repoCwd, ["rev-parse", "--show-toplevel"]);
   if (!rootRes.ok) {
     return { ok: false, error: "当前目录不是 Git 仓库" };
   }
   const repoRoot = rootRes.stdout.trim();
-  const safeFolder = `${path.basename(repoRoot)}-${input.threadId.slice(0, 8)}`;
-  const dest = path.join(input.worktreesBaseDir, safeFolder);
+  const repoConfig = loadRepoWorktreeConfig(repoRoot);
+
+  const requestedBranch = input.branchName?.trim() ?? "";
+  let cleanBranch =
+    requestedBranch ||
+    suggestWorktreeBranchName({
+      hint: input.branchHint,
+      strategy: input.branchNamingStrategy,
+      prefix: input.branchPrefix,
+    });
+  if (!isSafeGitRef(cleanBranch)) {
+    return { ok: false, error: "分支名格式无效" };
+  }
+
+  let branchExists = (
+    await runGit(repoRoot, ["show-ref", "--verify", "--", `refs/heads/${cleanBranch}`])
+  ).ok;
+  if (!requestedBranch && branchExists) {
+    cleanBranch = `${cleanBranch}-${crypto.randomBytes(2).toString("hex")}`.slice(0, 80);
+    branchExists = (
+      await runGit(repoRoot, ["show-ref", "--verify", "--", `refs/heads/${cleanBranch}`])
+    ).ok;
+  }
+
+  let safeFolder = `${path.basename(repoRoot)}-${input.threadId.slice(0, 8)}`;
+  let dest = path.join(input.worktreesBaseDir, safeFolder);
+  if (fs.existsSync(dest)) {
+    safeFolder = `${safeFolder}-${crypto.randomBytes(2).toString("hex")}`;
+    dest = path.join(input.worktreesBaseDir, safeFolder);
+  }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
 
-  const base = input.baseRef?.trim() || "HEAD";
-  if (base.startsWith("-") || /[\s~^:?*\[\\]/.test(base)) {
+  const requestedBase = input.baseRef?.trim() || repoConfig.baseRef || undefined;
+  if (requestedBase && requestedBase !== "HEAD" && !isSafeGitRef(requestedBase)) {
     return { ok: false, error: "基准引用名格式无效" };
   }
-  const branchExists = await runGit(repoRoot, ["show-ref", "--verify", "--", `refs/heads/${cleanBranch}`]);
-  const args = branchExists.ok
+  const startFromOrigin =
+    input.startFromOrigin ?? repoConfig.startFromOrigin ?? false;
+  const resolvedBase = branchExists
+    ? { ref: cleanBranch, startedFromOrigin: false }
+    : await resolveWorktreeBaseRef(repoRoot, requestedBase, startFromOrigin);
+  if (resolvedBase.ref !== "HEAD" && !isSafeGitRef(resolvedBase.ref)) {
+    return { ok: false, error: "基准引用名格式无效" };
+  }
+
+  const args = branchExists
     ? ["worktree", "add", "--", dest, cleanBranch]
-    : ["worktree", "add", "-b", cleanBranch, "--", dest, base];
+    : ["worktree", "add", "-b", cleanBranch, "--", dest, resolvedBase.ref];
 
   const res = await runGit(repoRoot, args);
   if (!res.ok) {
     return { ok: false, error: res.stderr.trim() || "创建 Worktree 失败" };
   }
-  return { ok: true, worktreePath: dest, branch: cleanBranch };
+
+  let transferredChanges = false;
+  if (input.carryUncommittedChanges === true) {
+    const transfer = await transferUncommittedChangesToWorktree(
+      input.repoCwd,
+      dest,
+      `apsis-handoff-${input.threadId.slice(0, 8)}`,
+    );
+    if (!transfer.ok) {
+      await runGit(repoRoot, ["worktree", "remove", "--force", "--", dest]);
+      await runGit(repoRoot, ["worktree", "prune"]);
+      if (!branchExists) {
+        await runGit(repoRoot, ["branch", "-D", "--", cleanBranch]);
+      }
+      return { ok: false, error: transfer.error ?? "转移未提交改动失败" };
+    }
+    transferredChanges = transfer.transferred;
+  }
+
+  let submodulesStatus: WorktreeOperationMeta["submodulesStatus"] = "not_needed";
+  let submodulesWarning: string | undefined;
+  const effectivePolicy =
+    (input.submodulePolicy ?? "inherit") === "inherit"
+      ? (repoConfig.submodules ?? "recursive")
+      : (normalizeSubmodulePolicy(input.submodulePolicy) ?? "recursive");
+  if (fs.existsSync(path.join(dest, ".gitmodules"))) {
+    if (effectivePolicy === "skip") {
+      submodulesStatus = "skipped";
+    } else {
+      const subArgs =
+        effectivePolicy === "top-level"
+          ? ["submodule", "update", "--init"]
+          : ["submodule", "update", "--init", "--recursive"];
+      const subRes = await runGit(dest, subArgs, { timeoutMs: 60_000 });
+      if (subRes.ok) {
+        submodulesStatus = "initialized";
+      } else {
+        submodulesStatus = "failed";
+        submodulesWarning =
+          subRes.stderr.trim().slice(0, 300) || "子模块初始化失败，可稍后手动执行 submodule update";
+      }
+    }
+  }
+
+  let setupScript: WorktreeOperationMeta["setupScript"];
+  if (input.runSetupScript !== false && repoConfig.setupCommands.length > 0) {
+    const wtInfo = await listWorktrees(repoRoot);
+    const mainRoot = wtInfo.mainRoot ?? repoRoot;
+    setupScript = await runWorktreeSetupScript({
+      worktreePath: dest,
+      mainRoot,
+      branch: cleanBranch,
+      baseRef: resolvedBase.ref,
+      commands: repoConfig.setupCommands,
+    });
+  }
+
+  return {
+    ok: true,
+    worktreePath: dest,
+    branch: cleanBranch,
+    meta: {
+      startedFromOrigin: resolvedBase.startedFromOrigin,
+      resolvedBaseRef: resolvedBase.ref,
+      submodulesStatus,
+      ...(submodulesWarning ? { submodulesWarning } : {}),
+      ...(setupScript ? { setupScript } : {}),
+      transferredChanges,
+    },
+  };
 }
 
 export async function commitChanges(input: {
@@ -547,6 +840,22 @@ function safeRealpath(target: string): string {
   }
 }
 
+export function normalizePathForCompare(target: string): string {
+  const real = safeRealpath(target);
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+
+export function sameResolvedPath(a: string, b: string): boolean {
+  return normalizePathForCompare(a) === normalizePathForCompare(b);
+}
+
+export function isManagedWorktreePath(worktreePath: string, worktreesBaseDir: string): boolean {
+  const normTarget = normalizePathForCompare(worktreePath);
+  const normBase = normalizePathForCompare(worktreesBaseDir);
+  const prefix = normBase.endsWith(path.sep) ? normBase : normBase + path.sep;
+  return normTarget.startsWith(prefix);
+}
+
 export async function listWorktrees(cwd: string): Promise<{
   readonly isRepo: boolean;
   readonly mainRoot: string | null;
@@ -729,18 +1038,15 @@ export async function removeWorktree(input: {
     return { ok: false, error: "当前目录不是 Git 仓库" };
   }
   const mainRoot = info.mainRoot;
-  const realMain = safeRealpath(mainRoot);
-  const realTarget = safeRealpath(rawTarget);
-  if (realTarget === realMain) {
+  if (sameResolvedPath(rawTarget, mainRoot)) {
     return { ok: false, error: "不能移除主仓库工作区" };
   }
 
-  const realBase = safeRealpath(input.worktreesBaseDir);
-  if (!realTarget.startsWith(realBase + path.sep)) {
+  if (!isManagedWorktreePath(rawTarget, input.worktreesBaseDir)) {
     return { ok: false, error: "拒绝移除非托管 Worktree 目录" };
   }
 
-  const matched = info.worktrees.find((w) => safeRealpath(w.path) === realTarget);
+  const matched = info.worktrees.find((w) => sameResolvedPath(w.path, rawTarget));
   if (!matched) {
     return { ok: false, error: "未在当前仓库找到对应的 Worktree" };
   }

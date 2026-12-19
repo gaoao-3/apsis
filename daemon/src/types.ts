@@ -409,3 +409,87 @@ export interface GitStashEntry {
   readonly summary: string;
   readonly relativeTime: string;
 }
+
+export type WorktreeSubmodulePolicy = "inherit" | "recursive" | "top-level" | "skip";
+
+export type WorktreeBranchNamingStrategy = "static" | "semantic" | "custom";
+
+export interface WorktreeSetupScriptResult {
+  readonly ran: boolean;
+  readonly ok: boolean;
+  readonly command: string;
+  readonly output?: string;
+  readonly error?: string;
+}
+
+export interface WorktreeOperationMeta {
+  readonly startedFromOrigin: boolean;
+  readonly resolvedBaseRef: string;
+  readonly submodulesStatus: "not_needed" | "initialized" | "skipped" | "failed";
+  readonly submodulesWarning?: string;
+  readonly setupScript?: WorktreeSetupScriptResult;
+  readonly transferredChanges: boolean;
+  readonly transferWarning?: string;
+}
+
+export interface GitWorktreeItem {
+  readonly path: string;
+  readonly head: string;
+  readonly branch: string | null;
+  readonly isMain: boolean;
+  readonly isBare: boolean;
+  readonly isDetached: boolean;
+  readonly isCurrent: boolean;
+  readonly isManaged: boolean;
+  readonly dirtyCount: number;
+  readonly locked: boolean;
+  readonly prunable: boolean;
+  readonly threadId: string | null;
+  readonly threadTitle: string | null;
+  readonly linkedThreadCount: number;
+}
+
+export interface ProjectWorktreeOptionsResponse {
+  readonly isRepo: boolean;
+  readonly mainRoot: string | null;
+  readonly currentBranch: string | null;
+  readonly branches: readonly string[];
+  readonly worktrees: readonly GitWorktreeItem[];
+  readonly hasSetupScript: boolean;
+  readonly setupScriptPreview: string | null;
+  readonly repoSubmodulePolicy: WorktreeSubmodulePolicy | null;
+}
+
+export type ThreadTitleNamingMode = "smart" | "model" | "manual";
+
+export interface ThreadTitleNamingSettings {
+  readonly mode: ThreadTitleNamingMode;
+  readonly channelId?: string | null;
+  readonly provider: string | null;
+  readonly modelId: string | null;
+  readonly customPrompt: string | null;
+}
+
+export type ThreadTitleCandidateSource =
+  | "pi-provider"
+  | "pi-catalog"
+  | "agy"
+  | "claude-cli"
+  | "codex-cli";
+
+export interface ThreadTitleCandidateModel {
+  readonly provider: string;
+  readonly modelId: string;
+  readonly name: string;
+  readonly source: ThreadTitleCandidateSource;
+  readonly channelId?: string | null;
+  readonly agentLabel?: string | null;
+  readonly recommended?: boolean;
+}
+
+export interface ThreadTitleSummarizeResult {
+  readonly title: string;
+  readonly source: "model" | "smart";
+  readonly modelUsed: string | null;
+  readonly fallbackReason?: string | null;
+}

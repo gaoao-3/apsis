@@ -9,6 +9,7 @@ import type { DaemonConfig } from "../config.ts";
 import { compareVersions } from "../update.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
+import { isPlaceholderThreadTitle } from "../titles/ThreadTitleService.ts";
 import type {
   AttachmentRef,
   LiveStreamState,
@@ -114,6 +115,7 @@ import {
   resolveEffectiveContextWindow,
 } from "../modelWindow.ts";
 import { inspectProcessTree } from "../processTree.ts";
+import { prepareCommandForSpawn } from "../platform.ts";
 
 function parsePositiveDurationMs(envValue: string | undefined, fallbackMs: number): number {
   const rawStr = envValue?.trim();
@@ -1897,6 +1899,7 @@ export class AgySessionManager {
     }
     if (
       normalized.startsWith("gemini-4-neon") ||
+      normalized.startsWith("gemini-helium") ||
       normalized.startsWith("gemini-4-hydrogen") ||
       normalized.startsWith("claude-sonnet-5") ||
       normalized.startsWith("claude-opus-5")
@@ -2268,7 +2271,7 @@ export class AgySessionManager {
         const probeTargets = choices
           .map((entry) => entry.value)
           .filter((id) => id && id !== currentModel)
-          .slice(0, 12);
+          .slice(0, 24);
         let switchedAny = false;
         for (const targetModelId of probeTargets) {
           try {
@@ -2336,12 +2339,15 @@ export class AgySessionManager {
       const env = account
         ? buildShadowEnv(account.homePath, { extraEnv: runtime.env })
         : { ...process.env, ...runtime.env };
+      const prepared = prepareCommandForSpawn(runtime.binPath, ["models"], { env });
       execFile(
-        runtime.binPath,
-        ["models"],
+        prepared.command,
+        prepared.args,
         {
           env,
           timeout: 60_000,
+          windowsHide: prepared.windowsHide,
+          ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         },
         (err, stdout, stderr) => {
           const outText = String(stdout ?? "");
@@ -2423,6 +2429,209 @@ export class AgySessionManager {
       if (session.models.length > 0) return enrich(session.models);
     }
     return [];
+  }
+
+  /** 读取当前已发现的 Antigravity 模型列表（实时会话优先，回退 10 分钟内缓存），不触发新的探针进程。 */
+  getKnownModels(): readonly AgyModel[] {
+    const live = this.getCachedModels();
+    if (live.length > 0) return live;
+    return this.modelCache?.models ?? [];
+  }
+
+  /** 启动一次性隔离 ACP 会话执行轻量标题总结，禁止工具与权限交互并在完成后清理临时会话。 */
+  async runOneShotPrompt(input: {
+    readonly modelId?: string | null;
+    readonly channelId?: string | null;
+    readonly systemPrompt?: string | null;
+    readonly userPrompt: string;
+    readonly timeoutMs?: number;
+  }): Promise<string> {
+    const managedInstallation = this.managedRuntime.resolveInstallation();
+    const useManagedRuntime = managedInstallation !== null;
+    if (useManagedRuntime && !this.managedRuntime.hasSavedCredentials()) {
+      throw new Error("Antigravity 尚未登录认证");
+    }
+
+    let managedSpec: ReturnType<AntigravityManagedRuntimeService["prepareSpawnSpec"]> | null = null;
+    let probeCwd = "";
+    let binPath = this.config.agyBin;
+    let accountHomePath: string | null = null;
+    let extraArgs: readonly string[] = [];
+    let env: Record<string, string> = {};
+    let agyVersion: string | null = null;
+
+    if (useManagedRuntime) {
+      probeCwd = fs.mkdtempSync(path.join(this.managedRuntime.tempDir, "title-cwd-"));
+      managedSpec = this.managedRuntime.prepareSpawnSpec(probeCwd);
+      binPath = managedSpec.bin;
+      agyVersion =
+        managedSpec.version ??
+        (managedSpec.isCli
+          ? await this.resolveAgyVersion(managedSpec.bin, managedSpec.env)
+          : null);
+    } else {
+      const channel = this.channels?.resolveChannel(input.channelId ?? null, "agy");
+      const runtime =
+        channel && this.channels
+          ? this.channels.resolveRuntime(channel)
+          : { binPath: this.config.agyBin, extraArgs: [] as string[], env: {} as Record<string, string> };
+      const accountId =
+        channel?.config.defaultAccountId?.trim() ||
+        this.config.agyDefaultAccount?.trim() ||
+        this.getDefaultAccountId() ||
+        null;
+      const account = accountId ? findAgyAccount(this.config.agyAccountsDir, accountId) : null;
+      if (accountId && !account) {
+        throw new Error(`Antigravity 账号不存在或已停用: ${accountId}`);
+      }
+      accountHomePath = account?.homePath ?? null;
+      binPath = runtime.binPath;
+      extraArgs = runtime.extraArgs;
+      env = { ...runtime.env };
+      probeCwd = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-agy-title-"));
+      const versionEnv = accountHomePath
+        ? buildShadowEnv(accountHomePath, { extraEnv: env })
+        : { ...process.env, ...env };
+      agyVersion = await this.resolveAgyVersion(binPath, versionEnv);
+    }
+
+    let activeSessionId: string | null = null;
+    let collectedText = "";
+
+    const proc = managedSpec
+      ? new AgyAcpProcess({
+          bin: managedSpec.bin,
+          cwd: probeCwd,
+          args: managedSpec.args,
+          rawEnv: managedSpec.env,
+          onNotification: (method, params) => {
+            if (method !== "session/update" || isReplaySessionUpdate(params)) return;
+            const sid = readSessionUpdateSessionId(params);
+            if (sid && activeSessionId && sid !== activeSessionId) return;
+            const update = (params as { update?: Record<string, unknown> })?.update;
+            if (update?.sessionUpdate === "agent_message_chunk") {
+              collectedText += chunkText(update.content);
+            }
+          },
+          onRequest: async (method) => {
+            if (method === "session/request_permission") {
+              return { outcome: { outcome: "cancelled" } };
+            }
+            throw new AcpJsonRpcError(-32601, `Unsupported one-shot client method: ${method}`);
+          },
+        })
+      : new AgyAcpProcess({
+          bin: binPath,
+          cwd: probeCwd,
+          home: accountHomePath,
+          extraArgs,
+          env,
+          onNotification: (method, params) => {
+            if (method !== "session/update" || isReplaySessionUpdate(params)) return;
+            const sid = readSessionUpdateSessionId(params);
+            if (sid && activeSessionId && sid !== activeSessionId) return;
+            const update = (params as { update?: Record<string, unknown> })?.update;
+            if (update?.sessionUpdate === "agent_message_chunk") {
+              collectedText += chunkText(update.content);
+            }
+          },
+          onRequest: async (method) => {
+            if (method === "session/request_permission") {
+              return { outcome: { outcome: "cancelled" } };
+            }
+            throw new AcpJsonRpcError(-32601, `Unsupported one-shot client method: ${method}`);
+          },
+        });
+
+    const acpRuntime = new AcpSessionRuntime(proc, {
+      clientInfo: buildAgyClientInfo(agyVersion),
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+      },
+      sessionMeta: ({ initResult }) =>
+        buildAntigravitySessionMeta({
+          version: initResult?.agentInfo?.version ?? agyVersion,
+          ...(input.systemPrompt?.trim()
+            ? { systemPromptAppend: input.systemPrompt.trim() }
+            : {}),
+        }),
+    });
+
+    try {
+      await acpRuntime.initialize();
+      if (managedSpec && (!managedSpec.isCli || managedSpec.authMethod !== "oauth-personal")) {
+        await acpRuntime.authenticate(
+          resolveEffectiveAgyAuthMethod(managedSpec.authMethod, acpRuntime.initializeResult),
+          20_000,
+        );
+      }
+      const opened = await acpRuntime.createSession<AgyModel>({
+        cwd: probeCwd,
+        mcpServers: [],
+      });
+      activeSessionId = opened.sessionId;
+      let currentConfigOptions = opened.result.configOptions ?? [];
+
+      const modelOption = currentConfigOptions.find(
+        (option) => option.id === "model" || option.category === "model",
+      );
+      const currentModelId =
+        modelOption?.currentValue ?? opened.result.models?.currentModelId ?? null;
+      const requestedModelId = input.modelId?.trim();
+      if (requestedModelId && requestedModelId !== currentModelId) {
+        const updated = await acpRuntime.setConfigOption(
+          opened.sessionId,
+          modelOption?.id ?? "model",
+          requestedModelId,
+          8_000,
+        );
+        if (updated && updated.length > 0) {
+          currentConfigOptions = updated;
+        }
+      }
+
+      const thoughtOption = currentConfigOptions.find(
+        (option) => option.category === "thought_level" || option.id === "thought_level",
+      );
+      if (thoughtOption) {
+        const thoughtValues = flattenAcpConfigOptionChoices(thoughtOption).map((c) => c.value);
+        const preferredLow = ["off", "minimal", "low"].find((v) => thoughtValues.includes(v));
+        if (preferredLow && thoughtOption.currentValue !== preferredLow) {
+          await acpRuntime
+            .setConfigOption(opened.sessionId, thoughtOption.id, preferredLow, 4_000)
+            .catch(() => {});
+        }
+      }
+
+      await acpRuntime.prompt({
+        sessionId: opened.sessionId,
+        text: input.userPrompt,
+        timeoutMs: input.timeoutMs ?? 25_000,
+      });
+      return collectedText.trim();
+    } catch (err) {
+      if (isAcpSignInRequiredError(err)) {
+        this.managedAuth.markAuthRequired(err instanceof Error ? err.message : String(err ?? ""));
+      }
+      throw err;
+    } finally {
+      if (activeSessionId) {
+        await acpRuntime.close(activeSessionId).catch(() => {});
+      }
+      proc.kill();
+      if (managedSpec) {
+        this.managedRuntime.removeDisposableSessionFiles(activeSessionId, probeCwd);
+        this.managedRuntime.removeProcessTempDir(probeCwd);
+        this.managedRuntime.removeProcessTempDir(managedSpec.processTempDir);
+      } else if (probeCwd) {
+        try {
+          fs.rmSync(probeCwd, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
   }
 
   async ensureSession(threadId: string): Promise<ManagedAgySession> {
@@ -2517,11 +2726,18 @@ export class AgySessionManager {
     const cached = this.agyVersionCache.get(binPath);
     if (cached) return cached;
     const { execFile } = await import("node:child_process");
+    const prepared = prepareCommandForSpawn(binPath, ["--version"], { env });
     const version = await new Promise<string | null>((resolve) => {
       execFile(
-        binPath,
-        ["--version"],
-        { env, timeout: AGY_VERSION_PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+        prepared.command,
+        prepared.args,
+        {
+          env,
+          timeout: AGY_VERSION_PROBE_TIMEOUT_MS,
+          maxBuffer: 64 * 1024,
+          windowsHide: prepared.windowsHide,
+          ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        },
         (err, stdout, stderr) => {
           if (err) {
             resolve(null);
@@ -3184,12 +3400,6 @@ export class AgySessionManager {
     });
 
     const summary = this.db.getThreadSummary(threadId);
-    if (summary && (summary.title === "新会话" || summary.title === "未命名会话") && trimmedText) {
-      this.db.updateThread(threadId, {
-        title: trimmedText.replace(/\s+/g, " ").slice(0, 32),
-      });
-    }
-
     let managed = await this.ensureSession(threadId);
     managed.lastActivityAt = Date.now();
 
@@ -4115,8 +4325,7 @@ export class AgySessionManager {
       const title = typeof update.title === "string" ? update.title.trim() : "";
       if (title) {
         const summary = this.db.getThreadSummary(managed.threadId);
-        const current = summary?.title?.trim() ?? "";
-        if (current === "" || current === "新会话" || current === "新对话") {
+        if (isPlaceholderThreadTitle(summary?.title)) {
           this.db.updateThread(managed.threadId, { title: title.slice(0, 200) });
           this.broadcastShellSnapshot();
         }

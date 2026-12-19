@@ -29,6 +29,7 @@ import { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import { CompositeEventBus, SseHub } from "./sse.ts";
 import { TerminalService } from "./terminal/TerminalService.ts";
 import { syncBuiltinSkills } from "./themes/builtinSkills.ts";
+import { ThreadTitleService } from "./titles/ThreadTitleService.ts";
 import { WsHub } from "./ws.ts";
 
 function main(): void {
@@ -172,7 +173,22 @@ function main(): void {
     extraGeminiDirs: [agy.managedRuntime.profileDir],
   });
   const engines = new EngineRouter(runtimeConfig, db, eventBus, pi, agy, channels, harness);
-  const terminal = new TerminalService(eventBus);
+  const titleService = new ThreadTitleService({
+    db,
+    providers,
+    getPiCatalog: () => engines.getCachedCatalog(),
+    listHarnessModels: () => engines.listHarnessModels(),
+    getAgyModels: () => engines.getKnownAgyModels(),
+    refreshAgyModels: (force) => engines.listAgyModels(force),
+    refreshPiCatalog: (force) => engines.warmCatalog(os.homedir(), { force }),
+    channels,
+    config: runtimeConfig,
+    bus: eventBus,
+    agyRunner: (input) => engines.runAgyTitlePrompt(input),
+    piRpcRunner: (input) => engines.runPiTitlePrompt(input),
+  });
+  engines.setTitleService(titleService);
+  const terminal = new TerminalService(eventBus, { dataDir: config.dataDir });
   const externalSessions = new ExternalSessionService(db, channels);
   const scheduler = new ScheduledTaskService({ db, engines, fcm, eventBus });
   const checkpoints = new CheckpointService(db);
@@ -249,6 +265,7 @@ function main(): void {
       doctor,
       github,
       activity,
+      titleService,
       environmentId,
       localArtifactToken,
     }),

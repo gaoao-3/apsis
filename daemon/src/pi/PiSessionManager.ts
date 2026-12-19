@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import type { DaemonConfig } from "../config.ts";
 import { APSIS_CLIENT_RENDER_INSTRUCTIONS, buildArtifactProcessEnv } from "../artifacts.ts";
 import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
@@ -603,11 +604,6 @@ export class PiSessionManager {
     });
 
     const summary = this.db.getThreadSummary(input.threadId);
-    if (summary && (summary.title === "新会话" || summary.title === "未命名会话") && input.text.trim()) {
-      const autoTitle = input.text.trim().replace(/\s+/g, " ").slice(0, 32);
-      this.db.updateThread(input.threadId, { title: autoTitle });
-    }
-
     const isLive = summary?.status === "running" || summary?.status === "waiting";
     let command: "prompt" | "steer" | "follow_up" = "prompt";
     if (input.mode === "steer" && isLive) command = "steer";
@@ -753,6 +749,117 @@ export class PiSessionManager {
       output: res.output ?? "",
       exitCode: typeof res.exitCode === "number" ? res.exitCode : 0,
     };
+  }
+
+  /** 启动一次性 `--no-session` Pi RPC 进程完成标题总结，适用于 OAuth/扩展模型兜底。 */
+  async runOneShotPrompt(input: {
+    readonly provider: string;
+    readonly modelId: string;
+    readonly channelId?: string | null;
+    readonly systemPrompt?: string | null;
+    readonly userPrompt: string;
+    readonly timeoutMs?: number;
+  }): Promise<string> {
+    const channel = this.channels?.resolveChannel(input.channelId ?? null, "pi");
+    const runtime =
+      channel && this.channels
+        ? this.channels.resolveRuntime(channel)
+        : { binPath: this.config.piBin, extraArgs: [] as string[], env: {} as Record<string, string> };
+    const resolved = resolveModelRef(this.cachedModels, input.provider, input.modelId);
+    const provider = resolved?.provider ?? input.provider;
+    const modelId = resolved?.id ?? input.modelId;
+    const timeoutMs = input.timeoutMs ?? 25_000;
+
+    const proc = new PiRpcProcess();
+    let collectedText = "";
+    let fallbackEndText = "";
+    let streamError: string | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const settled = new Promise<string>((resolve, reject) => {
+      let done = false;
+      const finishOk = () => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        const text = (collectedText || fallbackEndText).trim();
+        if (streamError && !text) {
+          reject(new Error(streamError));
+        } else {
+          resolve(text);
+        }
+      };
+      const finishErr = (err: unknown) => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+
+      timer = setTimeout(() => {
+        finishErr(new Error("Pi 标题总结超时"));
+      }, timeoutMs);
+
+      proc.on("process_error", finishErr);
+      proc.on("exit", () => {
+        if ((collectedText || fallbackEndText).trim()) finishOk();
+        else finishErr(new Error(streamError || "Pi 进程提前退出"));
+      });
+      proc.on("event", (ev: Record<string, unknown>) => {
+        const type = typeof ev.type === "string" ? ev.type : "";
+        if (type === "message_update") {
+          const sub = (ev.assistantMessageEvent as Record<string, unknown> | undefined) ?? {};
+          if (sub.type === "text_delta" && typeof sub.delta === "string") {
+            collectedText += sub.delta;
+          }
+          return;
+        }
+        if (type === "message_end") {
+          const msg = (ev.message as Record<string, unknown> | undefined) ?? {};
+          if (msg.role === "assistant") {
+            if (msg.stopReason === "error" && typeof msg.errorMessage === "string" && msg.errorMessage) {
+              streamError = msg.errorMessage;
+            }
+            if (Array.isArray(msg.content)) {
+              const parts: string[] = [];
+              for (const part of msg.content) {
+                if (typeof part === "object" && part !== null) {
+                  const rec = part as Record<string, unknown>;
+                  if (rec.type === "text" && typeof rec.text === "string") {
+                    parts.push(rec.text);
+                  }
+                }
+              }
+              if (parts.length > 0) fallbackEndText = parts.join("");
+            }
+          }
+          return;
+        }
+        if (type === "agent_end" || type === "agent_settled") {
+          finishOk();
+        }
+      });
+    });
+    settled.catch(() => {});
+
+    try {
+      proc.start({
+        piBin: runtime.binPath,
+        cwd: os.tmpdir(),
+        ephemeral: true,
+        provider,
+        modelId,
+        thinkingLevel: "off",
+        systemPromptAppend: input.systemPrompt ?? null,
+        extraArgs: runtime.extraArgs,
+        env: runtime.env,
+      });
+      await proc.call("prompt", { message: input.userPrompt }, timeoutMs);
+      return await settled;
+    } finally {
+      if (timer) clearTimeout(timer);
+      proc.stop(true);
+    }
   }
 
   private handlePiEvent(managed: ManagedSession, ev: Record<string, unknown>): void {

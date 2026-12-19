@@ -654,6 +654,19 @@ export class KeyCodeDatabase {
     }
   }
 
+  getMeta(key: string): string | null {
+    const row = this.sqlite
+      .prepare("SELECT value FROM meta WHERE key = ?")
+      .get(key) as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.sqlite
+      .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)")
+      .run(key, value);
+  }
+
   getOrCreateEnvironmentId(): string {
     const row = this.sqlite
       .prepare("SELECT value FROM meta WHERE key = 'environment_id'")

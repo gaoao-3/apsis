@@ -10,7 +10,12 @@ import {
   type HarnessModelDescriptor,
 } from "./harness/CliHarnessSessionManager.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
+import { resolveCommandShell } from "./platform.ts";
 import type { PiSessionManager } from "./pi/PiSessionManager.ts";
+import {
+  isPlaceholderThreadTitle,
+  type ThreadTitleService,
+} from "./titles/ThreadTitleService.ts";
 import type {
   LiveStreamState,
   ThinkingLevel,
@@ -41,6 +46,7 @@ export class EngineRouter {
   private readonly agy: AgySessionManager;
   private readonly harness: CliHarnessSessionManager;
   private readonly channels?: ChannelRegistry;
+  private titleService?: ThreadTitleService;
 
   constructor(
     config: DaemonConfig,
@@ -50,12 +56,18 @@ export class EngineRouter {
     agy: AgySessionManager,
     channels?: ChannelRegistry,
     harness?: CliHarnessSessionManager,
+    titleService?: ThreadTitleService,
   ) {
     this.db = db;
     this.pi = pi;
     this.agy = agy;
     this.channels = channels;
     this.harness = harness ?? new CliHarnessSessionManager(config, db, bus, channels);
+    this.titleService = titleService;
+  }
+
+  setTitleService(titleService: ThreadTitleService): void {
+    this.titleService = titleService;
   }
 
   /**
@@ -195,6 +207,29 @@ export class EngineRouter {
     return this.agy.listModels(force);
   }
 
+  getKnownAgyModels(): readonly { readonly modelId: string; readonly name: string; readonly contextWindow?: number }[] {
+    return this.agy.getKnownModels();
+  }
+
+  async runAgyTitlePrompt(input: {
+    readonly modelId?: string | null;
+    readonly channelId?: string | null;
+    readonly systemPrompt?: string | null;
+    readonly userPrompt: string;
+  }): Promise<string> {
+    return this.agy.runOneShotPrompt(input);
+  }
+
+  async runPiTitlePrompt(input: {
+    readonly provider: string;
+    readonly modelId: string;
+    readonly channelId?: string | null;
+    readonly systemPrompt?: string | null;
+    readonly userPrompt: string;
+  }): Promise<string> {
+    return this.pi.runOneShotPrompt(input);
+  }
+
   listHarnessModels(): Readonly<Record<CliHarnessDriver, readonly HarnessModelDescriptor[]>> {
     return {
       claude: this.harness.listModels("claude"),
@@ -293,10 +328,22 @@ export class EngineRouter {
     readonly disposition: string;
     readonly message: ThreadMessage;
   }> {
+    const preTitle = this.db.getThreadSummary(input.threadId)?.title;
+    const wasPlaceholder = isPlaceholderThreadTitle(preTitle);
     const engine = this.engineFor(input.threadId);
-    if (engine === "agy") return this.agy.sendMessage(input);
-    if (isCliHarness(engine)) return this.harness.sendMessage(input);
-    return this.pi.sendMessage(input);
+    const result =
+      engine === "agy"
+        ? await this.agy.sendMessage(input)
+        : isCliHarness(engine)
+          ? await this.harness.sendMessage(input)
+          : await this.pi.sendMessage(input);
+    this.titleService?.onFirstUserMessage({
+      threadId: input.threadId,
+      text: input.text,
+      attachments: result.message.attachments,
+      wasPlaceholder,
+    });
+    return result;
   }
 
   async abortThread(threadId: string): Promise<void> {
@@ -479,21 +526,25 @@ export class EngineRouter {
       return { ...res, cwd, durationMs: Date.now() - started };
     }
     const { execFile } = await import("node:child_process");
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+      FORCE_COLOR: "1",
+      CLICOLOR_FORCE: "1",
+    };
+    const shell = resolveCommandShell(command, { env, posixShell: "bash" });
     return new Promise((resolve) => {
       execFile(
-        "bash",
-        ["-lc", command],
+        shell.command,
+        shell.args,
         {
           cwd,
           timeout: 120_000,
           maxBuffer: 4 * 1024 * 1024,
-          env: {
-            ...process.env,
-            TERM: "xterm-256color",
-            COLORTERM: "truecolor",
-            FORCE_COLOR: "1",
-            CLICOLOR_FORCE: "1",
-          },
+          env,
+          windowsHide: shell.windowsHide,
+          ...(shell.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         },
         (err, stdout, stderr) => {
           const code = typeof (err as { code?: number } | null)?.code === "number" ? (err as { code: number }).code : err ? 1 : 0;

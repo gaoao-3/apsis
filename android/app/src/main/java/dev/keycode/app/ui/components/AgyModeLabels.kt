@@ -1,6 +1,7 @@
 package dev.keycode.app.ui.components
 
 import dev.keycode.app.data.AgyModeInfo
+import dev.keycode.app.data.AntigravityOrchestratorConfig
 
 /**
  * agy 的模式 id → 中文文案。
@@ -97,6 +98,86 @@ internal fun agyModeDescription(
     val description = fallbackDescription?.trim().orEmpty()
     return description.ifEmpty { null }
 }
+
+internal data class OrchestratorModelSpec(
+    val baseModel: String,
+    val effort: String,
+)
+
+private val ORCHESTRATOR_EFFORT_SUFFIX_RE = Regex("""^(.+)-(low|medium|high|xhigh|max)$""", RegexOption.IGNORE_CASE)
+
+private val ORCHESTRATOR_MODEL_LABELS: Map<String, String> =
+    mapOf(
+        "gemini-4-neon" to "Gemini Neon",
+        "gemini-4-carbon" to "Gemini Carbon",
+        "gemini-helium" to "Gemini Helium",
+        "gemini-4-hydrogen" to "Gemini Hydrogen",
+        "gemini-4-argon" to "Gemini Argon",
+        "claude-opus-5-5" to "Claude Opus 5.5",
+        "claude-sonnet-5-5" to "Claude Sonnet 5.5",
+        "claude-opus-5" to "Claude Opus 5",
+        "claude-sonnet-5" to "Claude Sonnet 5",
+    )
+
+internal fun splitOrchestratorModelSpec(raw: String): OrchestratorModelSpec {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return OrchestratorModelSpec("", "")
+    val match = ORCHESTRATOR_EFFORT_SUFFIX_RE.matchEntire(trimmed)
+    if (match != null) {
+        val base = match.groupValues[1]
+        if (!base.lowercase().startsWith("gpt-oss-")) {
+            return OrchestratorModelSpec(baseModel = base, effort = match.groupValues[2].lowercase())
+        }
+    }
+    return OrchestratorModelSpec(baseModel = trimmed, effort = "")
+}
+
+internal fun composeOrchestratorModelSpec(baseModel: String, effort: String): String {
+    val base = baseModel.trim()
+    if (base.isEmpty()) return ""
+    val eff = effort.trim().lowercase()
+    return if (eff.isEmpty()) base else "$base-$eff"
+}
+
+internal fun supportedOrchestratorEfforts(baseModel: String): List<String> {
+    val norm = baseModel.trim().lowercase()
+    if (norm.isEmpty() || norm.startsWith("gpt-oss-")) return emptyList()
+    return when {
+        norm.startsWith("gemini-4-neon") ||
+            norm.startsWith("gemini-helium") ||
+            norm.startsWith("gemini-4-hydrogen") -> listOf("low", "medium", "high", "xhigh")
+        norm.startsWith("claude-opus-5") ||
+            norm.startsWith("claude-sonnet-5") -> listOf("low", "medium", "high", "max")
+        norm.startsWith("gemini-4-carbon") ||
+            norm.startsWith("gemini-4-argon") -> listOf("low", "medium", "high")
+        else -> listOf("low", "medium", "high")
+    }
+}
+
+internal fun formatOrchestratorEffortLabel(effort: String): String =
+    when (effort.trim().lowercase()) {
+        "" -> "默认档位"
+        "low" -> "Low"
+        "medium" -> "Medium"
+        "high" -> "High"
+        "xhigh" -> "Extra"
+        "max" -> "Max"
+        else -> effort
+    }
+
+internal fun formatOrchestratorModelLabel(raw: String, roleDefaultLabel: String): String {
+    val spec = splitOrchestratorModelSpec(raw)
+    if (spec.baseModel.isEmpty()) return roleDefaultLabel
+    val baseLabel = ORCHESTRATOR_MODEL_LABELS[spec.baseModel.lowercase()] ?: spec.baseModel
+    return if (spec.effort.isEmpty()) {
+        baseLabel
+    } else {
+        "$baseLabel (${formatOrchestratorEffortLabel(spec.effort)})"
+    }
+}
+
+internal fun formatOrchestratorSummary(config: AntigravityOrchestratorConfig): String =
+    "${formatOrchestratorModelLabel(config.planner, "默认 (Neon)")} → ${formatOrchestratorModelLabel(config.executor, "默认 (Hydrogen)")}"
 
 /** 权限策略 id → 中文；`follow` 表示跟随 daemon 全局设置。 */
 internal fun agyPermissionLabel(id: String?): String =

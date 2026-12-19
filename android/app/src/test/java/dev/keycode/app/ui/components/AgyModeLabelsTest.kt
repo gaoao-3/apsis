@@ -1,6 +1,9 @@
 package dev.keycode.app.ui.components
 
 import dev.keycode.app.data.AgyModeInfo
+import dev.keycode.app.data.AntigravityOrchestratorConfig
+import dev.keycode.app.data.AntigravityRuntimeStatus
+import dev.keycode.app.data.KeyCodeJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -54,5 +57,34 @@ class AgyModeLabelsTest {
         assertEquals("跟随全局", agyPermissionLabel("follow"))
         assertEquals("总是询问", agyPermissionLabel("ask"))
         assertEquals("全部自动批准", agyPermissionLabel("auto"))
+    }
+
+    @Test
+    fun `orchestrator model helpers split compose label and decode json`() {
+        assertEquals(OrchestratorModelSpec("gemini-helium", "high"), splitOrchestratorModelSpec("gemini-helium-high"))
+        assertEquals(OrchestratorModelSpec("gemini-4-neon", "xhigh"), splitOrchestratorModelSpec("gemini-4-neon-xhigh"))
+        assertEquals(OrchestratorModelSpec("gpt-oss-120b-medium", ""), splitOrchestratorModelSpec("gpt-oss-120b-medium"))
+        assertEquals("gemini-helium-xhigh", composeOrchestratorModelSpec("gemini-helium", "xhigh"))
+        assertEquals("gemini-helium", composeOrchestratorModelSpec("gemini-helium", ""))
+        assertEquals("", composeOrchestratorModelSpec("", "high"))
+
+        assertEquals(listOf("low", "medium", "high", "xhigh"), supportedOrchestratorEfforts("gemini-helium"))
+        assertEquals(listOf("low", "medium", "high", "max"), supportedOrchestratorEfforts("claude-opus-5-5"))
+        assertEquals(
+            "Gemini Neon → Gemini Helium (High)",
+            formatOrchestratorSummary(AntigravityOrchestratorConfig("gemini-4-neon", "gemini-helium-high")),
+        )
+        assertEquals(
+            "默认 (Neon) → 默认 (Hydrogen)",
+            formatOrchestratorSummary(AntigravityOrchestratorConfig("", "")),
+        )
+
+        val decoded =
+            KeyCodeJson.instance.decodeFromString(
+                AntigravityRuntimeStatus.serializer(),
+                """{"installed":true,"managedVersion":"1.6.0","config":{"authMethod":"oauth-personal","orchestrator":{"planner":"gemini-4-neon","executor":"gemini-helium-high"}}}""",
+            )
+        assertEquals("gemini-4-neon", decoded.config.orchestrator.planner)
+        assertEquals("gemini-helium-high", decoded.config.orchestrator.executor)
     }
 }

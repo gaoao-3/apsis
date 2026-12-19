@@ -9,9 +9,14 @@ import android.speech.SpeechRecognizer
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +27,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,10 +39,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Refresh
@@ -85,6 +92,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -92,13 +100,19 @@ import androidx.compose.ui.unit.sp
 import dev.keycode.app.BuildConfig
 import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.formatSelectedTitleModelSummary
+import dev.keycode.app.data.groupTitleCandidatesByAgent
+import dev.keycode.app.data.matchesSelectedTitleCandidate
+import dev.keycode.app.data.ThreadTitleNamingSettings
 import dev.keycode.app.data.ToolDisplayMode
 import dev.keycode.app.service.NotificationHelper
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.StatusDot
 import dev.keycode.app.ui.components.UsageQuerySheet
 import dev.keycode.app.ui.theme.KeyCodePalette
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
 import dev.keycode.app.voice.OfflineModelStatus
 import dev.keycode.app.voice.OfflineVoiceModelManager
 import dev.keycode.app.voice.VoiceDownloadMirror
@@ -118,6 +132,19 @@ internal fun ChatTab(
     val palette = LocalKeyCodePalette.current
     val listItemColors = editorialListItemColors()
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val state by store.state.collectAsState()
+    val titleNaming = state.titleNaming
+    val candidates = state.titleCandidateModels
+    var showTitleModelDialog by remember { mutableStateOf(false) }
+    var promptDraft by remember(titleNaming.customPrompt) {
+        mutableStateOf(titleNaming.customPrompt.orEmpty())
+    }
+
+    LaunchedEffect(Unit) {
+        store.refreshTitleNamingSettings()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -125,6 +152,421 @@ internal fun ChatTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        SectionCard("会话标题命名") {
+            val namingModes = listOf(
+                Triple(
+                    "smart",
+                    "智能首句提炼（默认）",
+                    "自动去除客套话、代码块与斜杠命令前缀，按句界精准提取标题。",
+                ),
+                Triple(
+                    "model",
+                    "模型自动总结",
+                    "首条消息先即时生成智能标题，并在后台调用轻量大模型凝练更精准标题。",
+                ),
+                Triple(
+                    "manual",
+                    "仅手动命名",
+                    "保留「新会话」占位，可随时在侧边栏菜单或重命名窗口点击“AI 总结”。",
+                ),
+            )
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                namingModes.forEachIndexed { index, (key, label, subtitle) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    store.updateTitleNamingSettings(titleNaming.copy(mode = key))
+                                        .onFailure {
+                                            Toast.makeText(context, it.message ?: "保存失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = if (titleNaming.mode == key) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = palette.foreground,
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                            )
+                        }
+                        RadioButton(
+                            selected = titleNaming.mode == key,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    store.updateTitleNamingSettings(titleNaming.copy(mode = key))
+                                        .onFailure {
+                                            Toast.makeText(context, it.message ?: "保存失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            },
+                            colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
+                        )
+                    }
+                    if (index < namingModes.lastIndex) {
+                        HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = titleNaming.mode == "model",
+                    enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(),
+                    exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                        val modelSummaryText = formatSelectedTitleModelSummary(titleNaming, candidates)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showTitleModelDialog = true }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "总结模型",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.foreground,
+                                )
+                                Text(
+                                    text = modelSummaryText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "选择总结模型",
+                                tint = palette.mutedText,
+                            )
+                        }
+
+                        HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "自定义总结风格（可选）",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.foreground,
+                            )
+                            OutlinedTextField(
+                                value = promptDraft,
+                                onValueChange = { promptDraft = it },
+                                singleLine = true,
+                                placeholder = { Text("例如：不超过 10 字、动词开头") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            val promptDirty = promptDraft.trim() != (titleNaming.customPrompt ?: "")
+                            if (promptDirty) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            val nextCustom = promptDraft.trim().ifBlank { null }
+                                            scope.launch {
+                                                store.updateTitleNamingSettings(
+                                                    titleNaming.copy(customPrompt = nextCustom),
+                                                ).onSuccess {
+                                                    Toast.makeText(context, "已保存标题风格", Toast.LENGTH_SHORT).show()
+                                                }.onFailure {
+                                                    Toast.makeText(context, it.message ?: "保存失败", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Text("保存风格")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showTitleModelDialog) {
+            val mono = LocalCodeFontFamily.current
+            var loadingTitleModels by remember { mutableStateOf(false) }
+            var selectedAgentFilter by remember { mutableStateOf<String?>(null) }
+            val agentGroups = remember(candidates) { groupTitleCandidatesByAgent(candidates) }
+            val visibleGroups = remember(agentGroups, selectedAgentFilter) {
+                selectedAgentFilter?.let { filterKey ->
+                    agentGroups.filter { it.key == filterKey }.ifEmpty { agentGroups }
+                } ?: agentGroups
+            }
+
+            LaunchedEffect(showTitleModelDialog) {
+                loadingTitleModels = true
+                store.refreshTitleNamingSettings(hydrate = true)
+                loadingTitleModels = false
+            }
+
+            AlertDialog(
+                onDismissRequest = { showTitleModelDialog = false },
+                title = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "选择标题总结模型",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            enabled = !loadingTitleModels,
+                            onClick = {
+                                scope.launch {
+                                    loadingTitleModels = true
+                                    store.refreshTitleNamingSettings(refresh = true)
+                                        .onFailure {
+                                            Toast.makeText(context, it.message ?: "刷新模型失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                    loadingTitleModels = false
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "刷新 Agent 模型",
+                                tint = palette.accent,
+                            )
+                        }
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (loadingTitleModels) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        val isAuto = titleNaming.provider == null && titleNaming.modelId == null
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isAuto) palette.accentSoft else palette.cardAlt)
+                                .clickable {
+                                    showTitleModelDialog = false
+                                    scope.launch {
+                                        store.updateTitleNamingSettings(
+                                            titleNaming.copy(channelId = null, provider = null, modelId = null),
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "自动选择（最轻量可用模型）",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isAuto) palette.accent else palette.foreground,
+                                )
+                                Text(
+                                    text = "优先使用已配置的 flash / mini / haiku 等快速模型",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.secondaryText,
+                                )
+                            }
+                            RadioButton(
+                                selected = isAuto,
+                                onClick = {
+                                    showTitleModelDialog = false
+                                    scope.launch {
+                                        store.updateTitleNamingSettings(
+                                            titleNaming.copy(channelId = null, provider = null, modelId = null),
+                                        )
+                                    }
+                                },
+                                colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
+                            )
+                        }
+
+                        if (agentGroups.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FilterChip(
+                                    selected = selectedAgentFilter == null,
+                                    onClick = { selectedAgentFilter = null },
+                                    label = { Text("全部 (${candidates.size})", maxLines = 1) },
+                                )
+                                agentGroups.forEach { group ->
+                                    FilterChip(
+                                        selected = selectedAgentFilter == group.key,
+                                        onClick = { selectedAgentFilter = group.key },
+                                        label = { Text("${group.label} (${group.models.size})", maxLines = 1) },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (candidates.isEmpty()) {
+                            Text(
+                                text = "暂未检测到可用的 Agent 或直连总结模型。请在「Agent 管理」配置 API、登录 Antigravity / Pi 或启用 Claude/Codex 渠道，点击右上角刷新试试；未配置时将自动回退智能首句提炼。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        } else {
+                            visibleGroups.forEach { group ->
+                                if (selectedAgentFilter == null && agentGroups.size > 1) {
+                                    Text(
+                                        text = group.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.secondaryText,
+                                        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                                    )
+                                }
+                                group.models.forEach { cand ->
+                                    val selected = matchesSelectedTitleCandidate(titleNaming, cand)
+                                    val sourceTag = when (cand.source) {
+                                        "pi-provider" -> "直连 API"
+                                        "agy" -> "Antigravity"
+                                        "pi-catalog" -> "Pi"
+                                        "claude-cli" -> "Claude CLI"
+                                        "codex-cli" -> "Codex CLI"
+                                        else -> cand.source
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (selected) palette.accentSoft else palette.cardAlt)
+                                            .clickable {
+                                                showTitleModelDialog = false
+                                                scope.launch {
+                                                    store.updateTitleNamingSettings(
+                                                        titleNaming.copy(
+                                                            channelId = cand.channelId,
+                                                            provider = cand.provider,
+                                                            modelId = cand.modelId,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = cand.name.ifBlank { cand.modelId },
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = if (selected) palette.accent else palette.foreground,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (cand.recommended) {
+                                                    Text(
+                                                        text = "推荐",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        ),
+                                                        color = palette.accent,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                            .background(palette.accentSoft)
+                                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "$sourceTag · ${cand.provider} · ${cand.modelId}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                                color = palette.secondaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        RadioButton(
+                                            selected = selected,
+                                            onClick = {
+                                                showTitleModelDialog = false
+                                                scope.launch {
+                                                    store.updateTitleNamingSettings(
+                                                        titleNaming.copy(
+                                                            channelId = cand.channelId,
+                                                            provider = cand.provider,
+                                                            modelId = cand.modelId,
+                                                        ),
+                                                    )
+                                                }
+                                            },
+                                            colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showTitleModelDialog = false }) { Text("关闭") }
+                },
+            )
+        }
+
         SectionCard("推理与思考过程") {
             ListItem(
                 colors = listItemColors,
@@ -358,7 +800,7 @@ internal fun ChatTab(
                         )
                     }
                     Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowRight,
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,
                         tint = palette.accent,
                     )

@@ -115,7 +115,10 @@ fun KeyCodeHeader(
 
                     else -> Spacer(Modifier.width(10.dp))
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
                         title,
                         style = if (showLogo || onBack == null) {

@@ -33,6 +33,7 @@ import dev.keycode.app.ui.components.revealProgress
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -69,8 +70,10 @@ import dev.keycode.app.ui.components.ActivityInboxTopButton
 import dev.keycode.app.ui.components.ApsisModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -98,7 +101,13 @@ import dev.keycode.app.data.BrowseFoldersResponse
 import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ProjectRecord
+import dev.keycode.app.data.ProjectWorktreeOptionsResponse
 import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.data.formatWorktreeFolderName
+import dev.keycode.app.data.suggestWorktreeBranchName
+import dev.keycode.app.data.summarizeWorktreeMetaFeedback
+import dev.keycode.app.data.toWorktreeCreateOptions
+import dev.keycode.app.ui.components.DeleteWorktreeThreadDialog
 import dev.keycode.app.ui.components.rememberSheetReveal
 import dev.keycode.app.ui.components.sheetReveal
 import dev.keycode.app.ui.components.KeyCodeHeader
@@ -166,6 +175,8 @@ fun HomeScreen(
     var newThreadPresetProjectId by remember { mutableStateOf<String?>(null) }
     var showAddProjectSheet by remember { mutableStateOf(false) }
     var renamingThread by remember { mutableStateOf<ThreadSummary?>(null) }
+    var pendingDeleteWorktreeThread by remember { mutableStateOf<ThreadSummary?>(null) }
+    var deletingWorktreeThread by remember { mutableStateOf(false) }
     var headerMenuOpen by remember { mutableStateOf(false) }
 
     // 展开项目分组时的一次性错峰显影（只在此刻播放，不绑列表滚动）。
@@ -752,9 +763,14 @@ fun HomeScreen(
                                         }
                                     },
                                     onDelete = {
-                                        scope.launch {
-                                            val creds = store.currentCreds() ?: return@launch
-                                            runCatching { store.api.deleteThread(creds, thread.id) }
+                                        if (thread.worktreePath != null) {
+                                            pendingDeleteWorktreeThread = thread
+                                        } else {
+                                            scope.launch {
+                                                val creds = store.currentCreds() ?: return@launch
+                                                runCatching { store.api.deleteThread(creds, thread.id) }
+                                                    .onSuccess { store.refreshBootstrap() }
+                                            }
                                         }
                                     },
                                 )
@@ -775,6 +791,46 @@ fun HomeScreen(
             onCreated = { thread ->
                 showNewThreadSheet = false
                 onOpenThread(thread.id)
+            },
+        )
+    }
+
+    pendingDeleteWorktreeThread?.let { target ->
+        val sharedByOtherThreads = state.threads.any {
+            it.id != target.id && (it.worktreePath ?: it.cwd) == target.worktreePath
+        }
+        DeleteWorktreeThreadDialog(
+            thread = target,
+            sharedByOtherThreads = sharedByOtherThreads,
+            busy = deletingWorktreeThread,
+            onDismiss = { if (!deletingWorktreeThread) pendingDeleteWorktreeThread = null },
+            onConfirm = { removeWt, force, deleteBranch ->
+                val creds = store.currentCreds() ?: return@DeleteWorktreeThreadDialog
+                deletingWorktreeThread = true
+                scope.launch {
+                    runCatching {
+                        store.api.deleteThread(
+                            creds = creds,
+                            threadId = target.id,
+                            removeWorktree = removeWt,
+                            force = force,
+                            deleteBranch = deleteBranch,
+                        )
+                    }.onSuccess { res ->
+                        pendingDeleteWorktreeThread = null
+                        store.refreshBootstrap()
+                        val msg = when {
+                            !res.worktreeError.isNullOrBlank() -> "会话已删除（${res.worktreeError}）"
+                            res.worktreeRemoved && res.branchDeleted -> "已删除会话并清理 Worktree 及分支"
+                            res.worktreeRemoved -> "已删除会话并清理 Worktree"
+                            else -> "已删除会话"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "删除失败", Toast.LENGTH_SHORT).show()
+                    }
+                    deletingWorktreeThread = false
+                }
             },
         )
     }
@@ -1217,10 +1273,51 @@ internal fun NewThreadSheet(
     var fallbackEngine by remember { mutableStateOf("pi") }
     val selectedChannel = enabledChannels.find { it.id == selectedChannelId }
     val effectiveEngine = selectedChannel?.driver ?: fallbackEngine
-    val isDefaultWorktree = preferencesState.preferences.defaultWorkspaceMode == "worktree"
-    var worktreeBranch by remember { mutableStateOf(if (isDefaultWorktree) "feat-${(System.currentTimeMillis() / 1000) % 10000}" else "") }
+    val prefs = preferencesState.preferences
+    var projectWtOptions by remember(selectedProjectId) {
+        mutableStateOf<ProjectWorktreeOptionsResponse?>(null)
+    }
+    LaunchedEffect(selectedProjectId) {
+        val pid = selectedProjectId
+        val creds = store.currentCreds()
+        if (pid == null || creds == null) {
+            projectWtOptions = null
+            return@LaunchedEffect
+        }
+        projectWtOptions = runCatching { store.api.getProjectWorktreeOptions(creds, pid) }.getOrNull()
+    }
+
+    val existingNonMain = remember(projectWtOptions) {
+        projectWtOptions?.worktrees.orEmpty().filter { !it.isMain }
+    }
+    val canUseWorktree = selectedProjectId != null && (projectWtOptions?.isRepo != false)
+    var workspaceMode by remember {
+        mutableStateOf(
+            if (prefs.defaultWorkspaceMode == "worktree" && selectedProjectId != null) {
+                "new_worktree"
+            } else {
+                "root"
+            },
+        )
+    }
+    var worktreeBranch by remember { mutableStateOf("") }
+    var selectedBaseRef by remember(selectedProjectId) { mutableStateOf<String?>(null) }
+    var runSetupScript by remember(projectWtOptions?.hasSetupScript) {
+        mutableStateOf(projectWtOptions?.hasSetupScript == true)
+    }
+    var selectedAttachPath by remember(existingNonMain) {
+        mutableStateOf(existingNonMain.firstOrNull()?.path)
+    }
     var creating by remember { mutableStateOf(false) }
     val palette = LocalKeyCodePalette.current
+    val mono = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
+    val branchPreview = remember(title, prefs.worktreeBranchNamingStrategy, prefs.worktreeBranchPrefix) {
+        suggestWorktreeBranchName(
+            hint = title.ifBlank { "task" },
+            strategy = prefs.worktreeBranchNamingStrategy,
+            prefix = prefs.worktreeBranchPrefix,
+        )
+    }
 
     val sheetReveal = rememberSheetReveal(sheetState)
     ApsisModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -1228,6 +1325,7 @@ internal fun NewThreadSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .sheetReveal(sheetReveal)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
@@ -1248,7 +1346,10 @@ internal fun NewThreadSheet(
                 ) {
                     FilterChip(
                         selected = selectedProjectId == null,
-                        onClick = { selectedProjectId = null },
+                        onClick = {
+                            selectedProjectId = null
+                            workspaceMode = "root"
+                        },
                         label = { Text("主目录（无项目）") },
                     )
                     for (p in projects) {
@@ -1329,14 +1430,193 @@ internal fun NewThreadSheet(
                 )
             }
 
-            OutlinedTextField(
-                value = worktreeBranch,
-                onValueChange = { worktreeBranch = it },
-                label = { Text("可选：在新 Git Worktree 分支中隔离运行") },
-                placeholder = { Text("例如 feat/mobile-refactor（留空则直接用当前目录）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+            Text(
+                text = "工作区模式",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = workspaceMode == "root" || !canUseWorktree,
+                    onClick = { workspaceMode = "root" },
+                    label = { Text("本地") },
+                )
+                FilterChip(
+                    selected = workspaceMode == "new_worktree" && canUseWorktree,
+                    enabled = canUseWorktree,
+                    onClick = { workspaceMode = "new_worktree" },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.AccountTree, null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("新建 Worktree") },
+                )
+                if (canUseWorktree && existingNonMain.isNotEmpty()) {
+                    FilterChip(
+                        selected = workspaceMode == "attach_worktree",
+                        onClick = {
+                            workspaceMode = "attach_worktree"
+                            if (selectedAttachPath == null) {
+                                selectedAttachPath = existingNonMain.firstOrNull()?.path
+                            }
+                        },
+                        label = { Text("已有 (${existingNonMain.size})") },
+                    )
+                }
+            }
+
+            if (canUseWorktree && workspaceMode == "new_worktree") {
+                OutlinedTextField(
+                    value = worktreeBranch,
+                    onValueChange = { worktreeBranch = it },
+                    label = { Text("新分支名（可选）") },
+                    placeholder = { Text(branchPreview) },
+                    supportingText = {
+                        if (worktreeBranch.isBlank()) {
+                            Text(
+                                text = "留空将自动生成：$branchPreview",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                val branchChoices = remember(projectWtOptions) {
+                    buildList {
+                        projectWtOptions?.currentBranch?.takeIf { it.isNotBlank() && it != "HEAD (detached)" }?.let { add(it) }
+                        projectWtOptions?.branches.orEmpty().forEach { b ->
+                            if (b.isNotBlank() && !contains(b)) add(b)
+                        }
+                    }.take(8)
+                }
+                if (branchChoices.isNotEmpty()) {
+                    Text(
+                        text = "基线分支",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val defaultBaseLabel = if (prefs.worktreeStartFromOrigin) {
+                            "默认（远端优先）"
+                        } else {
+                            "默认（HEAD）"
+                        }
+                        FilterChip(
+                            selected = selectedBaseRef == null,
+                            onClick = { selectedBaseRef = null },
+                            label = { Text(defaultBaseLabel) },
+                        )
+                        branchChoices.forEach { b ->
+                            FilterChip(
+                                selected = selectedBaseRef == b,
+                                onClick = { selectedBaseRef = b },
+                                label = { Text(b) },
+                            )
+                        }
+                    }
+                }
+
+                if (projectWtOptions?.hasSetupScript == true) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.cardAlt)
+                            .clickable { runSetupScript = !runSetupScript }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "运行 apsis.json 初始化脚本",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.foreground,
+                            )
+                            projectWtOptions?.setupScriptPreview?.let { preview ->
+                                Text(
+                                    text = preview,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                    color = palette.secondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = runSetupScript,
+                            onCheckedChange = { runSetupScript = it },
+                        )
+                    }
+                }
+            } else if (canUseWorktree && workspaceMode == "attach_worktree") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    existingNonMain.forEach { wt ->
+                        val selected = selectedAttachPath == wt.path
+                        val folder = formatWorktreeFolderName(wt.path)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) palette.accentSoft else palette.cardAlt)
+                                .border(
+                                    width = if (selected) 1.dp else 0.5.dp,
+                                    color = if (selected) palette.accent else palette.border,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .clickable { selectedAttachPath = wt.path }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = { selectedAttachPath = wt.path },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = wt.branch ?: if (wt.isDetached) "游离 HEAD" else folder,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = mono,
+                                    ),
+                                    color = palette.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(folder)
+                                        if (wt.dirtyCount > 0) append(" · ${wt.dirtyCount} 脏改动")
+                                        if (!wt.threadTitle.isNullOrBlank()) append(" · 关联: ${wt.threadTitle}")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.secondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             Button(
                 onClick = {
@@ -1347,26 +1627,46 @@ internal fun NewThreadSheet(
                             creating = false
                             return@launch
                         }
+                        val createWt = canUseWorktree && workspaceMode == "new_worktree"
+                        val attachPath = if (canUseWorktree && workspaceMode == "attach_worktree") {
+                            selectedAttachPath
+                        } else {
+                            null
+                        }
                         runCatching {
-                            store.api.createThread(
+                            store.api.createThreadWithMeta(
                                 creds = creds,
                                 projectId = selectedProjectId,
                                 title = title.trim().ifBlank { null },
-                                createWorktreeBranch = worktreeBranch.trim().ifBlank { null },
+                                createWorktree = createWt,
+                                createWorktreeBranch = if (createWt) worktreeBranch.trim().ifBlank { null } else null,
+                                worktreeOptions = if (createWt) {
+                                    prefs.toWorktreeCreateOptions(
+                                        baseRef = selectedBaseRef,
+                                        runSetupScript = runSetupScript,
+                                    )
+                                } else {
+                                    null
+                                },
+                                attachWorktreePath = attachPath,
                                 engine = effectiveEngine,
                                 channelId = selectedChannel?.id,
                                 agyAccount = null,
                             )
-                        }.onSuccess { created ->
+                        }.onSuccess { result ->
+                            runCatching { store.refreshBootstrap() }
                             creating = false
-                            onCreated(created)
+                            summarizeWorktreeMetaFeedback(result.worktreeMeta)?.let { fb ->
+                                Toast.makeText(context, fb, Toast.LENGTH_SHORT).show()
+                            }
+                            onCreated(result.thread)
                         }.onFailure { err ->
                             creating = false
                             Toast.makeText(context, err.message ?: "创建失败", Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
-                enabled = !creating,
+                enabled = !creating && (workspaceMode != "attach_worktree" || selectedAttachPath != null),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (creating) {

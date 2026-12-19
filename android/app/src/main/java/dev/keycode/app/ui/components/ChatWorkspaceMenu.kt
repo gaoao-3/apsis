@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
@@ -78,7 +79,7 @@ fun ChatTopRightExtensionOrb(
 
     Box(
         modifier = modifier
-            .size(38.dp)
+            .size(44.dp)
             .springPress(0.90f)
             .liquidGlassPill(shape = shape, dark = dark, baseColor = palette.card)
             .clickable {
@@ -92,12 +93,12 @@ fun ChatTopRightExtensionOrb(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "收起工作区拓展",
                 tint = palette.accent,
-                modifier = Modifier.size(17.dp),
+                modifier = Modifier.size(18.dp),
             )
         } else {
             ThemePackIconOrFallback(
                 slot = ThemePackIconSlot.WORKSPACE,
-                size = 17.dp,
+                size = 18.dp,
                 tint = palette.foreground,
                 contentDescription = "打开工作区拓展",
             ) {
@@ -105,7 +106,7 @@ fun ChatTopRightExtensionOrb(
                     imageVector = Icons.Rounded.GridView,
                     contentDescription = "打开工作区拓展",
                     tint = palette.foreground,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -113,8 +114,8 @@ fun ChatTopRightExtensionOrb(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(7.dp)
-                    .size(6.5.dp)
+                    .padding(9.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
                     .background(badgeColor),
             )
@@ -145,6 +146,8 @@ fun ChatWorkspaceExtensionOverlay(
     shortBranch: String?,
     isMiniPipActive: Boolean,
     isAgyThread: Boolean,
+    isWorktreeThread: Boolean = false,
+    onWorktreeAction: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onOpenArtifacts: () -> Unit,
     onOpenFiles: () -> Unit,
@@ -278,6 +281,21 @@ fun ChatWorkspaceExtensionOverlay(
                         },
                     ),
                 )
+                if (onWorktreeAction != null) {
+                    add(
+                        WorkspaceMenuTileSpec(
+                            title = if (isWorktreeThread) "Worktree" else "转 Worktree",
+                            badge = null,
+                            highlighted = isWorktreeThread,
+                            highlightColor = palette.accent,
+                            iconVector = Icons.Rounded.AccountTree,
+                            onClick = {
+                                onDismiss()
+                                onWorktreeAction()
+                            },
+                        ),
+                    )
+                }
                 if (isAgyThread) {
                     add(
                         WorkspaceMenuTileSpec(

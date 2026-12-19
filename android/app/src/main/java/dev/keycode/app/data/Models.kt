@@ -285,6 +285,8 @@ data class BootstrapResponse(
     val channels: List<AgentChannel> = emptyList(),
     val piProviders: List<PiModelProviderSummary> = emptyList(),
     val harnessModels: Map<String, List<AgyModelInfo>> = emptyMap(),
+    val titleNaming: ThreadTitleNamingSettings = ThreadTitleNamingSettings(),
+    val titleCandidateModels: List<ThreadTitleCandidateModel> = emptyList(),
 )
 
 @Immutable
@@ -1260,6 +1262,7 @@ data class ForkThreadResponse(
     val copiedMessages: Int = 0,
     val sourceThreadId: String = "",
     val upToMessageId: String? = null,
+    val worktreeMeta: WorktreeOperationMeta? = null,
 )
 
 // --- P2-3: Engine & Host Doctor ---
@@ -1478,6 +1481,28 @@ data class OfflineOutboxItem(
 
 @Immutable
 @Serializable
+data class WorktreeSetupScriptResult(
+    val ran: Boolean = false,
+    val ok: Boolean = true,
+    val command: String = "",
+    val output: String? = null,
+    val error: String? = null,
+)
+
+@Immutable
+@Serializable
+data class WorktreeOperationMeta(
+    val startedFromOrigin: Boolean = false,
+    val resolvedBaseRef: String = "",
+    val submodulesStatus: String = "not_needed",
+    val submodulesWarning: String? = null,
+    val setupScript: WorktreeSetupScriptResult? = null,
+    val transferredChanges: Boolean = false,
+    val transferWarning: String? = null,
+)
+
+@Immutable
+@Serializable
 data class GitWorktreeItem(
     val path: String,
     val head: String = "",
@@ -1486,11 +1511,13 @@ data class GitWorktreeItem(
     val isBare: Boolean = false,
     val isDetached: Boolean = false,
     val isCurrent: Boolean = false,
+    val isManaged: Boolean = true,
     val dirtyCount: Int = 0,
     val locked: Boolean = false,
     val prunable: Boolean = false,
     val threadId: String? = null,
     val threadTitle: String? = null,
+    val linkedThreadCount: Int = 0,
 )
 
 @Serializable
@@ -1498,6 +1525,36 @@ data class GitWorktreesResponse(
     val isRepo: Boolean = false,
     val mainRoot: String? = null,
     val worktrees: List<GitWorktreeItem> = emptyList(),
+    val branches: List<String> = emptyList(),
+    val hasSetupScript: Boolean = false,
+    val setupScriptPreview: String? = null,
+    val repoSubmodulePolicy: String? = null,
+)
+
+@Serializable
+data class ProjectWorktreeOptionsResponse(
+    val isRepo: Boolean = false,
+    val mainRoot: String? = null,
+    val currentBranch: String? = null,
+    val branches: List<String> = emptyList(),
+    val worktrees: List<GitWorktreeItem> = emptyList(),
+    val hasSetupScript: Boolean = false,
+    val setupScriptPreview: String? = null,
+    val repoSubmodulePolicy: String? = null,
+)
+
+@Serializable
+data class DeleteThreadResponse(
+    val ok: Boolean = true,
+    val worktreeRemoved: Boolean = false,
+    val branchDeleted: Boolean = false,
+    val worktreeError: String? = null,
+)
+
+@Serializable
+data class WorktreeThreadResult(
+    val thread: ThreadSummary,
+    val worktreeMeta: WorktreeOperationMeta? = null,
 )
 
 @Serializable
@@ -1788,12 +1845,20 @@ data class PiPackageActionResponse(
 
 @Immutable
 @Serializable
+data class AntigravityOrchestratorConfig(
+    val planner: String = "",
+    val executor: String = "",
+)
+
+@Immutable
+@Serializable
 data class AntigravityManagedConfig(
     val binaryPath: String = "",
     val authMethod: String = "oauth-personal",
     val gcpProject: String = "",
     val gcpLocation: String = "",
     val hasApiKey: Boolean = false,
+    val orchestrator: AntigravityOrchestratorConfig = AntigravityOrchestratorConfig(),
 )
 
 @Immutable
@@ -1812,7 +1877,7 @@ data class AntigravityRuntimeStatus(
     val source: String = "uninstalled",
     val installed: Boolean = false,
     val managedInstalled: Boolean = false,
-    val managedVersion: String = "1.5.30",
+    val managedVersion: String = "1.6.0",
     val activeVersion: String? = null,
     val latestVersion: String? = null,
     val updateAvailable: Boolean = false,
@@ -1858,4 +1923,41 @@ data class AntigravityCancelInstallResponse(
 data class AntigravityAuthResponse(
     val auth: AntigravityAuthStatus = AntigravityAuthStatus(),
     val runtime: AntigravityRuntimeStatus? = null,
+)
+
+@Immutable
+@Serializable
+data class ThreadTitleNamingSettings(
+    val mode: String = "smart",
+    val channelId: String? = null,
+    val provider: String? = null,
+    val modelId: String? = null,
+    val customPrompt: String? = null,
+)
+
+@Immutable
+@Serializable
+data class ThreadTitleCandidateModel(
+    val provider: String = "",
+    val modelId: String = "",
+    val name: String = "",
+    val source: String = "pi-provider",
+    val channelId: String? = null,
+    val agentLabel: String? = null,
+    val recommended: Boolean = false,
+)
+
+@Serializable
+data class TitleNamingSettingsResponse(
+    val settings: ThreadTitleNamingSettings = ThreadTitleNamingSettings(),
+    val candidates: List<ThreadTitleCandidateModel> = emptyList(),
+)
+
+@Serializable
+data class SummarizeThreadTitleResponse(
+    val thread: ThreadSummary? = null,
+    val title: String = "",
+    val source: String = "smart",
+    val modelUsed: String? = null,
+    val fallbackReason: String? = null,
 )

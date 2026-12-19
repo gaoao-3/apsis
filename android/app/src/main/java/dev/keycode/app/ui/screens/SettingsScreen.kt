@@ -324,7 +324,7 @@ fun SettingsRootScreen(
                     EditorialNavigationRow(
                         icon = Icons.AutoMirrored.Rounded.Chat,
                         title = "对话与工作区",
-                        subtitle = "思考过程、代码换行、工具展示与权限模式",
+                        subtitle = "标题总结、思考过程、代码换行与工作区模式",
                         trailingValue = workspaceLabel,
                         iconTint = skyTint,
                         iconContainer = skyTint.copy(alpha = badgeAlpha),

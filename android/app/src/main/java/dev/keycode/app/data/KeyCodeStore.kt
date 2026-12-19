@@ -82,6 +82,8 @@ data class KeyCodeUiState(
     val channels: List<AgentChannel> = emptyList(),
     val piProviders: List<PiModelProviderSummary> = emptyList(),
     val harnessModels: Map<String, List<ModelDescriptor>> = emptyMap(),
+    val titleNaming: ThreadTitleNamingSettings = ThreadTitleNamingSettings(),
+    val titleCandidateModels: List<ThreadTitleCandidateModel> = emptyList(),
     val piModelsFilePath: String = "",
     val activeThreadDetail: ThreadDetail? = null,
     val showArchived: Boolean = false,
@@ -281,6 +283,8 @@ class KeyCodeStore(private val appContext: Context) {
                             channels = emptyList(),
                             piProviders = emptyList(),
                             harnessModels = emptyMap(),
+                            titleNaming = ThreadTitleNamingSettings(),
+                            titleCandidateModels = emptyList(),
                             piModelsFilePath = "",
                             activeThreadDetail = null,
                         )
@@ -799,6 +803,8 @@ class KeyCodeStore(private val appContext: Context) {
                     agyQuotaRefreshIntervalMinutes = data.agyQuotaRefreshIntervalMinutes,
                     channels = data.channels,
                     piProviders = data.piProviders,
+                    titleNaming = data.titleNaming,
+                    titleCandidateModels = data.titleCandidateModels,
                     harnessModels = data.harnessModels.mapValues { (driver, list) ->
                         list.map { m ->
                             ModelDescriptor(
@@ -2366,6 +2372,7 @@ class KeyCodeStore(private val appContext: Context) {
         clearApiKey: Boolean = false,
         gcpProject: String? = null,
         gcpLocation: String? = null,
+        orchestrator: AntigravityOrchestratorConfig? = null,
     ): Result<AntigravityRuntimeResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
         return withAntigravityBusy {
@@ -2379,6 +2386,7 @@ class KeyCodeStore(private val appContext: Context) {
                         clearApiKey = clearApiKey,
                         gcpProject = gcpProject,
                         gcpLocation = gcpLocation,
+                        orchestrator = orchestrator,
                     )
                 _state.update {
                     it.copy(
@@ -2565,6 +2573,38 @@ class KeyCodeStore(private val appContext: Context) {
             }
         } finally {
             _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
+        }
+    }
+
+    suspend fun refreshTitleNamingSettings(
+        refresh: Boolean = false,
+        hydrate: Boolean = false,
+    ): Result<TitleNamingSettingsResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching { api.getTitleNamingSettings(creds, refresh = refresh, hydrate = hydrate) }
+            .onSuccess { res ->
+                _state.update {
+                    it.copy(
+                        titleNaming = res.settings,
+                        titleCandidateModels = res.candidates,
+                    )
+                }
+            }
+    }
+
+    suspend fun updateTitleNamingSettings(
+        settings: ThreadTitleNamingSettings,
+    ): Result<TitleNamingSettingsResponse> {
+        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val res = api.updateTitleNamingSettings(creds, settings)
+            _state.update {
+                it.copy(
+                    titleNaming = res.settings,
+                    titleCandidateModels = res.candidates,
+                )
+            }
+            res
         }
     }
 

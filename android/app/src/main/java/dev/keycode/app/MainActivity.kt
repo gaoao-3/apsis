@@ -36,6 +36,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
+import dev.keycode.app.ui.components.AndroidSvgCoilDecoder
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import dev.keycode.app.service.DisplayFrameRateController
@@ -115,7 +116,10 @@ class MainActivity : ComponentActivity() {
             setSingletonImageLoaderFactory { ctx ->
                 ImageLoader
                     .Builder(ctx)
-                    .components { add(OkHttpNetworkFetcherFactory(callFactory = { store.api.httpClient })) }
+                    .components {
+                        add(AndroidSvgCoilDecoder.Factory())
+                        add(OkHttpNetworkFetcherFactory(callFactory = { store.api.httpClient }))
+                    }
                     .crossfade(true)
                     .build()
             }
@@ -320,6 +324,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenBrowser = { navController.navigate("browser") },
                                     onOpenWorkspace = { tid -> navController.navigate("files/$tid") },
                                     onOpenGit = { tid -> navController.navigate("git/$tid") },
+                                    onOpenGitWorktrees = { tid -> navController.navigate("git/$tid?tab=worktrees") },
                                     onOpenHost = { navController.navigate("host") },
                                     onOpenUsage = { navController.navigate("usage") },
                                     onOpenSettings = { navController.navigate("settings") },
@@ -360,6 +365,7 @@ class MainActivity : ComponentActivity() {
                                     onBack = { navController.popBackStack() },
                                     onOpenFiles = { navController.navigate("files/$it") },
                                     onOpenGit = { navController.navigate("git/$it") },
+                                    onOpenGitWorktrees = { navController.navigate("git/$it?tab=worktrees") },
                                     onOpenThread = { navController.navigate("chat/$it") },
                                 )
                             }
@@ -375,13 +381,25 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             composable(
-                                route = "git/{threadId}",
-                                arguments = listOf(navArgument("threadId") { type = NavType.StringType }),
+                                route = "git/{threadId}?tab={tab}",
+                                arguments = listOf(
+                                    navArgument("threadId") { type = NavType.StringType },
+                                    navArgument("tab") {
+                                        type = NavType.StringType
+                                        defaultValue = "changes"
+                                    },
+                                ),
                             ) { entry ->
                                 val tid = entry.arguments?.getString("threadId") ?: return@composable
+                                val initialTab = entry.arguments?.getString("tab") ?: "changes"
                                 GitScreen(
                                     store = store,
                                     threadId = tid,
+                                    initialTab = initialTab,
+                                    onOpenThread = { targetTid ->
+                                        store.requestOpenThreadInShell(targetTid)
+                                        navController.popBackStack("home", inclusive = false)
+                                    },
                                     onBack = { navController.popBackStack() },
                                 )
                             }

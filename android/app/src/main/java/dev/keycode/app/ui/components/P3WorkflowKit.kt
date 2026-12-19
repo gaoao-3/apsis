@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -94,6 +95,8 @@ import dev.keycode.app.data.GitWorktreesResponse
 import dev.keycode.app.data.GlobalSearchHit
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.OfflineOutboxItem
+import dev.keycode.app.data.abbreviateWorktreePath
+import dev.keycode.app.data.formatWorktreeFolderName
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.MotionTokens
@@ -1297,6 +1300,11 @@ fun WorktreesManagerPanel(
     onCreateWorktree: () -> Unit,
     onMutated: () -> Unit,
     modifier: Modifier = Modifier,
+    refreshSignal: Int = 0,
+    onOpenThread: ((String) -> Unit)? = null,
+    onAttachWorktree: ((GitWorktreeItem) -> Unit)? = null,
+    onNewThreadInWorktree: ((GitWorktreeItem) -> Unit)? = null,
+    onLoadedMeta: ((GitWorktreesResponse) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val mono = LocalCodeFontFamily.current
@@ -1324,13 +1332,16 @@ fun WorktreesManagerPanel(
                 return@launch
             }
             runCatching { store.api.listGitWorktrees(creds, threadId) }
-                .onSuccess { data = it }
+                .onSuccess {
+                    data = it
+                    onLoadedMeta?.invoke(it)
+                }
                 .onFailure { errorMsg = it.message ?: "读取 Worktree 列表失败" }
             loading = false
         }
     }
 
-    LaunchedEffect(threadId) { reload() }
+    LaunchedEffect(threadId, refreshSignal) { reload() }
 
     val worktrees = data?.worktrees.orEmpty()
     val extraCount = worktrees.count { !it.isMain }
@@ -1444,7 +1455,7 @@ fun WorktreesManagerPanel(
 
             else -> {
                 items(worktrees, key = { it.path }) { wt ->
-                    val folderName = wt.path.trimEnd('/').substringAfterLast('/').ifBlank { wt.path }
+                    val folderName = formatWorktreeFolderName(wt.path)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1476,6 +1487,8 @@ fun WorktreesManagerPanel(
                             )
                             if (wt.isMain) {
                                 P3StatusTag("主仓库", palette.accent, palette.accentSoft)
+                            } else if (!wt.isManaged) {
+                                P3StatusTag("外部", palette.secondaryText, palette.cardAlt)
                             }
                             if (wt.isCurrent) {
                                 P3StatusTag("当前", palette.success, palette.success.copy(alpha = 0.14f))
@@ -1488,24 +1501,72 @@ fun WorktreesManagerPanel(
                         }
 
                         Text(
-                            text = "${wt.head.take(8)} · ${wt.path}",
+                            text = "${wt.head.take(8)} · ${abbreviateWorktreePath(wt.path)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                             color = palette.secondaryText,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
 
                         if (!wt.threadTitle.isNullOrBlank()) {
+                            val canOpenLinked = wt.threadId != null && wt.threadId != threadId && onOpenThread != null
+                            val extraLinked = if (wt.linkedThreadCount > 1) " (+${wt.linkedThreadCount - 1})" else ""
                             Text(
-                                text = "关联会话：${wt.threadTitle}",
+                                text = "关联会话：${wt.threadTitle}$extraLinked",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.accent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = if (canOpenLinked) {
+                                    Modifier.clickable { wt.threadId?.let { tid -> onOpenThread?.invoke(tid) } }
+                                } else {
+                                    Modifier
+                                },
                             )
                         }
 
-                        if (!wt.isMain) {
+                        val showOpenBtn = wt.threadId != null && wt.threadId != threadId && onOpenThread != null
+                        val showAttachBtn = !wt.isCurrent && onAttachWorktree != null
+                        val showNewThreadBtn = onNewThreadInWorktree != null
+                        if (showOpenBtn || showAttachBtn || showNewThreadBtn) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (showOpenBtn) {
+                                    P3CompactActionBtn(
+                                        label = "打开会话",
+                                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        primary = false,
+                                        enabled = !busyAction,
+                                        onClick = { wt.threadId?.let { onOpenThread?.invoke(it) } },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (showAttachBtn) {
+                                    P3CompactActionBtn(
+                                        label = "切到此目录",
+                                        icon = Icons.Rounded.SwapHoriz,
+                                        primary = false,
+                                        enabled = !busyAction,
+                                        onClick = { onAttachWorktree?.invoke(wt) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (showNewThreadBtn) {
+                                    P3CompactActionBtn(
+                                        label = "新建会话",
+                                        icon = Icons.Rounded.Add,
+                                        primary = false,
+                                        enabled = !busyAction,
+                                        onClick = { onNewThreadInWorktree?.invoke(wt) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!wt.isMain && (!wt.branch.isNullOrBlank() || wt.isManaged)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1520,18 +1581,20 @@ fun WorktreesManagerPanel(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                                P3CompactActionBtn(
-                                    label = "清理",
-                                    icon = Icons.Rounded.DeleteOutline,
-                                    primary = false,
-                                    enabled = !busyAction,
-                                    onClick = {
-                                        removeForce = wt.dirtyCount > 0
-                                        removeDeleteBranch = true
-                                        pendingRemoveItem = wt
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
+                                if (wt.isManaged) {
+                                    P3CompactActionBtn(
+                                        label = "清理",
+                                        icon = Icons.Rounded.DeleteOutline,
+                                        primary = false,
+                                        enabled = !busyAction,
+                                        onClick = {
+                                            removeForce = wt.dirtyCount > 0
+                                            removeDeleteBranch = true
+                                            pendingRemoveItem = wt
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1590,7 +1653,7 @@ fun WorktreesManagerPanel(
             title = { Text("清理 Worktree") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("移除隔离目录：${item.path.substringAfterLast('/')}")
+                    Text("移除隔离目录：${formatWorktreeFolderName(item.path)}")
                     if (item.dirtyCount > 0) {
                         Text(
                             text = "警告：该 Worktree 仍有 ${item.dirtyCount} 个未提交变更。",

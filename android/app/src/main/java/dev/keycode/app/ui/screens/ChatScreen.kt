@@ -33,6 +33,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -156,6 +158,8 @@ import dev.keycode.app.R
 import dev.keycode.app.data.AgyModeInfo
 import dev.keycode.app.data.AgyModelInfo
 import dev.keycode.app.data.AttachmentRef
+import dev.keycode.app.data.GitStatusResponse
+import dev.keycode.app.data.GitWorktreesResponse
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ModelDescriptor
 import dev.keycode.app.data.PendingUiRequest
@@ -163,6 +167,11 @@ import dev.keycode.app.data.ProcessReportResponse
 import dev.keycode.app.data.ThreadMessage
 import dev.keycode.app.data.ToolCallRecord
 import dev.keycode.app.data.ToolDisplayMode
+import dev.keycode.app.data.formatWorktreeFolderName
+import dev.keycode.app.data.resolveChatTopBarTitleDisplay
+import dev.keycode.app.data.summarizeWorktreeMetaFeedback
+import dev.keycode.app.data.toWorktreeCreateOptions
+import dev.keycode.app.ui.components.WorktreeHandoffDialog
 import dev.keycode.app.voice.toVoiceConfig
 import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.AgyQuotaSheet
@@ -250,6 +259,7 @@ fun ChatScreen(
     onOpenDrawer: (() -> Unit)? = null,
     onReturnHome: (() -> Unit)? = null,
     attentionCount: Int = 0,
+    onOpenGitWorktrees: ((String) -> Unit)? = null,
 ) {
     val state by store.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -279,6 +289,10 @@ fun ChatScreen(
     var checkpointsLoading by remember(threadId) { mutableStateOf(false) }
     var daemonQueueItems by remember(threadId) { mutableStateOf<List<QueuedMessageItem>>(emptyList()) }
     var forkTarget by remember(threadId) { mutableStateOf<Pair<String?, String>?>(null) }
+    var showWorktreeHandoffDialog by remember(threadId) { mutableStateOf(false) }
+    var worktreeHandoffBusy by remember(threadId) { mutableStateOf(false) }
+    var chatGitStatusResp by remember(threadId) { mutableStateOf<GitStatusResponse?>(null) }
+    var chatWorktreesResp by remember(threadId) { mutableStateOf<GitWorktreesResponse?>(null) }
     var scopedPreviewToken by remember { mutableStateOf<String?>(null) }
     val activeCredsForPreview = store.currentCreds()
     LaunchedEffect(activeCredsForPreview?.baseUrl, activeCredsForPreview?.accessToken) {
@@ -575,8 +589,8 @@ fun ChatScreen(
             }
     }
 
-    // Follow the live tail without re-anchoring the list on every token: when the final card
-    // only grows, moving by exactly that many pixels keeps the bottom pinned with no re-measure.
+    // Follow the live tail without re-anchoring the list on every token: scroll by exact bottom pixel overshoot
+    // (guarded by programmaticScroll) so streaming keeps pinned smoothly even across collapsible cards.
     LaunchedEffect(threadId) {
         var lastTotal = -1
         var lastTailSize = 0
@@ -584,13 +598,25 @@ fun ChatScreen(
         snapshotFlow {
             val layout = listState.layoutInfo
             val tail = layout.visibleItemsInfo.lastOrNull()
-            Triple(layout.totalItemsCount, tail?.index ?: -1, tail?.size ?: 0)
-        }.collect { (total, tailIndex, tailSize) ->
+            val viewportContentEnd = layout.viewportEndOffset - layout.afterContentPadding
+            val tailOvershoot = if (tail != null && tail.index == layout.totalItemsCount - 1) {
+                tail.offset + tail.size - viewportContentEnd
+            } else {
+                0
+            }
+            Triple(layout.totalItemsCount, tail?.index ?: -1, tail?.size ?: 0) to tailOvershoot
+        }.collect { (triple, tailOvershoot) ->
+            val (total, tailIndex, tailSize) = triple
             if (stickToBottom && !userScrolling && !listState.isScrollInProgress && total > 0) {
                 val tailIsLastItem = tailIndex == total - 1
                 when {
-                    tailIsLastItem && total == lastTotal && tailSize > lastTailSize -> {
-                        listState.scrollBy((tailSize - lastTailSize).toFloat())
+                    tailIsLastItem && total == lastTotal && tailSize != lastTailSize && tailOvershoot > 0 -> {
+                        programmaticScroll = true
+                        try {
+                            listState.scrollBy(tailOvershoot.toFloat())
+                        } finally {
+                            programmaticScroll = false
+                        }
                     }
 
                     !tailIsLastItem || total != lastTotal -> {
@@ -927,16 +953,84 @@ fun ChatScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val wtPath = thread?.worktreePath?.takeIf { it.isNotBlank() }
+                        if (wtPath != null) {
+                            val wtLabel = thread?.branch?.takeIf { it.isNotBlank() }
+                                ?: formatWorktreeFolderName(wtPath)
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountTree,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "Worktree · $wtLabel",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         Text(
                             text = "开始新的对话",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
                         )
                         Text(
                             text = "直接发送需求，或输入 / 调用技能指令、@ 引用工作区文件。",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = palette.secondaryText,
                             textAlign = TextAlign.Center,
                         )
+                        val starterHaptic = LocalHapticFeedback.current
+                        val starters = remember(wtPath != null) {
+                            listOf(
+                                "检查 Git 变更" to "检查当前工作区 Git 变更并总结核心改动",
+                                "梳理项目结构" to "梳理当前项目目录结构与核心模块职责",
+                                "运行测试排查" to "运行相关测试并排查潜在报错或回归",
+                                "总结最近提交" to "查看最近几次 Git 提交并概括开发进度",
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            starters.forEach { (chipLabel, prompt) ->
+                                Box(
+                                    modifier = Modifier
+                                        .springPress(targetScale = 0.96f)
+                                        .clip(CircleShape)
+                                        .background(palette.cardAlt.copy(alpha = 0.85f))
+                                        .border(0.75.dp, palette.separator, CircleShape)
+                                        .clickable {
+                                            starterHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            inputText.value = prompt
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        text = chipLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -1248,6 +1342,7 @@ fun ChatScreen(
 
             ChatScrollOverlay(
                 state = listState,
+                isStreaming = isStreaming,
                 onJumpToBottom = {
                     stickToBottom = true
                     scope.launch { alignConversationToBottom(animate = true) }
@@ -1290,46 +1385,49 @@ fun ChatScreen(
                     activeModelsList.find { it.provider == thread?.provider && it.id == thread?.modelId }
                         ?: activeModelsList.find { it.id == thread?.modelId }
                 }
-                val topModelTitle = remember(activeModelObj, thread?.modelId, thread?.title, currentDriver) {
+                val topModelLabel = remember(activeModelObj, thread?.modelId, currentDriver) {
                     val raw = activeModelObj?.name?.takeIf { it.isNotBlank() }
                         ?: thread?.modelId?.takeIf { it.isNotBlank() }
-                        ?: when (currentDriver) {
-                            "agy" -> "Antigravity"
-                            "claude" -> "Claude Code"
-                            "codex" -> "OpenAI Codex"
-                            else -> null
-                        }
-                    if (raw != null) formatCleanModelName(raw, thread?.modelId) else (thread?.title ?: "Apsis")
+                    raw?.let { formatCleanModelName(it, thread?.modelId) }
                 }
-                val topSubline = buildString {
-                    if (!thread?.projectName.isNullOrBlank()) append(thread?.projectName)
-                    if (!thread?.branch.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(if (thread?.worktreePath != null) "WT:${thread.branch}" else thread?.branch)
+                val fallbackEngineLabel = when (currentDriver) {
+                    "agy" -> "Antigravity"
+                    "claude" -> "Claude Code"
+                    "codex" -> "OpenAI Codex"
+                    else -> "Pi Coding Agent"
+                }
+                val topBarTitleDisplay = remember(thread?.title, topModelLabel, fallbackEngineLabel) {
+                    resolveChatTopBarTitleDisplay(
+                        threadTitle = thread?.title,
+                        modelLabel = topModelLabel,
+                        fallbackEngineLabel = fallbackEngineLabel,
+                    )
+                }
+                val topProject = thread?.projectName?.takeIf { it.isNotBlank() }
+                val topBranch = thread?.branch?.takeIf { it.isNotBlank() }
+                val isTopWt = !thread?.worktreePath.isNullOrBlank()
+                val topDriverTag = when (currentDriver) {
+                    "agy" -> {
+                        val acct = agyAccountInfo?.label?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: agyAccountInfo?.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
+                        if (acct != null) "agy · $acct" else "agy"
                     }
-                    when (currentDriver) {
-                        "agy" -> {
-                            val acct = agyAccountInfo?.label?.trim()?.takeIf { it.isNotEmpty() }
-                                ?: agyAccountInfo?.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
-                            if (isNotEmpty()) append(" · ")
-                            append(if (acct != null) "agy · $acct" else "agy")
-                        }
-                        "claude" -> {
-                            if (isNotEmpty()) append(" · ")
-                            append("claude")
-                        }
-                        "codex" -> {
-                            if (isNotEmpty()) append(" · ")
-                            append("codex")
-                        }
-                    }
-                }.ifBlank { null }
+                    "claude" -> "claude"
+                    "codex" -> "codex"
+                    else -> null
+                }
+                val hasTopSubline =
+                    topProject != null ||
+                        topBranch != null ||
+                        topBarTitleDisplay.secondaryModelTag != null ||
+                        topDriverTag != null
 
                 // 主顶栏（测量给 topBarHeightPx，避免下方轻工具条收起时引发列表跳动）
                 val topBarTokens = activeThemePack?.layoutTokens
                 val topBarOrbShape = dev.keycode.app.ui.components.resolveThemePackTopBarOrbShape(activeThemePack, CircleShape)
                 val topBarCapsuleShape = dev.keycode.app.ui.components.resolveThemePackTopBarCapsuleShape(activeThemePack, CircleShape)
                 val topBarHorizontalPad = (topBarTokens?.topBarHorizontalPaddingDp ?: 12).dp
+                val hasPackAvatar = activeThemePack?.effectiveAvatarModel != null
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1339,14 +1437,14 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(start = topBarHorizontalPad, end = topBarHorizontalPad, top = 4.dp, bottom = 5.dp),
+                            .padding(start = topBarHorizontalPad, end = topBarHorizontalPad, top = 8.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Left 38dp Liquid Glass Menu / Back Orb
+                        // Left 44dp Liquid Glass Menu / Back Orb（与主页顶栏高度统一）
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(44.dp)
                                 .springPress(0.90f)
                                 .liquidGlassPill(shape = topBarOrbShape, dark = dark, baseColor = palette.card)
                                 .clickable {
@@ -1356,13 +1454,13 @@ fun ChatScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (isDrawerRoot && onOpenDrawer != null) {
-                                KcIcon(resId = R.drawable.ic_kc_menu, size = 17.dp, tint = palette.foreground)
+                                KcIcon(resId = R.drawable.ic_kc_menu, size = 19.dp, tint = palette.foreground)
                                 if (attentionCount > 0) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(7.dp)
-                                            .size(6.5.dp)
+                                            .padding(9.dp)
+                                            .size(7.dp)
                                             .clip(CircleShape)
                                             .background(palette.warning),
                                     )
@@ -1372,16 +1470,16 @@ fun ChatScreen(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                     contentDescription = "返回",
                                     tint = palette.foreground,
-                                    modifier = Modifier.size(17.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
 
-                        // Center Floating 38dp Model & Provider Capsule (Liquid Glass)
+                        // Center Floating 44dp Model & Context Capsule (Liquid Glass)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(38.dp)
+                                .height(44.dp)
                                 .springPress(0.97f)
                                 .liquidGlassPill(shape = topBarCapsuleShape, dark = dark, baseColor = palette.card)
                                 .then(
@@ -1419,59 +1517,166 @@ fun ChatScreen(
                                 shape = topBarCapsuleShape,
                                 modifier = Modifier.matchParentSize(),
                             )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 24.dp) {
-                                ProviderBrandIcon(
-                                    provider = thread?.provider,
-                                    modelId = thread?.modelId,
-                                    engine = currentDriver,
-                                    size = 16.dp,
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Column(
-                                modifier = Modifier.weight(1f, fill = false),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(0.5.dp),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
                             ) {
-                                Text(
-                                    text = topModelTitle,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 14.5.sp,
-                                    ),
-                                    color = palette.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (topSubline != null) {
-                                    Text(
-                                        text = topSubline,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.sp,
-                                            lineHeight = 11.5.sp,
-                                        ),
-                                        color = palette.mutedText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                if (hasPackAvatar) {
+                                    dev.keycode.app.ui.components.ThemePackAvatarOrFallback(size = 26.dp) {}
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Column(
+                                    modifier = if (hasPackAvatar) Modifier.weight(1f) else Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(1.5.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        if (!hasPackAvatar) {
+                                            ProviderBrandIcon(
+                                                provider = thread?.provider,
+                                                modelId = thread?.modelId,
+                                                engine = currentDriver,
+                                                size = 15.dp,
+                                            )
+                                        }
+                                        Text(
+                                            text = topBarTitleDisplay.primaryTitle,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.5.sp,
+                                                lineHeight = 16.sp,
+                                            ),
+                                            color = palette.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "切换模型或提供商",
+                                            tint = palette.mutedText,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                    if (hasTopSubline) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            if (topProject != null) {
+                                                Text(
+                                                    text = topProject,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.5.sp,
+                                                        lineHeight = 12.5.sp,
+                                                    ),
+                                                    color = palette.mutedText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (topBranch != null) {
+                                                if (topProject != null) {
+                                                    Text(
+                                                        text = "·",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                        color = palette.mutedText.copy(alpha = 0.7f),
+                                                    )
+                                                }
+                                                if (isTopWt) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .weight(1f, fill = false)
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                            .background(palette.accentSoft)
+                                                            .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.AccountTree,
+                                                            contentDescription = null,
+                                                            tint = palette.accent,
+                                                            modifier = Modifier.size(9.5.dp),
+                                                        )
+                                                        Text(
+                                                            text = topBranch,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                                fontSize = 9.5.sp,
+                                                                lineHeight = 11.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            ),
+                                                            color = palette.accent,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false),
+                                                        )
+                                                    }
+                                                } else {
+                                                    Text(
+                                                        text = topBranch,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                            fontSize = 10.sp,
+                                                            lineHeight = 12.5.sp,
+                                                        ),
+                                                        color = palette.mutedText,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                }
+                                            }
+                                            if (topBarTitleDisplay.secondaryModelTag != null) {
+                                                if (topProject != null || topBranch != null) {
+                                                    Text(
+                                                        text = "·",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                        color = palette.mutedText.copy(alpha = 0.7f),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = topBarTitleDisplay.secondaryModelTag!!,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.sp,
+                                                        lineHeight = 12.5.sp,
+                                                    ),
+                                                    color = palette.mutedText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                            }
+                                            if (topDriverTag != null) {
+                                                if (topProject != null || topBranch != null || topBarTitleDisplay.secondaryModelTag != null) {
+                                                    Text(
+                                                        text = "·",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                        color = palette.mutedText.copy(alpha = 0.7f),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = topDriverTag,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.sp,
+                                                        lineHeight = 12.5.sp,
+                                                    ),
+                                                    color = palette.mutedText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "切换模型或提供商",
-                                tint = palette.mutedText,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
                         }
 
                         // Right 38dp Workspace Extensions Orb（右侧竖栏模式隐藏顶栏右球，将工具收拢到右缘拇指区）
@@ -2256,6 +2461,14 @@ fun ChatScreen(
                 shortBranch = thread?.branch?.takeIf { it.isNotBlank() && it.length <= 14 },
                 isMiniPipActive = browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP,
                 isAgyThread = isAgyThread,
+                isWorktreeThread = thread?.worktreePath != null,
+                onWorktreeAction = {
+                    if (thread?.worktreePath != null) {
+                        (onOpenGitWorktrees ?: onOpenGit)(threadId)
+                    } else {
+                        showWorktreeHandoffDialog = true
+                    }
+                },
                 onDismiss = { showWorkspaceMenu = false },
                 onOpenArtifacts = {
                     showArtifactLibrary = true
@@ -2721,6 +2934,88 @@ fun ChatScreen(
         )
     }
 
+    LaunchedEffect(showWorktreeHandoffDialog, threadId) {
+        if (showWorktreeHandoffDialog) {
+            val creds = store.currentCreds() ?: return@LaunchedEffect
+            val status = runCatching { store.api.getGitStatus(creds, threadId) }.getOrNull()
+            val wts = runCatching { store.api.listGitWorktrees(creds, threadId) }.getOrNull()
+            chatGitStatusResp = status
+            chatWorktreesResp = wts
+            if (status != null && !status.status.isRepo) {
+                showWorktreeHandoffDialog = false
+                Toast.makeText(context, "当前会话目录不是 Git 仓库", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    if (showWorktreeHandoffDialog) {
+        WorktreeHandoffDialog(
+            threadTitle = thread?.title ?: "当前会话",
+            currentBranch = chatGitStatusResp?.status?.branch ?: thread?.branch,
+            branches = chatGitStatusResp?.branches?.takeIf { it.isNotEmpty() }
+                ?: chatWorktreesResp?.branches.orEmpty(),
+            existingWorktrees = chatWorktreesResp?.worktrees.orEmpty(),
+            dirtyCount = chatGitStatusResp?.status?.files?.size ?: 0,
+            hasSetupScript = chatWorktreesResp?.hasSetupScript == true,
+            setupScriptPreview = chatWorktreesResp?.setupScriptPreview,
+            preferences = state.preferences,
+            busy = worktreeHandoffBusy,
+            onDismiss = { if (!worktreeHandoffBusy) showWorktreeHandoffDialog = false },
+            onCreateAndSwitch = { branchName, options ->
+                val creds = store.currentCreds() ?: return@WorktreeHandoffDialog
+                worktreeHandoffBusy = true
+                scope.launch {
+                    runCatching {
+                        store.api.createOrAttachWorktree(
+                            creds = creds,
+                            threadId = threadId,
+                            branchName = branchName,
+                            worktreeOptions = options,
+                        )
+                    }.onSuccess { res ->
+                        showWorktreeHandoffDialog = false
+                        val summary = summarizeWorktreeMetaFeedback(res.worktreeMeta)
+                        val msg = buildString {
+                            append("已切换到 Worktree: ${res.thread.branch ?: ""}")
+                            if (!summary.isNullOrBlank()) append(" ($summary)")
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        store.refreshBootstrap()
+                        store.openThread(threadId)
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "切换 Worktree 失败", Toast.LENGTH_LONG).show()
+                    }
+                    worktreeHandoffBusy = false
+                }
+            },
+            onAttachExisting = { targetPath ->
+                val creds = store.currentCreds() ?: return@WorktreeHandoffDialog
+                worktreeHandoffBusy = true
+                scope.launch {
+                    runCatching {
+                        store.api.createOrAttachWorktree(
+                            creds = creds,
+                            threadId = threadId,
+                            attachWorktreePath = targetPath,
+                        )
+                    }.onSuccess { res ->
+                        showWorktreeHandoffDialog = false
+                        Toast.makeText(
+                            context,
+                            "已切换到 ${res.thread.branch ?: "工作区"}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        store.refreshBootstrap()
+                        store.openThread(threadId)
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "切换失败", Toast.LENGTH_LONG).show()
+                    }
+                    worktreeHandoffBusy = false
+                }
+            },
+        )
+    }
+
     forkTarget?.let { (upToMsgId, preview) ->
         ForkThreadDialog(
             sourceTitle = thread?.title ?: "当前会话",
@@ -2737,6 +3032,7 @@ fun ChatScreen(
                             title = newTitle,
                             createWorktree = createWorktree,
                             branchName = branchName,
+                            worktreeOptions = state.preferences.toWorktreeCreateOptions(),
                         )
                     }.onSuccess { res ->
                         Toast.makeText(

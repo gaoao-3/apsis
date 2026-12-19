@@ -55,9 +55,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AltRoute
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -133,8 +136,13 @@ import dev.keycode.app.R
 import dev.keycode.app.data.ConnectionState
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ProjectRecord
+import dev.keycode.app.data.ProjectWorktreeOptionsResponse
 import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.data.formatWorktreeFolderName
+import dev.keycode.app.data.summarizeWorktreeMetaFeedback
+import dev.keycode.app.data.toWorktreeCreateOptions
 import dev.keycode.app.ui.components.BottomDockRoundedMask
+import dev.keycode.app.ui.components.DeleteWorktreeThreadDialog
 import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.GlassMotion
@@ -182,6 +190,7 @@ fun MainShellScreen(
     onOpenSettings: () -> Unit,
     onOpenSettingsSubPage: (String) -> Unit,
     onNavigateToWorktrees: () -> Unit,
+    onOpenGitWorktrees: ((String) -> Unit)? = null,
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
@@ -441,6 +450,7 @@ fun MainShellScreen(
                             },
                             onOpenFiles = onOpenWorkspace,
                             onOpenGit = onOpenGit,
+                            onOpenGitWorktrees = onOpenGitWorktrees,
                             onOpenThread = { newId ->
                                 activeThreadId = newId
                                 scope.launch { store.openThread(newId) }
@@ -497,6 +507,8 @@ fun MainShellScreen(
             onCreated = { created ->
                 showNewThreadSheet = false
                 activeThreadId = created.id
+                lastVisitedThreadId = created.id
+                allowHomeExit = false
                 scope.launch { drawerState.close() }
             },
         )
@@ -545,21 +557,23 @@ fun MainShellScreen(
 
     renamingThread?.let { target ->
         var nextTitle by remember(target.id) { mutableStateOf(target.title) }
+        var summarizing by remember(target.id) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { renamingThread = null },
+            onDismissRequest = { if (!summarizing) renamingThread = null },
             title = { Text("重命名会话") },
             text = {
                 OutlinedTextField(
                     value = nextTitle,
                     onValueChange = { nextTitle = it },
                     singleLine = true,
+                    enabled = !summarizing,
                     label = { Text("会话标题") },
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
                 Button(
-                    enabled = nextTitle.isNotBlank(),
+                    enabled = !summarizing && nextTitle.isNotBlank(),
                     onClick = {
                         val trimmed = nextTitle.trim()
                         renamingThread = null
@@ -573,7 +587,41 @@ fun MainShellScreen(
                 ) { Text("保存") }
             },
             dismissButton = {
-                TextButton(onClick = { renamingThread = null }) { Text("取消") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        enabled = !summarizing,
+                        onClick = {
+                            scope.launch {
+                                val creds = store.currentCreds() ?: return@launch
+                                summarizing = true
+                                runCatching { store.api.summarizeThreadTitle(creds, target.id, dryRun = true) }
+                                    .onSuccess { res ->
+                                        nextTitle = res.title
+                                        res.fallbackReason?.let { reason ->
+                                            Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "AI 总结失败", Toast.LENGTH_SHORT).show()
+                                    }
+                                summarizing = false
+                            }
+                        },
+                    ) {
+                        if (summarizing) {
+                            CircularProgressIndicator(strokeWidth = 1.8.dp, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text("AI 总结")
+                    }
+                    TextButton(
+                        enabled = !summarizing,
+                        onClick = { renamingThread = null },
+                    ) { Text("取消") }
+                }
             },
         )
     }
@@ -633,6 +681,23 @@ private fun GeminiFloatingDrawerContent(
     val haptic = LocalHapticFeedback.current
     var searchFocused by remember { mutableStateOf(false) }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteWorktreeThread by remember { mutableStateOf<ThreadSummary?>(null) }
+    var deletingWorktreeThread by remember { mutableStateOf(false) }
+
+    val runAiSummarizeThread: (ThreadSummary) -> Unit = { target ->
+        scope.launch {
+            val creds = store.currentCreds() ?: return@launch
+            runCatching { store.api.summarizeThreadTitle(creds, target.id) }
+                .onSuccess { res ->
+                    store.refreshBootstrap()
+                    val msg = res.fallbackReason ?: "已更新标题：${res.title}"
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(context, err.message ?: "总结标题失败", Toast.LENGTH_SHORT).show()
+                }
+        }
+    }
 
     val filteredThreads = remember(threads, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -1161,6 +1226,7 @@ private fun GeminiFloatingDrawerContent(
                                                     }
                                                 },
                                                 onRename = { onRenameThread(thread) },
+                                                onAiSummarize = { runAiSummarizeThread(thread) },
                                                 onArchive = {
                                                     scope.launch {
                                                         val creds = store.currentCreds() ?: return@launch
@@ -1169,11 +1235,15 @@ private fun GeminiFloatingDrawerContent(
                                                     }
                                                 },
                                                 onDelete = {
-                                                    scope.launch {
-                                                        val creds = store.currentCreds() ?: return@launch
-                                                        runCatching { store.api.deleteThread(creds, thread.id) }
-                                                            .onSuccess { store.refreshBootstrap() }
-                                                            .onFailure { Toast.makeText(context, it.message ?: "删除失败", Toast.LENGTH_SHORT).show() }
+                                                    if (thread.worktreePath != null) {
+                                                        pendingDeleteWorktreeThread = thread
+                                                    } else {
+                                                        scope.launch {
+                                                            val creds = store.currentCreds() ?: return@launch
+                                                            runCatching { store.api.deleteThread(creds, thread.id) }
+                                                                .onSuccess { store.refreshBootstrap() }
+                                                                .onFailure { Toast.makeText(context, it.message ?: "删除失败", Toast.LENGTH_SHORT).show() }
+                                                        }
                                                     }
                                                 },
                                             )
@@ -1210,6 +1280,7 @@ private fun GeminiFloatingDrawerContent(
                                         }
                                     },
                                     onRename = { onRenameThread(thread) },
+                                    onAiSummarize = { runAiSummarizeThread(thread) },
                                     onArchive = {
                                         scope.launch {
                                             val creds = store.currentCreds() ?: return@launch
@@ -1218,10 +1289,14 @@ private fun GeminiFloatingDrawerContent(
                                         }
                                     },
                                     onDelete = {
-                                        scope.launch {
-                                            val creds = store.currentCreds() ?: return@launch
-                                            runCatching { store.api.deleteThread(creds, thread.id) }
-                                                .onSuccess { store.refreshBootstrap() }
+                                        if (thread.worktreePath != null) {
+                                            pendingDeleteWorktreeThread = thread
+                                        } else {
+                                            scope.launch {
+                                                val creds = store.currentCreds() ?: return@launch
+                                                runCatching { store.api.deleteThread(creds, thread.id) }
+                                                    .onSuccess { store.refreshBootstrap() }
+                                            }
                                         }
                                     },
                                 )
@@ -1287,6 +1362,7 @@ private fun GeminiFloatingDrawerContent(
                                                 onClick = { onSelectThread(thread.id) },
                                                 onPinToggle = {},
                                                 onRename = { onRenameThread(thread) },
+                                                onAiSummarize = { runAiSummarizeThread(thread) },
                                                 onArchive = {
                                                     scope.launch {
                                                         val creds = store.currentCreds() ?: return@launch
@@ -1295,10 +1371,14 @@ private fun GeminiFloatingDrawerContent(
                                                     }
                                                 },
                                                 onDelete = {
-                                                    scope.launch {
-                                                        val creds = store.currentCreds() ?: return@launch
-                                                        runCatching { store.api.deleteThread(creds, thread.id) }
-                                                            .onSuccess { store.refreshBootstrap() }
+                                                    if (thread.worktreePath != null) {
+                                                        pendingDeleteWorktreeThread = thread
+                                                    } else {
+                                                        scope.launch {
+                                                            val creds = store.currentCreds() ?: return@launch
+                                                            runCatching { store.api.deleteThread(creds, thread.id) }
+                                                                .onSuccess { store.refreshBootstrap() }
+                                                        }
                                                     }
                                                 },
                                             )
@@ -1320,6 +1400,47 @@ private fun GeminiFloatingDrawerContent(
                         }
                     }
                 }
+                }
+
+                pendingDeleteWorktreeThread?.let { target ->
+                    val allKnown = threads + archivedThreads
+                    val sharedByOtherThreads = allKnown.any {
+                        it.id != target.id && (it.worktreePath ?: it.cwd) == target.worktreePath
+                    }
+                    DeleteWorktreeThreadDialog(
+                        thread = target,
+                        sharedByOtherThreads = sharedByOtherThreads,
+                        busy = deletingWorktreeThread,
+                        onDismiss = { if (!deletingWorktreeThread) pendingDeleteWorktreeThread = null },
+                        onConfirm = { removeWt, force, deleteBranch ->
+                            val creds = store.currentCreds() ?: return@DeleteWorktreeThreadDialog
+                            deletingWorktreeThread = true
+                            scope.launch {
+                                runCatching {
+                                    store.api.deleteThread(
+                                        creds = creds,
+                                        threadId = target.id,
+                                        removeWorktree = removeWt,
+                                        force = force,
+                                        deleteBranch = deleteBranch,
+                                    )
+                                }.onSuccess { res ->
+                                    pendingDeleteWorktreeThread = null
+                                    store.refreshBootstrap()
+                                    val msg = when {
+                                        !res.worktreeError.isNullOrBlank() -> "会话已删除（${res.worktreeError}）"
+                                        res.worktreeRemoved && res.branchDeleted -> "已删除会话并清理 Worktree 及分支"
+                                        res.worktreeRemoved -> "已删除会话并清理 Worktree"
+                                        else -> "已删除会话"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "删除失败", Toast.LENGTH_SHORT).show()
+                                }
+                                deletingWorktreeThread = false
+                            }
+                        },
+                    )
                 }
 
                 // 统一内凹托盘式底部工具坞：主机状态行 + 功能栏（三拼模式下呈独立底岛）
@@ -1559,6 +1680,7 @@ private fun DrawerThreadRow(
     onClick: () -> Unit,
     onPinToggle: () -> Unit,
     onRename: () -> Unit,
+    onAiSummarize: (() -> Unit)? = null,
     onArchive: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -1587,10 +1709,16 @@ private fun DrawerThreadRow(
             }
     }
     val timeText = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
-    val subtitle = remember(modelShort, thread.branch, timeText) {
+    val subtitle = remember(modelShort, thread.branch, thread.worktreePath, timeText) {
         buildList {
             if (!modelShort.isNullOrBlank()) add(modelShort)
-            if (!thread.branch.isNullOrBlank()) add(thread.branch)
+            val branchText = when {
+                thread.worktreePath != null && !thread.branch.isNullOrBlank() -> "WT:${thread.branch}"
+                thread.worktreePath != null -> "WT"
+                !thread.branch.isNullOrBlank() -> thread.branch
+                else -> null
+            }
+            if (!branchText.isNullOrBlank()) add(branchText)
             if (timeText.isNotBlank()) add(timeText)
         }.joinToString(" · ")
     }
@@ -1722,6 +1850,13 @@ private fun DrawerThreadRow(
                     leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(17.dp)) },
                     onClick = { menuOpen = false; onRename() },
                 )
+                if (onAiSummarize != null) {
+                    DropdownMenuItem(
+                        text = { Text("AI 总结标题") },
+                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(17.dp)) },
+                        onClick = { menuOpen = false; onAiSummarize() },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(if (isArchived) "取消归档" else "归档") },
                     leadingIcon = {
@@ -1821,6 +1956,42 @@ private fun GeminiWelcomeCanvas(
     val selectedProject = projects.find { it.id == selectedProjectId } ?: projects.firstOrNull()
     var projectMenuOpen by remember { mutableStateOf(false) }
 
+    var heroWorkspaceMode by rememberSaveable {
+        mutableStateOf(if (state.preferences.defaultWorkspaceMode == "worktree") "new_worktree" else "root")
+    }
+    var heroWorkspaceTouched by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.preferences.defaultWorkspaceMode) {
+        if (!heroWorkspaceTouched) {
+            heroWorkspaceMode = if (state.preferences.defaultWorkspaceMode == "worktree") "new_worktree" else "root"
+        }
+    }
+    var heroBaseRef by rememberSaveable { mutableStateOf<String?>(null) }
+    var heroAttachWorktreePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var heroAttachLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var heroWorktreeMenuOpen by remember { mutableStateOf(false) }
+    var projectWtOptions by remember(selectedProject?.id) {
+        mutableStateOf<ProjectWorktreeOptionsResponse?>(null)
+    }
+    var lastLoadedProjectId by rememberSaveable { mutableStateOf<String?>(selectedProject?.id) }
+    LaunchedEffect(selectedProject?.id, state.preferences.credentials?.baseUrl) {
+        val pid = selectedProject?.id
+        if (pid != lastLoadedProjectId) {
+            lastLoadedProjectId = pid
+            heroBaseRef = null
+            heroAttachWorktreePath = null
+            heroAttachLabel = null
+            if (heroWorkspaceMode == "attach_worktree") {
+                heroWorkspaceMode = if (state.preferences.defaultWorkspaceMode == "worktree") "new_worktree" else "root"
+            }
+        }
+        val creds = store.currentCreds()
+        if (pid == null || creds == null) {
+            projectWtOptions = null
+            return@LaunchedEffect
+        }
+        projectWtOptions = runCatching { store.api.getProjectWorktreeOptions(creds, pid) }.getOrNull()
+    }
+
     var heroText by remember { mutableStateOf("") }
     var heroFocused by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
@@ -1857,19 +2028,32 @@ private fun GeminiWelcomeCanvas(
                 return@launch
             }
             val effectiveEngine = defaultChannel?.driver ?: "pi"
+            val effectiveCreateWt = heroWorkspaceMode == "new_worktree" && (projectWtOptions?.isRepo != false)
+            val effectiveAttachPath = if (heroWorkspaceMode == "attach_worktree") heroAttachWorktreePath else null
             runCatching {
-                store.api.createThread(
+                store.api.createThreadWithMeta(
                     creds = creds,
                     projectId = targetProject.id,
                     title = trimmed.take(32),
+                    createWorktree = effectiveCreateWt,
+                    worktreeOptions = if (effectiveCreateWt) {
+                        state.preferences.toWorktreeCreateOptions(baseRef = heroBaseRef)
+                    } else {
+                        null
+                    },
+                    attachWorktreePath = effectiveAttachPath,
                     engine = effectiveEngine,
                     channelId = defaultChannel?.id,
                     agyAccount = null,
                 )
-            }.onSuccess { created ->
+            }.onSuccess { result ->
+                val created = result.thread
                 heroText = ""
                 store.refreshBootstrap()
                 onCreatedAndSent(created.id)
+                summarizeWorktreeMetaFeedback(result.worktreeMeta)?.let { fb ->
+                    Toast.makeText(context, fb, Toast.LENGTH_SHORT).show()
+                }
                 store.sendOptimistic(created.id, trimmed, "auto", emptyList()) { err ->
                     Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                 }
@@ -2274,6 +2458,21 @@ private fun GeminiWelcomeCanvas(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (!thread.worktreePath.isNullOrBlank()) {
+                                        Text(
+                                            text = "WT",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = palette.accent,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(palette.accentSoft)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
                                     Text(
                                         text = relTime.ifBlank { "最近" },
                                         style = MaterialTheme.typography.labelSmall,
@@ -2340,19 +2539,46 @@ private fun GeminiWelcomeCanvas(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    val wtTag = thread.worktreePath
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { "WT:${thread.branch?.takeIf { b -> b.isNotBlank() } ?: "隔离"}" }
                                     val sub = listOfNotNull(
                                         thread.projectName?.takeIf { it.isNotBlank() },
                                         thread.modelId?.takeIf { it.isNotBlank() }?.let { formatCleanModelName(it, it) },
                                         relTime.takeIf { it.isNotBlank() },
                                     ).joinToString(" · ")
-                                    if (sub.isNotBlank()) {
-                                        Text(
-                                            text = sub,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.mutedText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                    if (wtTag != null || sub.isNotBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (wtTag != null) {
+                                                Text(
+                                                    text = wtTag,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.sp,
+                                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                    color = palette.accent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(palette.accentSoft)
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                            if (sub.isNotBlank()) {
+                                                Text(
+                                                    text = sub,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.mutedText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 if (thread.status == "running") {
@@ -2733,14 +2959,18 @@ private fun GeminiWelcomeCanvas(
                         }
                     }
 
-                    // Center 44dp Model & Workspace Glass Capsule (双行精致排版，与聊天页统一)
-                    val welcomeSubline = remember(selectedProject?.name, latencyMs, defaultChannel?.name) {
-                        listOfNotNull(
-                            selectedProject?.name?.takeIf { it.isNotBlank() },
-                            defaultChannel?.name?.takeIf { it.isNotBlank() && it != defaultModelLabel },
-                            latencyMs?.let { "${it}ms" },
-                        ).joinToString(" · ").ifBlank { null }
+                    // Center 44dp Model & Workspace Glass Capsule (双行居中紧凑排版，与聊天页统一)
+                    val welcomeProject = selectedProject?.name?.takeIf { it.isNotBlank() }
+                    val welcomeChannel = defaultChannel?.name?.takeIf { it.isNotBlank() && it != defaultModelLabel }
+                    val isHeroWt = heroWorkspaceMode != "root" && (projectWtOptions?.isRepo != false)
+                    val heroWtLabel = if (isHeroWt) {
+                        heroAttachLabel?.takeIf { it.isNotBlank() }
+                            ?: heroBaseRef?.takeIf { it.isNotBlank() }
+                            ?: "WT"
+                    } else {
+                        null
                     }
+                    val hasWelcomeSubline = welcomeProject != null || heroWtLabel != null || welcomeChannel != null || latencyMs != null
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -2779,57 +3009,139 @@ private fun GeminiWelcomeCanvas(
                             shape = homeTopBarCapsuleShape,
                             modifier = Modifier.matchParentSize(),
                         )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        ProviderBrandIcon(
-                            provider = defaultProvider,
-                            modelId = defaultModelId,
-                            engine = defaultChannel?.driver,
-                            size = 17.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
                         Column(
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.5.dp),
                         ) {
-                            Text(
-                                text = defaultModelLabel,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
-                                    lineHeight = 16.sp,
-                                ),
-                                color = palette.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (welcomeSubline != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                ProviderBrandIcon(
+                                    provider = defaultProvider,
+                                    modelId = defaultModelId,
+                                    engine = defaultChannel?.driver,
+                                    size = 15.dp,
+                                )
                                 Text(
-                                    text = welcomeSubline,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.5.sp,
-                                        lineHeight = 12.sp,
+                                    text = defaultModelLabel,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 16.sp,
                                     ),
-                                    color = palette.mutedText,
+                                    color = palette.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "配置新会话模型与渠道",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(15.dp),
                                 )
                             }
+                            if (hasWelcomeSubline) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (welcomeProject != null) {
+                                        Text(
+                                            text = welcomeProject,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 12.5.sp,
+                                            ),
+                                            color = palette.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (heroWtLabel != null) {
+                                        if (welcomeProject != null) {
+                                            Text(
+                                                text = "·",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = palette.mutedText.copy(alpha = 0.7f),
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(palette.accentSoft)
+                                                .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AccountTree,
+                                                contentDescription = null,
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(9.5.dp),
+                                            )
+                                            Text(
+                                                text = heroWtLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                    fontSize = 9.5.sp,
+                                                    lineHeight = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = palette.accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                        }
+                                    }
+                                    if (welcomeChannel != null) {
+                                        if (welcomeProject != null || heroWtLabel != null) {
+                                            Text(
+                                                text = "·",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = palette.mutedText.copy(alpha = 0.7f),
+                                            )
+                                        }
+                                        Text(
+                                            text = welcomeChannel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                lineHeight = 12.5.sp,
+                                            ),
+                                            color = palette.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                    }
+                                    if (latencyMs != null) {
+                                        if (welcomeProject != null || heroWtLabel != null || welcomeChannel != null) {
+                                            Text(
+                                                text = "·",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = palette.mutedText.copy(alpha = 0.7f),
+                                            )
+                                        }
+                                        Text(
+                                            text = "${latencyMs}ms",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                                fontSize = 10.sp,
+                                                lineHeight = 12.5.sp,
+                                            ),
+                                            color = palette.mutedText,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        Spacer(Modifier.width(3.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "配置新会话模型与渠道",
-                            tint = palette.mutedText,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
                     }
 
                     // Right 44dp Host Status Glass Orb（右侧竖栏模式隐藏顶栏右球，收拢至右缘拇指竖条）
@@ -3199,7 +3511,7 @@ private fun GeminiWelcomeCanvas(
                                 }
 
                                 // Project Switcher Pill
-                                Box {
+                                Box(modifier = Modifier.weight(1f, fill = false)) {
                                     Row(
                                         modifier = Modifier
                                             .springPress(0.95f)
@@ -3239,6 +3551,179 @@ private fun GeminiWelcomeCanvas(
                                             text = { Text("高级新建（Worktree / 渠道）", color = palette.accent) },
                                             onClick = {
                                                 projectMenuOpen = false
+                                                onOpenNewThreadSheet(selectedProject?.id)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                // Workspace Mode Pill (本地 / WT / 已有 WT)
+                                val isRepo = projectWtOptions?.isRepo != false
+                                val isWtMode = heroWorkspaceMode != "root" && isRepo
+                                val wtPillLabel = when {
+                                    !isRepo -> "本地"
+                                    heroWorkspaceMode == "attach_worktree" && !heroAttachLabel.isNullOrBlank() ->
+                                        "WT·${heroAttachLabel!!.take(10)}"
+                                    heroWorkspaceMode == "new_worktree" && !heroBaseRef.isNullOrBlank() ->
+                                        "WT·${heroBaseRef!!.take(10)}"
+                                    heroWorkspaceMode == "new_worktree" -> "WT"
+                                    else -> "本地"
+                                }
+                                Box {
+                                    Row(
+                                        modifier = Modifier
+                                            .springPress(0.95f)
+                                            .clip(homeChipShape)
+                                            .background(
+                                                if (isWtMode) {
+                                                    palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
+                                                } else {
+                                                    palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f)
+                                                },
+                                            )
+                                            .border(
+                                                width = if (isY2kHome || isWtMode) 1.0.dp else 0.75.dp,
+                                                color = if (isWtMode) {
+                                                    palette.accent.copy(alpha = if (dark) 0.50f else 0.40f)
+                                                } else {
+                                                    palette.border
+                                                },
+                                                shape = homeChipShape,
+                                            )
+                                            .clickable { heroWorktreeMenuOpen = true }
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isWtMode) Icons.Rounded.AccountTree else Icons.AutoMirrored.Rounded.AltRoute,
+                                            contentDescription = "工作区模式",
+                                            tint = if (isWtMode) palette.accent else palette.secondaryText,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = wtPillLabel,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (isWtMode) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = if (isWtMode) palette.accent else palette.secondaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = heroWorktreeMenuOpen,
+                                        onDismissRequest = { heroWorktreeMenuOpen = false },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("主目录（本地）") },
+                                            trailingIcon = if (heroWorkspaceMode == "root" || !isRepo) {
+                                                { Icon(Icons.Rounded.Check, null, tint = palette.accent, modifier = Modifier.size(16.dp)) }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                heroWorkspaceTouched = true
+                                                heroWorkspaceMode = "root"
+                                                heroBaseRef = null
+                                                heroAttachWorktreePath = null
+                                                heroAttachLabel = null
+                                                heroWorktreeMenuOpen = false
+                                            },
+                                        )
+                                        val originDesc = if (state.preferences.worktreeStartFromOrigin) "远端优先" else "HEAD"
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text("新建隔离 Worktree")
+                                                    Text(
+                                                        text = if (!isRepo) {
+                                                            "当前项目非 Git 仓库"
+                                                        } else {
+                                                            "$originDesc · 命名 ${state.preferences.worktreeBranchNamingStrategy}"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.mutedText,
+                                                    )
+                                                }
+                                            },
+                                            enabled = isRepo,
+                                            trailingIcon = if (heroWorkspaceMode == "new_worktree" && isRepo && heroBaseRef == null) {
+                                                { Icon(Icons.Rounded.Check, null, tint = palette.accent, modifier = Modifier.size(16.dp)) }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                heroWorkspaceTouched = true
+                                                heroWorkspaceMode = "new_worktree"
+                                                heroBaseRef = null
+                                                heroAttachWorktreePath = null
+                                                heroAttachLabel = null
+                                                heroWorktreeMenuOpen = false
+                                            },
+                                        )
+                                        val topBranches = projectWtOptions?.branches.orEmpty().distinct().take(4)
+                                        if (isRepo && topBranches.isNotEmpty()) {
+                                            topBranches.forEach { b ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = "  基于 $b 新建",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    },
+                                                    trailingIcon = if (heroWorkspaceMode == "new_worktree" && heroBaseRef == b) {
+                                                        { Icon(Icons.Rounded.Check, null, tint = palette.accent, modifier = Modifier.size(16.dp)) }
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onClick = {
+                                                        heroWorkspaceTouched = true
+                                                        heroWorkspaceMode = "new_worktree"
+                                                        heroBaseRef = b
+                                                        heroAttachWorktreePath = null
+                                                        heroAttachLabel = null
+                                                        heroWorktreeMenuOpen = false
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        val existingNonMain = projectWtOptions?.worktrees.orEmpty().filter { !it.isMain }
+                                        if (isRepo && existingNonMain.isNotEmpty()) {
+                                            HorizontalDivider()
+                                            existingNonMain.forEach { wt ->
+                                                val label = wt.branch ?: formatWorktreeFolderName(wt.path)
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = "已有 WT: $label",
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    },
+                                                    trailingIcon = if (heroWorkspaceMode == "attach_worktree" && heroAttachWorktreePath == wt.path) {
+                                                        { Icon(Icons.Rounded.Check, null, tint = palette.accent, modifier = Modifier.size(16.dp)) }
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onClick = {
+                                                        heroWorkspaceTouched = true
+                                                        heroWorkspaceMode = "attach_worktree"
+                                                        heroAttachWorktreePath = wt.path
+                                                        heroAttachLabel = label
+                                                        heroBaseRef = null
+                                                        heroWorktreeMenuOpen = false
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("高级新建（自定义分支名 / 脚本）", color = palette.accent) },
+                                            onClick = {
+                                                heroWorktreeMenuOpen = false
                                                 onOpenNewThreadSheet(selectedProject?.id)
                                             },
                                         )

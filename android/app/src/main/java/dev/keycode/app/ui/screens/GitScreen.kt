@@ -37,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -69,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -95,11 +97,14 @@ import dev.keycode.app.data.GitDiffFile
 import dev.keycode.app.data.GitFileChange
 import dev.keycode.app.data.GitStashEntry
 import dev.keycode.app.data.GitStatusResponse
+import dev.keycode.app.data.GitWorktreesResponse
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.summarizeWorktreeMetaFeedback
 import dev.keycode.app.ui.components.GitBranchSheet
 import dev.keycode.app.ui.components.GitHubPrCiPanel
 import dev.keycode.app.ui.components.GitStashSheet
 import dev.keycode.app.ui.components.GitSyncActionStrip
+import dev.keycode.app.ui.components.WorktreeHandoffDialog
 import dev.keycode.app.ui.components.apsisSheetCard
 import dev.keycode.app.ui.components.KeyCodeHeader
 import dev.keycode.app.ui.components.highlightCode
@@ -144,12 +149,16 @@ fun GitScreen(
     store: KeyCodeStore,
     threadId: String,
     onBack: () -> Unit,
+    initialTab: String = "changes",
+    onOpenThread: ((String) -> Unit)? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val uiState by store.state.collectAsState()
+    val currentThread = uiState.threads.find { it.id == threadId }
 
     var statusResp by remember { mutableStateOf<GitStatusResponse?>(null) }
     var diffFiles by remember { mutableStateOf<List<GitDiffFile>>(emptyList()) }
@@ -159,6 +168,9 @@ fun GitScreen(
     var committing by remember { mutableStateOf(false) }
     var showCommitDialog by remember { mutableStateOf(false) }
     var showWorktreeDialog by remember { mutableStateOf(false) }
+    var worktreeDialogBusy by remember { mutableStateOf(false) }
+    var latestWorktreesResp by remember(threadId) { mutableStateOf<GitWorktreesResponse?>(null) }
+    var worktreeRefreshSignal by remember(threadId) { mutableStateOf(0) }
     var showBranchSheet by remember { mutableStateOf(false) }
     var showStashSheet by remember { mutableStateOf(false) }
     var stashes by remember { mutableStateOf<List<GitStashEntry>>(emptyList()) }
@@ -167,7 +179,7 @@ fun GitScreen(
     var discarding by remember { mutableStateOf(false) }
     var showSendReviewDialog by remember { mutableStateOf(false) }
     var filterMode by remember { mutableStateOf(DiffFilterMode.ALL) }
-    var activeGitTab by remember { mutableStateOf("changes") }
+    var activeGitTab by remember(threadId, initialTab) { mutableStateOf(initialTab) }
 
     // 审查批注列表、已审状态与展开状态（按会话隔离）
     val reviewComments = remember(threadId) { mutableStateListOf<DiffReviewComment>() }
@@ -253,13 +265,72 @@ fun GitScreen(
         topBar = {
             KeyCodeHeader(
                 title = "变更审查",
-                subtitle = status?.branch?.let { b ->
-                    val prefix = if (status.isWorktree) "Worktree · " else ""
-                    val ab = buildString {
-                        if (status.ahead > 0) append(" ↑${status.ahead}")
-                        if (status.behind > 0) append(" ↓${status.behind}")
+                subtitleContent = status?.branch?.let { b ->
+                    {
+                        val mono = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (status.isWorktree) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(palette.accentSoft)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccountTree,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(10.dp),
+                                    )
+                                    Text(
+                                        text = "Worktree",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.5.sp,
+                                            lineHeight = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = palette.accent,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = b,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = mono,
+                                    fontSize = 11.sp,
+                                ),
+                                color = if (status.isWorktree) palette.foreground.copy(alpha = 0.85f) else palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (status.ahead > 0) {
+                                Text(
+                                    text = "↑${status.ahead}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = mono,
+                                        fontSize = 10.5.sp,
+                                    ),
+                                    color = palette.accent,
+                                )
+                            }
+                            if (status.behind > 0) {
+                                Text(
+                                    text = "↓${status.behind}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = mono,
+                                        fontSize = 10.5.sp,
+                                    ),
+                                    color = palette.warning,
+                                )
+                            }
+                        }
                     }
-                    "$prefix$b$ab"
                 },
                 onBack = onBack,
                 actions = {
@@ -454,8 +525,62 @@ fun GitScreen(
                         threadId = threadId,
                         store = store,
                         onCreateWorktree = { showWorktreeDialog = true },
-                        onMutated = { refresh() },
+                        onMutated = {
+                            scope.launch { store.refreshBootstrap() }
+                            refresh()
+                        },
                         modifier = Modifier.weight(1f),
+                        refreshSignal = worktreeRefreshSignal,
+                        onOpenThread = onOpenThread,
+                        onAttachWorktree = { wt ->
+                            val creds = store.currentCreds() ?: return@WorktreesManagerPanel
+                            scope.launch {
+                                runCatching {
+                                    store.api.createOrAttachWorktree(
+                                        creds = creds,
+                                        threadId = threadId,
+                                        attachWorktreePath = wt.path,
+                                    )
+                                }.onSuccess { res ->
+                                    Toast.makeText(
+                                        context,
+                                        "已切换到 ${res.thread.branch ?: "工作区"}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    worktreeRefreshSignal += 1
+                                    store.refreshBootstrap()
+                                    refresh()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "切换失败", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        onNewThreadInWorktree = { wt ->
+                            val creds = store.currentCreds() ?: return@WorktreesManagerPanel
+                            scope.launch {
+                                val defaultCh = uiState.channels.firstOrNull { it.enabled && it.isDefault }
+                                    ?: uiState.channels.firstOrNull { it.enabled }
+                                runCatching {
+                                    store.api.createThread(
+                                        creds = creds,
+                                        projectId = currentThread?.projectId,
+                                        title = wt.branch?.let { "WT: $it" } ?: "Worktree 会话",
+                                        cwd = wt.path,
+                                        attachWorktreePath = wt.path,
+                                        engine = defaultCh?.driver ?: currentThread?.engine ?: "pi",
+                                        channelId = defaultCh?.id ?: currentThread?.channelId,
+                                    )
+                                }.onSuccess { created ->
+                                    Toast.makeText(context, "已创建并打开关联会话", Toast.LENGTH_SHORT).show()
+                                    worktreeRefreshSignal += 1
+                                    store.refreshBootstrap()
+                                    onOpenThread?.invoke(created.id)
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "新建会话失败", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        onLoadedMeta = { latestWorktreesResp = it },
                     )
                 }
                 else -> {
@@ -1060,58 +1185,80 @@ fun GitScreen(
         )
     }
 
+    LaunchedEffect(showWorktreeDialog, threadId) {
+        if (showWorktreeDialog && latestWorktreesResp == null) {
+            val creds = store.currentCreds() ?: return@LaunchedEffect
+            runCatching { store.api.listGitWorktrees(creds, threadId) }
+                .onSuccess { latestWorktreesResp = it }
+        }
+    }
+
     if (showWorktreeDialog) {
-        var branchName by remember { mutableStateOf("") }
-        var creating by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { showWorktreeDialog = false },
-            title = { Text("创建隔离 Worktree") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "将在独立目录检出新分支并切换当前会话的工作目录，避免污染主分支。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    OutlinedTextField(
-                        value = branchName,
-                        onValueChange = { branchName = it },
-                        label = { Text("新分支名称") },
-                        placeholder = { Text("例如 feat/fix-login") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val b = branchName.trim()
-                        if (b.isEmpty()) return@Button
-                        scope.launch {
-                            creating = true
-                            val creds = store.currentCreds() ?: run {
-                                creating = false
-                                return@launch
-                            }
-                            runCatching { store.api.createWorktree(creds, threadId, b) }
-                                .onSuccess {
-                                    showWorktreeDialog = false
-                                    Toast.makeText(context, "已切换到 Worktree: $b", Toast.LENGTH_SHORT).show()
-                                    refresh()
-                                }
-                                .onFailure {
-                                    Toast.makeText(context, it.message ?: "创建失败", Toast.LENGTH_SHORT).show()
-                                }
-                            creating = false
+        WorktreeHandoffDialog(
+            threadTitle = currentThread?.title ?: "当前会话",
+            currentBranch = status?.branch,
+            branches = statusResp?.branches?.takeIf { it.isNotEmpty() }
+                ?: latestWorktreesResp?.branches.orEmpty(),
+            existingWorktrees = latestWorktreesResp?.worktrees.orEmpty(),
+            dirtyCount = status?.files?.size ?: diffFiles.size,
+            hasSetupScript = latestWorktreesResp?.hasSetupScript == true,
+            setupScriptPreview = latestWorktreesResp?.setupScriptPreview,
+            preferences = uiState.preferences,
+            busy = worktreeDialogBusy,
+            onDismiss = { if (!worktreeDialogBusy) showWorktreeDialog = false },
+            onCreateAndSwitch = { branchName, options ->
+                val creds = store.currentCreds() ?: return@WorktreeHandoffDialog
+                worktreeDialogBusy = true
+                scope.launch {
+                    runCatching {
+                        store.api.createOrAttachWorktree(
+                            creds = creds,
+                            threadId = threadId,
+                            branchName = branchName,
+                            worktreeOptions = options,
+                        )
+                    }.onSuccess { res ->
+                        showWorktreeDialog = false
+                        val summary = summarizeWorktreeMetaFeedback(res.worktreeMeta)
+                        val msg = buildString {
+                            append("已切换到 Worktree: ${res.thread.branch ?: ""}")
+                            if (!summary.isNullOrBlank()) append(" ($summary)")
                         }
-                    },
-                    enabled = !creating && branchName.isNotBlank(),
-                ) {
-                    Text(if (creating) "创建中…" else "创建并切换")
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        worktreeRefreshSignal += 1
+                        store.refreshBootstrap()
+                        refresh()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "创建失败", Toast.LENGTH_LONG).show()
+                    }
+                    worktreeDialogBusy = false
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showWorktreeDialog = false }) { Text("取消") }
+            onAttachExisting = { targetPath ->
+                val creds = store.currentCreds() ?: return@WorktreeHandoffDialog
+                worktreeDialogBusy = true
+                scope.launch {
+                    runCatching {
+                        store.api.createOrAttachWorktree(
+                            creds = creds,
+                            threadId = threadId,
+                            attachWorktreePath = targetPath,
+                        )
+                    }.onSuccess { res ->
+                        showWorktreeDialog = false
+                        Toast.makeText(
+                            context,
+                            "已切换到 ${res.thread.branch ?: "工作区"}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        worktreeRefreshSignal += 1
+                        store.refreshBootstrap()
+                        refresh()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "切换失败", Toast.LENGTH_LONG).show()
+                    }
+                    worktreeDialogBusy = false
+                }
             },
         )
     }

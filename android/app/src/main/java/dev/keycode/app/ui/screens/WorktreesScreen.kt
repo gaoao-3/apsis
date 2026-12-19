@@ -1,20 +1,33 @@
 package dev.keycode.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AltRoute
+import androidx.compose.material.icons.automirrored.rounded.AltRoute
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -26,20 +39,26 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.suggestWorktreeBranchName
 import dev.keycode.app.ui.components.KeyCodeHeader
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -53,6 +72,7 @@ fun WorktreesScreen(
     val scope = rememberCoroutineScope()
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
 
     Scaffold(
         topBar = {
@@ -77,7 +97,7 @@ fun WorktreesScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AltRoute,
+                        imageVector = Icons.AutoMirrored.Rounded.AltRoute,
                         contentDescription = null,
                         tint = palette.accent,
                         modifier = Modifier.size(24.dp),
@@ -216,32 +236,142 @@ fun WorktreesScreen(
                 }
             }
 
-            // Prefix text field when static prefix is active
-            Column(
-                modifier = Modifier.padding(horizontal = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            val mono = LocalCodeFontFamily.current
+            val previewBranch = remember(
+                prefs.worktreeBranchNamingStrategy,
+                prefs.worktreeBranchPrefix,
             ) {
-                Text(
-                    text = "填写 kc 或 kc/ 即可生成如 kc/add-search 的分支名。留空则不附加前缀。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondaryText,
+                suggestWorktreeBranchName(
+                    hint = "add-search",
+                    strategy = prefs.worktreeBranchNamingStrategy,
+                    prefix = prefs.worktreeBranchPrefix,
                 )
-
-                OutlinedTextField(
-                    value = prefs.worktreeBranchPrefix,
-                    onValueChange = { next ->
-                        scope.launch { store.prefs.setWorktreeBranchPrefix(next) }
-                    },
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.card)
+                    .border(0.6.dp, palette.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = palette.accent,
-                        unfocusedBorderColor = palette.separator,
-                        focusedTextColor = palette.foreground,
-                        unfocusedTextColor = palette.foreground,
-                    ),
-                    singleLine = true,
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "实时预览（示例任务：add-search）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryText,
+                    )
+                    Text(
+                        text = previewBranch,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = mono,
+                        ),
+                        color = palette.accent,
+                    )
+                }
+            }
+
+            // Prefix text field when static prefix is active
+            AnimatedVisibility(
+                visible = prefs.worktreeBranchNamingStrategy == "static",
+                enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(),
+                exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "填写 kc 或 kc/ 即可生成如 kc/add-search 的分支名。留空则不附加前缀。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+
+                    OutlinedTextField(
+                        value = prefs.worktreeBranchPrefix,
+                        onValueChange = { next ->
+                            scope.launch { store.prefs.setWorktreeBranchPrefix(next) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.separator,
+                            focusedTextColor = palette.foreground,
+                            unfocusedTextColor = palette.foreground,
+                        ),
+                        singleLine = true,
+                    )
+                }
+            }
+
+            WorktreeSectionCard("仓库初始化脚本（apsis.json）") {
+                val sampleJson = remember {
+                    """{
+  "worktree": {
+    "submodules": "recursive",
+    "baseRef": "main",
+    "startFromOrigin": true,
+    "setupScript": [
+      "pnpm install",
+      "cp .env.example .env"
+    ]
+  }
+}"""
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "在仓库根目录放置 apsis.json（或 .apsis.json），每次创建 Worktree 会自动读取默认基线、子模块策略并执行初始化命令：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                cm?.setPrimaryClip(ClipData.newPlainText("apsis.json", sampleJson))
+                                Toast.makeText(context, "已复制 apsis.json 示例", Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "复制示例",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent,
+                            )
+                        }
+                    }
+                    Text(
+                        text = sampleJson,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                        color = palette.foreground,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.cardAlt)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    )
+                }
             }
         }
     }

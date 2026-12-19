@@ -199,26 +199,84 @@ class KeyCodeApi {
         return request(creds.baseUrl, creds.accessToken, "GET", "/api/usage?days=$days&scope=$scope$syncParam")
     }
 
+    suspend fun getProjectWorktreeOptions(
+        creds: ConnectionCredentials,
+        projectId: String,
+    ): ProjectWorktreeOptionsResponse =
+        request(creds.baseUrl, creds.accessToken, "GET", "/api/projects/$projectId/git/worktree-options")
+
     suspend fun createThread(
         creds: ConnectionCredentials,
         projectId: String? = null,
         title: String? = null,
         cwd: String? = null,
+        createWorktree: Boolean = false,
         createWorktreeBranch: String? = null,
+        baseRef: String? = null,
+        worktreeOptions: WorktreeCreateOptions? = null,
+        attachWorktreePath: String? = null,
         provider: String? = null,
         modelId: String? = null,
         thinkingLevel: String? = null,
         engine: String = "pi",
         channelId: String? = null,
         agyAccount: String? = null,
-    ): ThreadSummary {
+    ): ThreadSummary =
+        createThreadWithMeta(
+            creds = creds,
+            projectId = projectId,
+            title = title,
+            cwd = cwd,
+            createWorktree = createWorktree,
+            createWorktreeBranch = createWorktreeBranch,
+            baseRef = baseRef,
+            worktreeOptions = worktreeOptions,
+            attachWorktreePath = attachWorktreePath,
+            provider = provider,
+            modelId = modelId,
+            thinkingLevel = thinkingLevel,
+            engine = engine,
+            channelId = channelId,
+            agyAccount = agyAccount,
+        ).thread
+
+    suspend fun createThreadWithMeta(
+        creds: ConnectionCredentials,
+        projectId: String? = null,
+        title: String? = null,
+        cwd: String? = null,
+        createWorktree: Boolean = false,
+        createWorktreeBranch: String? = null,
+        baseRef: String? = null,
+        worktreeOptions: WorktreeCreateOptions? = null,
+        attachWorktreePath: String? = null,
+        provider: String? = null,
+        modelId: String? = null,
+        thinkingLevel: String? = null,
+        engine: String = "pi",
+        channelId: String? = null,
+        agyAccount: String? = null,
+    ): WorktreeThreadResult {
         val body =
             buildJsonObject {
                 if (!projectId.isNullOrBlank()) put("projectId", JsonPrimitive(projectId))
                 if (!title.isNullOrBlank()) put("title", JsonPrimitive(title))
                 if (!cwd.isNullOrBlank()) put("cwd", JsonPrimitive(cwd))
+                if (createWorktree) put("createWorktree", JsonPrimitive(true))
                 if (!createWorktreeBranch.isNullOrBlank()) {
                     put("createWorktreeBranch", JsonPrimitive(createWorktreeBranch))
+                }
+                val effectiveBase = baseRef?.trim()?.takeIf { it.isNotEmpty() } ?: worktreeOptions?.baseRef
+                if (!effectiveBase.isNullOrBlank()) put("baseRef", JsonPrimitive(effectiveBase))
+                if (worktreeOptions != null) {
+                    put("startFromOrigin", JsonPrimitive(worktreeOptions.startFromOrigin))
+                    put("submodulePolicy", JsonPrimitive(worktreeOptions.submodulePolicy))
+                    put("branchNamingStrategy", JsonPrimitive(worktreeOptions.branchNamingStrategy))
+                    put("branchPrefix", JsonPrimitive(worktreeOptions.branchPrefix))
+                    put("runSetupScript", JsonPrimitive(worktreeOptions.runSetupScript))
+                }
+                if (!attachWorktreePath.isNullOrBlank()) {
+                    put("attachWorktreePath", JsonPrimitive(attachWorktreePath.trim()))
                 }
                 if (!provider.isNullOrBlank()) put("provider", JsonPrimitive(provider))
                 if (!modelId.isNullOrBlank()) put("modelId", JsonPrimitive(modelId))
@@ -230,9 +288,14 @@ class KeyCodeApi {
                 }
                 if (!agyAccount.isNullOrBlank()) put("agyAccount", JsonPrimitive(agyAccount))
             }
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads", body.toString())
-        val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
-        return KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), obj["thread"]!!)
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads",
+            body.toString(),
+            longOp = createWorktree || !createWorktreeBranch.isNullOrBlank(),
+        )
     }
 
     suspend fun getThreadDetail(
@@ -284,8 +347,17 @@ class KeyCodeApi {
     suspend fun deleteThread(
         creds: ConnectionCredentials,
         threadId: String,
-    ) {
-        requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/threads/$threadId")
+        removeWorktree: Boolean = false,
+        force: Boolean = false,
+        deleteBranch: Boolean = false,
+    ): DeleteThreadResponse {
+        val query =
+            if (removeWorktree) {
+                "?removeWorktree=1&force=${if (force) "1" else "0"}&deleteBranch=${if (deleteBranch) "1" else "0"}"
+            } else {
+                ""
+            }
+        return request(creds.baseUrl, creds.accessToken, "DELETE", "/api/threads/$threadId$query")
     }
 
     suspend fun sendMessage(
@@ -374,6 +446,7 @@ class KeyCodeApi {
         clearApiKey: Boolean = false,
         gcpProject: String? = null,
         gcpLocation: String? = null,
+        orchestrator: AntigravityOrchestratorConfig? = null,
     ): AntigravityRuntimeResponse {
         val body =
             buildJsonObject {
@@ -386,6 +459,15 @@ class KeyCodeApi {
                 }
                 if (gcpProject != null) put("gcpProject", JsonPrimitive(gcpProject))
                 if (gcpLocation != null) put("gcpLocation", JsonPrimitive(gcpLocation))
+                if (orchestrator != null) {
+                    put(
+                        "orchestrator",
+                        buildJsonObject {
+                            put("planner", JsonPrimitive(orchestrator.planner))
+                            put("executor", JsonPrimitive(orchestrator.executor))
+                        },
+                    )
+                }
             }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "PUT", "/api/antigravity/runtime/config", body.toString())
         return KeyCodeJson.instance.decodeFromString(AntigravityRuntimeResponse.serializer(), raw)
@@ -873,15 +955,50 @@ class KeyCodeApi {
         threadId: String,
         branchName: String,
         baseRef: String? = null,
-    ): ThreadSummary {
+    ): ThreadSummary =
+        createOrAttachWorktree(
+            creds = creds,
+            threadId = threadId,
+            branchName = branchName,
+            worktreeOptions = WorktreeCreateOptions(baseRef = baseRef),
+        ).thread
+
+    suspend fun createOrAttachWorktree(
+        creds: ConnectionCredentials,
+        threadId: String,
+        branchName: String? = null,
+        worktreeOptions: WorktreeCreateOptions? = null,
+        attachWorktreePath: String? = null,
+    ): WorktreeThreadResult {
         val body =
             buildJsonObject {
-                put("branchName", JsonPrimitive(branchName))
-                if (!baseRef.isNullOrBlank()) put("baseRef", JsonPrimitive(baseRef))
+                if (!attachWorktreePath.isNullOrBlank()) {
+                    put("attachWorktreePath", JsonPrimitive(attachWorktreePath.trim()))
+                } else {
+                    if (!branchName.isNullOrBlank()) put("branchName", JsonPrimitive(branchName.trim()))
+                    if (worktreeOptions != null) {
+                        if (!worktreeOptions.baseRef.isNullOrBlank()) {
+                            put("baseRef", JsonPrimitive(worktreeOptions.baseRef.trim()))
+                        }
+                        put("startFromOrigin", JsonPrimitive(worktreeOptions.startFromOrigin))
+                        put("submodulePolicy", JsonPrimitive(worktreeOptions.submodulePolicy))
+                        put("branchNamingStrategy", JsonPrimitive(worktreeOptions.branchNamingStrategy))
+                        put("branchPrefix", JsonPrimitive(worktreeOptions.branchPrefix))
+                        put("runSetupScript", JsonPrimitive(worktreeOptions.runSetupScript))
+                        if (worktreeOptions.carryUncommittedChanges) {
+                            put("carryUncommittedChanges", JsonPrimitive(true))
+                        }
+                    }
+                }
             }
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/threads/$threadId/git/worktree", body.toString())
-        val obj = KeyCodeJson.instance.parseToJsonElement(raw).jsonObject
-        return KeyCodeJson.instance.decodeFromJsonElement(ThreadSummary.serializer(), obj["thread"]!!)
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/$threadId/git/worktree",
+            body.toString(),
+            longOp = attachWorktreePath.isNullOrBlank(),
+        )
     }
 
     suspend fun commitGitChanges(
@@ -1853,12 +1970,23 @@ class KeyCodeApi {
         title: String? = null,
         createWorktree: Boolean = false,
         branchName: String? = null,
+        worktreeOptions: WorktreeCreateOptions? = null,
     ): ForkThreadResponse {
         val body = buildJsonObject {
             if (!upToMessageId.isNullOrBlank()) put("upToMessageId", JsonPrimitive(upToMessageId))
             if (!title.isNullOrBlank()) put("title", JsonPrimitive(title.trim()))
             if (createWorktree) put("createWorktree", JsonPrimitive(true))
             if (!branchName.isNullOrBlank()) put("branchName", JsonPrimitive(branchName.trim()))
+            if (createWorktree && worktreeOptions != null) {
+                if (!worktreeOptions.baseRef.isNullOrBlank()) {
+                    put("baseRef", JsonPrimitive(worktreeOptions.baseRef.trim()))
+                }
+                put("startFromOrigin", JsonPrimitive(worktreeOptions.startFromOrigin))
+                put("submodulePolicy", JsonPrimitive(worktreeOptions.submodulePolicy))
+                put("branchNamingStrategy", JsonPrimitive(worktreeOptions.branchNamingStrategy))
+                put("branchPrefix", JsonPrimitive(worktreeOptions.branchPrefix))
+                put("runSetupScript", JsonPrimitive(worktreeOptions.runSetupScript))
+            }
         }
         return request(
             creds.baseUrl,
@@ -1866,6 +1994,7 @@ class KeyCodeApi {
             "POST",
             "/api/threads/$threadId/fork",
             body.toString(),
+            longOp = createWorktree,
         )
     }
 
@@ -2319,6 +2448,71 @@ class KeyCodeApi {
         creds: ConnectionCredentials,
     ): AgyChangelogResponse =
         request(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/changelog")
+
+    suspend fun getTitleNamingSettings(
+        creds: ConnectionCredentials,
+        refresh: Boolean = false,
+        hydrate: Boolean = false,
+    ): TitleNamingSettingsResponse {
+        val path = when {
+            refresh -> "/api/settings/title-naming?refresh=1"
+            hydrate -> "/api/settings/title-naming?hydrate=1"
+            else -> "/api/settings/title-naming"
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "GET",
+            path,
+            longOp = refresh || hydrate,
+        )
+    }
+
+    suspend fun updateTitleNamingSettings(
+        creds: ConnectionCredentials,
+        settings: ThreadTitleNamingSettings,
+    ): TitleNamingSettingsResponse {
+        val payload = buildJsonObject {
+            put("mode", JsonPrimitive(settings.mode))
+            put("channelId", settings.channelId?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("provider", settings.provider?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("modelId", settings.modelId?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("customPrompt", settings.customPrompt?.let { JsonPrimitive(it) } ?: JsonNull)
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "PUT",
+            "/api/settings/title-naming",
+            payload.toString(),
+        )
+    }
+
+    suspend fun summarizeThreadTitle(
+        creds: ConnectionCredentials,
+        threadId: String,
+        channelId: String? = null,
+        provider: String? = null,
+        modelId: String? = null,
+        mode: String? = null,
+        dryRun: Boolean = false,
+    ): SummarizeThreadTitleResponse {
+        val payload = buildJsonObject {
+            if (!channelId.isNullOrBlank()) put("channelId", JsonPrimitive(channelId))
+            if (!provider.isNullOrBlank()) put("provider", JsonPrimitive(provider))
+            if (!modelId.isNullOrBlank()) put("modelId", JsonPrimitive(modelId))
+            if (!mode.isNullOrBlank()) put("mode", JsonPrimitive(mode))
+            if (dryRun) put("dryRun", JsonPrimitive(true))
+        }
+        return request(
+            creds.baseUrl,
+            creds.accessToken,
+            "POST",
+            "/api/threads/${enc(threadId)}/title/summarize",
+            payload.toString(),
+            longOp = true,
+        )
+    }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

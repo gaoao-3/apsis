@@ -343,6 +343,7 @@ describe("PiPackagesService lifecycle", () => {
       });
       assert.equal(okUpdateAll.status, 200);
     } finally {
+      db.sqlite.close();
       fs.rmSync(agentDir, { recursive: true, force: true });
       fs.rmSync(root, { recursive: true, force: true });
     }

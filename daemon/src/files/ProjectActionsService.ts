@@ -205,7 +205,13 @@ export function discoverProjectActions(cwd: string): ProjectActionItem[] {
   }
 
   // 5. Android Gradle Wrapper
-  if (fileExistsInsideRoot(rootReal, "gradlew")) {
+  if (process.platform === "win32" && fileExistsInsideRoot(rootReal, "gradlew.bat")) {
+    add("Gradle 单测", ".\\gradlew.bat testDebugUnitTest", "gradle", ".\\gradlew.bat");
+    add("Gradle Debug", ".\\gradlew.bat assembleDebug", "gradle", ".\\gradlew.bat");
+  } else if (process.platform === "win32" && fileExistsInsideRoot(rootReal, "android/gradlew.bat")) {
+    add("Android 单测", "cd android && .\\gradlew.bat testDebugUnitTest", "gradle", "android/gradlew.bat");
+    add("Android Debug", "cd android && .\\gradlew.bat assembleDebug", "gradle", "android/gradlew.bat");
+  } else if (fileExistsInsideRoot(rootReal, "gradlew")) {
     add("Gradle 单测", "./gradlew testDebugUnitTest", "gradle", "./gradlew");
     add("Gradle Debug", "./gradlew assembleDebug", "gradle", "./gradlew");
   } else if (fileExistsInsideRoot(rootReal, "android/gradlew")) {

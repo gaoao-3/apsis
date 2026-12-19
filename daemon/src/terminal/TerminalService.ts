@@ -1,7 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { DaemonEventBus } from "../pi/runtime.ts";
+import { resolveInteractiveShell } from "../platform.ts";
+import { terminateProcessTree } from "../processTree.ts";
+import { ensureWindowsConPtyBridge } from "./windowsConPty.ts";
 
 export interface TerminalSnapshot {
   readonly sessionId: string;
@@ -197,12 +202,23 @@ function appendRingBuffer(existing: string, chunk: string): string {
   return combined.slice(combined.length - MAX_BUFFER_CHARS);
 }
 
+function quoteWindowsCommandLineArg(arg: string): string {
+  if (/[\s"&|<>^()]/.test(arg)) {
+    return `"${arg.replace(/"/g, '\\"')}"`;
+  }
+  return arg;
+}
+
 export class TerminalService {
   private readonly sessions = new Map<string, ActivePtySession>();
   private readonly eventBus?: DaemonEventBus;
+  private readonly cacheDir: string;
 
-  constructor(eventBus?: DaemonEventBus) {
+  constructor(eventBus?: DaemonEventBus, options?: { readonly dataDir?: string }) {
     this.eventBus = eventBus;
+    this.cacheDir = options?.dataDir
+      ? path.join(options.dataDir, "bin")
+      : path.join(os.tmpdir(), "apsis-conpty-bin");
   }
 
   openOrAttach(
@@ -233,18 +249,37 @@ export class TerminalService {
     const cols = clampCols(opts?.cols);
     const rows = clampRows(opts?.rows);
     const safeCwd = fs.existsSync(cwd) ? cwd : process.cwd();
-    const shell = resolveShell();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+      FORCE_COLOR: "1",
+    };
 
-    const proc = spawn("python3", ["-u", "-c", PTY_BRIDGE_SCRIPT, shell, String(cols), String(rows)], {
-      cwd: safeCwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        TERM: "xterm-256color",
-        COLORTERM: "truecolor",
-        FORCE_COLOR: "1",
-      },
-    });
+    const proc =
+      process.platform === "win32"
+        ? (() => {
+            const bridgeExe = ensureWindowsConPtyBridge(this.cacheDir);
+            const shellSpec = resolveInteractiveShell({ platform: "win32", env });
+            const shellCmdLine = [
+              quoteWindowsCommandLineArg(shellSpec.executable),
+              ...shellSpec.args.map(quoteWindowsCommandLineArg),
+            ].join(" ");
+            return spawn(bridgeExe, [String(cols), String(rows), shellCmdLine], {
+              cwd: safeCwd,
+              stdio: ["pipe", "pipe", "pipe"],
+              windowsHide: true,
+              env,
+            });
+          })()
+        : (() => {
+            const shell = resolveShell();
+            return spawn("python3", ["-u", "-c", PTY_BRIDGE_SCRIPT, shell, String(cols), String(rows)], {
+              cwd: safeCwd,
+              stdio: ["pipe", "pipe", "pipe"],
+              env,
+            });
+          })();
 
     const session: ActivePtySession = {
       sessionId: crypto.randomUUID().slice(0, 12),
@@ -419,15 +454,27 @@ export class TerminalService {
       session.flushTimer = null;
     }
     if (session.proc) {
+      const proc = session.proc;
       try {
-        session.proc.stdin?.end();
+        if (proc.stdin?.writable) {
+          proc.stdin.write('{"t":"s","sig":"SIGTERM"}\n');
+        }
       } catch {
         // ignore
       }
       try {
-        session.proc.kill("SIGTERM");
+        proc.stdin?.end();
       } catch {
         // ignore
+      }
+      if (process.platform === "win32" && proc.pid) {
+        terminateProcessTree(proc.pid, { graceMs: 0 });
+      } else {
+        try {
+          proc.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
       }
       session.proc = null;
     }

@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { prepareCommandForSpawn } from "../platform.ts";
 import { terminateProcessTree } from "../processTree.ts";
 
 export interface PiRpcStartOptions {
@@ -66,11 +67,15 @@ export class PiRpcProcess extends EventEmitter {
 
     this.detached = process.platform !== "win32";
     this.treeReaped = false;
-    const child = spawn(opts.piBin, args, {
+    const env = { ...process.env, ...(opts.env ?? {}) };
+    const prepared = prepareCommandForSpawn(opts.piBin, args, { env });
+    const child = spawn(prepared.command, prepared.args, {
       cwd: opts.cwd,
       detached: this.detached,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, ...(opts.env ?? {}) },
+      env,
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     this.child = child;
 

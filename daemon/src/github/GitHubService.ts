@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { prepareCommandForSpawn } from "../platform.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -10,11 +11,14 @@ export type ExecCommandFn = (
 ) => Promise<{ stdout: string; stderr: string }>;
 
 const defaultExec: ExecCommandFn = async (file, args, options) => {
-  const { stdout, stderr } = await execFileAsync(file, [...args], {
+  const prepared = prepareCommandForSpawn(file, args);
+  const { stdout, stderr } = await execFileAsync(prepared.command, prepared.args, {
     cwd: options.cwd,
     timeout: options.timeout ?? 20_000,
     maxBuffer: options.maxBuffer ?? 2 * 1024 * 1024,
     encoding: "utf8",
+    windowsHide: prepared.windowsHide,
+    ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
   return { stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };
 };

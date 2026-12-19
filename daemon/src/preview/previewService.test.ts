@@ -3,9 +3,12 @@ import http from "node:http";
 import test from "node:test";
 
 import {
+  discoverLocalWebServers,
   extractPreviewCookieToken,
   extractPreviewRefererPort,
   parseSsListeners,
+  parseWindowsNetstatListeners,
+  parseWindowsTasklistCsv,
   proxyLoopbackRequest,
   rewriteHtmlForProxy,
 } from "./previewService.ts";
@@ -113,6 +116,58 @@ test("proxyLoopbackRequest 端到端反代本机 HTTP 服务、重写 HTML/重�
     assert.equal(postRes.status, 200);
     const json = (await postRes.json()) as { echoed: string };
     assert.equal(json.echoed, "hello-apsis");
+  } finally {
+    server.close();
+  }
+});
+
+test("parseWindowsTasklistCsv 与 parseWindowsNetstatListeners 解析 IPv4/IPv6 监听端口并兼容中文状态", () => {
+  const tasklistCsv = [
+    '"System","4","Services","0","8,896 K"',
+    '"node.exe","12345","Console","1","45,120 K"',
+    '"python.exe","22222","Console","1","20,000 K"',
+    '"svchost.exe","1672","Services","0","12,000 K"',
+  ].join("\r\n");
+  const pidNames = parseWindowsTasklistCsv(tasklistCsv);
+  assert.equal(pidNames.get(12345), "node");
+  assert.equal(pidNames.get(22222), "python");
+
+  const netstatOut = [
+    "Active Connections",
+    "  Proto  Local Address          Foreign Address        State           PID",
+    "  TCP    127.0.0.1:5173         0.0.0.0:0              LISTENING       12345",
+    "  TCP    [::1]:5173             [::]:0                 LISTENING       12345",
+    "  TCP    0.0.0.0:3000           0.0.0.0:0              侦听            22222",
+    "  TCP    192.168.1.10:8080      0.0.0.0:0              LISTENING       12345",
+    "  TCP    127.0.0.1:5174         127.0.0.1:50000        ESTABLISHED     12345",
+    "  TCP    127.0.0.1:445          0.0.0.0:0              LISTENING       4",
+  ].join("\r\n");
+
+  const parsed = parseWindowsNetstatListeners(netstatOut, pidNames);
+  assert.deepEqual(
+    parsed.map((s) => ({ port: s.port, pid: s.pid, processName: s.processName })),
+    [
+      { port: 3000, pid: 22222, processName: "python" },
+      { port: 5173, pid: 12345, processName: "node" },
+    ],
+  );
+});
+
+test("discoverLocalWebServers 在 Windows 上通过 netstat 自动发现本地回环 HTTP 服务", async () => {
+  if (process.platform !== "win32") return;
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end("<html><head><title>Apsis Win Probe</title></head><body>ok</body></html>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  try {
+    const discovered = await discoverLocalWebServers({ selfPort: 0, timeoutMs: 1_000 });
+    const hit = discovered.find((item) => item.port === port);
+    assert.ok(hit, `expected port ${port} in discovered servers: ${JSON.stringify(discovered.map((d) => d.port))}`);
+    assert.equal(hit.title, "Apsis Win Probe");
+    assert.equal(hit.processName.toLowerCase(), "node");
   } finally {
     server.close();
   }

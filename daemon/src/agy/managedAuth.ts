@@ -7,6 +7,7 @@ import path from "node:path";
 import { AcpSessionRuntime } from "../acp/runtime.ts";
 import { compareVersions } from "../update.ts";
 import { terminateProcessTree } from "../processTree.ts";
+import { prepareCommandForSpawn } from "../platform.ts";
 import { AgyAcpProcess } from "./AgyAcpProcess.ts";
 import {
   antigravityAuthUsesBrowser,
@@ -432,11 +433,14 @@ export class AntigravityManagedAuthService {
 
     const loginArgs = [...spec.args, "--login"];
     const detached = process.platform !== "win32";
-    const child = spawn(spec.bin, loginArgs, {
+    const prepared = prepareCommandForSpawn(spec.bin, loginArgs, { env: spec.env });
+    const child = spawn(prepared.command, prepared.args, {
       cwd: setupCwd,
       env: spec.env,
       detached,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     }) as ChildProcessWithoutNullStreams;
     // 防止登录子进程提前退出时写入 stdin 触发未捕获 EPIPE 导致守护进程崩溃
     child.stdin.on("error", () => {});

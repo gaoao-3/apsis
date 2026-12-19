@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { prepareCommandForSpawn } from "./platform.ts";
 
 export interface DaemonConfig {
   readonly dataDir: string;
@@ -95,9 +96,12 @@ export function detectAdvertiseUrls(port: number): string[] {
   const urls: string[] = [];
 
   try {
-    const tsIp = execFileSync("tailscale", ["ip", "-4"], {
+    const prepared = prepareCommandForSpawn("tailscale", ["ip", "-4"]);
+    const tsIp = execFileSync(prepared.command, prepared.args, {
       timeout: 1500,
       encoding: "utf8",
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     })
       .trim()
       .split(/\r?\n/)[0];

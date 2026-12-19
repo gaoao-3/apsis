@@ -170,6 +170,7 @@ test("ExternalSessionService 扫描并导入 Claude Code / Codex 会话且同步
     assert.equal(msgs[0]!.role, "user");
     assert.equal(msgs[1]!.role, "assistant");
   } finally {
+    db.sqlite.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

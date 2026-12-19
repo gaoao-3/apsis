@@ -4,6 +4,7 @@ import type { DaemonConfig } from "../config.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import { isAgySandboxAvailable } from "../agy/AgySessionManager.ts";
 import type { AntigravityManagedRuntimeService } from "../agy/managedRuntime.ts";
+import { prepareCommandForSpawn } from "../platform.ts";
 import type {
   ChannelCapabilities,
   ChannelConfig,
@@ -385,13 +386,17 @@ export class ChannelRegistry {
     const checkedAt = new Date().toISOString();
 
     return new Promise<ChannelProbeResult>((resolve) => {
+      const env = { ...process.env, ...extraEnv };
+      const prepared = prepareCommandForSpawn(binPath, ["--version"], { env });
       execFile(
-        binPath,
-        ["--version"],
+        prepared.command,
+        prepared.args,
         {
-          env: { ...process.env, ...extraEnv },
+          env,
           timeout: 6_000,
           maxBuffer: 256 * 1024,
+          windowsHide: prepared.windowsHide,
+          ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         },
         (err, stdout, stderr) => {
           const latencyMs = Date.now() - startedAt;

@@ -91,6 +91,12 @@ const IGNORED_PROCESS_NAMES = new Set([
   "avahi-daemon",
   "rpcbind",
   "dnsmasq",
+  "system",
+  "svchost",
+  "lsass",
+  "services",
+  "spoolsv",
+  "wininit",
 ]);
 
 const IGNORED_PORTS = new Set([
@@ -169,7 +175,59 @@ export function parseSsListeners(stdout: string): ListeningSocketInfo[] {
   return [...byPort.values()].sort((a, b) => a.port - b.port);
 }
 
+/** 解析 Windows `tasklist /FO CSV /NH` 输出，建立 `pid -> processName` 映射。 */
+export function parseWindowsTasklistCsv(stdout: string): Map<number, string> {
+  const map = new Map<number, string>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('"')) continue;
+    const match = /^"([^"]+)","(\d+)"/.exec(line);
+    if (!match?.[1] || !match[2]) continue;
+    const pid = Number.parseInt(match[2], 10);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const name = match[1].trim().replace(/\.exe$/i, "");
+    if (name) map.set(pid, name);
+  }
+  return map;
+}
+
+/** 解析 Windows `netstat -ano` 输出，提取本地监听 TCP 端口与进程名。 */
+export function parseWindowsNetstatListeners(
+  stdout: string,
+  pidNames?: ReadonlyMap<number, string>,
+): ListeningSocketInfo[] {
+  const byPort = new Map<number, ListeningSocketInfo>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const cols = line.split(/\s+/);
+    if (cols.length < 5) continue;
+    if ((cols[0] ?? "").toUpperCase() !== "TCP") continue;
+    const state = (cols[3] ?? "").toUpperCase();
+    if (state !== "LISTENING" && state !== "侦听") continue;
+
+    const localAddr = cols[1] ?? "";
+    const lastColon = localAddr.lastIndexOf(":");
+    if (lastColon <= 0) continue;
+    const host = localAddr.slice(0, lastColon).replace(/%[^%]+$/, "");
+    const port = Number.parseInt(localAddr.slice(lastColon + 1), 10);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) continue;
+    if (!isLocalBindHost(host)) continue;
+
+    const rawPid = Number.parseInt(cols[4] ?? "", 10);
+    const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null;
+    const processName = (pid !== null ? pidNames?.get(pid) : undefined) ?? "server";
+
+    const prev = byPort.get(port);
+    if (!prev || (prev.pid === null && pid !== null) || (prev.processName === "server" && processName !== "server")) {
+      byPort.set(port, { port, host, pid, processName });
+    }
+  }
+  return [...byPort.values()].sort((a, b) => a.port - b.port);
+}
+
 function readProcessCwd(pid: number | null): { cwd: string | null; projectName: string | null } {
+  if (process.platform !== "linux") return { cwd: null, projectName: null };
   if (!pid || !Number.isInteger(pid) || pid <= 0) return { cwd: null, projectName: null };
   try {
     const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
@@ -196,6 +254,31 @@ function extractHtmlTitle(html: string): string | null {
     .trim();
   if (!cleaned) return null;
   return cleaned.length > 80 ? `${cleaned.slice(0, 79)}…` : cleaned;
+}
+
+function runWindowsNetstatListeners(): Promise<ListeningSocketInfo[]> {
+  const execText = (bin: string, args: string[]): Promise<string> =>
+    new Promise((resolve) => {
+      execFile(
+        bin,
+        args,
+        { timeout: 2_500, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+        (err, stdout) => {
+          if (err) {
+            resolve("");
+            return;
+          }
+          resolve(String(stdout ?? ""));
+        },
+      );
+    });
+  return Promise.all([
+    execText("netstat", ["-ano"]),
+    execText("tasklist", ["/FO", "CSV", "/NH"]),
+  ]).then(([netstatOut, tasklistOut]) => {
+    const pidNames = parseWindowsTasklistCsv(tasklistOut);
+    return parseWindowsNetstatListeners(netstatOut, pidNames);
+  });
 }
 
 function runSsListeners(): Promise<ListeningSocketInfo[]> {
@@ -259,11 +342,15 @@ export async function discoverLocalWebServers(opts?: {
 }): Promise<DiscoveredLocalServer[]> {
   const selfPort = opts?.selfPort ?? 0;
   const timeoutMs = opts?.timeoutMs ?? 500;
-  const sockets = await runSsListeners();
+  const sockets =
+    process.platform === "win32"
+      ? await runWindowsNetstatListeners()
+      : await runSsListeners();
   const candidates = sockets.filter((sock) => {
     if (sock.port === selfPort) return false;
     if (IGNORED_PORTS.has(sock.port)) return false;
-    if (IGNORED_PROCESS_NAMES.has(sock.processName.toLowerCase())) return false;
+    const normalizedName = sock.processName.toLowerCase().replace(/\.exe$/i, "");
+    if (IGNORED_PROCESS_NAMES.has(normalizedName)) return false;
     return true;
   });
 

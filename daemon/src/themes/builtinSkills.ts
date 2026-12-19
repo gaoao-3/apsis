@@ -2,6 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  createDirectoryLinkSync,
+  normalizeLinkTarget,
+  removeLinkSync,
+  samePathForPlatform,
+} from "../platform.ts";
 
 export interface BuiltinSkillSyncOptions {
   builtinDir?: string;
@@ -56,9 +62,9 @@ function collectTargetSkillRoots(homeDir: string, dataDir: string): string[] {
     try {
       const st = fs.lstatSync(profileSkillsDir);
       if (st.isSymbolicLink()) {
-        const resolvedLink = resolveRealOrAbs(profileSkillsDir);
+        const resolvedLink = normalizeLinkTarget(profileSkillsDir, fs.readlinkSync(profileSkillsDir));
         const resolvedGemini = resolveRealOrAbs(geminiSkillsDir);
-        pointsToGemini = resolvedLink === resolvedGemini;
+        pointsToGemini = samePathForPlatform(resolvedLink, resolvedGemini);
       }
     } catch {
       // profileSkillsDir does not exist yet
@@ -117,15 +123,15 @@ export function syncBuiltinSkills(options: BuiltinSkillSyncOptions = {}): Builti
           continue;
         }
         const rawTarget = fs.readlinkSync(linkPath);
-        const resolvedExisting = path.resolve(targetRoot, rawTarget);
-        if (resolvedExisting === skill.sourceDir) {
+        const resolvedExisting = normalizeLinkTarget(linkPath, rawTarget);
+        if (samePathForPlatform(resolvedExisting, skill.sourceDir)) {
           result.unchanged.push(linkPath);
           continue;
         }
-        fs.unlinkSync(linkPath);
+        removeLinkSync(linkPath);
       }
 
-      fs.symlinkSync(skill.sourceDir, linkPath, "dir");
+      createDirectoryLinkSync(skill.sourceDir, linkPath);
       result.synced.push(linkPath);
     }
   }

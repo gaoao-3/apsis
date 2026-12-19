@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DaemonConfig } from "./config.ts";
 import type { KeyCodeDatabase } from "./db.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
+import { getEnvPath, setEnvPath } from "./platform.ts";
 import type { ArtifactKind, ArtifactSummary } from "./types.ts";
 
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024; // 5 MiB UTF-8
@@ -316,6 +317,29 @@ export function ensureArtifactCliDir(dataDir: string): string {
       // ignore
     }
   }
+  if (process.platform === "win32") {
+    const cmdPath = path.join(binDir, "apsis-artifact.cmd");
+    const nodeExe = process.execPath.replace(/"/g, "");
+    const cmdScript = [
+      "@echo off",
+      `set "APSIS_NODE_EXE=${nodeExe}"`,
+      'if exist "%APSIS_NODE_EXE%" (',
+      '  "%APSIS_NODE_EXE%" "%~dp0apsis-artifact" %*',
+      ") else (",
+      '  node "%~dp0apsis-artifact" %*',
+      ")",
+      "",
+    ].join("\r\n");
+    let needsCmdWrite = true;
+    try {
+      if (fs.readFileSync(cmdPath, "utf8") === cmdScript) needsCmdWrite = false;
+    } catch {
+      needsCmdWrite = true;
+    }
+    if (needsCmdWrite) {
+      fs.writeFileSync(cmdPath, cmdScript, "utf8");
+    }
+  }
   return binDir;
 }
 
@@ -334,10 +358,10 @@ export function buildArtifactProcessEnv(
     out.APSIS_WORKSPACE_CWD = workspaceCwd;
   }
   if (config.artifactBinDir) {
-    const existingPath = out.PATH ?? process.env.PATH ?? "";
+    const existingPath = getEnvPath(out) || getEnvPath(process.env);
     const parts = existingPath.split(path.delimiter).filter(Boolean);
     if (!parts.includes(config.artifactBinDir)) {
-      out.PATH = [config.artifactBinDir, ...parts].join(path.delimiter);
+      setEnvPath(out, [config.artifactBinDir, ...parts].join(path.delimiter));
     }
   }
   return out;

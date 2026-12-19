@@ -5,6 +5,7 @@ import type { KeyCodeDatabase, ScheduledTaskRecord, ScheduledTaskRunRecord } fro
 import type { EngineRouter } from "../engines.ts";
 import type { FcmPushService } from "../fcm.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
+import { resolveCommandShell } from "../platform.ts";
 import { computeNextRunAt, parseCronExpression } from "./cron.ts";
 
 const TICK_INTERVAL_MS = 30_000;
@@ -280,11 +281,18 @@ export class ScheduledTaskService {
     command: string,
   ): Promise<{ readonly exitCode: number; readonly output: string }> {
     const safeCwd = fs.existsSync(cwd) ? cwd : os.homedir();
+    const shell = resolveCommandShell(command, { posixShell: "/bin/bash" });
     return new Promise((resolve) => {
       execFile(
-        "/bin/bash",
-        ["-lc", command],
-        { cwd: safeCwd, timeout: SHELL_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 },
+        shell.command,
+        shell.args,
+        {
+          cwd: safeCwd,
+          timeout: SHELL_TIMEOUT_MS,
+          maxBuffer: 2 * 1024 * 1024,
+          windowsHide: shell.windowsHide,
+          ...(shell.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        },
         (err, stdout, stderr) => {
           const combined = [stdout, stderr].filter(Boolean).join("\n").trim();
           if (!err) {

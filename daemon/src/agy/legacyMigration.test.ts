@@ -97,7 +97,9 @@ test("把默认旧账号的 OAuth token 采纳到单实例 profile", () => {
   assert.equal(result.sourceAccountId, "acc-default");
   const target = path.join(fixture.acpDir, "antigravity-oauth-token");
   assert.match(fs.readFileSync(target, "utf8"), /legacy-token/);
-  assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+  }
 });
 
 test("profile 已有凭据时不覆盖，只做会话归属判定", () => {

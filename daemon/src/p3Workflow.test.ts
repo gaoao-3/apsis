@@ -247,6 +247,7 @@ test("P3-2 ActivityService 按紧急度聚合跨会话待审批、巡检告警�
     assert.ok(feed.items.some((i) => i.kind === "queued" && i.threadId === tRunning.id));
     assert.ok(feed.items.some((i) => i.kind === "recent_done" && i.threadId === tDone.id));
   } finally {
+    db.sqlite.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -401,6 +402,7 @@ test("P3-4 SQLite 全历史检索同时支持英文 FTS5 与中文子串（会�
     const titleRes = db.searchGlobalHistory("上下文卡片");
     assert.ok(titleRes.hits.some((h) => h.kind === "thread" && h.threadId === thread.id));
   } finally {
+    db.sqlite.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

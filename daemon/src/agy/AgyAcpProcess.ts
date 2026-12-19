@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { terminateProcessTree } from "../processTree.ts";
+import { prepareCommandForSpawn } from "../platform.ts";
 import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome, stripAgyHostAuthEnv } from "./shadowHome.ts";
 
 interface JsonRpcMessage {
@@ -106,11 +107,14 @@ export class AgyAcpProcess {
     const args = options.args ? [...options.args] : ["acp", ...(options.extraArgs ?? [])];
     this.detached = process.platform !== "win32";
 
-    this.child = spawn(options.bin, args, {
+    const prepared = prepareCommandForSpawn(options.bin, args, { env });
+    this.child = spawn(prepared.command, prepared.args, {
       cwd: options.cwd,
       env,
       detached: this.detached,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     }) as ChildProcessWithoutNullStreams;
 
     this.child.stdout.setEncoding("utf8");

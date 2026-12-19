@@ -6,6 +6,11 @@ import { promisify } from "node:util";
 import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "../config.ts";
 import type { EngineRouter } from "../engines.ts";
+import {
+  buildPlatformAugmentedEnv,
+  prepareCommandForSpawn,
+  resolveExecutablePath,
+} from "../platform.ts";
 import type { ChannelDriverId } from "../types.ts";
 import { isNewerVersion } from "../update.ts";
 
@@ -390,54 +395,15 @@ function defaultResolvePackageName(
 }
 
 export function buildAugmentedEnv(): NodeJS.ProcessEnv {
-  const home = os.homedir();
-  const extraDirs = [
-    path.dirname(process.execPath),
-    path.join(home, ".local", "bin"),
-    path.join(home, ".local", "share", "pnpm"),
-    path.join(home, ".npm-global", "bin"),
-    "/usr/local/bin",
-    "/usr/bin",
-  ];
-  const currentEntries = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  const merged: string[] = [];
-  for (const dir of [...extraDirs, ...currentEntries]) {
-    if (dir && !merged.includes(dir)) merged.push(dir);
-  }
   return {
-    ...process.env,
-    PATH: merged.join(path.delimiter),
+    ...buildPlatformAugmentedEnv(process.env),
     NO_COLOR: "1",
     CI: "1",
   };
 }
 
 export async function defaultResolveBinary(cmd: string): Promise<string | null> {
-  const trimmed = cmd.trim();
-  if (!trimmed) return null;
-  if (trimmed.includes("/") || trimmed.includes("\\")) {
-    try {
-      fs.accessSync(trimmed, fs.constants.X_OK);
-      return trimmed;
-    } catch {
-      return null;
-    }
-  }
-  const env = buildAugmentedEnv();
-  const dirs = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  for (const dir of dirs) {
-    const candidate = path.join(dir, trimmed);
-    try {
-      const st = fs.statSync(candidate);
-      if (st.isFile()) {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      // continue scanning
-    }
-  }
-  return null;
+  return resolveExecutablePath(cmd, { env: buildAugmentedEnv() });
 }
 
 export function defaultResolveRealPath(binPath: string): string {
@@ -454,10 +420,14 @@ export async function defaultRunCommand(
   timeoutMs: number,
 ): Promise<CommandExecOutput> {
   try {
-    const { stdout, stderr } = await execFileAsync(bin, [...args], {
+    const env = buildAugmentedEnv();
+    const prepared = prepareCommandForSpawn(bin, args, { env });
+    const { stdout, stderr } = await execFileAsync(prepared.command, prepared.args, {
       timeout: timeoutMs,
       maxBuffer: 2 * 1024 * 1024,
-      env: buildAugmentedEnv(),
+      env,
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     return {
       exitCode: 0,

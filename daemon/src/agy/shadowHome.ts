@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  createDirectoryLinkSync,
+  createFileLinkOrHardlinkSync,
+  normalizeLinkTarget,
+  removeLinkSync,
+  samePathForPlatform,
+} from "../platform.ts";
 
 const DEFAULT_MAX_LOG_FILES = 60;
 const DEFAULT_MAX_CRASH_FILES = 20;
@@ -19,6 +26,8 @@ export interface ShadowEnvOptions {
   readonly shareGitAuth?: boolean;
   /** 测试用：自定义路径存在性检查。 */
   readonly existsSync?: (targetPath: string) => boolean;
+  /** 测试用：覆盖目标平台判断（默认 `process.platform`）。 */
+  readonly platform?: NodeJS.Platform;
 }
 
 export interface PrepareShadowHomeOptions {
@@ -134,7 +143,7 @@ export function buildShadowEnv(
     };
 
     // 保留宿主机 mise 配置与数据目录：当 agy 是 mise shim 时，改写 HOME 会导致 mise 找不到全局 install（对齐 t3code #59033）。
-    if (process.platform !== "win32") {
+    if ((options.platform ?? process.platform) !== "win32") {
       if (baseEnv.MISE_CONFIG_DIR === undefined && extraEnv.MISE_CONFIG_DIR === undefined) {
         const xdgCfg = baseEnv.XDG_CONFIG_HOME?.trim() || path.join(hostHome, ".config");
         const miseCfg = path.join(xdgCfg, "mise");
@@ -210,15 +219,15 @@ function ensureSymlink(shadowTarget: string, hostTarget: string, isDir: boolean)
       return false;
     }
     const existing = fs.readlinkSync(shadowTarget);
-    const resolvedExisting = path.resolve(path.dirname(shadowTarget), existing);
-    if (resolvedExisting === path.resolve(hostTarget)) {
+    const resolvedExisting = normalizeLinkTarget(shadowTarget, existing);
+    if (samePathForPlatform(resolvedExisting, hostTarget)) {
       return false;
     }
     // 仅当旧符号链接已失效时才修复指向
     if (fs.existsSync(resolvedExisting)) {
       return false;
     }
-    fs.unlinkSync(shadowTarget);
+    removeLinkSync(shadowTarget);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code !== "ENOENT") return false;
@@ -226,7 +235,11 @@ function ensureSymlink(shadowTarget: string, hostTarget: string, isDir: boolean)
 
   try {
     fs.mkdirSync(path.dirname(shadowTarget), { recursive: true });
-    fs.symlinkSync(hostTarget, shadowTarget, isDir ? "dir" : "file");
+    if (isDir) {
+      createDirectoryLinkSync(hostTarget, shadowTarget);
+    } else {
+      createFileLinkOrHardlinkSync(hostTarget, shadowTarget);
+    }
     return true;
   } catch {
     return false;
@@ -332,11 +345,20 @@ function shouldLinkHostEntry(hostTarget: string, entry: LinkEntry): boolean {
 function unlinkHostSymlink(shadowTarget: string, hostTarget: string): void {
   try {
     const stat = fs.lstatSync(shadowTarget);
-    if (!stat.isSymbolicLink()) return;
-    const existing = fs.readlinkSync(shadowTarget);
-    const resolvedExisting = path.resolve(path.dirname(shadowTarget), existing);
-    if (resolvedExisting === path.resolve(hostTarget)) {
-      fs.unlinkSync(shadowTarget);
+    if (stat.isSymbolicLink()) {
+      const existing = fs.readlinkSync(shadowTarget);
+      const resolvedExisting = normalizeLinkTarget(shadowTarget, existing);
+      if (samePathForPlatform(resolvedExisting, hostTarget)) {
+        removeLinkSync(shadowTarget);
+      }
+      return;
+    }
+    // 非管理员 Windows 上文件可能以同卷 NTFS 硬链接创建，撤除共享时按 dev/ino 比对清理
+    if (process.platform === "win32" && stat.isFile() && stat.nlink > 1) {
+      const hostStat = fs.statSync(hostTarget);
+      if (hostStat.isFile() && stat.ino !== 0 && stat.dev === hostStat.dev && stat.ino === hostStat.ino) {
+        fs.unlinkSync(shadowTarget);
+      }
     }
   } catch {
     // 不存在或无权限时忽略
@@ -353,6 +375,8 @@ export function syncHostDirectoryChildren(shadowDir: string, hostDir: string, re
 
   const resolvedHostDir = path.resolve(hostDir);
   const hostPrefix = `${resolvedHostDir}${path.sep}`;
+  const comparableHostPrefix =
+    process.platform === "win32" ? hostPrefix.toLowerCase() : hostPrefix;
 
   // 清理宿主已卸载后遗留在影子目录里的失效软链；账号自建真实条目与外链一律不动
   try {
@@ -362,9 +386,11 @@ export function syncHostDirectoryChildren(shadowDir: string, hostDir: string, re
         const childStat = fs.lstatSync(shadowChild);
         if (!childStat.isSymbolicLink()) continue;
         const target = fs.readlinkSync(shadowChild);
-        const resolvedTarget = path.resolve(shadowDir, target);
-        if (resolvedTarget.startsWith(hostPrefix) && !fs.existsSync(resolvedTarget)) {
-          fs.unlinkSync(shadowChild);
+        const resolvedTarget = normalizeLinkTarget(shadowChild, target);
+        const comparableTarget =
+          process.platform === "win32" ? resolvedTarget.toLowerCase() : resolvedTarget;
+        if (comparableTarget.startsWith(comparableHostPrefix) && !fs.existsSync(resolvedTarget)) {
+          removeLinkSync(shadowChild);
         }
       } catch {
         // 忽略并发消失或权限异常

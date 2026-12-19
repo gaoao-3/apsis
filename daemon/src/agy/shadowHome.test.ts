@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createDirectoryLinkSync } from "../platform.ts";
+import { canCreateFileSymlink } from "../testUtils.ts";
 
 import {
   buildShadowEnv,
@@ -121,12 +123,12 @@ test("prepareShadowHome 按白名单软链宿主点文件且绝不覆盖账号�
     // shadowHome 已有真实 .npm 目录与失效的 .android 软链、以及指向另一有效目录的 .ssh 软链
     fs.mkdirSync(path.join(shadowHome, ".npm"), { recursive: true });
     fs.writeFileSync(path.join(shadowHome, ".npm", "local.txt"), "keep");
-    fs.symlinkSync(path.join(root, "missing-android"), path.join(shadowHome, ".android"), "dir");
+    createDirectoryLinkSync(path.join(root, "missing-android"), path.join(shadowHome, ".android"));
 
     const customSsh = path.join(root, "custom-ssh");
     fs.mkdirSync(customSsh, { recursive: true });
     fs.mkdirSync(path.join(hostHome, ".ssh"), { recursive: true });
-    fs.symlinkSync(customSsh, path.join(shadowHome, ".ssh"), "dir");
+    createDirectoryLinkSync(customSsh, path.join(shadowHome, ".ssh"));
 
     const res1 = prepareShadowHome(shadowHome, { hostHome, pruneIntervalMs: 0 });
     assert.ok(res1.linked.includes(".android"));
@@ -169,8 +171,11 @@ test("prepareShadowHome 裁剪旧 log/crashes 并保留活动 cli.log 指向的�
       const t = new Date(baseTime + i * 1000);
       fs.utimesSync(logFile, t, t);
     }
-    // 把最老的 cli-0.log 设为 cli.log 当前指向的活动日志
-    fs.symlinkSync(path.join("log", "cli-0.log"), path.join(cliDir, "cli.log"));
+    // 把最老的 cli-0.log 设为 cli.log 当前指向的活动日志（需文件软链权限）
+    const canSym = canCreateFileSymlink();
+    if (canSym) {
+      fs.symlinkSync(path.join("log", "cli-0.log"), path.join(cliDir, "cli.log"));
+    }
 
     for (let i = 0; i < 4; i += 1) {
       const crashFile = path.join(crashDir, `crash-${i}.dmp`);
@@ -186,10 +191,16 @@ test("prepareShadowHome 裁剪旧 log/crashes 并保留活动 cli.log 指向的�
       pruneIntervalMs: 0,
     });
 
-    // 6 个日志留最新的 2 个 (cli-4, cli-5) + 受保护的活动日志 cli-0 = 删掉 3 个
-    assert.equal(res.prunedLogs, 3);
+    if (canSym) {
+      // 6 个日志留最新的 2 个 (cli-4, cli-5) + 受保护的活动日志 cli-0 = 删掉 3 个
+      assert.equal(res.prunedLogs, 3);
+      assert.deepEqual(fs.readdirSync(logDir).sort(), ["cli-0.log", "cli-4.log", "cli-5.log"]);
+    } else {
+      // 无文件软链权限时只保留最新 2 个
+      assert.equal(res.prunedLogs, 4);
+      assert.deepEqual(fs.readdirSync(logDir).sort(), ["cli-4.log", "cli-5.log"]);
+    }
     assert.equal(res.prunedCrashes, 3);
-    assert.deepEqual(fs.readdirSync(logDir).sort(), ["cli-0.log", "cli-4.log", "cli-5.log"]);
     assert.deepEqual(fs.readdirSync(crashDir).sort(), ["crash-3.dmp"]);
   } finally {
     cleanup();
@@ -329,13 +340,15 @@ test("prepareShadowHome 不覆盖损坏的 settings.json 或跟随其符号链�
     assert.equal(fs.readFileSync(settingsPath, "utf8"), "{broken");
     assert.equal(fs.readFileSync(settingsPath, "utf8"), "{broken");
 
-    const target = path.join(root, "shared-settings.json");
-    fs.writeFileSync(target, "{}\n");
-    fs.rmSync(settingsPath);
-    fs.symlinkSync(target, settingsPath);
-    prepareShadowHome(shadowHome, { hostHome, pruneIntervalMs: 0 });
-    assert.equal(fs.readFileSync(target, "utf8"), "{}\n");
-    assert.equal(fs.readFileSync(target, "utf8"), "{}\n");
+    if (canCreateFileSymlink()) {
+      const target = path.join(root, "shared-settings.json");
+      fs.writeFileSync(target, "{}\n");
+      fs.rmSync(settingsPath);
+      fs.symlinkSync(target, settingsPath);
+      prepareShadowHome(shadowHome, { hostHome, pruneIntervalMs: 0 });
+      assert.equal(fs.readFileSync(target, "utf8"), "{}\n");
+      assert.equal(fs.readFileSync(target, "utf8"), "{}\n");
+    }
   } finally {
     cleanup();
   }
@@ -423,7 +436,14 @@ test("prepareShadowHome 同步宿主 plugins、commands、GEMINI.md 与 rules �
     assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "config", "plugins")).isSymbolicLink(), true);
     assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "antigravity-cli", "commands")).isSymbolicLink(), true);
     assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "rules")).isSymbolicLink(), true);
-    assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "GEMINI.md")).isSymbolicLink(), true);
+    if (canCreateFileSymlink()) {
+      assert.equal(fs.lstatSync(path.join(shadowHome, ".gemini", "GEMINI.md")).isSymbolicLink(), true);
+    } else {
+      assert.equal(
+        fs.readFileSync(path.join(shadowHome, ".gemini", "GEMINI.md"), "utf8"),
+        "# Global Rules\n",
+      );
+    }
   } finally {
     cleanup();
   }
@@ -440,9 +460,9 @@ test("prepareShadowHome 在影子 plugins 已是真实目录时补齐宿主子�
 
     fs.mkdirSync(path.join(shadowPluginsDir, "local-only"), { recursive: true });
     fs.writeFileSync(path.join(shadowPluginsDir, "local-only", "plugin.json"), "{}");
-    fs.symlinkSync(path.join(hostPluginsDir, "magic-context"), path.join(shadowPluginsDir, "magic-context"), "dir");
+    createDirectoryLinkSync(path.join(hostPluginsDir, "magic-context"), path.join(shadowPluginsDir, "magic-context"));
     // 模拟宿主卸载某插件后遗留的失效子软链
-    fs.symlinkSync(path.join(hostPluginsDir, "removed-plugin"), path.join(shadowPluginsDir, "removed-plugin"), "dir");
+    createDirectoryLinkSync(path.join(hostPluginsDir, "removed-plugin"), path.join(shadowPluginsDir, "removed-plugin"));
 
     fs.writeFileSync(
       path.join(hostHome, ".gemini", "config", "config.json"),
@@ -561,6 +581,7 @@ test("buildShadowEnv 在迁移 HOME 时保留宿主机 mise 配置与数据目�
   const shadow = buildShadowEnv("/tmp/shadow-home", {
     baseEnv: { PATH: "/usr/bin" },
     hostHome,
+    platform: "linux",
     existsSync: (p) =>
       p === path.join(hostHome, ".config", "mise") ||
       p === path.join(hostHome, ".local", "share", "mise"),

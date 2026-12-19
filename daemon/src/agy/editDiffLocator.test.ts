@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createDirectoryLinkSync } from "../platform.ts";
+import { canCreateFileSymlink } from "../testUtils.ts";
 
 import {
   AGY_EDIT_DIFF_OMITTED,
@@ -124,11 +126,20 @@ test("readAgyPreEditFile 拒绝越界文件与软链，且 normalizePascalKeys �
     fs.mkdirSync(repoDir, { recursive: true });
     fs.writeFileSync(outsideFile, "top-secret");
     fs.writeFileSync(insideFile, "const ok = 1;\n");
-    fs.symlinkSync(outsideFile, symlinkFile);
+    let escapePath = symlinkFile;
+    if (canCreateFileSymlink()) {
+      fs.symlinkSync(outsideFile, symlinkFile);
+    } else {
+      const outsideDir = path.join(dir, "outside-dir");
+      fs.mkdirSync(outsideDir, { recursive: true });
+      fs.writeFileSync(path.join(outsideDir, "link.ts"), "top-secret");
+      createDirectoryLinkSync(outsideDir, path.join(repoDir, "escape-dir"));
+      escapePath = path.join(repoDir, "escape-dir", "link.ts");
+    }
 
     assert.equal(readAgyPreEditFile(insideFile, [repoDir]), "const ok = 1;\n");
     assert.equal(readAgyPreEditFile(outsideFile, [repoDir]), undefined);
-    assert.equal(readAgyPreEditFile(symlinkFile, [repoDir]), undefined);
+    assert.equal(readAgyPreEditFile(escapePath, [repoDir]), undefined);
 
     // 构造深层嵌套对象不应触发栈溢出
     let deep: Record<string, unknown> = { a: 1 };

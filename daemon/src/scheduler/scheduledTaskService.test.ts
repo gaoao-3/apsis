@@ -62,7 +62,7 @@ test("ScheduledTaskService 支持创建、立即执行 Shell 巡检、记录运�
       cwd: root,
       cronExpr: "*/30 * * * *",
       actionType: "shell",
-      payload: "echo TEST_BROKEN >&2; exit 2",
+      payload: process.platform === "win32" ? "echo TEST_BROKEN 1>&2 & exit 2" : "echo TEST_BROKEN >&2; exit 2",
       notifyMode: "on_error",
     });
     const run2 = await svc.runNow(failTask.id);
@@ -79,6 +79,7 @@ test("ScheduledTaskService 支持创建、立即执行 Shell 巡检、记录运�
     assert.equal(svc.listTasks().length, 1);
   } finally {
     svc.stop();
+    db.sqlite.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

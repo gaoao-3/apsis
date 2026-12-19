@@ -13,12 +13,13 @@ import {
   validateAntigravityLoginCodeResponse,
 } from "./managedAuth.ts";
 import { AntigravityManagedRuntimeService } from "./managedRuntime.ts";
+import { removeTempDirAsync, writeFakeNodeWrapper } from "../testUtils.ts";
 
-function makeTempDir(): { readonly dir: string; readonly cleanup: () => void } {
+function makeTempDir(): { readonly dir: string; readonly cleanup: () => Promise<void> } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "keycode-managed-auth-"));
   return {
     dir,
-    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => removeTempDirAsync(dir),
   };
 }
 
@@ -95,11 +96,11 @@ test("AntigravityManagedAuthService 端到端驱动托管 ACP 进程完成 OAuth
     const fakeServerScript = path.join(binDir, "fake-server.mjs");
     const fakeHarness = path.join(binDir, "localharness_external");
     fs.writeFileSync(fakeHarness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    fs.writeFileSync(
-      fakeServer,
-      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeServerScript)} "$@"\n`,
-      { mode: 0o755 },
-    );
+    writeFakeNodeWrapper(fakeServer, fakeServerScript);
+    if (process.platform === "win32") {
+      // 确保 platform: "linux" 的托管安装探测能看到该占位文件，实际 spawn 由 prepareCommandForSpawn 优先命中同名 .cmd
+      fs.writeFileSync(fakeServer, "", { mode: 0o755 });
+    }
     fs.writeFileSync(
       fakeServerScript,
       `import fs from "node:fs";
@@ -180,7 +181,7 @@ rl.on("line", (line) => {
     assert.equal(signedOut.signedIn, false);
     assert.equal(fs.existsSync(runtimeService.tokenPath), false);
   } finally {
-    cleanup();
+    await cleanup();
   }
 });
 
@@ -203,11 +204,10 @@ test("parseAntigravityAuthorizationUrl 拒绝超范围端口，并发 startAuth 
     const fakeHarness = path.join(binDir, "localharness_external");
     const spawnCountFile = path.join(dir, "spawn-count.txt");
     fs.writeFileSync(fakeHarness, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    fs.writeFileSync(
-      fakeServer,
-      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeServerScript)} "$@"\n`,
-      { mode: 0o755 },
-    );
+    writeFakeNodeWrapper(fakeServer, fakeServerScript);
+    if (process.platform === "win32") {
+      fs.writeFileSync(fakeServer, "", { mode: 0o755 });
+    }
     fs.writeFileSync(
       fakeServerScript,
       `import fs from "node:fs";
@@ -263,7 +263,7 @@ rl.on("line", (line) => {
     assert.equal(fs.existsSync(runtimeService.tokenPath), true);
     assert.match(fs.readFileSync(runtimeService.tokenPath, "utf8"), /old-token/);
   } finally {
-    cleanup();
+    await cleanup();
   }
 });
 
@@ -295,11 +295,10 @@ test("1.5.x 单二进制 --login 授权码流：解析 code OAuth URL、提交�
     fs.mkdirSync(binDir, { recursive: true });
     const fakeCli = path.join(binDir, "antigravity");
     const fakeScript = path.join(binDir, "fake-cli.mjs");
-    fs.writeFileSync(
-      fakeCli,
-      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeScript)} "$@"\n`,
-      { mode: 0o755 },
-    );
+    writeFakeNodeWrapper(fakeCli, fakeScript);
+    if (process.platform === "win32") {
+      fs.writeFileSync(fakeCli, "", { mode: 0o755 });
+    }
     fs.writeFileSync(
       fakeScript,
       `import fs from "node:fs";
@@ -364,7 +363,7 @@ if (args.includes("--login")) {
     assert.equal(authService.getStatus().phase, "error");
     assert.equal(authService.getStatus().signedIn, false);
   } finally {
-    cleanup();
+    await cleanup();
   }
 });
 
@@ -374,14 +373,14 @@ test("managedAuth: --login 跨 chunk 拆分 URL 不误判，且 forceRelogin 校
     const binDir = path.join(dir, "antigravity", "runtime", "1.5.30");
     fs.mkdirSync(binDir, { recursive: true });
     const fakeCli = path.join(binDir, "antigravity");
+    const fakeCliScript = path.join(binDir, "fake-cli-chunked.cjs");
     const codeUrl =
       "https://accounts.google.com/o/oauth2/auth?client_id=test-cli&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=st-chunked";
     const half = Math.floor(codeUrl.length / 2);
 
     fs.writeFileSync(
-      fakeCli,
-      `#!/usr/bin/env node
-const fs = require("node:fs");
+      fakeCliScript,
+      `const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 const args = process.argv.slice(2);
@@ -414,6 +413,10 @@ if (args.includes("--login")) {
 `,
       { mode: 0o755 },
     );
+    writeFakeNodeWrapper(fakeCli, fakeCliScript);
+    if (process.platform === "win32") {
+      fs.writeFileSync(fakeCli, "", { mode: 0o755 });
+    }
 
     const runtimeService = new AntigravityManagedRuntimeService({
       dataDir: dir,
@@ -447,6 +450,6 @@ if (args.includes("--login")) {
       "good-old",
     );
   } finally {
-    cleanup();
+    await cleanup();
   }
 });

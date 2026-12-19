@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 
 import { findAgyAccount, listAgyAccounts, type AgyAccount } from "./accounts.ts";
 import type { AgyRuntimeSpec } from "./quota.ts";
+import { prepareCommandForSpawn } from "../platform.ts";
 import { buildShadowEnv, prepareShadowHome } from "./shadowHome.ts";
 
 /** `agy login --no-browser` 输出的登录地址前缀，官方文案见下。 */
@@ -92,9 +93,12 @@ export class AgyAccountLoginService {
     this.cancel(accountId);
     prepareShadowHome(homePath, { extraEnv: this.resolveRuntime().env });
     const env = buildShadowEnv(homePath, { extraEnv: this.resolveRuntime().env });
-    const child = spawn(this.resolveRuntime().binPath, ["login", "--no-browser"], {
+    const prepared = prepareCommandForSpawn(this.resolveRuntime().binPath, ["login", "--no-browser"], { env });
+    const child = spawn(prepared.command, prepared.args, {
       env,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     }) as ChildProcessWithoutNullStreams;
 
     let stdout = "";
@@ -245,9 +249,12 @@ export class AgyAccountLoginService {
   private runQuiet(args: readonly string[], homePath: string, timeoutMs: number): Promise<number | null> {
     const env = buildShadowEnv(homePath, { extraEnv: this.resolveRuntime().env });
     return new Promise((resolve) => {
-      const child = spawn(this.resolveRuntime().binPath, [...args], {
+      const prepared = prepareCommandForSpawn(this.resolveRuntime().binPath, [...args], { env });
+      const child = spawn(prepared.command, prepared.args, {
         env,
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: prepared.windowsHide,
+        ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       const timer = setTimeout(() => {
         child.kill();

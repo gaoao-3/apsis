@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { prepareCommandForSpawn } from "./platform.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -266,14 +267,20 @@ export async function applyDaemonUpdate(repoRoot: string = resolveRepoRoot()): P
 
   if (updated && beforeLock !== afterLock) {
     if (lockPath === pnpmLockPath) {
-      await execFileAsync("pnpm", ["install", "--frozen-lockfile"], {
+      const prepared = prepareCommandForSpawn("pnpm", ["install", "--frozen-lockfile"]);
+      await execFileAsync(prepared.command, prepared.args, {
         cwd: path.join(repoRoot, "daemon"),
         timeout: 120_000,
+        windowsHide: prepared.windowsHide,
+        ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
     } else {
-      await execFileAsync("npm", ["install", "--omit=dev"], {
+      const prepared = prepareCommandForSpawn("npm", ["install", "--omit=dev"]);
+      await execFileAsync(prepared.command, prepared.args, {
         cwd: path.join(repoRoot, "daemon"),
         timeout: 120_000,
+        windowsHide: prepared.windowsHide,
+        ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
     }
   }

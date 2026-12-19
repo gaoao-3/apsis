@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { AgyAccount } from "./accounts.ts";
+import { prepareCommandForSpawn } from "../platform.ts";
 import { buildShadowEnv, logShadowHomePluginSync, prepareShadowHome } from "./shadowHome.ts";
 
 export type AgyQuotaWindowKind = "5h" | "weekly" | "other";
@@ -477,13 +478,16 @@ function defaultRunUsageViaAgy(homePath: string, runtime: AgyRuntimeSpec): Promi
   logShadowHomePluginSync(homePath, prepareShadowHome(homePath, { extraEnv: runtime.env }), "agy usage");
   const env = buildShadowEnv(homePath, { extraEnv: runtime.env });
   return new Promise<string>((resolve, reject) => {
+    const prepared = prepareCommandForSpawn(runtime.binPath, ["usage", "--json"], { env });
     execFile(
-      runtime.binPath,
-      ["usage", "--json"],
+      prepared.command,
+      prepared.args,
       {
         env,
         timeout: AGY_USAGE_TIMEOUT_MS,
         maxBuffer: 1024 * 1024,
+        windowsHide: prepared.windowsHide,
+        ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       },
       (err, stdout, stderr) => {
         if (err) {

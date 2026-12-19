@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { createDirectoryLinkSync, removeLinkSync } from "../platform.ts";
 import { resolveBuiltinSkillsDir, syncBuiltinSkills } from "./builtinSkills.ts";
 
 function makeTempDir(prefix: string): string {
@@ -16,8 +17,13 @@ describe("builtinSkills", () => {
     assert.ok(fs.existsSync(path.join(skillDir, "SKILL.md")), "SKILL.md should exist");
     const scriptPath = path.join(skillDir, "scripts", "pack_theme.py");
     assert.ok(fs.existsSync(scriptPath), "scripts/pack_theme.py should exist");
-    const st = fs.statSync(scriptPath);
-    assert.ok((st.mode & 0o111) !== 0, "pack_theme.py should be executable");
+    if (process.platform === "win32") {
+      const firstLine = fs.readFileSync(scriptPath, "utf8").split(/\r?\n/)[0] ?? "";
+      assert.ok(firstLine.startsWith("#!"), "pack_theme.py should have a shebang line");
+    } else {
+      const st = fs.statSync(scriptPath);
+      assert.ok((st.mode & 0o111) !== 0, "pack_theme.py should be executable");
+    }
   });
 
   it("symlinks builtin skills into gemini, managed profile, and pi directories safely", () => {
@@ -50,8 +56,8 @@ describe("builtinSkills", () => {
 
       // Stale symlink gets refreshed
       const staleLink = expectedTargets[0]!;
-      fs.unlinkSync(staleLink);
-      fs.symlinkSync("/nonexistent/old/skill", staleLink, "dir");
+      removeLinkSync(staleLink);
+      createDirectoryLinkSync(path.join(root, "nonexistent-old-skill"), staleLink);
       const refreshed = syncBuiltinSkills({ homeDir, dataDir });
       assert.equal(refreshed.synced.length, 1);
       assert.equal(refreshed.synced[0], staleLink);
@@ -59,7 +65,7 @@ describe("builtinSkills", () => {
 
       // Real user-owned directory is never overwritten
       const piLink = expectedTargets[2]!;
-      fs.unlinkSync(piLink);
+      removeLinkSync(piLink);
       fs.mkdirSync(piLink, { recursive: true });
       fs.writeFileSync(path.join(piLink, "SKILL.md"), "# user custom override\n");
       const guarded = syncBuiltinSkills({ homeDir, dataDir });
@@ -83,7 +89,7 @@ describe("builtinSkills", () => {
       const profileConfig = path.join(dataDir, "antigravity", "profile", "config");
       fs.mkdirSync(geminiSkills, { recursive: true });
       fs.mkdirSync(profileConfig, { recursive: true });
-      fs.symlinkSync(geminiSkills, path.join(profileConfig, "skills"), "dir");
+      createDirectoryLinkSync(geminiSkills, path.join(profileConfig, "skills"));
 
       const res = syncBuiltinSkills({ homeDir, dataDir });
       assert.equal(res.synced.length, 1);

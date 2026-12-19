@@ -10,35 +10,32 @@ import type { DaemonConfig } from "../config.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import type { EngineRouter } from "../engines.ts";
 import type { FcmPushService } from "../fcm.ts";
+import {
+  buildPlatformAugmentedEnv,
+  prepareCommandForSpawn,
+  resolveExecutablePath,
+  resolveInteractiveShell,
+} from "../platform.ts";
+import { findDotNetCscExe } from "../terminal/windowsConPty.ts";
 import type { DoctorCheckItem, DoctorCheckStatus, DoctorReport } from "../types.ts";
 
 const execFileAsync = promisify(execFile);
 const PROBE_TIMEOUT_MS = 3500;
 
 async function whichBinary(cmd: string): Promise<string | null> {
-  if (!cmd) return null;
-  if (cmd.includes("/")) {
-    try {
-      fs.accessSync(cmd, fs.constants.X_OK);
-      return cmd;
-    } catch {
-      return null;
-    }
-  }
-  try {
-    const { stdout } = await execFileAsync("which", [cmd], { timeout: 2000 });
-    const resolved = stdout.trim().split(/\r?\n/)[0]?.trim();
-    return resolved || null;
-  } catch {
-    return null;
-  }
+  return resolveExecutablePath(cmd, { env: buildPlatformAugmentedEnv() });
 }
 
 async function readCommandVersion(binPath: string, args: readonly string[] = ["--version"]): Promise<string | null> {
   try {
-    const { stdout, stderr } = await execFileAsync(binPath, [...args], {
+    const env = buildPlatformAugmentedEnv();
+    const prepared = prepareCommandForSpawn(binPath, args, { env });
+    const { stdout, stderr } = await execFileAsync(prepared.command, prepared.args, {
       timeout: PROBE_TIMEOUT_MS,
       maxBuffer: 256 * 1024,
+      env,
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     const combined = `${stdout ?? ""}\n${stderr ?? ""}`.trim();
     const firstLine = combined
@@ -107,14 +104,27 @@ export class DoctorService {
   }
 
   async runReport(): Promise<DoctorReport> {
+    const isWin = process.platform === "win32";
     const checks = await Promise.all([
       this.checkAgyEngine(),
       this.checkPiEngine(),
       this.checkClaudeEngine(),
       this.checkCodexEngine(),
-      this.checkBinaryTool("tool_git", "Git", "git", ["--version"], "sudo apt install -y git"),
-      this.checkBinaryTool("tool_rg", "ripgrep (代码搜索)", "rg", ["--version"], "sudo apt install -y ripgrep"),
-      this.checkBinaryTool("tool_python3", "Python 3 (PTY 终端)", "python3", ["--version"], "sudo apt install -y python3"),
+      this.checkBinaryTool(
+        "tool_git",
+        "Git",
+        "git",
+        ["--version"],
+        isWin ? "winget install Git.Git" : "sudo apt install -y git",
+      ),
+      this.checkBinaryTool(
+        "tool_rg",
+        "ripgrep (代码搜索)",
+        "rg",
+        ["--version"],
+        isWin ? "winget install BurntSushi.ripgrep.MSVC" : "sudo apt install -y ripgrep",
+      ),
+      this.checkPtyRuntime(),
       this.checkNodeRuntime(),
       this.checkDatabaseRuntime(),
       this.checkFcmRuntime(),
@@ -155,7 +165,10 @@ export class DoctorService {
         detail: `配置路径: ${bin}`,
         version: null,
         path: null,
-        fixCommand: "which agy || echo '请安装 Antigravity CLI 并配置 KEYCODE_AGY_BIN'",
+        fixCommand:
+          process.platform === "win32"
+            ? "where.exe agy"
+            : "which agy || echo '请安装 Antigravity CLI 并配置 KEYCODE_AGY_BIN'",
       };
     }
     const version = await readCommandVersion(resolved);
@@ -289,6 +302,44 @@ export class DoctorService {
       path: resolved,
       fixCommand: hasAuth ? null : "codex login",
     };
+  }
+
+  private async checkPtyRuntime(): Promise<DoctorCheckItem> {
+    if (process.platform === "win32") {
+      const cscExe = findDotNetCscExe();
+      const shell = resolveInteractiveShell({ platform: "win32" });
+      if (!cscExe) {
+        return {
+          id: "tool_pty",
+          category: "toolchain",
+          name: "Windows ConPTY (PTY 终端)",
+          status: "warn",
+          summary: "未找到系统 .NET Framework csc.exe",
+          detail: `默认 Shell: ${shell.executable}`,
+          version: null,
+          path: shell.executable,
+          fixCommand: "启用 Windows .NET Framework 4.x 功能或确认 SystemRoot\\Microsoft.NET\\Framework64",
+        };
+      }
+      return {
+        id: "tool_pty",
+        category: "toolchain",
+        name: "Windows ConPTY (PTY 终端)",
+        status: "ok",
+        summary: `可用 · 默认 Shell: ${path.basename(shell.executable)}`,
+        detail: `ConPTY 编译器: ${cscExe} · Shell: ${shell.executable}`,
+        version: "ConPTY",
+        path: cscExe,
+        fixCommand: null,
+      };
+    }
+    return this.checkBinaryTool(
+      "tool_python3",
+      "Python 3 (PTY 终端)",
+      "python3",
+      ["--version"],
+      "sudo apt install -y python3",
+    );
   }
 
   private async checkBinaryTool(
@@ -445,7 +496,11 @@ export class DoctorService {
         detail: reachable ? null : "模型 API 与 FCM 推送可能因代理离线而超时",
         version: null,
         path: null,
-        fixCommand: reachable ? null : `ss -tlnp | grep ${port}`,
+        fixCommand: reachable
+          ? null
+          : process.platform === "win32"
+            ? `netstat -ano | findstr :${port}`
+            : `ss -tlnp | grep ${port}`,
       };
     } catch {
       return {

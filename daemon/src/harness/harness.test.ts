@@ -8,6 +8,7 @@ import { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "../config.ts";
 import { KeyCodeDatabase } from "../db.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
+import { writeFakeNodeBin } from "../testUtils.ts";
 import {
   applyClaudeStreamEvent,
   applyCodexStreamEvent,
@@ -252,13 +253,10 @@ test("CliHarnessSessionManager 端到端驱动伪造 claude 与 codex 进程并�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "keycode-fake-cli-"));
   const claudeLog = path.join(dir, "claude-args.json");
   const codexLog = path.join(dir, "codex-args.json");
-  const fakeClaude = path.join(dir, "fake-claude.mjs");
-  const fakeCodex = path.join(dir, "fake-codex.mjs");
-
-  fs.writeFileSync(
-    fakeClaude,
-    `#!/usr/bin/env node
-import fs from "node:fs";
+  const fakeClaude = writeFakeNodeBin(
+    dir,
+    "fake-claude",
+    `import fs from "node:fs";
 const args = process.argv.slice(2);
 const prev = fs.existsSync(${JSON.stringify(claudeLog)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(claudeLog)}, "utf8")) : [];
 prev.push(args);
@@ -267,13 +265,12 @@ console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "claud
 console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Claude 回复 #" + prev.length } } }));
 console.log(JSON.stringify({ type: "result", session_id: "claude_sess_abc", total_cost_usd: 0.01, usage: { input_tokens: 200, cache_read_input_tokens: 100, output_tokens: 40 } }));
 `,
-    { mode: 0o755 },
   );
 
-  fs.writeFileSync(
-    fakeCodex,
-    `#!/usr/bin/env node
-import fs from "node:fs";
+  const fakeCodex = writeFakeNodeBin(
+    dir,
+    "fake-codex",
+    `import fs from "node:fs";
 const args = process.argv.slice(2);
 const prev = fs.existsSync(${JSON.stringify(codexLog)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(codexLog)}, "utf8")) : [];
 prev.push(args);
@@ -282,7 +279,6 @@ console.log(JSON.stringify({ type: "thread.started", thread_id: "codex_thread_xy
 console.log(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "Codex 回复 #" + prev.length } }));
 console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 500, cached_input_tokens: 200, output_tokens: 80 } }));
 `,
-    { mode: 0o755 },
   );
 
   const env = makeHarnessEnv({ claudeBin: fakeClaude, codexBin: fakeCodex });

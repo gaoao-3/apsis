@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { prepareCommandForSpawn } from "../platform.ts";
 import type { AttachmentRef } from "../types.ts";
 
 export interface CodeSearchMatch {
@@ -178,7 +179,7 @@ export function resolveWorkspaceRawFile(
 
 export function resolveInsideRoot(root: string, relPath = ""): string | null {
   const resolvedRoot = path.resolve(root);
-  const cleaned = relPath.replace(/^\/+/, "");
+  const cleaned = relPath.replace(/^[\\/]+/, "");
   const target = path.resolve(resolvedRoot, cleaned);
   const rel = path.relative(resolvedRoot, target);
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
@@ -264,7 +265,7 @@ export function listWorkspaceDirectory(root: string, relPath = ""): FileEntry[] 
     }
     results.push({
       name: d.name,
-      relativePath: path.relative(resolvedRoot, full),
+      relativePath: path.relative(resolvedRoot, full).replace(/\\/g, "/"),
       kind,
       sizeBytes,
     });
@@ -302,7 +303,7 @@ export function readWorkspaceFilePreview(root: string, relPath: string): FilePre
       : null;
 
   return {
-    relativePath: path.relative(path.resolve(root), target),
+    relativePath: path.relative(path.resolve(root), target).replace(/\\/g, "/"),
     name: path.basename(target),
     isBinary,
     truncated,
@@ -413,7 +414,7 @@ export function searchWorkspaceFiles(root: string, query: string, limit = 50): s
       if (d.isDirectory()) {
         walk(full, depth + 1);
       } else if (d.isFile()) {
-        const rel = path.relative(resolvedRoot, full);
+        const rel = path.relative(resolvedRoot, full).replace(/\\/g, "/");
         if (!needle || rel.toLowerCase().includes(needle)) {
           matches.push(rel);
           if (matches.length >= limit) return;
@@ -503,10 +504,17 @@ function tryRipgrepSearch(
   args.push("--", query, ".");
 
   return new Promise((resolve) => {
+    const prepared = prepareCommandForSpawn("rg", args);
     execFile(
-      "rg",
-      args,
-      { cwd: resolvedRoot, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 },
+      prepared.command,
+      prepared.args,
+      {
+        cwd: resolvedRoot,
+        timeout: 10_000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: prepared.windowsHide,
+        ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      },
       (err, stdout) => {
         const code = (err as { code?: string | number } | null)?.code;
         if (code === "ENOENT") {
@@ -538,7 +546,7 @@ function tryRipgrepSearch(
             continue;
           }
           if (parsed.type !== "match" || !parsed.data) continue;
-          const relPath = (parsed.data.path?.text ?? "").replace(/^\.\//, "");
+          const relPath = (parsed.data.path?.text ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
           const lineNum = parsed.data.line_number ?? 1;
           const lineText = (parsed.data.lines?.text ?? "").replace(/\r?\n$/, "");
           const first = parsed.data.submatches?.[0];
@@ -628,7 +636,7 @@ function nodeFallbackSearch(
         if (sample.includes(0)) continue;
         const text = buf.toString("utf8");
         const lines = text.split(/\r?\n/);
-        const rel = path.relative(resolvedRoot, full);
+        const rel = path.relative(resolvedRoot, full).replace(/\\/g, "/");
         let fileHits = 0;
         for (let i = 0; i < lines.length; i++) {
           const lineText = lines[i] ?? "";

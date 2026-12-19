@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { inspectProcessTree, terminateProcessTree } from "../processTree.ts";
+import { prepareCommandForSpawn } from "../platform.ts";
 import crypto from "node:crypto";
 
 import {
@@ -743,11 +744,6 @@ export class CliHarnessSessionManager {
       payload: { threadId: input.threadId, message: userMsg },
     });
 
-    if (summary.title === "新会话" && input.text.trim().length > 0) {
-      const cleanTitle = input.text.trim().replace(/\s+/g, " ").slice(0, 32);
-      this.db.updateThread(input.threadId, { title: cleanTitle });
-    }
-
     if (this.activeRuns.has(input.threadId)) {
       const q = this.queues.get(input.threadId) ?? [];
       q.push({ text: input.text, attachments });
@@ -864,11 +860,14 @@ export class CliHarnessSessionManager {
     this.db.updateThread(threadId, { status: "running", lastError: null });
     this.broadcastShellSnapshot();
 
-    const child = spawn(runtime.binPath, args, {
+    const prepared = prepareCommandForSpawn(runtime.binPath, args, { env });
+    const child = spawn(prepared.command, prepared.args, {
       cwd,
       env,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     }) as ChildProcessWithoutNullStreams;
 
     const acc: HarnessTurnAccumulator = {

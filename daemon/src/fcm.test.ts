@@ -50,8 +50,8 @@ test("parseFcmServiceAccount 与 buildGoogleOAuthJwt 正确校验并生成可验
 
 test("FcmPushService 走 HTTP v1 推送、复用 OAuth 令牌并自动清理失效设备令牌", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-fcm-test-"));
+  const db = new KeyCodeDatabase(path.join(dir, "db.sqlite"));
   try {
-    const db = new KeyCodeDatabase(path.join(dir, "db.sqlite"));
     db.registerDevice("dev-ok", "Pixel 9 Pro", "hash-ok");
     db.registerDevice("dev-dead", "Old Phone", "hash-dead");
     db.updateDevicePushToken("dev-ok", "fcm-token-good");
@@ -137,6 +137,7 @@ test("FcmPushService 走 HTTP v1 推送、复用 OAuth 令牌并自动清理失�
     const removed = service.removeServiceAccount();
     assert.equal(removed.configured, false);
   } finally {
+    db.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

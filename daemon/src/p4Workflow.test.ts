@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createDirectoryLinkSync } from "./platform.ts";
+import { canCreateFileSymlink } from "./testUtils.ts";
 
 import { readWorkspaceFilePreview, writeWorkspaceFile } from "./files/FileService.ts";
 import {
@@ -53,9 +55,19 @@ test("P4-1 writeWorkspaceFile 支持原子写入、SHA-256 乐观锁冲突检测
     assert.equal(writeWorkspaceFile({ root: wsRoot, relPath: ".git/config", content: "hack" }).ok, false);
     assert.equal(writeWorkspaceFile({ root: wsRoot, relPath: "config.ts", content: "a\u0000b" }).ok, false);
 
-    const escapeLink = path.join(wsRoot, "escape.txt");
-    fs.symlinkSync(outsideFile, escapeLink);
-    assert.equal(writeWorkspaceFile({ root: wsRoot, relPath: "escape.txt", content: "hack" }).ok, false);
+    if (canCreateFileSymlink()) {
+      const escapeLink = path.join(wsRoot, "escape.txt");
+      fs.symlinkSync(outsideFile, escapeLink);
+      assert.equal(writeWorkspaceFile({ root: wsRoot, relPath: "escape.txt", content: "hack" }).ok, false);
+    } else {
+      const outsideDir = path.join(tmpDir, "outside-dir");
+      fs.mkdirSync(outsideDir, { recursive: true });
+      const outsideDirFile = path.join(outsideDir, "secret.txt");
+      fs.writeFileSync(outsideDirFile, "secret\n");
+      createDirectoryLinkSync(outsideDir, path.join(wsRoot, "escape-dir"));
+      assert.equal(writeWorkspaceFile({ root: wsRoot, relPath: "escape-dir/secret.txt", content: "hack" }).ok, false);
+      assert.equal(fs.readFileSync(outsideDirFile, "utf8"), "secret\n");
+    }
     assert.equal(fs.readFileSync(outsideFile, "utf8"), "secret\n");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

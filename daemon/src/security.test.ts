@@ -20,6 +20,8 @@ import { createWorktree } from "./git/GitService.ts";
 import { BLOCKED_PROXY_PORTS, PreviewTokenStore, proxyLoopbackRequest } from "./preview/previewService.ts";
 import { createApiRouter } from "./routes.ts";
 import { SseHub } from "./sse.ts";
+import { createDirectoryLinkSync } from "./platform.ts";
+import { canCreateFileSymlink } from "./testUtils.ts";
 import { WsHub } from "./ws.ts";
 
 function makeTempConfig(root: string): DaemonConfig {
@@ -53,18 +55,25 @@ test("FileService 拦截工作区软链接逃逸（Symlink Escape）、超限附
   const secretFile = path.join(outsideDir, "secret.txt");
   fs.writeFileSync(secretFile, "TOP_SECRET_DATA");
   fs.writeFileSync(path.join(workspace, "ok.txt"), "hello workspace");
-  fs.symlinkSync(secretFile, path.join(workspace, "escape.txt"));
+  const useFileSymlink = canCreateFileSymlink();
+  const escapeRel = useFileSymlink ? "escape.txt" : "escape-dir/secret.txt";
+  const escapeEntryName = useFileSymlink ? "escape.txt" : "escape-dir";
+  if (useFileSymlink) {
+    fs.symlinkSync(secretFile, path.join(workspace, "escape.txt"));
+  } else {
+    createDirectoryLinkSync(outsideDir, path.join(workspace, "escape-dir"));
+  }
 
   try {
-    // 软链接指向工作区外必须被拒绝
-    assert.equal(resolveInsideRoot(workspace, "escape.txt"), null);
-    assert.equal(readWorkspaceFilePreview(workspace, "escape.txt"), null);
+    // 软链接/Junction 指向工作区外必须被拒绝
+    assert.equal(resolveInsideRoot(workspace, escapeRel), null);
+    assert.equal(readWorkspaceFilePreview(workspace, escapeRel), null);
 
-    // 正常文件可读且列表自动过滤逃逸软链接
+    // 正常文件可读且列表自动过滤逃逸链接
     assert.equal(readWorkspaceFilePreview(workspace, "ok.txt")?.content, "hello workspace");
     const entries = listWorkspaceDirectory(workspace);
     assert.ok(entries?.some((e) => e.name === "ok.txt"));
-    assert.ok(!entries?.some((e) => e.name === "escape.txt"));
+    assert.ok(!entries?.some((e) => e.name === escapeEntryName));
 
     // 超出 16MB 上限的附件在服务端被直接拒绝
     const oversizedB64 = "A".repeat(Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 64);
@@ -163,6 +172,7 @@ test("PreviewTokenStore 与 proxyLoopbackRequest 强制拦截敏感端口且预�
     const hAuthedJson = (await healthAuthed.json()) as { hostname: string; urls: string[] };
     assert.ok(hAuthedJson.hostname.length > 0);
   } finally {
+    db.sqlite.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -217,6 +227,7 @@ test("配对限流忽略伪造的 X-Forwarded-For 头，且 Git baseRef 拦截 -
     });
     assert.equal(wtRes.ok, false);
   } finally {
+    db.sqlite.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

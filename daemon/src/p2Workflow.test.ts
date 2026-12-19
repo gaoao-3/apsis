@@ -19,11 +19,14 @@ import {
 } from "./git/GitService.ts";
 import { MessageQueueService } from "./queue/MessageQueueService.ts";
 import type { DaemonEventBus } from "./pi/runtime.ts";
+import { createDirectoryLinkSync } from "./platform.ts";
+import { canCreateFileSymlink } from "./testUtils.ts";
 import type { ThreadMessage } from "./types.ts";
 
 function initTempGitRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-p2-repo-"));
   execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: dir });
   execFileSync("git", ["config", "user.email", "test@apsis.dev"], { cwd: dir });
   execFileSync("git", ["config", "user.name", "Apsis Test"], { cwd: dir });
   fs.writeFileSync(path.join(dir, ".gitignore"), ".env\nnode_modules/\n", "utf8");
@@ -357,9 +360,31 @@ test("P2-4 discoverProjectActions 自动发现自定义命令、脚本、package
       "utf8",
     );
     fs.writeFileSync(path.join(dir, "Makefile"), "build:\n\techo build\n.PHONY: build\n", "utf8");
-    // 越界软链的 subproject package.json 应被忽略
-    fs.mkdirSync(path.join(dir, "web"), { recursive: true });
-    fs.symlinkSync(outsideFile, path.join(dir, "web", "package.json"));
+    // 越界软链/Junction 的 subproject package.json 应被忽略
+    if (canCreateFileSymlink()) {
+      fs.mkdirSync(path.join(dir, "web"), { recursive: true });
+      fs.symlinkSync(outsideFile, path.join(dir, "web", "package.json"));
+    } else {
+      const outsideWebDir = path.join(os.tmpdir(), `apsis-outside-web-${Date.now()}`);
+      fs.mkdirSync(outsideWebDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(outsideWebDir, "package.json"),
+        JSON.stringify({ scripts: { "逃逸命令": "id" } }),
+        "utf8",
+      );
+      createDirectoryLinkSync(outsideWebDir, path.join(dir, "web"));
+      try {
+        const actions = discoverProjectActions(dir);
+        assert.ok(actions.some((a) => a.source === "custom" && a.label === "一键构建"));
+        assert.ok(actions.some((a) => a.source === "script" && a.command === "bash scripts/test.sh"));
+        assert.ok(actions.some((a) => a.source === "npm" && a.command === "npm run dev"));
+        assert.ok(actions.some((a) => a.source === "make" && a.command === "make build"));
+        assert.equal(actions.some((a) => a.label.includes("逃逸命令")), false);
+        return;
+      } finally {
+        fs.rmSync(outsideWebDir, { recursive: true, force: true });
+      }
+    }
 
     const actions = discoverProjectActions(dir);
     assert.ok(actions.some((a) => a.source === "custom" && a.label === "一键构建"));

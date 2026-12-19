@@ -7,7 +7,7 @@
     "dev": "node --watch src/index.ts",
     "start": "node src/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bash scripts/test.sh",
+    "test": "node scripts/test.mjs",
     "agy:sandbox-allowlist": "node src/agy/applySandboxAllowlist.ts"
   },
   "dependencies": {

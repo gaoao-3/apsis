@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createDirectoryLinkSync } from "../platform.ts";
+import { canCreateFileSymlink } from "../testUtils.ts";
 import {
   inferMimeTypeFromFileName,
   resolveWorkspaceRawFile,
@@ -111,7 +113,18 @@ test("inferMimeTypeFromFileName 与 resolveWorkspaceRawFile 支持二进制下�
   fs.writeFileSync(path.join(root, ".git/config"), "[core]\n");
   const themeBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01, 0x02]);
   fs.writeFileSync(path.join(root, "themes/丛雨.apsis-theme.zip"), themeBytes);
-  fs.symlinkSync(outsideFile, path.join(root, "escape.txt"));
+  const useFileSymlink = canCreateFileSymlink();
+  let escapeRel = "escape.txt";
+  let outsideDir: string | null = null;
+  if (useFileSymlink) {
+    fs.symlinkSync(outsideFile, path.join(root, "escape.txt"));
+  } else {
+    outsideDir = path.join(tmpDir, "outside-dir");
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, "secret.txt"), "top-secret");
+    createDirectoryLinkSync(outsideDir, path.join(root, "escape-dir"));
+    escapeRel = "escape-dir/secret.txt";
+  }
 
   try {
     const okRes = resolveWorkspaceRawFile(root, "themes/丛雨.apsis-theme.zip");
@@ -134,7 +147,7 @@ test("inferMimeTypeFromFileName 与 resolveWorkspaceRawFile 支持二进制下�
     assert.equal(gitRes.ok, false);
     if (!gitRes.ok) assert.equal(gitRes.status, 404);
 
-    const symlinkRes = resolveWorkspaceRawFile(root, "escape.txt");
+    const symlinkRes = resolveWorkspaceRawFile(root, escapeRel);
     assert.equal(symlinkRes.ok, false);
     if (!symlinkRes.ok) assert.equal(symlinkRes.status, 404);
 

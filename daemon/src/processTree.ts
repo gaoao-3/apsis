@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 
 export interface ProcessTreeStats {
@@ -20,6 +21,10 @@ export interface TerminateProcessTreeOptions {
    * 仅清扫 POSIX 进程组 `-rootPid`（若 detached），不再对已回收的 `rootPid` 扫描或发信号，避免 PID 复用误杀。
    */
   readonly skipRootSignaling?: boolean;
+  /** 仅测试用：覆盖目标平台判断（默认 `process.platform`）。 */
+  readonly platform?: NodeJS.Platform;
+  /** 仅测试用：自定义 Windows `taskkill /PID <pid> /T [/F]` 执行器。 */
+  readonly taskkillFn?: (pid: number, force: boolean) => void;
   /** 仅测试用：自定义信号发送器。 */
   readonly killFn?: (pid: number, signal: NodeJS.Signals | 0) => void;
   /** 仅测试用：自定义后代扫描器。 */
@@ -279,19 +284,20 @@ export function terminateProcessTree(
     return { signaledPids: [], cancelEscalation: () => {} };
   }
 
-  const detached = options.detached ?? process.platform !== "win32";
+  const platform = options.platform ?? process.platform;
+  const detached = options.detached ?? platform !== "win32";
   const rawGrace = options.graceMs ?? 1500;
   const graceMs = Number.isFinite(rawGrace) ? Math.max(0, rawGrace) : 1500;
   const skipRootSignaling = options.skipRootSignaling === true;
   const killFn = options.killFn ?? defaultKill;
   const listFn = options.listDescendantsFn ?? listDescendantPids;
-  const useRealProcIdentity = killFn === defaultKill && process.platform === "linux";
+  const useRealProcIdentity = killFn === defaultKill && platform === "linux";
 
   const signaled = new Set<number>();
 
   // 根进程已由 libuv 回收时，仅安全清扫 detached 进程组 `-rootPid`，绝不按已回收的 PID 重新扫树或发信号
   if (skipRootSignaling) {
-    if (!detached || process.platform === "win32") {
+    if (!detached || platform === "win32") {
       return { signaledPids: [], cancelEscalation: () => {} };
     }
     const groupHit = trySignal(killFn, -rootPid, "SIGTERM");
@@ -321,6 +327,65 @@ export function terminateProcessTree(
     };
   }
 
+  // Windows 下 process.kill(pid, "SIGTERM") 会立刻强杀根进程并打断父子关系，导致 taskkill /T 漏杀子孙。
+  // 因此在 Windows 上直接走 taskkill /PID <pid> /T（无窗口进程返回非 0 或宽限期到期后自动升级 /F）。
+  if (platform === "win32" && (options.taskkillFn !== undefined || killFn === defaultKill)) {
+    const runTaskkill = (pid: number, force: boolean, onGracefulFailed?: () => void): void => {
+      if (options.taskkillFn) {
+        options.taskkillFn(pid, force);
+        return;
+      }
+      const args = force ? ["/PID", String(pid), "/T", "/F"] : ["/PID", String(pid), "/T"];
+      try {
+        const child = spawn("taskkill", args, { stdio: "ignore", windowsHide: true });
+        child.on("error", () => {
+          trySignal(killFn, pid, force ? "SIGKILL" : "SIGTERM");
+        });
+        if (!force && onGracefulFailed) {
+          child.on("exit", (code) => {
+            if (code !== 0) onGracefulFailed();
+          });
+        }
+        child.unref();
+      } catch {
+        trySignal(killFn, pid, force ? "SIGKILL" : "SIGTERM");
+      }
+    };
+
+    if (graceMs === 0) {
+      runTaskkill(rootPid, true);
+      signaled.add(rootPid);
+      return { signaledPids: [...signaled], cancelEscalation: () => {} };
+    }
+
+    let forced = false;
+    let escalationTimer: NodeJS.Timeout | null = null;
+    const escalateWin = (): void => {
+      if (escalationTimer) {
+        clearTimeout(escalationTimer);
+        escalationTimer = null;
+      }
+      if (forced) return;
+      forced = true;
+      if (isProcessAlive(rootPid, killFn)) {
+        runTaskkill(rootPid, true);
+      }
+    };
+    runTaskkill(rootPid, false, escalateWin);
+    signaled.add(rootPid);
+    escalationTimer = setTimeout(escalateWin, graceMs);
+    escalationTimer.unref();
+    return {
+      signaledPids: [...signaled],
+      cancelEscalation: () => {
+        if (escalationTimer) {
+          clearTimeout(escalationTimer);
+          escalationTimer = null;
+        }
+      },
+    };
+  }
+
   const rootStartTime = useRealProcIdentity ? readProcStartTime(rootPid) : null;
   const descendants = [...new Set(listFn(rootPid))].filter(
     (p) => isSafeTargetPid(p) && p !== rootPid,
@@ -334,7 +399,7 @@ export function terminateProcessTree(
 
   // 1. 先向整组发 SIGTERM（覆盖同进程组内所有子代理 / 子 shell / MCP 子进程）
   let groupSignaled = false;
-  if (detached && process.platform !== "win32") {
+  if (detached && platform !== "win32") {
     groupSignaled = trySignal(killFn, -rootPid, "SIGTERM");
     if (groupSignaled) {
       signaled.add(rootPid);
@@ -383,7 +448,7 @@ export function terminateProcessTree(
     }
 
     let groupKilled = false;
-    if (detached && process.platform !== "win32") {
+    if (detached && platform !== "win32") {
       // 仅当根进程仍存活或之前确实在进程组内命中过目标时才升级 -rootPid，降低 PID 复用风险
       if (rootStillSame || groupSignaled) {
         groupKilled = trySignal(killFn, -rootPid, "SIGKILL");

@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { createDirectoryLinkSync } from "../platform.ts";
+import { canCreateFileSymlink } from "../testUtils.ts";
 
 import {
   AgySubagentError,
@@ -317,7 +319,8 @@ test("readAgySubagentTranscript 对非法 ID 与缺失记录给出明确错误",
 test("readAgySubagentTranscript 拒绝把日志软链到影子 HOME 之外", () => {
   const home = tmpHome();
   seedShadowHome(home, [{ id: CHILD_ID, parent: PARENT_ID, status: "CASCADE_RUN_STATUS_IDLE" }]);
-  const outside = path.join(tmpHome(), "outside.jsonl");
+  const outsideDir = tmpHome();
+  const outside = path.join(outsideDir, "transcript.jsonl");
   fs.writeFileSync(outside, SAMPLE_LINES.join("\n"), "utf8");
   const dir = path.join(
     home,
@@ -328,8 +331,13 @@ test("readAgySubagentTranscript 拒绝把日志软链到影子 HOME 之外", () 
     ".system_generated",
     "logs",
   );
-  fs.mkdirSync(dir, { recursive: true });
-  fs.symlinkSync(outside, path.join(dir, "transcript.jsonl"));
+  if (canCreateFileSymlink()) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.symlinkSync(outside, path.join(dir, "transcript.jsonl"));
+  } else {
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    createDirectoryLinkSync(outsideDir, dir);
+  }
 
   assert.throws(
     () => readAgySubagentTranscript({ homePath: home, parentId: PARENT_ID, childId: CHILD_ID }),
@@ -528,7 +536,13 @@ test("readAgySubagentAsset 拒绝路径穿越、非图片扩展名、软链逃�
   const outsideDir = tmpHome();
   const outsideImg = path.join(outsideDir, "escape.png");
   fs.writeFileSync(outsideImg, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-  fs.symlinkSync(outsideImg, path.join(childBrain, "escape_link.png"));
+  let escapeAssetPath = "escape_link.png";
+  if (canCreateFileSymlink()) {
+    fs.symlinkSync(outsideImg, path.join(childBrain, "escape_link.png"));
+  } else {
+    createDirectoryLinkSync(outsideDir, path.join(childBrain, "escape_dir"));
+    escapeAssetPath = path.join(childBrain, "escape_dir", "escape.png");
+  }
 
   // 1) 路径穿越
   assert.throws(
@@ -561,7 +575,7 @@ test("readAgySubagentAsset 拒绝路径穿越、非图片扩展名、软链逃�
         homePath: home,
         parentId: PARENT_ID,
         childId: CHILD_ID,
-        assetPath: "escape_link.png",
+        assetPath: escapeAssetPath,
       }),
     (err: unknown) => err instanceof AgySubagentError && err.code === "FORBIDDEN",
   );
@@ -573,7 +587,7 @@ test("readAgySubagentAsset 拒绝路径穿越、非图片扩展名、软链逃�
         homePath: home,
         parentId: PARENT_ID,
         childId: OTHER_CHILD,
-        assetPath: "escape_link.png",
+        assetPath: escapeAssetPath,
       }),
     (err: unknown) => err instanceof AgySubagentError && err.code === "FORBIDDEN",
   );

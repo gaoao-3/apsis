@@ -148,6 +148,7 @@ test("terminateProcessTree 使用 mock 信号器按进程组与独立子孙顺�
   const calls: Array<{ pid: number; signal: NodeJS.Signals | 0 }> = [];
   const alive = new Set<number>([1000, 1001, 1002]);
   const res = terminateProcessTree(1000, {
+    platform: "linux",
     detached: true,
     graceMs: 30,
     listDescendantsFn: () => [1002, 1001],
@@ -175,4 +176,57 @@ test("terminateProcessTree 使用 mock 信号器按进程组与独立子孙顺�
 
   await new Promise((r) => setTimeout(r, 70));
   assert.ok(calls.some((c) => c.pid === -1000 && c.signal === "SIGKILL"));
+});
+
+test("terminateProcessTree 在 Windows 上通过 taskkill /T 递归回收父进程与子孙进程", async () => {
+  if (process.platform !== "win32") return;
+
+  const script = `
+    const { spawn } = require("node:child_process");
+    const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    process.stdout.write(String(grand.pid) + "\\n");
+    setInterval(() => {}, 10000);
+  `;
+  const parent = spawn(process.execPath, ["-e", script], {
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+  });
+  let grandPid = 0;
+
+  try {
+    grandPid = await new Promise<number>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timeout waiting grandchild pid")), 5_000);
+      let buf = "";
+      parent.stdout.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        const nl = buf.indexOf("\n");
+        if (nl >= 0) {
+          clearTimeout(timer);
+          resolve(Number(buf.slice(0, nl).trim()));
+        }
+      });
+      parent.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    assert.ok(parent.pid && parent.pid > 1);
+    assert.ok(Number.isInteger(grandPid) && grandPid > 1);
+    assert.equal(isProcessAlive(grandPid), true);
+
+    terminateProcessTree(parent.pid, { graceMs: 150 });
+    assert.equal(await waitForExit(parent.pid, 5_000), true, "parent process should exit");
+    assert.equal(await waitForExit(grandPid, 5_000), true, "grandchild process should exit");
+  } finally {
+    if (parent.pid) {
+      try { terminateProcessTree(parent.pid, { graceMs: 0 }); } catch { /* ignore */ }
+    }
+    if (grandPid > 1) {
+      try { process.kill(grandPid, "SIGKILL"); } catch { /* ignore */ }
+    }
+  }
 });

@@ -69,6 +69,7 @@ test("KeyCodeDatabase 页面产物支持创建、多版本更新、乐观锁冲�
     assert.equal(db.getArtifact(v1.id), null);
     assert.equal(db.listArtifacts({ workspaceCwd: "/tmp/demo-repo" }).length, 0);
   } finally {
+    db.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -116,6 +117,7 @@ test("extractInlineArtifactsFromMessage 自动落库 ```apsis-artifact 围栏并
     assert.equal(resV2.artifacts[0]?.currentVersion, 2);
     assert.equal(db.getArtifact(saved.id)?.currentVersion, 2);
   } finally {
+    db.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -126,8 +128,15 @@ test("ensureArtifactCliDir 与 buildArtifactProcessEnv 正确生成可执行 CLI
     const binDir = ensureArtifactCliDir(dir);
     const cliPath = path.join(binDir, "apsis-artifact");
     assert.ok(fs.existsSync(cliPath));
-    const stat = fs.statSync(cliPath);
-    assert.ok((stat.mode & 0o111) !== 0, "apsis-artifact 应具备可执行权限");
+    if (process.platform === "win32") {
+      const cmdPath = path.join(binDir, "apsis-artifact.cmd");
+      assert.ok(fs.existsSync(cmdPath), "Windows 下应生成 apsis-artifact.cmd");
+      const cmdContent = fs.readFileSync(cmdPath, "utf8");
+      assert.ok(cmdContent.includes("%~dp0apsis-artifact"));
+    } else {
+      const stat = fs.statSync(cliPath);
+      assert.ok((stat.mode & 0o111) !== 0, "apsis-artifact 应具备可执行权限");
+    }
 
     const env = buildArtifactProcessEnv(
       {

@@ -183,4 +183,58 @@ class ArtifactParsingTest {
         assertTrue(forcedDark.contains("@media (min-width: 0px) { body { background: #000; } }"))
         assertTrue(forcedDark.contains("@media screen and (max-width: 0px) and (min-width: 780px)"))
     }
+
+    @Test
+    fun deduplicatesRepeatedArtifactCardsAndPreservesFallbackTitle() {
+        // 1. Standalone link followed immediately by comment marker (exact bug reproduction)
+        val linkThenComment = """
+            [预览页](apsis://artifact/art_same_01)
+            <!--apsis-artifact: art_same_01-->
+        """.trimIndent()
+        val res1 = splitBlocks(linkThenComment).filterIsInstance<MdBlock.ArtifactCardBlock>()
+        assertEquals(1, res1.size)
+        assertEquals("art_same_01", res1[0].artifactId)
+        assertEquals("预览页", res1[0].fallbackTitle)
+
+        // 2. Reverse order: comment first, standalone link second upgrades missing fallbackTitle
+        val commentThenLink = """
+            <!--apsis-artifact: art_same_02-->
+
+            [补标题](apsis://artifact/art_same_02)
+        """.trimIndent()
+        val res2 = splitBlocks(commentThenLink).filterIsInstance<MdBlock.ArtifactCardBlock>()
+        assertEquals(1, res2.size)
+        assertEquals("art_same_02", res2[0].artifactId)
+        assertEquals("补标题", res2[0].fallbackTitle)
+
+        // 3. Fence + comment, BlockQuote + top-level comment, and distinct IDs kept in order
+        val mixed = """
+            ```apsis-artifact id="art_same_03" title="围栏标题"
+            ```
+
+            <!--apsis-artifact: art_same_03-->
+
+            > <!--apsis-artifact: art_same_04-->
+
+            [引用外重复](apsis://artifact/art_same_04)
+
+            [卡片 A](apsis://artifact/art_a)
+
+            [卡片 B](apsis://artifact/art_b)
+        """.trimIndent()
+        val blocks = splitBlocks(mixed)
+        val allCards = mutableListOf<MdBlock.ArtifactCardBlock>()
+        fun collect(list: List<MdBlock>) {
+            for (b in list) {
+                when (b) {
+                    is MdBlock.ArtifactCardBlock -> allCards += b
+                    is MdBlock.QuoteBlock -> collect(b.blocks)
+                    else -> Unit
+                }
+            }
+        }
+        collect(blocks)
+        assertEquals(listOf("art_same_03", "art_same_04", "art_a", "art_b"), allCards.map { it.artifactId })
+        assertEquals("围栏标题", allCards[0].fallbackTitle)
+    }
 }

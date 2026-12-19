@@ -608,9 +608,32 @@ private class BlockCollector(
     private val math: List<String>,
     private val blockMath: List<String>,
     private val styles: InlineStyleRefs,
+    private val seenArtifactIds: MutableSet<String> = mutableSetOf(),
 ) {
     val blocks = mutableListOf<MdBlock>()
     var codeBlocks = 0
+    private val artifactBlockIndex = mutableMapOf<String, Int>()
+
+    private fun emitArtifactCard(
+        artifactId: String,
+        fallbackTitle: String? = null,
+    ) {
+        val key = artifactId.trim()
+        if (key.isEmpty()) return
+        val normalizedTitle = fallbackTitle?.trim()?.ifEmpty { null }
+        if (!seenArtifactIds.add(key)) {
+            val existingIdx = artifactBlockIndex[key]
+            if (existingIdx != null && normalizedTitle != null) {
+                val existing = blocks.getOrNull(existingIdx) as? MdBlock.ArtifactCardBlock
+                if (existing != null && existing.fallbackTitle.isNullOrBlank()) {
+                    blocks[existingIdx] = existing.copy(fallbackTitle = normalizedTitle)
+                }
+            }
+            return
+        }
+        artifactBlockIndex[key] = blocks.size
+        blocks += MdBlock.ArtifactCardBlock(artifactId = key, fallbackTitle = normalizedTitle)
+    }
 
     fun walk(
         node: Node,
@@ -635,7 +658,7 @@ private class BlockCollector(
             is HtmlBlock -> emitHtmlBlock(node.literal.orEmpty())
             is ThematicBreak -> blocks += MdBlock.Divider
             is BlockQuote -> {
-                val inner = BlockCollector(math, blockMath, styles)
+                val inner = BlockCollector(math, blockMath, styles, seenArtifactIds)
                 inner.walk(node, depth)
                 inner.codeBlocks = 0
                 val (callout, quoteBlocks) = extractCalloutFromQuoteBlocks(inner.blocks)
@@ -652,7 +675,7 @@ private class BlockCollector(
         val body = raw.trim()
         if (body.isEmpty()) return
         parseArtifactCommentId(body)?.let { artId ->
-            blocks += MdBlock.ArtifactCardBlock(artifactId = artId)
+            emitArtifactCard(artifactId = artId)
             return
         }
         // 忽略纯 HTML 注释，避免无端起 WebView 或渲染空块
@@ -676,7 +699,7 @@ private class BlockCollector(
         if (normalized == "apsis-artifact") {
             val meta = parseArtifactFenceMeta(lang.substringAfter(' ', ""))
             if (!meta.id.isNullOrBlank()) {
-                blocks += MdBlock.ArtifactCardBlock(artifactId = meta.id, fallbackTitle = meta.title)
+                emitArtifactCard(artifactId = meta.id, fallbackTitle = meta.title)
             } else {
                 blocks +=
                     if (meta.kind == "mermaid") {
@@ -719,9 +742,9 @@ private class BlockCollector(
         if (first is Link && first.next == null) {
             val artId = parseArtifactSchemeId(first.destination.orEmpty())
             if (artId != null) {
-                blocks += MdBlock.ArtifactCardBlock(
+                emitArtifactCard(
                     artifactId = artId,
-                    fallbackTitle = collectText(first).trim().ifEmpty { null },
+                    fallbackTitle = collectText(first),
                 )
                 return
             }

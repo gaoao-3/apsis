@@ -15,6 +15,7 @@ import dev.keycode.app.ui.theme.LocalFontWeightOffset
 import dev.keycode.app.ui.theme.shiftFontWeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -36,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -51,8 +53,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PriorityHigh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,6 +78,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
@@ -78,9 +87,9 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -152,6 +161,10 @@ internal sealed interface MdInline {
 
     data class Strike(val children: List<MdInline>) : MdInline
 
+    data class Underline(val children: List<MdInline>) : MdInline
+
+    data class Mark(val children: List<MdInline>) : MdInline
+
     data class LinkSpan(val url: String, val children: List<MdInline>) : MdInline
 
     /** 行内图片在纯文本流里无法真渲染，退化成「🖼 描述」样式的链接。 */
@@ -160,6 +173,20 @@ internal sealed interface MdInline {
     data class MathSpan(val formula: String) : MdInline
 
     data object LineBreak : MdInline
+}
+
+internal enum class MdCalloutKind(val label: String) {
+    NOTE("说明"),
+    TIP("提示"),
+    IMPORTANT("重要"),
+    WARNING("注意"),
+    CAUTION("警告"),
+}
+
+internal enum class MdTableAlign {
+    LEFT,
+    CENTER,
+    RIGHT,
 }
 
 internal sealed interface MdBlock {
@@ -173,6 +200,7 @@ internal sealed interface MdBlock {
         val marker: String,
         val inline: List<MdInline>,
         val ordered: Boolean = false,
+        val isContinuation: Boolean = false,
     ) : MdBlock
 
     data class TaskItem(
@@ -185,11 +213,15 @@ internal sealed interface MdBlock {
 
     data class MathBlock(val formula: String) : MdBlock
 
-    data class QuoteBlock(val blocks: List<MdBlock>) : MdBlock
+    data class QuoteBlock(
+        val blocks: List<MdBlock>,
+        val callout: MdCalloutKind? = null,
+    ) : MdBlock
 
     data class TableBlock(
         val headers: List<List<MdInline>>,
         val rows: List<List<List<MdInline>>>,
+        val alignments: List<MdTableAlign> = emptyList(),
     ) : MdBlock
 
     data class ImageBlock(val url: String, val alt: String) : MdBlock
@@ -230,7 +262,7 @@ private const val BLOCK_MATH_OPEN = '\uE002'
 private const val BLOCK_MATH_CLOSE = '\uE003'
 private val MATH_PLACEHOLDER = Regex("\uE000(\\d+)\uE001")
 private val BLOCK_MATH_PLACEHOLDER = Regex("^\uE002(\\d+)\uE003$")
-private val BARE_URL = Regex("""https?://[^\s<>()\[\]"'`]+""")
+private val BARE_URL = Regex("""(?:https?|apsis|keycode|file)://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
 private val MATH_HINT_CHARS = charArrayOf('\\', '^', '_', '{', '}', '=', '+', '*', '/', '<', '>')
 
 internal data class ExtractedMath(
@@ -430,33 +462,96 @@ internal fun extractMath(markdown: String): ExtractedMath {
     return ExtractedMath(sb.toString(), inlineFormulas, blockFormulas)
 }
 
+private val HTML_BR_RE = Regex("""^<br\s*/?>$""", RegexOption.IGNORE_CASE)
+private val HTML_OPEN_TAG_RE = Regex("""^<(b|strong|i|em|s|del|u|mark|kbd|code|sup|sub)(?:\s[^>]*)?>$""", RegexOption.IGNORE_CASE)
+private val HTML_CLOSE_TAG_RE = Regex("""^</(b|strong|i|em|s|del|u|mark|kbd|code|sup|sub)\s*>$""", RegexOption.IGNORE_CASE)
+private val CALLOUT_TAG_RE = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\n?|[ \t]+)""", RegexOption.IGNORE_CASE)
+
+private fun normalizeHtmlInlineTag(raw: String): String =
+    when (raw.lowercase()) {
+        "b", "strong" -> "b"
+        "i", "em" -> "i"
+        "s", "del" -> "s"
+        "u" -> "u"
+        "mark" -> "mark"
+        "kbd", "code" -> "kbd"
+        "sup" -> "sup"
+        "sub" -> "sub"
+        else -> raw.lowercase()
+    }
+
+private fun wrapHtmlInlineTag(tag: String, children: List<MdInline>): List<MdInline> {
+    if (children.isEmpty()) return emptyList()
+    return when (tag) {
+        "b" -> listOf(MdInline.Strong(children))
+        "i" -> listOf(MdInline.Emph(children))
+        "s" -> listOf(MdInline.Strike(children))
+        "u" -> listOf(MdInline.Underline(children))
+        "mark" -> listOf(MdInline.Mark(children))
+        "kbd" -> listOf(MdInline.CodeSpan(flattenInlineText(children)))
+        else -> children // sup / sub 去掉裸标签，保留可读文本
+    }
+}
+
 private fun inlinesFrom(
     node: Node?,
     math: List<String>,
     styles: InlineStyleRefs,
 ): List<MdInline> {
-    val out = mutableListOf<MdInline>()
+    val stack = ArrayDeque<Pair<String, MutableList<MdInline>>>()
+    val root = mutableListOf<MdInline>()
+
+    fun currentTarget(): MutableList<MdInline> = stack.lastOrNull()?.second ?: root
+
     var child = node?.firstChild
     while (child != null) {
         when (child) {
-            is CmText -> out += plainWithMath(child.literal.orEmpty(), math)
-            is Code -> out += MdInline.CodeSpan(child.literal.orEmpty())
-            is Emphasis -> out += MdInline.Emph(inlinesFrom(child, math, styles))
-            is StrongEmphasis -> out += MdInline.Strong(inlinesFrom(child, math, styles))
-            is Strikethrough -> out += MdInline.Strike(inlinesFrom(child, math, styles))
-            is Link -> out += MdInline.LinkSpan(child.destination.orEmpty(), inlinesFrom(child, math, styles))
+            is CmText -> currentTarget() += plainWithMath(child.literal.orEmpty(), math)
+            is Code -> currentTarget() += MdInline.CodeSpan(child.literal.orEmpty())
+            is Emphasis -> currentTarget() += MdInline.Emph(inlinesFrom(child, math, styles))
+            is StrongEmphasis -> currentTarget() += MdInline.Strong(inlinesFrom(child, math, styles))
+            is Strikethrough -> currentTarget() += MdInline.Strike(inlinesFrom(child, math, styles))
+            is Link -> currentTarget() += MdInline.LinkSpan(child.destination.orEmpty(), inlinesFrom(child, math, styles))
             is Image -> {
                 val alt = child.title.orEmpty().ifBlank { collectText(child) }
-                out += MdInline.ImageSpan(child.destination.orEmpty(), alt)
+                currentTarget() += MdInline.ImageSpan(child.destination.orEmpty(), alt)
             }
-            is SoftLineBreak -> out += MdInline.LineBreak
-            is HardLineBreak -> out += MdInline.LineBreak
-            is HtmlInline -> out += MdInline.Plain(bareText(child.literal))
-            else -> out += inlinesFrom(child, math, styles)
+            is SoftLineBreak -> currentTarget() += MdInline.LineBreak
+            is HardLineBreak -> currentTarget() += MdInline.LineBreak
+            is HtmlInline -> {
+                val raw = child.literal.orEmpty().trim()
+                val openMatch = HTML_OPEN_TAG_RE.matchEntire(raw)
+                val closeMatch = HTML_CLOSE_TAG_RE.matchEntire(raw)
+                when {
+                    HTML_BR_RE.matches(raw) -> currentTarget() += MdInline.LineBreak
+                    openMatch != null -> {
+                        val normTag = normalizeHtmlInlineTag(openMatch.groupValues[1])
+                        stack.addLast(normTag to mutableListOf())
+                    }
+                    closeMatch != null -> {
+                        val normTag = normalizeHtmlInlineTag(closeMatch.groupValues[1])
+                        val matchIdx = stack.indexOfLast { it.first == normTag }
+                        if (matchIdx >= 0) {
+                            while (stack.size - 1 > matchIdx) {
+                                val (unclosedTag, inner) = stack.removeLast()
+                                currentTarget() += wrapHtmlInlineTag(unclosedTag, mergePlain(inner))
+                            }
+                            val (_, inner) = stack.removeLast()
+                            currentTarget() += wrapHtmlInlineTag(normTag, mergePlain(inner))
+                        }
+                    }
+                    else -> currentTarget() += MdInline.Plain(bareText(child.literal))
+                }
+            }
+            else -> currentTarget() += inlinesFrom(child, math, styles)
         }
         child = child.next
     }
-    return mergePlain(out)
+    while (stack.isNotEmpty()) {
+        val (unclosedTag, inner) = stack.removeLast()
+        currentTarget() += wrapHtmlInlineTag(unclosedTag, mergePlain(inner))
+    }
+    return mergePlain(root)
 }
 
 /** 无参占位，避免 inlinesFrom 的签名被样式对象污染。 */
@@ -543,7 +638,8 @@ private class BlockCollector(
                 val inner = BlockCollector(math, blockMath, styles)
                 inner.walk(node, depth)
                 inner.codeBlocks = 0
-                blocks += MdBlock.QuoteBlock(inner.blocks)
+                val (callout, quoteBlocks) = extractCalloutFromQuoteBlocks(inner.blocks)
+                blocks += MdBlock.QuoteBlock(quoteBlocks, callout = callout)
             }
             is BulletList -> emitList(node, depth, ordered = false, start = 1)
             is OrderedList -> emitList(node, depth, ordered = true, start = node.markerStartNumber ?: 1)
@@ -604,6 +700,7 @@ private class BlockCollector(
     private fun emitParagraph(
         node: Paragraph,
         depth: Int,
+        isContinuation: Boolean = false,
     ) {
         // 独立块级公式占位符 → 还原成 MathBlock（走离线 KaTeX）
         val first = node.firstChild
@@ -658,7 +755,13 @@ private class BlockCollector(
         val inline = inlinesFrom(node, math, styles)
         if (inline.isNotEmpty()) {
             if (depth > 0) {
-                blocks += MdBlock.ListItemBlock(depth - 1, "•", inline)
+                blocks += MdBlock.ListItemBlock(
+                    depth = depth - 1,
+                    marker = if (isContinuation) "" else "•",
+                    inline = inline,
+                    ordered = false,
+                    isContinuation = isContinuation,
+                )
             } else {
                 blocks += MdBlock.Paragraph(inline)
             }
@@ -694,7 +797,7 @@ private class BlockCollector(
                             if (!skippedFirstParagraph) {
                                 skippedFirstParagraph = true
                             } else {
-                                emitParagraph(sub, depth + 1)
+                                emitParagraph(sub, depth + 1, isContinuation = true)
                             }
                             var inner = sub.firstChild
                             while (inner != null) {
@@ -750,6 +853,7 @@ private class BlockCollector(
 
     private fun emitTable(node: TableBlock) {
         var headerCells: List<List<MdInline>> = emptyList()
+        var headerAligns: List<MdTableAlign> = emptyList()
         val rows = mutableListOf<List<List<MdInline>>>()
 
         var section = node.firstChild
@@ -757,7 +861,10 @@ private class BlockCollector(
             if (section is TableHead) {
                 var row = section.firstChild
                 while (row != null) {
-                    if (row is TableRow) headerCells = cells(row)
+                    if (row is TableRow) {
+                        headerCells = cells(row)
+                        headerAligns = cellAlignments(row)
+                    }
                     row = row.next
                 }
             } else if (section is TableRow) {
@@ -766,7 +873,12 @@ private class BlockCollector(
                 var row = section.firstChild
                 while (row != null) {
                     if (row is TableRow) {
-                        if (headerCells.isEmpty()) headerCells = cells(row) else rows += cells(row)
+                        if (headerCells.isEmpty()) {
+                            headerCells = cells(row)
+                            headerAligns = cellAlignments(row)
+                        } else {
+                            rows += cells(row)
+                        }
                     }
                     row = row.next
                 }
@@ -774,8 +886,25 @@ private class BlockCollector(
             section = section.next
         }
         if (headerCells.isNotEmpty()) {
-            blocks += MdBlock.TableBlock(headerCells, rows)
+            blocks += MdBlock.TableBlock(headerCells, rows, headerAligns)
         }
+    }
+
+    private fun cellAlignments(row: TableRow): List<MdTableAlign> {
+        val out = mutableListOf<MdTableAlign>()
+        var cell = row.firstChild
+        while (cell != null) {
+            if (cell is TableCell) {
+                out +=
+                    when (cell.alignment) {
+                        TableCell.Alignment.CENTER -> MdTableAlign.CENTER
+                        TableCell.Alignment.RIGHT -> MdTableAlign.RIGHT
+                        else -> MdTableAlign.LEFT
+                    }
+            }
+            cell = cell.next
+        }
+        return out
     }
 
     private fun cells(row: TableRow): List<List<MdInline>> {
@@ -787,6 +916,46 @@ private class BlockCollector(
         }
         return out
     }
+}
+
+private fun extractCalloutFromQuoteBlocks(
+    blocks: List<MdBlock>,
+): Pair<MdCalloutKind?, List<MdBlock>> {
+    val first = blocks.firstOrNull() as? MdBlock.Paragraph ?: return null to blocks
+    val firstInline = first.inline.firstOrNull() as? MdInline.Plain ?: return null to blocks
+    val match = CALLOUT_TAG_RE.find(firstInline.text) ?: return null to blocks
+    val kind =
+        when (match.groupValues[1].uppercase()) {
+            "NOTE" -> MdCalloutKind.NOTE
+            "TIP" -> MdCalloutKind.TIP
+            "IMPORTANT" -> MdCalloutKind.IMPORTANT
+            "WARNING" -> MdCalloutKind.WARNING
+            "CAUTION" -> MdCalloutKind.CAUTION
+            else -> return null to blocks
+        }
+    val remainingFirstText = firstInline.text.substring(match.range.last + 1)
+    val nextInlines = mutableListOf<MdInline>()
+    if (remainingFirstText.isNotEmpty()) {
+        nextInlines += MdInline.Plain(remainingFirstText)
+    }
+    nextInlines += first.inline.drop(1)
+    while (nextInlines.firstOrNull() == MdInline.LineBreak) {
+        nextInlines.removeAt(0)
+    }
+    val cleanedFirst =
+        if (nextInlines.isEmpty()) {
+            null
+        } else {
+            val head = nextInlines.first()
+            if (head is MdInline.Plain && head.text.isBlank() && nextInlines.size == 1) {
+                null
+            } else {
+                first.copy(inline = nextInlines)
+            }
+        }
+    val rest = blocks.drop(1)
+    val rebuilt = if (cleanedFirst != null) listOf(cleanedFirst) + rest else rest
+    return kind to rebuilt
 }
 
 /** 解析入口：纯字符串 → 渲染块。 */
@@ -921,10 +1090,14 @@ private fun inlineCacheKey(
 private fun containsArtifactLink(inlines: List<MdInline>): Boolean =
     inlines.any { node ->
         when (node) {
+            is MdInline.Plain ->
+                BARE_URL.findAll(node.text).any { parseArtifactSchemeId(trimBalancedUrlEnd(it.value)) != null }
             is MdInline.LinkSpan -> parseArtifactSchemeId(node.url) != null || containsArtifactLink(node.children)
             is MdInline.Emph -> containsArtifactLink(node.children)
             is MdInline.Strong -> containsArtifactLink(node.children)
             is MdInline.Strike -> containsArtifactLink(node.children)
+            is MdInline.Underline -> containsArtifactLink(node.children)
+            is MdInline.Mark -> containsArtifactLink(node.children)
             else -> false
         }
     }
@@ -955,7 +1128,7 @@ private fun AnnotatedString.Builder.appendInlines(
 ) {
     for (node in inlines) {
         when (node) {
-            is MdInline.Plain -> appendWithBareLinks(node.text, colors)
+            is MdInline.Plain -> appendWithBareLinks(node.text, colors, onOpenArtifact)
             is MdInline.CodeSpan -> {
                 withStyle(
                     SpanStyle(
@@ -965,9 +1138,9 @@ private fun AnnotatedString.Builder.appendInlines(
                         color = colors.code,
                     ),
                 ) {
-                    append(" ")
+                    append("\u2009")
                     append(node.text)
-                    append(" ")
+                    append("\u2009")
                 }
             }
 
@@ -976,6 +1149,16 @@ private fun AnnotatedString.Builder.appendInlines(
             is MdInline.Strike ->
                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
                     appendInlines(node.children, colors, onOpenArtifact)
+                }
+            is MdInline.Underline ->
+                withStyle(SpanStyle(textDecoration = TextDecoration.Underline)) {
+                    appendInlines(node.children, colors, onOpenArtifact)
+                }
+            is MdInline.Mark ->
+                withStyle(SpanStyle(background = colors.mathBg, color = colors.text)) {
+                    append("\u2009")
+                    appendInlines(node.children, colors, onOpenArtifact)
+                    append("\u2009")
                 }
 
             is MdInline.LinkSpan -> {
@@ -1037,17 +1220,36 @@ private fun AnnotatedString.Builder.appendInlines(
     }
 }
 
-/** 裸链接（没有写成 `[text](url)` 的 URL）也变成可点链接。 */
+/** 裸链接（没有写成 `[text](url)` 的 URL）也变成可点链接，保留成对括号并直连产物卡片。 */
 private fun AnnotatedString.Builder.appendWithBareLinks(
     text: String,
     colors: InlineColors,
+    onOpenArtifact: ((String) -> Unit)? = null,
 ) {
     var last = 0
     for (m in BARE_URL.findAll(text)) {
         if (m.range.first > last) append(text.substring(last, m.range.first))
-        val url = m.value.trimEnd('.', ',', ';', ':', ')', ']', '。', '，', '；')
-        withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = colors.link)))) {
-            append(url)
+        val url = trimBalancedUrlEnd(m.value)
+        if (url.isEmpty()) {
+            append(m.value)
+            last = m.range.last + 1
+            continue
+        }
+        val artId = parseArtifactSchemeId(url)
+        if (artId != null && onOpenArtifact != null) {
+            withLink(
+                LinkAnnotation.Clickable(
+                    tag = "artifact:$artId",
+                    styles = TextLinkStyles(SpanStyle(color = colors.link, fontWeight = shiftFontWeight(FontWeight.SemiBold, colors.weightOffset))),
+                    linkInteractionListener = { onOpenArtifact(artId) },
+                ),
+            ) {
+                append(url)
+            }
+        } else {
+            withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = colors.link)))) {
+                append(url)
+            }
         }
         val consumed = m.range.first + url.length
         if (consumed < m.range.last + 1) append(text.substring(consumed, m.range.last + 1))
@@ -1106,7 +1308,7 @@ fun MarkdownView(
     }
 
     val content: @Composable () -> Unit = {
-        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = modifier) {
             MarkdownBlockList(
                 blocks = blocks,
                 fontSize = fontSize,
@@ -1120,6 +1322,34 @@ fun MarkdownView(
     if (selectable) SelectionContainer { content() } else content()
 }
 
+private fun blockSpacingDp(
+    prev: MdBlock,
+    curr: MdBlock,
+    compact: Boolean,
+): Dp {
+    val isPrevListLike = prev is MdBlock.ListItemBlock || prev is MdBlock.TaskItem
+    val isCurrListLike = curr is MdBlock.ListItemBlock || curr is MdBlock.TaskItem
+    val isHeavyPrev =
+        prev is MdBlock.CodeBlock ||
+            prev is MdBlock.TableBlock ||
+            prev is MdBlock.QuoteBlock ||
+            prev is MdBlock.MermaidBlock ||
+            prev is MdBlock.MathBlock
+    val isHeavyCurr =
+        curr is MdBlock.CodeBlock ||
+            curr is MdBlock.TableBlock ||
+            curr is MdBlock.QuoteBlock ||
+            curr is MdBlock.MermaidBlock ||
+            curr is MdBlock.MathBlock
+    return when {
+        isPrevListLike && isCurrListLike -> if (compact) 3.dp else 4.dp
+        prev is MdBlock.Heading -> if (compact) 4.dp else 6.dp
+        curr is MdBlock.Heading && curr.level <= 2 -> if (compact) 8.dp else 12.dp
+        isHeavyPrev || isHeavyCurr -> if (compact) 7.dp else 10.dp
+        else -> if (compact) 6.dp else 9.dp
+    }
+}
+
 @Composable
 private fun MarkdownBlockList(
     blocks: List<MdBlock>,
@@ -1128,33 +1358,55 @@ private fun MarkdownBlockList(
     onRunCode: ((String, String) -> Unit)?,
     isStreaming: Boolean,
     colors: InlineColors,
+    compact: Boolean = false,
 ) {
     val artifactHost = LocalArtifactHost.current
-    for (block in blocks) {
+    blocks.forEachIndexed { index, block ->
+        if (index > 0) {
+            Spacer(Modifier.height(blockSpacingDp(blocks[index - 1], block, compact)))
+        }
         when (block) {
-            is MdBlock.Heading ->
-                Text(
-                    text = renderInline(block.inline, colors, artifactHost.onOpenArtifact),
-                    style =
-                        when (block.level) {
-                            1 -> MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = shiftFontWeight(FontWeight.Bold, colors.weightOffset),
-                                fontSize = (fontSize.value + 4f).sp,
-                            )
-
-                            2 -> MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = shiftFontWeight(FontWeight.Bold, colors.weightOffset),
-                                fontSize = (fontSize.value + 2f).sp,
-                            )
-
-                            else -> MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = shiftFontWeight(FontWeight.SemiBold, colors.weightOffset),
-                                fontSize = (fontSize.value + 1f).sp,
-                            )
-                        },
-                    color = colors.text,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
+            is MdBlock.Heading -> {
+                val headingColor = if (block.level >= 5) colors.text.copy(alpha = 0.80f) else colors.text
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = if (block.level <= 2) 2.dp else 1.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = renderInline(block.inline, colors, artifactHost.onOpenArtifact),
+                        style =
+                            when (block.level) {
+                                1 -> MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = shiftFontWeight(FontWeight.Bold, colors.weightOffset),
+                                    fontSize = (fontSize.value + 5f).sp,
+                                    lineHeight = ((fontSize.value + 5f) * 1.32f).sp,
+                                )
+                                2 -> MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = shiftFontWeight(FontWeight.Bold, colors.weightOffset),
+                                    fontSize = (fontSize.value + 3f).sp,
+                                    lineHeight = ((fontSize.value + 3f) * 1.35f).sp,
+                                )
+                                3 -> MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = shiftFontWeight(FontWeight.SemiBold, colors.weightOffset),
+                                    fontSize = (fontSize.value + 1.5f).sp,
+                                    lineHeight = ((fontSize.value + 1.5f) * 1.38f).sp,
+                                )
+                                else -> MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = shiftFontWeight(FontWeight.SemiBold, colors.weightOffset),
+                                    fontSize = (fontSize.value + 0.5f).sp,
+                                    lineHeight = ((fontSize.value + 0.5f) * 1.4f).sp,
+                                )
+                            },
+                        color = headingColor,
+                    )
+                    if (block.level == 1 && !compact) {
+                        HorizontalDivider(
+                            thickness = 0.75.dp,
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                        )
+                    }
+                }
+            }
 
             is MdBlock.Paragraph ->
                 Text(
@@ -1169,13 +1421,23 @@ private fun MarkdownBlockList(
 
             is MdBlock.ListItemBlock -> {
                 val codeFont = LocalCodeFontFamily.current
+                val displayMarker =
+                    if (!block.ordered && !block.isContinuation && block.marker == "•") {
+                        when (block.depth) {
+                            0 -> "•"
+                            1 -> "◦"
+                            else -> "▪"
+                        }
+                    } else {
+                        block.marker
+                    }
                 Row(
                     modifier = Modifier.padding(start = (block.depth * 14).dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
                     Text(
-                        text = block.marker,
+                        text = displayMarker,
                         style =
                             MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = fontSize,
@@ -1270,7 +1532,7 @@ private fun MarkdownBlockList(
 
             is MdBlock.MathBlock -> MathFormulaBox(formula = block.formula, isDisplayMode = true)
 
-            is MdBlock.QuoteBlock -> MarkdownQuoteBox(blocks = block.blocks, fontSize = fontSize, colors = colors)
+            is MdBlock.QuoteBlock -> MarkdownQuoteBox(blocks = block.blocks, fontSize = fontSize, colors = colors, callout = block.callout)
 
             is MdBlock.TableBlock -> MarkdownTableBox(block = block, colors = colors)
 
@@ -1288,6 +1550,7 @@ private fun MarkdownTaskRow(
     depth: Int,
 ) {
     val palette = LocalKeyCodePalette.current
+    val artifactHost = LocalArtifactHost.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1305,7 +1568,7 @@ private fun MarkdownTaskRow(
                     .size(16.dp),
         )
         Text(
-            text = renderInline(inline, colors),
+            text = renderInline(inline, colors, artifactHost.onOpenArtifact),
             style =
                 MaterialTheme.typography.bodyMedium.copy(
                     fontSize = fontSize,
@@ -1318,46 +1581,89 @@ private fun MarkdownTaskRow(
     }
 }
 
-/** 引用块内部可以再放标题、列表、代码，所以递归渲染而不是压成一行字符串。 */
+/** 引用块与 GitHub Callout：使用 drawBehind 绘制贯通全高的圆角左饰条，避免 IntrinsicSize 与嵌套代码块/表格冲突。 */
 @Composable
 private fun MarkdownQuoteBox(
     blocks: List<MdBlock>,
     fontSize: TextUnit,
     colors: InlineColors,
+    callout: MdCalloutKind? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
     val shape = RoundedCornerShape(10.dp)
-    Row(
+    val accentColor =
+        when (callout) {
+            MdCalloutKind.NOTE -> palette.accent
+            MdCalloutKind.TIP -> palette.success
+            MdCalloutKind.IMPORTANT -> Color(0xFFA78BFA)
+            MdCalloutKind.WARNING -> palette.warning
+            MdCalloutKind.CAUTION -> palette.danger
+            null -> palette.accent.copy(alpha = 0.85f)
+        }
+    val bgColor =
+        if (callout != null) {
+            accentColor.copy(alpha = 0.12f)
+        } else {
+            palette.accentSoft.copy(alpha = 0.20f)
+        }
+    Column(
         modifier =
             modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(palette.accentSoft.copy(alpha = 0.20f))
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .background(bgColor)
+                .drawBehind {
+                    val barWidth = 3.5.dp.toPx()
+                    val vPad = 6.dp.toPx()
+                    val barHeight = (size.height - vPad * 2f).coerceAtLeast(0f)
+                    drawRoundRect(
+                        color = accentColor,
+                        topLeft = Offset(0f, vPad),
+                        size = Size(barWidth, barHeight),
+                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                    )
+                }
+                .padding(start = 14.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .width(3.dp)
-                    .heightIn(min = 20.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent.copy(alpha = 0.85f)),
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            MarkdownBlockList(
-                blocks = blocks,
-                fontSize = (fontSize.value - 0.5f).sp,
-                wrapCode = true,
-                onRunCode = null,
-                isStreaming = false,
-                colors = colors.copy(text = colors.text.copy(alpha = 0.94f)),
-            )
+        if (callout != null) {
+            val icon =
+                when (callout) {
+                    MdCalloutKind.NOTE -> Icons.Rounded.Info
+                    MdCalloutKind.TIP -> Icons.Rounded.Lightbulb
+                    MdCalloutKind.IMPORTANT -> Icons.Rounded.PriorityHigh
+                    MdCalloutKind.WARNING -> Icons.Rounded.WarningAmber
+                    MdCalloutKind.CAUTION -> Icons.Rounded.ErrorOutline
+                }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.padding(bottom = if (blocks.isNotEmpty()) 5.dp else 0.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = callout.label,
+                    tint = accentColor,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = callout.label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = shiftFontWeight(FontWeight.Bold, colors.weightOffset),
+                    ),
+                    color = accentColor,
+                )
+            }
         }
+        MarkdownBlockList(
+            blocks = blocks,
+            fontSize = (fontSize.value - 0.5f).sp,
+            wrapCode = true,
+            onRunCode = null,
+            isStreaming = false,
+            colors = colors.copy(text = colors.text.copy(alpha = 0.94f)),
+            compact = true,
+        )
     }
 }
 
@@ -1385,9 +1691,34 @@ internal fun computeMarkdownTableColumnWidthsDp(
     }
 }
 
+internal fun computeExpandedTableColumnWidthsDp(
+    colWidths: List<Int>,
+    availableWidthDp: Int,
+): List<Int> {
+    if (colWidths.isEmpty() || availableWidthDp <= 0) return colWidths
+    val dividers = (colWidths.size - 1).coerceAtLeast(0)
+    val usable = (availableWidthDp - dividers).coerceAtLeast(0)
+    val naturalSum = colWidths.sum()
+    if (naturalSum <= 0 || naturalSum >= usable) return colWidths
+    val extra = usable - naturalSum
+    val result = colWidths.toMutableList()
+    var distributed = 0
+    for (i in colWidths.indices) {
+        val share = if (i == colWidths.lastIndex) {
+            extra - distributed
+        } else {
+            (extra.toFloat() * colWidths[i] / naturalSum).toInt()
+        }
+        result[i] = colWidths[i] + share
+        distributed += share
+    }
+    return result
+}
+
 internal fun formatTableAsMarkdown(
     headers: List<String>,
     rows: List<List<String>>,
+    alignments: List<MdTableAlign> = emptyList(),
 ): String {
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
     if (colCount <= 0) return ""
@@ -1401,7 +1732,18 @@ internal fun formatTableAsMarkdown(
     }
     sb.append(" |\n|")
     for (c in 0 until colCount) {
-        sb.append(" --- |")
+        val align = alignments.getOrNull(c)
+        val sep =
+            if (alignments.isEmpty()) {
+                " --- |"
+            } else {
+                when (align) {
+                    MdTableAlign.CENTER -> " :---: |"
+                    MdTableAlign.RIGHT -> " ---: |"
+                    else -> " :--- |"
+                }
+            }
+        sb.append(sep)
     }
     for (row in rows) {
         sb.append("\n| ")
@@ -1414,6 +1756,22 @@ internal fun formatTableAsMarkdown(
     return sb.toString()
 }
 
+internal fun formatTableAsTsv(
+    headers: List<String>,
+    rows: List<List<String>>,
+): String {
+    val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
+    if (colCount <= 0) return ""
+    fun sanitize(cell: String): String =
+        cell.replace("\r\n", " ").replace("\n", " ").replace("\t", " ").trim()
+    val lines = mutableListOf<String>()
+    lines += (0 until colCount).joinToString("\t") { sanitize(headers.getOrNull(it).orEmpty()) }
+    for (row in rows) {
+        lines += (0 until colCount).joinToString("\t") { sanitize(row.getOrNull(it).orEmpty()) }
+    }
+    return lines.joinToString("\n")
+}
+
 private fun flattenInlineText(inlines: List<MdInline>): String =
     buildString {
         for (node in inlines) {
@@ -1423,6 +1781,8 @@ private fun flattenInlineText(inlines: List<MdInline>): String =
                 is MdInline.Emph -> append(flattenInlineText(node.children))
                 is MdInline.Strong -> append(flattenInlineText(node.children))
                 is MdInline.Strike -> append(flattenInlineText(node.children))
+                is MdInline.Underline -> append(flattenInlineText(node.children))
+                is MdInline.Mark -> append(flattenInlineText(node.children))
                 is MdInline.LinkSpan -> append(flattenInlineText(node.children))
                 is MdInline.ImageSpan -> append(node.alt.ifBlank { node.url })
                 is MdInline.MathSpan -> append(node.formula)
@@ -1438,19 +1798,19 @@ private fun MarkdownTableBox(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val clipboard = LocalClipboardManager.current
+    val artifactHost = LocalArtifactHost.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val shape = RoundedCornerShape(12.dp)
 
     val plainHeaders = remember(block.headers) { block.headers.map { flattenInlineText(it) } }
     val plainRows = remember(block.rows) { block.rows.map { r -> r.map { flattenInlineText(it) } } }
-    val colWidths = remember(plainHeaders, plainRows) {
+    val baseColWidths = remember(plainHeaders, plainRows) {
         computeMarkdownTableColumnWidthsDp(plainHeaders, plainRows)
     }
-    val colCount = colWidths.size
-    val tableGridWidth = (colWidths.sum() + (colCount - 1).coerceAtLeast(0)).dp
-    var copiedTable by remember(block) { mutableStateOf(false) }
+    val colCount = baseColWidths.size
+    var copiedKind by remember(block) { mutableStateOf<String?>(null) }
 
     Column(
         modifier =
@@ -1474,125 +1834,201 @@ private fun MarkdownTableBox(
                 color = palette.mutedText,
             )
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        clipboard.setText(AnnotatedString(formatTableAsMarkdown(plainHeaders, plainRows)))
-                        copiedTable = true
-                        scope.launch {
-                            delay(1500L)
-                            copiedTable = false
-                        }
-                    }
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (copiedTable) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "已复制",
-                        tint = palette.success,
-                        modifier = Modifier.size(13.dp),
-                    )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            copyPlainTextToClipboard(
+                                context,
+                                formatTableAsTsv(plainHeaders, plainRows),
+                                label = "Table TSV",
+                                toastMessage = "已复制 TSV（可直接粘贴到表格）",
+                            )
+                            copiedKind = "tsv"
+                            scope.launch {
+                                delay(1500L)
+                                if (copiedKind == "tsv") copiedKind = null
+                            }
+                        }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (copiedKind == "tsv") {
+                        Icon(Icons.Rounded.Check, contentDescription = "已复制 TSV", tint = palette.success, modifier = Modifier.size(12.dp))
+                    }
                     Text(
-                        text = "已复制",
+                        text = if (copiedKind == "tsv") "已复制" else "TSV",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = palette.success,
+                        color = if (copiedKind == "tsv") palette.success else palette.mutedText,
                     )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "复制表格",
-                        tint = palette.secondaryText,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = "复制表格",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = palette.secondaryText,
-                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            copyPlainTextToClipboard(
+                                context,
+                                formatTableAsMarkdown(plainHeaders, plainRows, block.alignments),
+                                label = "Table Markdown",
+                            )
+                            copiedKind = "md"
+                            scope.launch {
+                                delay(1500L)
+                                if (copiedKind == "md") copiedKind = null
+                            }
+                        }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (copiedKind == "md") {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已复制",
+                            tint = palette.success,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "已复制",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.success,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "复制表格",
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = "复制表格",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.secondaryText,
+                        )
+                    }
                 }
             }
         }
         HorizontalDivider(color = palette.separator, thickness = 0.75.dp)
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            Row(
-                modifier = Modifier
-                    .width(tableGridWidth)
-                    .height(IntrinsicSize.Min)
-                    .background(palette.cardAlt.copy(alpha = 0.55f)),
-            ) {
-                for (c in 0 until colCount) {
-                    val cellInlines = block.headers.getOrNull(c).orEmpty()
-                    Box(
-                        modifier = Modifier
-                            .width(colWidths[c].dp)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(
-                            text = renderInline(cellInlines, colors.copy(text = palette.foreground)),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = palette.foreground,
-                        )
-                    }
-                    if (c < colCount - 1) {
-                        VerticalDivider(
-                            modifier = Modifier.fillMaxHeight(),
-                            thickness = 0.5.dp,
-                            color = palette.separator.copy(alpha = 0.45f),
-                        )
-                    }
-                }
+        // BoxWithConstraints 必须放在 horizontalScroll 外侧以获取有限视口宽度，按比例铺满窄表避免右侧留白
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val availableWidthDp = maxWidth.value.roundToInt()
+            val colWidths = remember(baseColWidths, availableWidthDp) {
+                computeExpandedTableColumnWidthsDp(baseColWidths, availableWidthDp)
             }
-            HorizontalDivider(
-                modifier = Modifier.width(tableGridWidth),
-                color = palette.separator,
-                thickness = 1.dp,
-            )
-            block.rows.forEachIndexed { idx, row ->
+            val tableGridWidth = (colWidths.sum() + (colCount - 1).coerceAtLeast(0)).dp
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
                 Row(
                     modifier = Modifier
                         .width(tableGridWidth)
                         .height(IntrinsicSize.Min)
-                        .background(if (idx % 2 == 1) palette.cardAlt.copy(alpha = 0.35f) else Color.Transparent),
+                        .background(palette.cardAlt.copy(alpha = 0.55f)),
                 ) {
                     for (c in 0 until colCount) {
-                        val cellInlines = row.getOrNull(c).orEmpty()
+                        val cellInlines = block.headers.getOrNull(c).orEmpty()
+                        val colAlign = block.alignments.getOrNull(c) ?: MdTableAlign.LEFT
+                        val boxAlign =
+                            when (colAlign) {
+                                MdTableAlign.CENTER -> Alignment.Center
+                                MdTableAlign.RIGHT -> Alignment.CenterEnd
+                                MdTableAlign.LEFT -> Alignment.CenterStart
+                            }
+                        val txtAlign =
+                            when (colAlign) {
+                                MdTableAlign.CENTER -> TextAlign.Center
+                                MdTableAlign.RIGHT -> TextAlign.End
+                                MdTableAlign.LEFT -> TextAlign.Start
+                            }
                         Box(
                             modifier = Modifier
                                 .width(colWidths[c].dp)
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.CenterStart,
+                            contentAlignment = boxAlign,
                         ) {
                             Text(
-                                text = renderInline(cellInlines, colors.copy(text = palette.secondaryText)),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.secondaryText,
+                                text = renderInline(cellInlines, colors.copy(text = palette.foreground), artifactHost.onOpenArtifact),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                textAlign = txtAlign,
+                                color = palette.foreground,
                             )
                         }
                         if (c < colCount - 1) {
                             VerticalDivider(
                                 modifier = Modifier.fillMaxHeight(),
                                 thickness = 0.5.dp,
-                                color = palette.separator.copy(alpha = 0.32f),
+                                color = palette.separator.copy(alpha = 0.45f),
                             )
                         }
                     }
                 }
-                if (idx < block.rows.lastIndex) {
-                    HorizontalDivider(
-                        modifier = Modifier.width(tableGridWidth),
-                        color = palette.separator.copy(alpha = 0.5f),
-                        thickness = 0.5.dp,
-                    )
+                HorizontalDivider(
+                    modifier = Modifier.width(tableGridWidth),
+                    color = palette.separator,
+                    thickness = 1.dp,
+                )
+                block.rows.forEachIndexed { idx, row ->
+                    Row(
+                        modifier = Modifier
+                            .width(tableGridWidth)
+                            .height(IntrinsicSize.Min)
+                            .background(if (idx % 2 == 1) palette.cardAlt.copy(alpha = 0.35f) else Color.Transparent),
+                    ) {
+                        for (c in 0 until colCount) {
+                            val cellInlines = row.getOrNull(c).orEmpty()
+                            val colAlign = block.alignments.getOrNull(c) ?: MdTableAlign.LEFT
+                            val boxAlign =
+                                when (colAlign) {
+                                    MdTableAlign.CENTER -> Alignment.Center
+                                    MdTableAlign.RIGHT -> Alignment.CenterEnd
+                                    MdTableAlign.LEFT -> Alignment.CenterStart
+                                }
+                            val txtAlign =
+                                when (colAlign) {
+                                    MdTableAlign.CENTER -> TextAlign.Center
+                                    MdTableAlign.RIGHT -> TextAlign.End
+                                    MdTableAlign.LEFT -> TextAlign.Start
+                                }
+                            Box(
+                                modifier = Modifier
+                                    .width(colWidths[c].dp)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = boxAlign,
+                            ) {
+                                Text(
+                                    text = renderInline(cellInlines, colors.copy(text = palette.secondaryText), artifactHost.onOpenArtifact),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    textAlign = txtAlign,
+                                    color = palette.secondaryText,
+                                )
+                            }
+                            if (c < colCount - 1) {
+                                VerticalDivider(
+                                    modifier = Modifier.fillMaxHeight(),
+                                    thickness = 0.5.dp,
+                                    color = palette.separator.copy(alpha = 0.32f),
+                                )
+                            }
+                        }
+                    }
+                    if (idx < block.rows.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.width(tableGridWidth),
+                            color = palette.separator.copy(alpha = 0.5f),
+                            thickness = 0.5.dp,
+                        )
+                    }
                 }
             }
         }
@@ -1610,6 +2046,7 @@ private fun MarkdownImageBlock(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
+    val uriHandler = LocalUriHandler.current
     val density = LocalDensity.current.density
     val shape = RoundedCornerShape(12.dp)
     var showFull by remember(url) { mutableStateOf(false) }
@@ -1642,14 +2079,20 @@ private fun MarkdownImageBlock(
                         Modifier.border(1.dp, palette.separator, shape)
                     },
                 )
-                .clickable(enabled = !failed) { showFull = true }
+                .clickable {
+                    if (failed) {
+                        runCatching { uriHandler.openUri(url) }
+                    } else {
+                        showFull = true
+                    }
+                }
                 .padding(if (failed) 12.dp else 0.dp),
     ) {
         if (failed) {
             Text(
-                text = "图片加载失败 · $url",
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.mutedText,
+                text = "图片加载失败 · 点击打开链接\n$url",
+                style = MaterialTheme.typography.bodySmall.copy(textDecoration = TextDecoration.Underline),
+                color = palette.accent,
             )
         } else {
             AsyncImage(
@@ -1693,7 +2136,6 @@ private fun MarkdownImageBlock(
     }
 
     if (showFull) {
-        val clipboard = LocalClipboardManager.current
         val context = LocalContext.current
         Dialog(
             onDismissRequest = { showFull = false },
@@ -1774,8 +2216,7 @@ private fun MarkdownImageBlock(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconButton(
                             onClick = {
-                                clipboard.setText(AnnotatedString(url))
-                                Toast.makeText(context, "已复制图片链接", Toast.LENGTH_SHORT).show()
+                                copyPlainTextToClipboard(context, url, label = "Image URL", toastMessage = "已复制图片链接")
                             },
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = "复制链接", tint = Color.White)
@@ -1801,10 +2242,11 @@ private fun CodeFenceBox(
     val scope = rememberCoroutineScope()
     var showPreview by remember { mutableStateOf(false) }
     var copiedRecently by remember(code) { mutableStateOf(false) }
+    var localWrap by remember(wrapCode) { mutableStateOf(wrapCode) }
     val lines = remember(code) { code.lines() }
     val lineCount = lines.size
+    val hasLongLine = remember(lines) { lines.any { it.length > 52 } }
     val isShellCmd = lang.lowercase().let { it == "bash" || it == "sh" || it == "zsh" || it == "shell" }
-    val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val shape = RoundedCornerShape(14.dp)
     val palette = LocalKeyCodePalette.current
@@ -1878,13 +2320,27 @@ private fun CodeFenceBox(
                         )
                     }
                 }
-                if (lineCount > 8 || wrapCode) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        localWrap = !localWrap
+                    },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.WrapText,
+                        contentDescription = if (localWrap) "取消自动折行" else "自动折行",
+                        tint = if (localWrap) palette.accent else palette.mutedText,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                if (lineCount > 6 || localWrap || hasLongLine) {
                     IconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showPreview = true
                         },
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(28.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.OpenInFull,
@@ -1900,7 +2356,7 @@ private fun CodeFenceBox(
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                clipboard.setText(AnnotatedString(code))
+                                copyPlainTextToClipboard(context, code, label = "Code")
                                 copiedRecently = true
                                 scope.launch {
                                     delay(1600L)
@@ -1937,7 +2393,12 @@ private fun CodeFenceBox(
                                     resId = R.drawable.ic_kc_copy,
                                     contentDescription = "复制代码",
                                     tint = palette.mutedText,
-                                    size = 14.dp,
+                                    size = 13.5.dp,
+                                )
+                                Text(
+                                    text = "复制",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.mutedText,
                                 )
                             }
                         }
@@ -1947,10 +2408,10 @@ private fun CodeFenceBox(
         }
 
         // 行号只在「不折行 + 足够长」时出现：折行会让行号与代码错位，不如不显示。
-        val showGutter = !wrapCode && lineCount >= 3
+        val showGutter = !localWrap && lineCount >= 3
         val scroll = rememberScrollState()
         val density = LocalDensity.current
-        var codeLayout by remember(code, wrapCode) { mutableStateOf<TextLayoutResult?>(null) }
+        var codeLayout by remember(code, localWrap) { mutableStateOf<TextLayoutResult?>(null) }
         val gutterHeightDp = with(density) {
             val h = codeLayout?.size?.height ?: 0
             if (h > 0) h.toDp() else (lineCount * 19).dp
@@ -1967,7 +2428,7 @@ private fun CodeFenceBox(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .then(if (wrapCode) Modifier else Modifier.horizontalScroll(scroll))
+                    .then(if (localWrap) Modifier else Modifier.horizontalScroll(scroll))
                     .padding(vertical = 10.dp),
         ) {
             if (showGutter) {
@@ -2007,7 +2468,7 @@ private fun CodeFenceBox(
                 text = highlighted ?: AnnotatedString(code),
                 style = codeStyle,
                 color = palette.codeText,
-                softWrap = wrapCode,
+                softWrap = localWrap,
                 onTextLayout = { codeLayout = it },
                 modifier =
                     Modifier

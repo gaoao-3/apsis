@@ -1,106 +1,206 @@
 package dev.keycode.app.ui.components
 
+enum class SegmentKind {
+    PROSE,
+    HEADING,
+    LIST,
+    QUOTE,
+    CODE,
+    TABLE,
+}
+
+data class MessageSegmentItem(
+    val rawMarkdown: String,
+    val displayText: String,
+    val kind: SegmentKind,
+    val metaLabel: String = "",
+)
+
 /**
  * 把一条回复切成「可以点选的片段」——「部分选中」的底座。
  *
- * 系统选择工具栏有两个问题：拿不到选区文本（没法走我们自己的清洗逻辑），
- * 而且 Compose 里选中长 Markdown 很容易选歪。这里改成段落/句子级的点选：
- * 用户点哪几块就复制哪几块，复制内容仍走 stripNextStepComments + 纯文本降级。
- *
  * 规则：
- * 1. 先剔除隐藏注释（apsis-next 之类），它们本来就是给我看的、不该被复制；
- * 2. 代码围栏整段作为一个片段，内部不切，避免把代码切成半句；
- * 3. 其余按空行分段落，过长的段落再按句末标点切，单段不超过约 200 字；
- * 4. 空片段丢弃。
- *
- * 纯函数、无副作用，便于单测。
+ * 1. 先剔除隐藏注释（apsis-next 之类）；
+ * 2. 代码围栏整段保留（`rawMarkdown` 带围栏，`displayText` 为纯代码）；
+ * 3. 连续 GFM 表格行整段保留；
+ * 4. 标题 / 引用 / 列表按语义分类，超长正文段落按句末标点切分（单段 <= 200 字）。
  */
 object MessageSegments {
     private const val MAX_SEGMENT_CHARS = 200
     private val SENTENCE_END = Regex("""(?<=[。！？；!?;])""")
-    private val FENCE_OPEN = Regex("""^\s{0,3}(```+|~~~+)""")
+    private val FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})(.*)$""")
+    private val HEADING_LINE = Regex("""^\s{0,3}#{1,6}\s+""")
+    private val QUOTE_LINE = Regex("""^\s{0,3}>\s?""")
+    private val LIST_LINE = Regex("""^\s*(?:[-*+]|\d+[.)])\s+""")
+    private val TABLE_SEP_LINE = Regex("""^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$""")
 
-    fun split(markdown: String): List<String> {
-        val text = NextStepExtractor.stripNextStepComments(markdown).replace("\r\n", "\n")
+    fun split(markdown: String): List<String> = splitRich(markdown).map { it.displayText }
+
+    fun splitRich(markdown: String): List<MessageSegmentItem> {
+        val text = NextStepExtractor.stripNextStepComments(markdown)
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
         if (text.isBlank()) return emptyList()
 
-        val out = mutableListOf<String>()
-        val lines = text.split("\n")
-        val prose = StringBuilder()
-        var fence: String? = null
-        val code = StringBuilder()
+        val out = mutableListOf<MessageSegmentItem>()
+        val lines = text.split('\n')
+        val prose = mutableListOf<String>()
 
-        fun flushProse() {
-            if (prose.isBlank()) {
-                prose.clear()
+        var inFence = false
+        var fenceChar = '`'
+        var fenceLen = 0
+        var fenceLang = ""
+        val rawFenceLines = mutableListOf<String>()
+        val bodyFenceLines = mutableListOf<String>()
+
+        fun emitProseParagraph(rawParagraph: String) {
+            val trimmed = rawParagraph.trim()
+            if (trimmed.isEmpty()) return
+            val pLines = trimmed.split('\n')
+
+            // 识别连续 GFM 表格
+            if (pLines.size >= 2 && pLines.any { TABLE_SEP_LINE.matches(it) } && pLines.all { it.contains('|') }) {
+                val display = MarkdownPlainText.convert(trimmed).ifBlank { trimmed }
+                out += MessageSegmentItem(
+                    rawMarkdown = trimmed,
+                    displayText = display,
+                    kind = SegmentKind.TABLE,
+                    metaLabel = "表格",
+                )
                 return
             }
-            prose.toString().split(Regex("""\n\s*\n""")).forEach { paragraph ->
-                paragraph.trim().takeIf { it.isNotEmpty() }?.let { p ->
-                    if (p.length <= MAX_SEGMENT_CHARS) {
-                        out += degradeProse(p)
-                    } else {
-                        p
-                            .split(SENTENCE_END)
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .forEach { sentence ->
-                                if (sentence.length <= MAX_SEGMENT_CHARS) {
-                                    out += degradeProse(sentence)
-                                } else {
-                                    // 超长单句再按硬长度切，避免一条就占满屏幕。
-                                    sentence.chunked(MAX_SEGMENT_CHARS).forEach { out += degradeProse(it.trim()) }
+
+            // 识别单段落语义类型
+            val kind = when {
+                pLines.size == 1 && HEADING_LINE.containsMatchIn(pLines[0]) -> SegmentKind.HEADING
+                pLines.all { QUOTE_LINE.containsMatchIn(it) || it.isBlank() } -> SegmentKind.QUOTE
+                pLines.any { LIST_LINE.containsMatchIn(it) } &&
+                    LIST_LINE.containsMatchIn(pLines.first()) -> SegmentKind.LIST
+                else -> SegmentKind.PROSE
+            }
+
+            if (kind != SegmentKind.PROSE || trimmed.length <= MAX_SEGMENT_CHARS) {
+                val display = MarkdownPlainText.convert(trimmed).ifBlank { trimmed }
+                out += MessageSegmentItem(
+                    rawMarkdown = trimmed,
+                    displayText = display,
+                    kind = kind,
+                )
+            } else {
+                trimmed
+                    .split(SENTENCE_END)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .forEach { sentence ->
+                        if (sentence.length <= MAX_SEGMENT_CHARS) {
+                            val display = MarkdownPlainText.convert(sentence).ifBlank { sentence }
+                            out += MessageSegmentItem(
+                                rawMarkdown = sentence,
+                                displayText = display,
+                                kind = SegmentKind.PROSE,
+                            )
+                        } else {
+                            sentence.chunked(MAX_SEGMENT_CHARS).forEach { chunk ->
+                                val cleanChunk = chunk.trim()
+                                if (cleanChunk.isNotEmpty()) {
+                                    out += MessageSegmentItem(
+                                        rawMarkdown = cleanChunk,
+                                        displayText = MarkdownPlainText.convert(cleanChunk).ifBlank { cleanChunk },
+                                        kind = SegmentKind.PROSE,
+                                    )
                                 }
                             }
+                        }
                     }
-                }
             }
+        }
+
+        fun flushProse() {
+            if (prose.isEmpty()) return
+            val joined = prose.joinToString("\n")
             prose.clear()
+            if (joined.isBlank()) return
+            joined.split(Regex("""\n\s*\n""")).forEach { emitProseParagraph(it) }
+        }
+
+        fun flushFence() {
+            val raw = rawFenceLines.joinToString("\n").trimEnd('\n')
+            val body = bodyFenceLines.joinToString("\n").trim()
+            if (body.isNotEmpty()) {
+                out += MessageSegmentItem(
+                    rawMarkdown = raw,
+                    displayText = body,
+                    kind = SegmentKind.CODE,
+                    metaLabel = fenceLang.uppercase(),
+                )
+            }
+            rawFenceLines.clear()
+            bodyFenceLines.clear()
+            fenceLang = ""
         }
 
         for (line in lines) {
-            val currentFence = fence
-            if (currentFence == null) {
+            if (!inFence) {
                 val open = FENCE_OPEN.find(line)
                 if (open != null) {
-                    flushProse()
-                    fence = open.groupValues[1]
-                    code.clear()
-                    continue
+                    val marker = open.groupValues[1]
+                    val info = open.groupValues[2].trim()
+                    if (!(marker.startsWith("`") && info.contains('`'))) {
+                        flushProse()
+                        inFence = true
+                        fenceChar = marker[0]
+                        fenceLen = marker.length
+                        fenceLang = info.substringBefore(' ').substringBefore(',').trim().lowercase()
+                        rawFenceLines.clear()
+                        bodyFenceLines.clear()
+                        rawFenceLines += line
+                        continue
+                    }
                 }
-                prose.append(line).append('\n')
+                prose += line
             } else {
-                if (line.trimStart().startsWith(currentFence)) {
-                    code
-                        .toString()
-                        .trim()
-                        .takeIf { it.isNotEmpty() }
-                        ?.let { out += it }
-                    code.clear()
-                    fence = null
+                rawFenceLines += line
+                val lead = line.indexOfFirst { it != ' ' }
+                val isClosing =
+                    if (lead in 0..3) {
+                        val trimmed = line.substring(lead)
+                        if (trimmed.length >= fenceLen && trimmed.firstOrNull() == fenceChar) {
+                            var run = 0
+                            while (run < trimmed.length && trimmed[run] == fenceChar) run++
+                            run >= fenceLen && trimmed.substring(run).isBlank()
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                if (isClosing) {
+                    flushFence()
+                    inFence = false
                 } else {
-                    code.append(line).append('\n')
+                    bodyFenceLines += line
                 }
             }
         }
-        // 没闭合的围栏也当代码块收尾，不能丢内容。
-        if (fence != null) {
-            code
-                .toString()
-                .trim()
-                .takeIf { it.isNotEmpty() }
-                ?.let { out += it }
-        }
+        if (inFence) flushFence()
         flushProse()
-        return out.filter { it.isNotBlank() }
+        return out.filter { it.displayText.isNotBlank() }
     }
-
-    /**
-     * 片段是直接展示给人看的，所以散文部分要顺手去掉 `##`、`**`、反引号这类
-     * 排版标记（否则面板里满屏井号和星号）；代码片段不经过这一步，保持原样。
-     */
-    private fun degradeProse(text: String): String = MarkdownPlainText.convert(text).ifBlank { text }
 
     /** 选中的片段合并成待复制文本：段间空一行，保持可读性。 */
     fun join(segments: List<String>): String = segments.joinToString("\n\n")
+
+    /** 保留原始 Markdown 排版（标题、加粗、围栏代码块、表格语法）。 */
+    fun joinMarkdown(items: List<MessageSegmentItem>): String =
+        items.joinToString("\n\n") { it.rawMarkdown }
+
+    /** 纯文本降级：代码块保留裸代码，其余段落经 MarkdownPlainText 清洗。 */
+    fun joinPlainText(items: List<MessageSegmentItem>): String =
+        items.joinToString("\n\n") { item ->
+            if (item.kind == SegmentKind.CODE) {
+                item.displayText
+            } else {
+                MarkdownPlainText.convert(item.rawMarkdown).ifBlank { item.displayText }
+            }
+        }
 }

@@ -1278,15 +1278,7 @@ private fun P3InlineChip(
 }
 
 private fun openExternalUrl(context: Context, url: String) {
-    runCatching {
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            },
-        )
-    }.onFailure {
-        Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
-    }
+    openExternalUriSafely(context, url, "无法打开链接")
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

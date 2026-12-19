@@ -940,6 +940,23 @@ class KeyCodeApi {
         }.getOrNull()
     }
 
+    suspend fun parseWebPage(
+        creds: ConnectionCredentials,
+        url: String,
+        html: String? = null,
+        maxChars: Int = 24_000,
+    ): ParsedWebPage {
+        val body = buildJsonObject {
+            put("url", JsonPrimitive(url))
+            put("maxChars", JsonPrimitive(maxChars))
+            if (!html.isNullOrBlank()) {
+                put("html", JsonPrimitive(html))
+            }
+        }
+        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/web/parse", body.toString())
+        return KeyCodeJson.instance.decodeFromString(ParsedWebPage.serializer(), raw)
+    }
+
     suspend fun getGitStatus(
         creds: ConnectionCredentials,
         threadId: String,

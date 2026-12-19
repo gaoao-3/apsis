@@ -209,7 +209,7 @@ data class ArtifactHostCallbacks(
 val LocalArtifactHost = staticCompositionLocalOf { ArtifactHostCallbacks() }
 
 private val ARTIFACT_COMMENT_REGEX = Regex("""^<!--\s*apsis-artifact\s*:\s*(art_[a-zA-Z0-9_-]+)\s*-->$""")
-private val ARTIFACT_URI_REGEX = Regex("""^apsis://artifact/(art_[a-zA-Z0-9_-]+)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
+private val ARTIFACT_URI_REGEX = Regex("""^(?:apsis|keycode)://artifact/(art_[a-zA-Z0-9_-]+)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
 private val ARTIFACT_ATTR_REGEX = Regex("""([a-zA-Z_][a-zA-Z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]+))""")
 
 internal data class ArtifactFenceMeta(
@@ -1166,13 +1166,46 @@ fun ArtifactViewerDialog(
                                             DiagramCard(kind = DiagramKind.SVG, source = cur.content)
                                         }
 
-                                        else -> Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .verticalScroll(rememberScrollState())
-                                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                                        ) {
-                                            MarkdownView(text = cur.content, selectable = true)
+                                        else -> {
+                                            val parentUriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                                            val safeArtifactUriHandler = remember(parentUriHandler, context, onOpenArtifact) {
+                                                object : androidx.compose.ui.platform.UriHandler {
+                                                    override fun openUri(uri: String) {
+                                                        val trimmed = uri.trim()
+                                                        parseArtifactSchemeId(trimmed)?.let { targetId ->
+                                                            (onOpenArtifact ?: artifactHost.onOpenArtifact)?.invoke(targetId)
+                                                            return
+                                                        }
+                                                        val lower = trimmed.lowercase(Locale.ROOT)
+                                                        if (lower.startsWith("apsis://") || lower.startsWith("keycode://")) {
+                                                            dispatchAppDeepLinkToMainActivity(context, trimmed)
+                                                            return
+                                                        }
+                                                        if (lower.startsWith("intent:") || lower.startsWith("file://") ||
+                                                            lower.startsWith("javascript:") || lower.startsWith("data:") ||
+                                                            lower.startsWith("content:")
+                                                        ) {
+                                                            openExternalUriSafely(context, trimmed)
+                                                            return
+                                                        }
+                                                        runCatching { parentUriHandler.openUri(trimmed) }.onFailure {
+                                                            openExternalUriSafely(context, trimmed)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .verticalScroll(rememberScrollState())
+                                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                            ) {
+                                                androidx.compose.runtime.CompositionLocalProvider(
+                                                    androidx.compose.ui.platform.LocalUriHandler provides safeArtifactUriHandler,
+                                                ) {
+                                                    MarkdownView(text = cur.content, selectable = true)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2255,6 +2288,8 @@ private fun ArtifactHtmlWebView(
                         setSupportZoom(true)
                         builtInZoomControls = true
                         displayZoomControls = false
+                        setSupportMultipleWindows(true)
+                        javaScriptCanOpenWindowsAutomatically = true
                         // Always enable wide viewport so <meta name="viewport"> is honored in both Mobile & Desktop modes.
                         useWideViewPort = true
                         loadWithOverviewMode = desktopViewport
@@ -2279,15 +2314,7 @@ private fun ArtifactHtmlWebView(
                             }
 
                             rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> {
-                                runCatching {
-                                    ctx.startActivity(
-                                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(rawUrl)).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        },
-                                    )
-                                }.onFailure {
-                                    Toast.makeText(context, "无法打开下载链接", Toast.LENGTH_SHORT).show()
-                                }
+                                openExternalUriSafely(ctx, rawUrl, "无法打开下载链接")
                             }
                         }
                     }
@@ -2350,6 +2377,27 @@ private fun ArtifactHtmlWebView(
                             return true
                         }
 
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: android.os.Message?,
+                        ): Boolean {
+                            val wv = view ?: return false
+                            return attachWebViewWindowOpenRouter(wv, resultMsg) { rawUrl ->
+                                parseArtifactSchemeId(rawUrl)?.let { targetId ->
+                                    latestOpenArtifact(targetId)
+                                    return@attachWebViewWindowOpenRouter
+                                }
+                                val lower = rawUrl.lowercase(Locale.ROOT)
+                                if (lower.startsWith("apsis://") || lower.startsWith("keycode://")) {
+                                    dispatchAppDeepLinkToMainActivity(ctx, rawUrl)
+                                } else {
+                                    openExternalUriSafely(ctx, rawUrl)
+                                }
+                            }
+                        }
+
                         override fun onShowFileChooser(
                             webView: WebView?,
                             filePathCallback: ValueCallback<Array<Uri>>?,
@@ -2391,20 +2439,20 @@ private fun ArtifactHtmlWebView(
                             ) {
                                 return false
                             }
-                            if (url.startsWith("http://") ||
-                                url.startsWith("https://") ||
-                                url.startsWith("mailto:") ||
-                                url.startsWith("tel:")
+                            val lower = url.lowercase(Locale.ROOT)
+                            if (lower.startsWith("apsis://") || lower.startsWith("keycode://")) {
+                                dispatchAppDeepLinkToMainActivity(ctx, url)
+                                return true
+                            }
+                            if (lower.startsWith("intent:") ||
+                                lower.startsWith("http://") ||
+                                lower.startsWith("https://") ||
+                                lower.startsWith("mailto:") ||
+                                lower.startsWith("tel:") ||
+                                lower.startsWith("sms:") ||
+                                lower.startsWith("geo:")
                             ) {
-                                runCatching {
-                                    ctx.startActivity(
-                                        Intent(Intent.ACTION_VIEW, uri).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        },
-                                    )
-                                }.onFailure {
-                                    Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
-                                }
+                                openExternalUriSafely(ctx, url)
                                 return true
                             }
                             return true

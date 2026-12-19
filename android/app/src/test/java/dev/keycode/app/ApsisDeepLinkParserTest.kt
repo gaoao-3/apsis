@@ -50,4 +50,25 @@ class ApsisDeepLinkParserTest {
         assertNull(ApsisDeepLinkParser.parsePairingInput("apsis://pair?url=http%3A%2F%2F127.0.0.1%3A3888"))
         assertNull(ApsisDeepLinkParser.parsePairingInput("https://example.com/pair?url=http://a&code=1"))
     }
+
+    @Test
+    fun `parseArtifactId and parseDestinationRoute handle apsis and legacy keycode schemes`() {
+        assertEquals("art_1234", ApsisDeepLinkParser.parseArtifactId("apsis://artifact/art_1234"))
+        assertEquals("art_legacy_9", ApsisDeepLinkParser.parseArtifactId("KEYCODE://artifact/art_legacy_9?v=3#top"))
+        assertNull(ApsisDeepLinkParser.parseArtifactId("apsis://artifact/not-valid"))
+        assertNull(ApsisDeepLinkParser.parseArtifactId("https://example.com/artifact/art_1234"))
+
+        assertEquals("settings", ApsisDeepLinkParser.parseDestinationRoute("apsis://settings"))
+        assertEquals("settings/chat", ApsisDeepLinkParser.parseDestinationRoute("apsis://settings/chat"))
+        assertEquals("settings/updates", ApsisDeepLinkParser.parseDestinationRoute("keycode://settings/updates?from=push"))
+        assertEquals("usage", ApsisDeepLinkParser.parseDestinationRoute("apsis://usage"))
+        assertEquals("host", ApsisDeepLinkParser.parseDestinationRoute("apsis://host"))
+        assertEquals("browser", ApsisDeepLinkParser.parseDestinationRoute("apsis://browser"))
+        assertEquals("worktrees", ApsisDeepLinkParser.parseDestinationRoute("apsis://worktrees"))
+        assertEquals("theme_workshop", ApsisDeepLinkParser.parseDestinationRoute("apsis://theme-workshop"))
+        assertEquals("theme_workshop", ApsisDeepLinkParser.parseDestinationRoute("keycode://theme_workshop"))
+        assertNull(ApsisDeepLinkParser.parseDestinationRoute("apsis://settings/.."))
+        assertNull(ApsisDeepLinkParser.parseDestinationRoute("apsis://settings/a/b"))
+        assertNull(ApsisDeepLinkParser.parseDestinationRoute("apsis://unknown"))
+    }
 }

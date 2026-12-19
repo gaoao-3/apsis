@@ -23,7 +23,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -31,7 +31,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.PiBrandBadge
@@ -41,6 +40,9 @@ import dev.keycode.app.ui.components.MessageQuickMenu
 import dev.keycode.app.ui.components.MessageSegmentSheet
 import dev.keycode.app.ui.components.MessageSegments
 import dev.keycode.app.ui.components.QuickAction
+import dev.keycode.app.ui.components.copyPlainTextToClipboard
+import dev.keycode.app.ui.components.extractAllCodeBlocks
+import dev.keycode.app.ui.components.joinExtractedCodeBlocks
 import dev.keycode.app.ui.components.processTextWithSystem
 import dev.keycode.app.ui.components.sharePlainText
 import dev.keycode.app.ui.components.ProviderBrandIcon
@@ -307,12 +309,13 @@ internal fun MessageItem(
     onOpenArtifact: ((String) -> Unit)? = null,
     /** 点击用户消息附件时的统一预览回调（由 ChatScreen 承载下载与缓存）。 */
     onPreviewAttachment: ((AttachmentRef) -> Unit)? = null,
-    /** 「转发 / 翻译」把内容送进输入框；没有就退化成复制到剪贴板。 */
+    /** 「引用追问」打开段落引用选择器。 */
     onQuoteText: ((String) -> Unit)? = null,
+    /** 「重新编辑 / 转发 / 翻译」直接填入输入框；为空时退回到 onQuoteText / 剪贴板。 */
+    onInsertToInput: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val fontSize = when (chatFontSize) {
         "small" -> 13.5.sp
@@ -495,10 +498,14 @@ internal fun MessageItem(
                             }
                         }
                         if (message.text.isNotBlank()) {
-                            // 自己发的话也允许选段复制：长按文字走系统工具栏，点一下气泡仍是戳一戳。
+                            // 自己发的话也允许选段复制，且内嵌链接直接可点；长按文字走系统工具栏，点一下气泡仍是戳一戳。
+                            val userLinkColor = if (isZenBubble) palette.accent else palette.userBubbleText
+                            val userAnnotatedText = remember(message.text, userLinkColor) {
+                                dev.keycode.app.ui.components.buildUserBubbleAnnotatedString(message.text, userLinkColor)
+                            }
                             SelectionContainer {
                                 Text(
-                                    text = message.text,
+                                    text = userAnnotatedText,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontSize = fontSize,
                                         lineHeight = (fontSize.value * 1.45f).sp,
@@ -522,38 +529,47 @@ internal fun MessageItem(
                         buildList {
                             add(
                                 QuickAction(Icons.Rounded.ContentCopy, "复制") {
-                                    clipboard.setText(AnnotatedString(copyableText))
-                                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                    copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制")
                                 },
                             )
-                            if (onQuoteText != null) {
+                            val editHandler = onInsertToInput ?: onQuoteText
+                            if (editHandler != null) {
                                 add(
                                     QuickAction(Icons.Rounded.Edit, "重新编辑") {
-                                        onQuoteText(copyableText)
+                                        editHandler(copyableText)
                                         Toast.makeText(context, "已填入输入框", Toast.LENGTH_SHORT).show()
                                     },
                                 )
                             } else {
                                 add(
                                     QuickAction(Icons.Rounded.Forward, "转发") {
-                                        clipboard.setText(AnnotatedString(copyableText))
-                                        Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                                        copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制到剪贴板")
                                     },
                                 )
                             }
                             add(
                                 QuickAction(Icons.Rounded.Translate, "翻译") {
-                                    onQuoteText?.invoke(translationPrompt(copyableText))
-                                        ?: clipboard.setText(AnnotatedString(copyableText))
-                                    Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
+                                    val prompt = translationPrompt(copyableText)
+                                    val target = onInsertToInput ?: onQuoteText
+                                    if (target != null) {
+                                        target(prompt)
+                                        Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        copyPlainTextToClipboard(context, prompt, toastMessage = "翻译指令已复制")
+                                    }
                                 },
                             )
                         },
                     moreActions =
                         listOf(
+                            QuickAction(Icons.Rounded.TextFields, "部分选中") {
+                                segmentText = copyableText
+                            },
                             QuickAction(Icons.Rounded.Notes, "纯文本") {
-                                clipboard.setText(AnnotatedString(MarkdownPlainText.convert(copyableText)))
-                                Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                                copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), toastMessage = "纯文本已复制")
+                            },
+                            QuickAction(Icons.Rounded.Share, "分享") {
+                                sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
                             },
                         ),
                     onDismiss = { menuAnchor = null },
@@ -561,17 +577,16 @@ internal fun MessageItem(
             }
             segmentText?.let { raw ->
                 MessageSegmentSheet(
-                    segments = MessageSegments.split(raw),
+                    rawMarkdown = raw,
+                    segments = MessageSegments.splitRich(raw),
                     onDismiss = { segmentText = null },
-                    onCopy = { picked ->
-                        clipboard.setText(AnnotatedString(MessageSegments.join(picked)))
+                    onCopyMarkdown = { picked ->
+                        copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
                         segmentText = null
-                        Toast.makeText(context, "已复制 ${picked.size} 段", Toast.LENGTH_SHORT).show()
                     },
                     onCopyPlain = { picked ->
-                        clipboard.setText(AnnotatedString(MarkdownPlainText.convert(MessageSegments.join(picked))))
+                        copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
                         segmentText = null
-                        Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
                     },
                     onQuote = onQuoteText?.let { cb ->
                         { joined: String ->
@@ -721,78 +736,160 @@ internal fun MessageItem(
                         )
                     } ?: Spacer(Modifier.width(1.dp))
 
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(copyableText))
-                            Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "复制回复",
-                            tint = palette.mutedText,
-                            modifier = Modifier.size(15.dp),
-                        )
+                    if (copyableText.isNotBlank()) {
+                        val actionHaptic = LocalHapticFeedback.current
+                        var copiedRecently by remember(message.id, copyableText) { mutableStateOf(false) }
+                        LaunchedEffect(copiedRecently) {
+                            if (copiedRecently) {
+                                delay(1600L)
+                                copiedRecently = false
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    segmentText = copyableText
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TextFields,
+                                    contentDescription = "分段选择",
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            if (onQuoteText != null) {
+                                IconButton(
+                                    onClick = {
+                                        actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onQuoteText(copyableText)
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FormatQuote,
+                                        contentDescription = "引用追问",
+                                        tint = palette.mutedText,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickable(
+                                        onClick = {
+                                            actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            copyPlainTextToClipboard(context, copyableText, label = "Markdown", toastMessage = "已复制 Markdown（长按复制纯文本）")
+                                            copiedRecently = true
+                                        },
+                                        onLongClick = {
+                                            actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), label = "Plain text", toastMessage = "已复制纯文本")
+                                            copiedRecently = true
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AnimatedContent(
+                                    targetState = copiedRecently,
+                                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                                    label = "msg-copy-check",
+                                ) { copied ->
+                                    if (copied) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "已复制",
+                                            tint = palette.success,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    } else {
+                                        KcIcon(
+                                            resId = R.drawable.ic_kc_copy,
+                                            contentDescription = "复制回复（长按复制纯文本）",
+                                            tint = palette.mutedText,
+                                            size = 15.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
             menuAnchor?.let { anchor ->
+                val codeBlocks = remember(copyableText) { extractAllCodeBlocks(copyableText) }
+                val insertTarget = onInsertToInput ?: onQuoteText
                 MessageQuickMenu(
                     anchor = anchor,
                     actions =
                         listOf(
                             QuickAction(Icons.Rounded.ContentCopy, "复制") {
-                                clipboard.setText(AnnotatedString(copyableText))
-                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                copyPlainTextToClipboard(context, copyableText, label = "Markdown", toastMessage = "已复制 Markdown")
                             },
                             QuickAction(Icons.Rounded.Forward, "转发") {
-                                onQuoteText?.invoke(copyableText)
-                                    ?: clipboard.setText(AnnotatedString(copyableText))
-                                Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
+                                if (insertTarget != null) {
+                                    insertTarget(copyableText)
+                                    Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制")
+                                }
                             },
                             QuickAction(Icons.Rounded.TextFields, "部分选中") {
                                 segmentText = copyableText
                             },
                             QuickAction(Icons.Rounded.Translate, "翻译") {
-                                onQuoteText?.invoke(translationPrompt(copyableText))
-                                    ?: clipboard.setText(AnnotatedString(copyableText))
-                                Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
+                                val prompt = translationPrompt(copyableText)
+                                if (insertTarget != null) {
+                                    insertTarget(prompt)
+                                    Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    copyPlainTextToClipboard(context, prompt, toastMessage = "翻译指令已复制")
+                                }
                             },
                         ),
                     moreActions =
                         buildList {
                             add(
                                 QuickAction(Icons.Rounded.Notes, "纯文本") {
-                                    clipboard.setText(AnnotatedString(MarkdownPlainText.convert(copyableText)))
-                                    Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                                    copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), toastMessage = "纯文本已复制")
                                 },
                             )
-                            firstCodeBlock(copyableText)?.let { code ->
+                            if (codeBlocks.isNotEmpty()) {
+                                val codeLabel = if (codeBlocks.size == 1) "代码" else "全部代码(${codeBlocks.size})"
                                 add(
-                                    QuickAction(Icons.Rounded.DataObject, "代码") {
-                                        clipboard.setText(AnnotatedString(code))
-                                        Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
+                                    QuickAction(Icons.Rounded.DataObject, codeLabel) {
+                                        copyPlainTextToClipboard(context, joinExtractedCodeBlocks(codeBlocks), label = "Code", toastMessage = if (codeBlocks.size == 1) "代码已复制" else "已复制 ${codeBlocks.size} 段代码")
                                     },
                                 )
                             }
+                            add(
+                                QuickAction(Icons.Rounded.Share, "分享") {
+                                    sharePlainText(context, "Apsis 回复", MarkdownPlainText.convert(copyableText))
+                                },
+                            )
                         },
                     onDismiss = { menuAnchor = null },
                 )
             }
             segmentText?.let { raw ->
                 MessageSegmentSheet(
-                    segments = MessageSegments.split(raw),
+                    rawMarkdown = raw,
+                    segments = MessageSegments.splitRich(raw),
                     onDismiss = { segmentText = null },
-                    onCopy = { picked ->
-                        clipboard.setText(AnnotatedString(MessageSegments.join(picked)))
+                    onCopyMarkdown = { picked ->
+                        copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
                         segmentText = null
-                        Toast.makeText(context, "已复制 ${picked.size} 段", Toast.LENGTH_SHORT).show()
                     },
                     onCopyPlain = { picked ->
-                        clipboard.setText(AnnotatedString(MarkdownPlainText.convert(MessageSegments.join(picked))))
+                        copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
                         segmentText = null
-                        Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
                     },
                     onQuote = onQuoteText?.let { cb ->
                         { joined: String ->
@@ -894,11 +991,11 @@ internal fun AssistantTurnItem(
     onOpenGitDiff: (() -> Unit)? = null,
     onOpenCheckpoints: (() -> Unit)? = null,
     onQuoteText: ((String) -> Unit)? = null,
+    onInsertToInput: ((String) -> Unit)? = null,
     onForkFromMessage: ((messageId: String?, preview: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val fontSize = when (chatFontSize) {
         "small" -> 13.5.sp
@@ -1136,14 +1233,33 @@ internal fun AssistantTurnItem(
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = {
-                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
-                                copiedRecently = true
-                                Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.size(32.dp),
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = {
+                                        actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        copyPlainTextToClipboard(
+                                            context,
+                                            NextStepExtractor.stripNextStepComments(turn.finalAnswerText),
+                                            label = "Markdown",
+                                            toastMessage = "已复制 Markdown（长按复制纯文本）",
+                                        )
+                                        copiedRecently = true
+                                    },
+                                    onLongClick = {
+                                        actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        copyPlainTextToClipboard(
+                                            context,
+                                            MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)),
+                                            label = "Plain text",
+                                            toastMessage = "已复制纯文本",
+                                        )
+                                        copiedRecently = true
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
                             AnimatedContent(
                                 targetState = copiedRecently,
@@ -1162,7 +1278,7 @@ internal fun AssistantTurnItem(
                                 } else {
                                     KcIcon(
                                         resId = R.drawable.ic_kc_copy,
-                                        contentDescription = "复制回复",
+                                        contentDescription = "复制回复（长按复制纯文本）",
                                         tint = palette.mutedText,
                                         size = 15.dp,
                                     )
@@ -1176,47 +1292,50 @@ internal fun AssistantTurnItem(
     }
 
     menuAnchor?.let { anchor ->
-        val replyPlain = MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText))
+        val cleanMarkdown = NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
+        val replyPlain = MarkdownPlainText.convert(cleanMarkdown)
+        val codeBlocks = remember(cleanMarkdown) { extractAllCodeBlocks(cleanMarkdown) }
+        val insertTarget = onInsertToInput ?: onQuoteText
         MessageQuickMenu(
             anchor = anchor,
             actions =
                 buildList {
                     add(
                         QuickAction(Icons.Rounded.ContentCopy, "复制") {
-                            clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
-                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                            copyPlainTextToClipboard(context, cleanMarkdown, label = "Markdown", toastMessage = "已复制 Markdown")
                         },
                     )
                     add(
                         QuickAction(Icons.Rounded.Forward, "转发") {
-                            if (onQuoteText != null) {
-                                onQuoteText(turn.finalAnswerText)
+                            if (insertTarget != null) {
+                                insertTarget(cleanMarkdown)
+                                Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
                             } else {
-                                clipboard.setText(AnnotatedString(turn.finalAnswerText))
+                                copyPlainTextToClipboard(context, cleanMarkdown, toastMessage = "已复制")
                             }
-                            Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
                         },
                     )
                     add(
                         QuickAction(Icons.Rounded.TextFields, "部分选中") {
-                            segmentText = NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
+                            segmentText = cleanMarkdown
                         },
                     )
                     if (onQuoteText != null) {
                         add(
                             QuickAction(Icons.Rounded.FormatQuote, "引用") {
-                                onQuoteText(turn.finalAnswerText)
+                                onQuoteText(cleanMarkdown)
                             },
                         )
                     }
                     add(
                         QuickAction(Icons.Rounded.Translate, "翻译") {
-                            if (onQuoteText != null) {
-                                onQuoteText(translationPrompt(turn.finalAnswerText))
+                            val prompt = translationPrompt(cleanMarkdown)
+                            if (insertTarget != null) {
+                                insertTarget(prompt)
+                                Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
                             } else {
-                                clipboard.setText(AnnotatedString(turn.finalAnswerText))
+                                copyPlainTextToClipboard(context, prompt, toastMessage = "翻译指令已复制")
                             }
-                            Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
                         },
                     )
                 },
@@ -1224,18 +1343,27 @@ internal fun AssistantTurnItem(
                 buildList {
                     add(
                         QuickAction(Icons.Rounded.Notes, "纯文本") {
-                            clipboard.setText(AnnotatedString(replyPlain))
-                            Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
+                            copyPlainTextToClipboard(context, replyPlain, toastMessage = "纯文本已复制")
                         },
                     )
-                    firstCodeBlock(turn.finalAnswerText)?.let { code ->
+                    if (codeBlocks.isNotEmpty()) {
+                        val codeLabel = if (codeBlocks.size == 1) "代码" else "全部代码(${codeBlocks.size})"
                         add(
-                            QuickAction(Icons.Rounded.DataObject, "代码") {
-                                clipboard.setText(AnnotatedString(code))
-                                Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
+                            QuickAction(Icons.Rounded.DataObject, codeLabel) {
+                                copyPlainTextToClipboard(
+                                    context,
+                                    joinExtractedCodeBlocks(codeBlocks),
+                                    label = "Code",
+                                    toastMessage = if (codeBlocks.size == 1) "代码已复制" else "已复制 ${codeBlocks.size} 段代码",
+                                )
                             },
                         )
                     }
+                    add(
+                        QuickAction(Icons.Rounded.Share, "分享") {
+                            sharePlainText(context, "Apsis 回复", replyPlain)
+                        },
+                    )
                     if (onForkFromMessage != null) {
                         add(
                             QuickAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉") {
@@ -1249,17 +1377,16 @@ internal fun AssistantTurnItem(
     }
     segmentText?.let { raw ->
         MessageSegmentSheet(
-            segments = MessageSegments.split(raw),
+            rawMarkdown = raw,
+            segments = MessageSegments.splitRich(raw),
             onDismiss = { segmentText = null },
-            onCopy = { picked ->
-                clipboard.setText(AnnotatedString(MessageSegments.join(picked)))
+            onCopyMarkdown = { picked ->
+                copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
                 segmentText = null
-                Toast.makeText(context, "已复制 ${picked.size} 段", Toast.LENGTH_SHORT).show()
             },
             onCopyPlain = { picked ->
-                clipboard.setText(AnnotatedString(MarkdownPlainText.convert(MessageSegments.join(picked))))
+                copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
                 segmentText = null
-                Toast.makeText(context, "纯文本已复制", Toast.LENGTH_SHORT).show()
             },
             onQuote = onQuoteText?.let { cb ->
                 { joined: String ->
@@ -1407,12 +1534,5 @@ internal fun fmtTokenNum(num: Number): String {
 }
 
 /** 取消息里第一段围栏代码，用于「复制代码块」。 */
-internal fun firstCodeBlock(markdown: String): String? {
-    val start = markdown.indexOf("```")
-    if (start < 0) return null
-    val afterFence = markdown.indexOf('\n', start)
-    if (afterFence < 0) return null
-    val end = markdown.indexOf("\n```", afterFence)
-    if (end < 0) return null
-    return markdown.substring(afterFence + 1, end).trimEnd()
-}
+internal fun firstCodeBlock(markdown: String): String? =
+    extractAllCodeBlocks(markdown).firstOrNull()?.code

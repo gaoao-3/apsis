@@ -537,7 +537,7 @@ internal fun SingleToolItem(
 }
 
 /** 工具输出里的页面产物深链（keycode_create_artifact / keycode_update_artifact 会返回）。 */
-private val ARTIFACT_DEEP_LINK = Regex("""apsis://artifact/(art_[A-Za-z0-9_-]+)""")
+private val ARTIFACT_DEEP_LINK = Regex("""(?:apsis|keycode)://artifact/(art_[A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
 
 /** 从工具输出中提取产物 id；没有深链时返回 null。 */
 internal fun extractArtifactId(resultText: String?): String? {

@@ -61,6 +61,11 @@ import androidx.lifecycle.viewModelScope
 import dev.keycode.app.KeyCodeApp
 import dev.keycode.app.MainActivity
 import dev.keycode.app.data.KeyCodeStore
+import dev.keycode.app.data.ParsedWebPage
+import dev.keycode.app.ui.components.WebPageParserDialog
+import dev.keycode.app.ui.components.buildParsedWebAttachmentFileName
+import dev.keycode.app.ui.components.buildParsedWebMarkdownDocument
+import dev.keycode.app.ui.components.extractFirstHttpUrl
 import dev.keycode.app.ui.theme.ActiveThemePackState
 import dev.keycode.app.ui.theme.KeyCodeFontConfig
 import dev.keycode.app.ui.theme.KeyCodeTheme
@@ -257,6 +262,11 @@ private fun ShareSheetScreen(
     var detectedThemePreview by remember { mutableStateOf<ThemePackImportPreview?>(null) }
     val detectedThemeUrl = remember(initialText) { ThemeWorkshopRepository.looksLikeThemeUrl(initialText) }
     var importingTheme by remember { mutableStateOf(false) }
+    val detectedShareUrl = remember(initialText) { extractFirstHttpUrl(initialText) }
+    var parsingShareWeb by remember { mutableStateOf(false) }
+    var parsedSharePage by remember { mutableStateOf<ParsedWebPage?>(null) }
+    var parsedShareError by remember { mutableStateOf<String?>(null) }
+    var showParsedSharePreview by remember { mutableStateOf(false) }
 
     LaunchedEffect(sharedUris) {
         for (uri in sharedUris) {
@@ -387,6 +397,83 @@ private fun ShareSheetScreen(
                         },
                     ) {
                         Text(if (importingTheme) "正在导入并应用…" else "一键导入并启用主题")
+                    }
+                }
+            }
+
+            if (detectedShareUrl != null &&
+                detectedThemeUrl == null &&
+                detectedThemePreview == null &&
+                state.preferences.credentials != null
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.card)
+                        .border(1.dp, palette.accent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (parsedSharePage != null) "已解析网页正文" else "检测到网页链接",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = parsedSharePage?.let { p ->
+                            "${p.title.ifBlank { p.siteName }} · 约 ${p.wordCount} 字"
+                        } ?: detectedShareUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!parsedShareError.isNullOrBlank()) {
+                        Text(
+                            text = parsedShareError!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.danger,
+                        )
+                    }
+                    if (parsedSharePage == null) {
+                        Button(
+                            enabled = !parsingShareWeb,
+                            shape = RoundedCornerShape(11.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val creds = store.currentCreds() ?: return@Button
+                                parsingShareWeb = true
+                                parsedShareError = null
+                                scope.launch {
+                                    runCatching { store.api.parseWebPage(creds, detectedShareUrl) }
+                                        .onSuccess { page ->
+                                            parsedSharePage = page
+                                            Toast.makeText(context, "已解析正文：${page.title}", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { err ->
+                                            parsedShareError = err.message ?: "网页解析失败"
+                                        }
+                                    parsingShareWeb = false
+                                }
+                            },
+                        ) {
+                            Text(if (parsingShareWeb) "正在解析网页正文…" else "先解析网页正文（附为 Markdown）")
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TextButton(onClick = { showParsedSharePreview = true }) {
+                                Text("预览")
+                            }
+                            TextButton(
+                                onClick = {
+                                    parsedSharePage = null
+                                    parsedShareError = null
+                                },
+                            ) {
+                                Text("移除", color = palette.secondaryText)
+                            }
+                        }
                     }
                 }
             }
@@ -554,42 +641,76 @@ private fun ShareSheetScreen(
         Button(
             enabled = canSubmit,
             onClick = {
-                val files = copies?.files.orEmpty()
-                if (targetMode == 0 && selectedThreadId != null) {
-                    val tid = selectedThreadId!!
-                    store.stageSharedDraft(tid, SharedDraftPayload(text = note, files = files))
-                    onHandoffToThread(tid)
-                } else if (targetMode == 1 && selectedProjectId != null) {
-                    val proj = state.projects.firstOrNull { it.id == selectedProjectId } ?: return@Button
-                    submitting = true
-                    scope.launch {
-                        val creds = store.currentCreds()
-                        if (creds == null) {
-                            submitting = false
-                            return@launch
-                        }
-                        runCatching {
-                            store.api.createThread(
-                                creds = creds,
-                                projectId = proj.id,
-                                cwd = proj.rootPath,
-                                title = note.trim().lineSequence().firstOrNull()?.take(24)?.ifBlank { "分享任务" } ?: "分享任务",
-                            )
-                        }.onSuccess { created ->
-                            store.stageSharedDraft(created.id, SharedDraftPayload(text = note, files = files))
-                            onHandoffToThread(created.id)
-                        }.onFailure { err ->
-                            submitting = false
-                            Toast.makeText(context, err.message ?: "新建会话失败", Toast.LENGTH_LONG).show()
+                val baseFiles = copies?.files.orEmpty()
+                val pageToAttach = parsedSharePage
+                val finalizeWithFiles: (List<SharedFileCopy>) -> Unit = { allFiles ->
+                    if (targetMode == 0 && selectedThreadId != null) {
+                        val tid = selectedThreadId!!
+                        store.stageSharedDraft(tid, SharedDraftPayload(text = note, files = allFiles))
+                        onHandoffToThread(tid)
+                    } else if (targetMode == 1 && selectedProjectId != null) {
+                        val proj = state.projects.firstOrNull { it.id == selectedProjectId }
+                        if (proj != null) {
+                            submitting = true
+                            scope.launch {
+                                val creds = store.currentCreds()
+                                if (creds == null) {
+                                    submitting = false
+                                    return@launch
+                                }
+                                runCatching {
+                                    store.api.createThread(
+                                        creds = creds,
+                                        projectId = proj.id,
+                                        cwd = proj.rootPath,
+                                        title = note.trim().lineSequence().firstOrNull()?.take(24)?.ifBlank { "分享任务" } ?: "分享任务",
+                                    )
+                                }.onSuccess { created ->
+                                    store.stageSharedDraft(created.id, SharedDraftPayload(text = note, files = allFiles))
+                                    onHandoffToThread(created.id)
+                                }.onFailure { err ->
+                                    submitting = false
+                                    Toast.makeText(context, err.message ?: "新建会话失败", Toast.LENGTH_LONG).show()
+                                }
+                            }
                         }
                     }
+                }
+                if (pageToAttach != null) {
+                    submitting = true
+                    scope.launch {
+                        val mdFile = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val dir = java.io.File(context.cacheDir, "shared_drafts").apply { mkdirs() }
+                                val fileName = buildParsedWebAttachmentFileName(pageToAttach)
+                                val tempFile = java.io.File(dir, "${java.util.UUID.randomUUID()}-$fileName")
+                                tempFile.writeText(buildParsedWebMarkdownDocument(pageToAttach), Charsets.UTF_8)
+                                SharedFileCopy(name = fileName, mimeType = "text/markdown", file = tempFile)
+                            }.getOrNull()
+                        }
+                        submitting = false
+                        val allFiles = if (mdFile != null) baseFiles + mdFile else baseFiles
+                        finalizeWithFiles(allFiles)
+                    }
+                } else {
+                    finalizeWithFiles(baseFiles)
                 }
             },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
         ) {
-            Text(if (submitting) "正在创建会话…" else "添加到草稿并打开")
+            Text(if (submitting) "正在准备会话…" else "添加到草稿并打开")
         }
+    }
+
+    if (showParsedSharePreview && parsedSharePage != null) {
+        WebPageParserDialog(
+            targetUrl = detectedShareUrl.orEmpty(),
+            loading = false,
+            page = parsedSharePage,
+            errorMessage = null,
+            onDismiss = { showParsedSharePreview = false },
+        )
     }
 }

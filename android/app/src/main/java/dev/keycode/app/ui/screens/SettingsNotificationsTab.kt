@@ -248,7 +248,11 @@ internal fun NotificationsTab(
                     },
                     modifier = Modifier.clickable {
                         runCatching {
-                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            context.startActivity(
+                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                },
+                            )
                         }.onFailure { onOpenSystemSettings() }
                     },
                 )
@@ -328,6 +332,7 @@ internal fun NotificationsTab(
                                         Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
                                             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                                             putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                         },
                                     )
                                 }.onFailure { onOpenSystemSettings() }
@@ -485,6 +490,7 @@ internal fun NotificationsTab(
                                 context.startActivity(
                                     Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS").apply {
                                         putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     },
                                 )
                             }.onFailure { onOpenSystemSettings() }

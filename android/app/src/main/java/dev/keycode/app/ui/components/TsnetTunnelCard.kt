@@ -209,11 +209,7 @@ fun TsnetTunnelCard(
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.accent.copy(alpha = 0.12f))
                         .clickable {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }.onFailure {
-                                Toast.makeText(context, "无法打开浏览器，请复制链接手动授权", Toast.LENGTH_SHORT).show()
-                            }
+                            openExternalUriSafely(context, url, "无法打开浏览器，请复制链接手动授权")
                         }.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

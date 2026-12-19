@@ -60,22 +60,21 @@ import dev.keycode.app.ui.theme.ThemePackIconSlot
 
 /**
  * 聊天页右上角 38dp 工作区拓展按钮（单行极简顶栏的对称右球）。
- * 当存在产物或内置浏览器小窗保活时显示微光提示点。
+ * 当存在产物时显示微光提示点。
  */
 @Composable
 fun ChatTopRightExtensionOrb(
     expanded: Boolean,
     dark: Boolean,
     hasArtifacts: Boolean,
-    isMiniPipActive: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     shape: androidx.compose.ui.graphics.Shape = CircleShape,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
-    val showBadgeDot = !expanded && (hasArtifacts || isMiniPipActive)
-    val badgeColor = if (isMiniPipActive) palette.success else palette.accent
+    val showBadgeDot = !expanded && hasArtifacts
+    val badgeColor = palette.accent
 
     Box(
         modifier = modifier
@@ -144,7 +143,6 @@ fun ChatWorkspaceExtensionOverlay(
     dark: Boolean,
     artifactCount: Int,
     shortBranch: String?,
-    isMiniPipActive: Boolean,
     isAgyThread: Boolean,
     isWorktreeThread: Boolean = false,
     onWorktreeAction: (() -> Unit)? = null,
@@ -251,8 +249,8 @@ fun ChatWorkspaceExtensionOverlay(
                 )
                 add(
                     WorkspaceMenuTileSpec(
-                        title = if (isMiniPipActive) "小窗中" else "浏览器",
-                        highlighted = isMiniPipActive,
+                        title = "浏览器",
+                        highlighted = false,
                         highlightColor = palette.success,
                         iconRes = R.drawable.ic_kc_globe,
                         onClick = {

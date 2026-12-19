@@ -132,7 +132,6 @@ internal fun QuickBashSheet(
     var ptyRunning by remember { mutableStateOf(false) }
     var ptyExitCode by remember { mutableStateOf<Int?>(null) }
     var ptyError by remember { mutableStateOf<String?>(null) }
-    var autoPopPreview by remember { mutableStateOf(true) }
     var selectionMode by remember { mutableStateOf(false) }
     var fontSizeStep by remember { mutableStateOf(1) } // 0=10.5sp, 1=11.5sp, 2=13sp
     val termFontSize = when (fontSizeStep) {
@@ -145,8 +144,6 @@ internal fun QuickBashSheet(
         2 -> 18.sp
         else -> 16.sp
     }
-    val seenPtyUrls = remember { LinkedHashSet<String>() }
-    var seededPtyUrls by remember { mutableStateOf(false) }
     val ptyScrollState = rememberLazyListState()
 
     var cmd by remember { mutableStateOf("") }
@@ -167,7 +164,7 @@ internal fun QuickBashSheet(
         }
     }
 
-    // 流式 PTY 挂载与增量拉取（每 260ms 同步增量输出，同时识别新建 localhost:xxxx 自动弹小窗）
+    // 流式 PTY 挂载与增量拉取（每 260ms 同步增量输出）
     LaunchedEffect(ptyMode, pty) {
         if (!ptyMode || pty == null) return@LaunchedEffect
         ptyError = null
@@ -178,10 +175,6 @@ internal fun QuickBashSheet(
                 ptyRunning = snap.running
                 ptyExitCode = snap.exitCode
                 if (snap.cwd.isNotBlank()) activeCwd = snap.cwd
-                if (!seededPtyUrls) {
-                    extractLocalPreviewUrls(stripAnsiCodes(snap.buffer)).forEach { seenPtyUrls.add(it) }
-                    seededPtyUrls = true
-                }
             }
             .onFailure { err ->
                 ptyError = err.message ?: "PTY 连接失败（可切回「单次 Bash」模式）"
@@ -193,26 +186,13 @@ internal fun QuickBashSheet(
             ptyRunning = snap.running
             ptyExitCode = snap.exitCode
             if (snap.cwd.isNotBlank()) activeCwd = snap.cwd
-            val chunk = if (snap.fullReset) {
+            if (snap.fullReset) {
                 ptyBuffer = snap.buffer
-                snap.buffer
             } else if (snap.delta.isNotEmpty()) {
                 val merged = ptyBuffer + snap.delta
                 ptyBuffer = if (merged.length > 48_000) merged.takeLast(48_000) else merged
-                snap.delta
-            } else {
-                ""
             }
             ptySeq = snap.seq
-            if (chunk.isNotEmpty() && onOpenUrl != null) {
-                val fresh = extractLocalPreviewUrls(stripAnsiCodes(chunk)).firstOrNull { it !in seenPtyUrls }
-                if (fresh != null) {
-                    seenPtyUrls.add(fresh)
-                    if (autoPopPreview) {
-                        onOpenUrl(fresh)
-                    }
-                }
-            }
         }
     }
 
@@ -579,20 +559,6 @@ internal fun QuickBashSheet(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(if (autoPopPreview) Color(0xFF1A3420) else palette.card)
-                            .border(0.75.dp, if (autoPopPreview) Color(0xFF5FE664) else palette.border, RoundedCornerShape(4.dp))
-                            .clickable { autoPopPreview = !autoPopPreview }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = if (autoPopPreview) "自动弹小窗:开" else "自动弹小窗:关",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont, fontSize = 10.sp),
-                            color = if (autoPopPreview) Color(0xFF82F27A) else palette.mutedText,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
                             .background(palette.card)
                             .border(0.75.dp, palette.border, RoundedCornerShape(4.dp))
                             .clickable { restartPty() }
@@ -654,7 +620,7 @@ internal fun QuickBashSheet(
                             ) {
                                 KcIcon(resId = R.drawable.ic_kc_globe, size = 11.dp, tint = Color(0xFF82F27A))
                                 Text(
-                                    text = "悬浮小窗预览 $shortPort ›",
+                                    text = "浏览器预览 $shortPort ›",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontFamily = codeFont,
                                         fontWeight = FontWeight.Bold,
@@ -697,7 +663,7 @@ internal fun QuickBashSheet(
                                 color = Color(0xFF82F27A),
                             )
                             Text(
-                                text = "支持 npm run dev、tail -f、流式构建与 Ctrl+C 实时中断；检测到 localhost:xxxx 自动弹悬浮小窗。",
+                                text = "支持 npm run dev、tail -f、流式构建与 Ctrl+C 实时中断；检测到 localhost:xxxx 可一键打开浏览器预览。",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = codeFont),
                                 color = Color(0xFF8EA18A),
                             )

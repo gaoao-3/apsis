@@ -198,12 +198,13 @@ internal fun mergeComposerSlashCommands(
         if (canCompact) {
             add(SlashCommandDescriptor("compact", "压缩当前上下文并生成摘要", "builtin"))
         }
+        add(SlashCommandDescriptor("parse", "解析指定网页正文并提取为 Markdown", "builtin"))
         add(SlashCommandDescriptor("clear", "开启全新会话上下文", "builtin"))
         add(SlashCommandDescriptor("git", "查看当前 Git 状态与分支更改", "builtin"))
         add(SlashCommandDescriptor("search", "在工作区中搜索文件与符号", "builtin"))
     }
     // 将渠道实时指令与内置命令去重合并，保留核心高频指令（usage/compact/clear/plan 等）靠前展示
-    val priorityOrder = listOf("usage", "compact", "plan", "clear", "git", "search", "goal", "schedule", "browser")
+    val priorityOrder = listOf("usage", "compact", "plan", "parse", "clear", "git", "search", "goal", "schedule", "browser")
     val priorityMap = priorityOrder.withIndex().associate { (idx, name) -> name to idx }
     return (commands + builtIns)
         .distinctBy { it.name.trimStart('/').lowercase(Locale.US) }
@@ -268,6 +269,7 @@ fun ThreeTierComposer(
     stashedDraftCount: Int = 0,
     onStashCurrentDraft: (() -> Unit)? = null,
     onOpenStashSheet: (() -> Unit)? = null,
+    onOpenWebParse: ((prefillUrl: String?) -> Unit)? = null,
     showPeekSticker: Boolean = true,
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
@@ -285,6 +287,7 @@ fun ThreeTierComposer(
     var atSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var showSlashMenu by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
+    var dismissedComposerUrl by remember { mutableStateOf<String?>(null) }
 
     val handleUriPicked: (Uri?) -> Unit = { uri ->
         if (uri != null) {
@@ -702,6 +705,42 @@ fun ThreeTierComposer(
                     }
                 }
 
+                val detectedComposerUrl = remember(text) { extractFirstHttpUrl(text) }
+                if (onOpenWebParse != null &&
+                    detectedComposerUrl != null &&
+                    detectedComposerUrl != dismissedComposerUrl &&
+                    !text.trimStart().let { it.startsWith("/parse") || it.startsWith("／parse") }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.accentSoft)
+                            .border(0.6.dp, palette.accent.copy(alpha = 0.35f), CircleShape)
+                            .clickable { onOpenWebParse(detectedComposerUrl) }
+                            .padding(start = 9.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        KcIcon(resId = R.drawable.ic_kc_globe, size = 13.dp, tint = palette.accent)
+                        Text(
+                            text = "解析网页 · ${formatCompactUrlHostPath(detectedComposerUrl, 26)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
+                            color = palette.onAccentSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "忽略网页解析提示",
+                            tint = palette.mutedText,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clickable { dismissedComposerUrl = detectedComposerUrl },
+                        )
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -898,49 +937,73 @@ fun ThreeTierComposer(
                             matchComposerWidth = isY2kWindow,
                         ) {
                             if (isY2kWindow) {
-                                val quickTiles = listOf(
-                                    Triple(R.drawable.ic_kc_img_gallery, "相册图片") {
-                                        showAttachMenu = false
-                                        imagePicker.launch("image/*")
-                                    },
-                                    Triple(R.drawable.ic_kc_audio_wave, "选择音频") {
-                                        showAttachMenu = false
-                                        audioPicker.launch("audio/*")
-                                    },
-                                    Triple(R.drawable.ic_kc_video_reel, "选择视频") {
-                                        showAttachMenu = false
-                                        videoPicker.launch("video/*")
-                                    },
-                                    Triple(R.drawable.ic_kc_doc_pdf, "PDF 文档") {
-                                        showAttachMenu = false
-                                        pdfPicker.launch(arrayOf("application/pdf"))
-                                    },
-                                    Triple(R.drawable.ic_kc_file_code, "本地文件") {
-                                        showAttachMenu = false
-                                        filePicker.launch(arrayOf("*/*"))
-                                    },
-                                    Triple(R.drawable.ic_kc_at, "@ 工作区") {
-                                        showAttachMenu = false
-                                        onTextChange("$text@")
-                                        scope.launch { atSuggestions = onSearchFiles("").take(8) }
-                                    },
-                                    Triple(R.drawable.ic_kc_slash_cmd, "/ 指令") {
-                                        showAttachMenu = false
-                                        if (!text.startsWith("/")) onTextChange("/$text")
-                                        showSlashMenu = true
-                                    },
-                                    Triple(
-                                        R.drawable.ic_kc_draft_stash,
-                                        if (onStashCurrentDraft != null && text.isNotBlank()) "暂存草稿" else "草稿箱",
-                                    ) {
-                                        showAttachMenu = false
-                                        if (onStashCurrentDraft != null && text.isNotBlank()) {
-                                            onStashCurrentDraft()
-                                        } else {
-                                            onOpenStashSheet?.invoke()
-                                        }
-                                    },
-                                )
+                                val quickTiles = buildList {
+                                    add(
+                                        Triple(R.drawable.ic_kc_img_gallery, "相册图片") {
+                                            showAttachMenu = false
+                                            imagePicker.launch("image/*")
+                                        },
+                                    )
+                                    add(
+                                        Triple(R.drawable.ic_kc_audio_wave, "选择音频") {
+                                            showAttachMenu = false
+                                            audioPicker.launch("audio/*")
+                                        },
+                                    )
+                                    add(
+                                        Triple(R.drawable.ic_kc_video_reel, "选择视频") {
+                                            showAttachMenu = false
+                                            videoPicker.launch("video/*")
+                                        },
+                                    )
+                                    add(
+                                        Triple(R.drawable.ic_kc_doc_pdf, "PDF 文档") {
+                                            showAttachMenu = false
+                                            pdfPicker.launch(arrayOf("application/pdf"))
+                                        },
+                                    )
+                                    add(
+                                        Triple(R.drawable.ic_kc_file_code, "本地文件") {
+                                            showAttachMenu = false
+                                            filePicker.launch(arrayOf("*/*"))
+                                        },
+                                    )
+                                    add(
+                                        Triple(R.drawable.ic_kc_at, "@ 工作区") {
+                                            showAttachMenu = false
+                                            onTextChange("$text@")
+                                            scope.launch { atSuggestions = onSearchFiles("").take(8) }
+                                        },
+                                    )
+                                    add(
+                                        Triple(R.drawable.ic_kc_slash_cmd, "/ 指令") {
+                                            showAttachMenu = false
+                                            if (!text.startsWith("/")) onTextChange("/$text")
+                                            showSlashMenu = true
+                                        },
+                                    )
+                                    if (onOpenWebParse != null) {
+                                        add(
+                                            Triple(R.drawable.ic_kc_globe, "解析网页") {
+                                                showAttachMenu = false
+                                                onOpenWebParse(extractFirstHttpUrl(text))
+                                            },
+                                        )
+                                    }
+                                    add(
+                                        Triple(
+                                            R.drawable.ic_kc_draft_stash,
+                                            if (onStashCurrentDraft != null && text.isNotBlank()) "暂存草稿" else "草稿箱",
+                                        ) {
+                                            showAttachMenu = false
+                                            if (onStashCurrentDraft != null && text.isNotBlank()) {
+                                                onStashCurrentDraft()
+                                            } else {
+                                                onOpenStashSheet?.invoke()
+                                            }
+                                        },
+                                    )
+                                }
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -980,6 +1043,9 @@ fun ThreeTierComposer(
                                                         maxLines = 1,
                                                     )
                                                 }
+                                            }
+                                            repeat(4 - rowTiles.size) {
+                                                Spacer(Modifier.weight(1f))
                                             }
                                         }
                                     }
@@ -1043,6 +1109,16 @@ fun ThreeTierComposer(
                                     showSlashMenu = true
                                 },
                             )
+                            if (onOpenWebParse != null) {
+                                DropdownMenuItem(
+                                    leadingIcon = { KcIcon(resId = R.drawable.ic_kc_globe, size = 18.dp, tint = palette.accent) },
+                                    text = { Text("解析网页链接") },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        onOpenWebParse(extractFirstHttpUrl(text))
+                                    },
+                                )
+                            }
                             if (onStashCurrentDraft != null && text.isNotBlank()) {
                                 DropdownMenuItem(
                                     leadingIcon = { KcIcon(resId = R.drawable.ic_kc_draft_stash, size = 18.dp, tint = palette.accent) },

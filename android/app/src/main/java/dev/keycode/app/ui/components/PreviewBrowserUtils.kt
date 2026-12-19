@@ -45,7 +45,7 @@ private val LOCAL_PREVIEW_URL_RE = Regex(
     "https?://(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0):(\\d{4,5})(?:/[^\\s\"'<>`\\)\\]）】，。；;]*)?",
     RegexOption.IGNORE_CASE,
 )
-/** 常见本机代理、数据库、LLM 中转与 KeyCode Daemon 自身端口：禁止被聊天自动预览小窗误抓取。 */
+/** 常见本机代理、数据库、LLM 中转与 KeyCode Daemon 自身端口：避免被终端本地预览快捷入口误抓取。 */
 private val IGNORED_AUTO_PREVIEW_PORTS = setOf(
     1080, 1081, 1087, 1088, 1089, 2080,
     3425, 3888, // 本地 API 中转 / KeyCode Daemon 默认端口
@@ -60,8 +60,8 @@ private val NON_PREVIEW_PATH_PREFIXES = listOf("/api/preview/proxy/", "/api/", "
 
 /**
  * 从 Agent 回复或终端输出中提取本机开发服务器 URL（`localhost:5173`、`127.0.0.1:3000` 等），
- * 供聊天页自动弹出迷你预览小窗或终端一键打开预览。
- * 自动过滤代理/基础设施/Daemon 自身端口以及 API/反代路径，避免误弹错误小窗。
+ * 供终端一键打开内置浏览器预览。
+ * 自动过滤代理/基础设施/Daemon 自身端口以及 API/反代路径，避免误抓非网页端口。
  */
 internal fun extractLocalPreviewUrls(text: String): List<String> {
     if (text.isBlank()) return emptyList()

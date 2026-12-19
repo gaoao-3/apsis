@@ -472,12 +472,16 @@ fun SettingsSubPageScreen(
     val openSystemNotificationSettings: () -> Unit = {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }.onFailure {
             val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(fallback)
+            runCatching { context.startActivity(fallback) }.onFailure {
+                android.widget.Toast.makeText(context, "无法打开系统通知设置", android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

@@ -53,6 +53,67 @@ class MarkdownPlainTextTest {
         assertEquals("", MarkdownPlainText.convert("   "))
         assertEquals("echo hi", MarkdownPlainText.convert("```bash\necho hi\n```"))
     }
+
+    @Test
+    fun convertProtectsCodeBlocksAndFormatsTablesTasksCalloutsAndBr() {
+        val md =
+            """
+            > [!WARNING]
+            > 请检查参数<br/>再继续。
+
+            - [x] 已完成任务
+            - [ ] 待办任务
+
+            | 列A | 列B |
+            | --- | --- |
+            | 值1 | a \| b |
+
+            ```python
+            # python comment must remain
+            def __init__(self, *args):
+                return `literal`
+            ```
+            """.trimIndent()
+
+        val plain = MarkdownPlainText.convert(md)
+        assertTrue(plain.contains("【注意】"))
+        assertTrue(plain.contains("请检查参数\n再继续。"))
+        assertTrue(plain.contains("☑ 已完成任务"))
+        assertTrue(plain.contains("☐ 待办任务"))
+        assertTrue(plain.contains("列A  |  列B"))
+        assertTrue(plain.contains("值1  |  a | b"))
+        assertTrue(plain.contains("# python comment must remain"))
+        assertTrue(plain.contains("def __init__(self, *args):"))
+        assertTrue(plain.contains("return `literal`"))
+    }
+
+    @Test
+    fun convertStripsInlineHtmlFormattingButPreservesInlineCode() {
+        val md = "快捷键 <kbd>Ctrl+C</kbd>，支持 <b>加粗</b>、<u>下划线</u>、<mark>高亮</mark>、<sub>2</sub>、<sup>3</sup>，以及行内代码 `<b>literal</b>` 和 `__init__`。"
+        val plain = MarkdownPlainText.convert(md)
+
+        assertTrue(plain.contains("Ctrl+C"))
+        assertTrue(plain.contains("加粗"))
+        assertTrue(plain.contains("下划线"))
+        assertTrue(plain.contains("高亮"))
+        assertTrue(plain.contains("<b>literal</b>"))
+        assertTrue(plain.contains("__init__"))
+        assertFalse(plain.contains("<kbd>"))
+        assertFalse(plain.contains("<b>加粗</b>"))
+        assertFalse(plain.contains("<u>"))
+        assertFalse(plain.contains("<mark>"))
+        assertFalse(plain.contains("<sub>"))
+        assertFalse(plain.contains("<sup>"))
+
+        val segs = MessageSegments.splitRich(md)
+        val display = segs.first().displayText
+        assertFalse(display.contains("<kbd>"))
+        assertFalse(display.contains("<b>加粗</b>"))
+        assertFalse(display.contains("<u>"))
+        assertFalse(display.contains("<mark>"))
+        assertTrue(display.contains("Ctrl+C"))
+        assertTrue(display.contains("<b>literal</b>"))
+    }
 }
 
 class MessageSegmentsTest {
@@ -94,5 +155,76 @@ class MessageSegmentsTest {
     @Test
     fun joinUsesBlankLineBetweenSegments() {
         assertEquals("a\n\nb", MessageSegments.join(listOf("a", "b")))
+    }
+
+    @Test
+    fun splitRichSeparatesMarkdownAndPlainTextAndIdentifiesKinds() {
+        val md =
+            """
+            ## 概要
+
+            **重要**说明。
+
+            | 项 | 值 |
+            | --- | --- |
+            | A | 1 |
+
+            ```kt
+            val x = 1
+            ```
+            """.trimIndent()
+        val items = MessageSegments.splitRich(md)
+        assertEquals(
+            listOf(SegmentKind.HEADING, SegmentKind.PROSE, SegmentKind.TABLE, SegmentKind.CODE),
+            items.map { it.kind },
+        )
+        assertEquals("KT", items[3].metaLabel)
+
+        val joinedMd = MessageSegments.joinMarkdown(items)
+        val joinedPlain = MessageSegments.joinPlainText(items)
+        assertTrue(joinedMd.contains("## 概要"))
+        assertTrue(joinedMd.contains("**重要**"))
+        assertTrue(joinedMd.contains("```kt"))
+        assertFalse(joinedPlain.contains("##"))
+        assertFalse(joinedPlain.contains("**"))
+        assertFalse(joinedPlain.contains("```"))
+        assertTrue(joinedPlain.contains("val x = 1"))
+    }
+}
+
+class ClipboardHelperTest {
+    @Test
+    fun extractAllCodeBlocksHandlesVariableFencesTildesMultipleAndUnclosed() {
+        val md =
+            """
+            ````markdown
+            ```inner
+            nested
+            ```
+            ````
+
+            ~~~sh
+            echo hi
+            ~~~
+
+            ```python
+            unclosed = True
+            """.trimIndent()
+        val blocks = extractAllCodeBlocks(md)
+        assertEquals(3, blocks.size)
+        assertEquals("markdown", blocks[0].lang)
+        assertTrue(blocks[0].code.contains("```inner"))
+        assertEquals("sh", blocks[1].lang)
+        assertEquals("echo hi", blocks[1].code)
+        assertEquals("python", blocks[2].lang)
+        assertEquals("unclosed = True", blocks[2].code)
+
+        val joined = joinExtractedCodeBlocks(blocks)
+        assertTrue(joined.contains("echo hi\n\nunclosed = True"))
+    }
+
+    @Test
+    fun normalizeCopiedTextConvertsLineEndingsAndStripsThinSpaces() {
+        assertEquals("a\nb\ncode", normalizeCopiedText("a\r\nb\r\u2009code\u200A"))
     }
 }

@@ -216,9 +216,15 @@ fun MainShellScreen(
         val pending = state.pendingShellThreadId ?: return@LaunchedEffect
         activeThreadId = pending
         lastVisitedThreadId = pending
+        allowHomeExit = false
         store.consumePendingShellThreadId()
         if (drawerState.isOpen) {
             drawerState.close()
+        }
+        store.openThread(pending)
+        val existsInList = state.threads.any { it.id == pending } || state.archivedThreads.any { it.id == pending }
+        if (!existsInList) {
+            store.refreshBootstrap()
         }
     }
 
@@ -262,11 +268,15 @@ fun MainShellScreen(
         state.threads.count { it.status == "running" }
     }
 
-    // 如果当前会话被删除，自动回到 Gemini 新对话欢迎画布
+    // 如果当前会话曾经出现在已加载列表里、随后被删除，自动回到 Gemini 新对话欢迎画布；
+    // 刚由通知 / 深链 / 分叉 / Worktree 跳转进来的会话尚未出现在旧列表前绝不误踢回主页。
+    var seenActiveThreadInStore by remember(activeThreadId) { mutableStateOf(false) }
     LaunchedEffect(state.threads, state.archivedThreads, activeThreadId) {
         val current = activeThreadId ?: return@LaunchedEffect
-        val allLoaded = state.threads.isNotEmpty() || state.archivedThreads.isNotEmpty()
-        if (allLoaded && state.threads.none { it.id == current } && state.archivedThreads.none { it.id == current }) {
+        val exists = state.threads.any { it.id == current } || state.archivedThreads.any { it.id == current }
+        if (exists) {
+            seenActiveThreadInStore = true
+        } else if (seenActiveThreadInStore && (state.threads.isNotEmpty() || state.archivedThreads.isNotEmpty())) {
             activeThreadId = null
         }
     }
@@ -453,6 +463,8 @@ fun MainShellScreen(
                             onOpenGitWorktrees = onOpenGitWorktrees,
                             onOpenThread = { newId ->
                                 activeThreadId = newId
+                                lastVisitedThreadId = newId
+                                allowHomeExit = false
                                 scope.launch { store.openThread(newId) }
                             },
                             isDrawerRoot = true,

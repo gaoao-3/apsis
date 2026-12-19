@@ -1417,6 +1417,8 @@ private fun createConfiguredWebView(context: Context): KeyCodePreviewWebView {
             builtInZoomControls = false
             displayZoomControls = false
             setSupportZoom(false)
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
             mediaPlaybackRequiresUserGesture = false
             offscreenPreRaster = false
             setNeedInitialFocus(false)
@@ -1430,6 +1432,23 @@ private fun createConfiguredWebView(context: Context): KeyCodePreviewWebView {
 
         webChromeClient =
             object : WebChromeClient() {
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message?,
+                ): Boolean {
+                    val wv = view ?: return false
+                    return attachWebViewWindowOpenRouter(wv, resultMsg) { rawUrl ->
+                        val lower = rawUrl.lowercase()
+                        if (lower.startsWith("apsis://") || lower.startsWith("keycode://")) {
+                            dispatchAppDeepLinkToMainActivity(slot.appContext, rawUrl)
+                        } else {
+                            openExternalUriSafely(slot.appContext, rawUrl)
+                        }
+                    }
+                }
+
                 override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
                     cm?.message()?.let { message ->
                         slot.onConsoleMessage?.invoke("[${cm.messageLevel()}] $message")
@@ -1452,17 +1471,27 @@ private fun createConfiguredWebView(context: Context): KeyCodePreviewWebView {
                     request: WebResourceRequest?,
                 ): Boolean {
                     val uri = request?.url ?: return false
-                    if (uri.scheme == "http" || uri.scheme == "https") {
-                        runCatching {
-                            slot.appContext.startActivity(
-                                Intent(Intent.ACTION_VIEW, uri).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                },
-                            )
-                        }
+                    val url = uri.toString().trim()
+                    val lower = url.lowercase()
+                    if (lower.startsWith("about:") || lower.startsWith("data:")) {
+                        return false
+                    }
+                    if (lower.startsWith("apsis://") || lower.startsWith("keycode://")) {
+                        dispatchAppDeepLinkToMainActivity(slot.appContext, url)
                         return true
                     }
-                    return false
+                    if (lower.startsWith("intent:") ||
+                        lower.startsWith("http://") ||
+                        lower.startsWith("https://") ||
+                        lower.startsWith("mailto:") ||
+                        lower.startsWith("tel:") ||
+                        lower.startsWith("sms:") ||
+                        lower.startsWith("geo:")
+                    ) {
+                        openExternalUriSafely(slot.appContext, url)
+                        return true
+                    }
+                    return true
                 }
 
                 override fun onPageFinished(

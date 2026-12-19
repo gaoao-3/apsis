@@ -20,6 +20,7 @@ class ArtifactParsingTest {
     fun parsesArtifactUriScheme() {
         assertEquals("art_9988aabb", parseArtifactSchemeId("apsis://artifact/art_9988aabb"))
         assertEquals("art_9988aabb", parseArtifactSchemeId("APSIS://ARTIFACT/art_9988aabb?v=2"))
+        assertEquals("art_old123", parseArtifactSchemeId("keycode://artifact/art_old123"))
         assertNull(parseArtifactSchemeId("https://example.com/art_9988aabb"))
         assertNull(parseArtifactSchemeId("file:///tmp/a.html"))
     }

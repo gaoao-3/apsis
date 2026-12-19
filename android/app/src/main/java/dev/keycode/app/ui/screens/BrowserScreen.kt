@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.OpenInBrowser
@@ -52,7 +53,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import dev.keycode.app.data.ParsedWebPage
+import dev.keycode.app.ui.components.WEBVIEW_CAPTURE_HTML_JS
+import dev.keycode.app.ui.components.WebPageParserDialog
+import dev.keycode.app.ui.components.decodeEvaluateJavascriptString
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,18 +88,59 @@ private const val DEFAULT_BROWSER_URL = "http://127.0.0.1:3888"
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-fun BrowserScreen(onBack: () -> Unit) {
+fun BrowserScreen(
+    onBack: () -> Unit,
+    onParseWebPage: (suspend (url: String, renderedHtml: String?) -> Result<ParsedWebPage>)? = null,
+) {
     val context = LocalContext.current
     val palette = LocalKeyCodePalette.current
+    val scope = rememberCoroutineScope()
     val dark = palette.canvas.luminance() < 0.18f
     var webView by remember { mutableStateOf<WebView?>(null) }
     var urlInput by remember { mutableStateOf(DEFAULT_BROWSER_URL) }
     var currentUrl by remember { mutableStateOf(DEFAULT_BROWSER_URL) }
     var pendingUrl by remember { mutableStateOf(DEFAULT_BROWSER_URL) }
+    var navigateSeq by remember { mutableIntStateOf(0) }
     var pageTitle by remember { mutableStateOf("内置浏览器") }
     var progress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
+    var showWebParser by remember { mutableStateOf(false) }
+    var parsingPage by remember { mutableStateOf(false) }
+    var parsedPage by remember { mutableStateOf<ParsedWebPage?>(null) }
+    var parseError by remember { mutableStateOf<String?>(null) }
+    var parseTargetUrl by remember { mutableStateOf("") }
+
+    fun triggerParseCurrentPage() {
+        val parser = onParseWebPage ?: return
+        val url = currentUrl.trim()
+        if (url.isBlank()) return
+        parseTargetUrl = url
+        showWebParser = true
+        parsingPage = true
+        parsedPage = null
+        parseError = null
+        scope.launch {
+            val renderedHtml = withContext(Dispatchers.Main.immediate) {
+                val wv = webView ?: return@withContext null
+                suspendCancellableCoroutine<String?> { cont ->
+                    wv.evaluateJavascript(WEBVIEW_CAPTURE_HTML_JS) { raw ->
+                        if (cont.isActive) cont.resume(decodeEvaluateJavascriptString(raw))
+                    }
+                }
+            }
+            parser(url, renderedHtml)
+                .onSuccess { res ->
+                    parsedPage = res
+                    parseError = null
+                }
+                .onFailure { err ->
+                    parsedPage = null
+                    parseError = err.message ?: "网页解析失败"
+                }
+            parsingPage = false
+        }
+    }
 
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -96,19 +148,24 @@ fun BrowserScreen(onBack: () -> Unit) {
         keyboard?.hide()
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return
-        val target = when {
-            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
-            trimmed.startsWith("localhost") || trimmed.startsWith("127.0.0.1") -> "http://$trimmed"
-            trimmed.contains(' ') -> "https://www.google.com/search?q=${Uri.encode(trimmed)}"
-            else -> "https://$trimmed"
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("apsis://") || lower.startsWith("keycode://")) {
+            dev.keycode.app.ui.components.dispatchAppDeepLinkToMainActivity(context, trimmed)
+            return
         }
+        val target = dev.keycode.app.ui.components.resolvePreviewAddressInput(trimmed)
+        if (target.isEmpty()) return
         pendingUrl = target
         urlInput = target
         currentUrl = target
+        navigateSeq += 1
+        webView?.loadUrl(target)
     }
 
-    LaunchedEffect(pendingUrl) {
-        webView?.loadUrl(pendingUrl)
+    LaunchedEffect(pendingUrl, navigateSeq) {
+        if (navigateSeq > 0) {
+            webView?.loadUrl(pendingUrl)
+        }
     }
 
     BackHandler(enabled = canGoBack) {
@@ -204,9 +261,7 @@ fun BrowserScreen(onBack: () -> Unit) {
                         .springPress(0.90f)
                         .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card, enableLens = false)
                         .clickable {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
-                            }
+                            dev.keycode.app.ui.components.openExternalUriSafely(context, currentUrl, "无法唤起外部浏览器")
                         },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -272,6 +327,8 @@ fun BrowserScreen(onBack: () -> Unit) {
                     settings.mediaPlaybackRequiresUserGesture = true
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
+                    settings.setSupportMultipleWindows(true)
+                    settings.javaScriptCanOpenWindowsAutomatically = true
                     settings.safeBrowsingEnabled = true
                     settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
@@ -301,15 +358,59 @@ fun BrowserScreen(onBack: () -> Unit) {
                             view: WebView?,
                             request: WebResourceRequest?,
                         ): Boolean {
-                            val scheme = request?.url?.scheme ?: return false
-                            if (scheme == "http" || scheme == "https") return false
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                            val rawUrl = request?.url?.toString()?.trim() ?: return false
+                            val lower = rawUrl.lowercase()
+                            if (lower == "about:blank" || lower.startsWith("http://") || lower.startsWith("https://")) {
+                                return false
+                            }
+                            if (lower.startsWith("apsis://") || lower.startsWith("keycode://")) {
+                                dev.keycode.app.ui.components.dispatchAppDeepLinkToMainActivity(context, rawUrl)
+                                return true
+                            }
+                            if (lower.startsWith("intent:")) {
+                                val fallback = dev.keycode.app.ui.components.parseAndroidIntentFallbackUrl(rawUrl)
+                                if (fallback != null) {
+                                    navigate(fallback)
+                                } else {
+                                    dev.keycode.app.ui.components.openExternalUriSafely(context, rawUrl)
+                                }
+                                return true
+                            }
+                            if (lower.startsWith("mailto:") || lower.startsWith("tel:") ||
+                                lower.startsWith("sms:") || lower.startsWith("geo:")
+                            ) {
+                                dev.keycode.app.ui.components.openExternalUriSafely(context, rawUrl)
+                                return true
                             }
                             return true
                         }
                     }
                     webChromeClient = object : WebChromeClient() {
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: android.os.Message?,
+                        ): Boolean {
+                            val wv = view ?: return false
+                            return dev.keycode.app.ui.components.attachWebViewWindowOpenRouter(wv, resultMsg) { rawUrl ->
+                                val lower = rawUrl.lowercase()
+                                when {
+                                    lower.startsWith("http://") || lower.startsWith("https://") -> navigate(rawUrl)
+                                    lower.startsWith("apsis://") || lower.startsWith("keycode://") ->
+                                        dev.keycode.app.ui.components.dispatchAppDeepLinkToMainActivity(context, rawUrl)
+                                    lower.startsWith("intent:") -> {
+                                        val fallback = dev.keycode.app.ui.components.parseAndroidIntentFallbackUrl(rawUrl)
+                                        if (fallback != null) navigate(fallback)
+                                        else dev.keycode.app.ui.components.openExternalUriSafely(context, rawUrl)
+                                    }
+                                    lower.startsWith("mailto:") || lower.startsWith("tel:") ||
+                                        lower.startsWith("sms:") || lower.startsWith("geo:") ->
+                                        dev.keycode.app.ui.components.openExternalUriSafely(context, rawUrl)
+                                }
+                            }
+                        }
+
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             progress = newProgress
                         }
@@ -355,12 +456,31 @@ fun BrowserScreen(onBack: () -> Unit) {
                 contentDescription = "刷新网页",
                 onClick = { webView?.reload() },
             )
+            if (onParseWebPage != null) {
+                GlassActionButton(
+                    icon = Icons.Rounded.Article,
+                    contentDescription = "解析网页",
+                    onClick = { triggerParseCurrentPage() },
+                    enabled = currentUrl.isNotBlank(),
+                )
+            }
             GlassActionButton(
                 icon = Icons.Rounded.Home,
                 contentDescription = "浏览器主页",
                 onClick = { navigate(DEFAULT_BROWSER_URL) },
             )
         }
+    }
+
+    if (showWebParser) {
+        WebPageParserDialog(
+            targetUrl = parseTargetUrl,
+            loading = parsingPage,
+            page = parsedPage,
+            errorMessage = parseError,
+            onDismiss = { showWebParser = false },
+            onRetry = { triggerParseCurrentPage() },
+        )
     }
 
     DisposableEffect(Unit) {

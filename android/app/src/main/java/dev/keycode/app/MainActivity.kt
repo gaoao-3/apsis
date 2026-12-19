@@ -2,6 +2,7 @@ package dev.keycode.app
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -63,6 +64,8 @@ import dev.keycode.app.ui.theme.KeyCodeTheme
 import dev.keycode.app.ui.theme.LocalMotionScheduler
 import dev.keycode.app.ui.theme.MotionTokens
 import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -72,11 +75,22 @@ class MainActivity : ComponentActivity() {
         private var didColdLaunchThemeRotate: Boolean = false
     }
 
-    private val pendingDeepLink = mutableStateOf<String?>(null)
+    private data class PendingDeepLinkEvent(
+        val uri: String,
+        val seq: Long,
+    )
+
+    private val deepLinkSeq = AtomicLong(0L)
+    private val pendingDeepLink = mutableStateOf<PendingDeepLinkEvent?>(null)
     private lateinit var frameRateController: DisplayFrameRateController
     private val frameHintController = FramePerformanceHintController()
     private var frameMetricsThread: HandlerThread? = null
     private var frameMetricsListener: Window.OnFrameMetricsAvailableListener? = null
+
+    private fun setPendingDeepLink(raw: String?) {
+        val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        pendingDeepLink.value = PendingDeepLinkEvent(clean, deepLinkSeq.incrementAndGet())
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,7 +98,7 @@ class MainActivity : ComponentActivity() {
         frameRateController = DisplayFrameRateController(this)
         KeyCodeMotionScheduler.Global.bindBoostCallback { frameRateController.notifyMotionActive() }
         attachFrameMetricsMonitor()
-        pendingDeepLink.value = intent?.dataString
+        setPendingDeepLink(intent?.dataString)
 
         // Chromium start-up is expensive and main-thread bound; run inside a guaranteed quiet VSync slice.
         lifecycleScope.launch {
@@ -147,21 +161,60 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val deepLink = pendingDeepLink.value
-            LaunchedEffect(deepLink, state.preferences.credentials) {
-                val uriStr = deepLink ?: return@LaunchedEffect
+            val deepLinkEvent = pendingDeepLink.value
+            val deepLink = deepLinkEvent?.uri
+            var deepLinkArtifactId by remember { mutableStateOf<String?>(null) }
+            var pendingRepairPair by remember { mutableStateOf<Pair<String, String>?>(null) }
+            var repairingFromDeepLink by remember { mutableStateOf(false) }
+
+            val navigateSingle: (String) -> Unit = { route ->
+                navController.navigate(route) {
+                    launchSingleTop = true
+                }
+            }
+            val openThreadInHomeShell: (String) -> Unit = { tid ->
+                store.requestOpenThreadInShell(tid)
+                if (!navController.popBackStack("home", inclusive = false)) {
+                    navController.navigate("home") {
+                        popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                        launchSingleTop = true
+                    }
+                }
+            }
+
+            LaunchedEffect(deepLinkEvent, state.preferences.credentials) {
+                val uriStr = deepLinkEvent?.uri ?: return@LaunchedEffect
                 if (state.preferences.credentials == null) return@LaunchedEffect
                 val threadId = ApsisDeepLinkParser.parseThreadId(uriStr)
+                val artifactId = ApsisDeepLinkParser.parseArtifactId(uriStr)
+                val destRoute = ApsisDeepLinkParser.parseDestinationRoute(uriStr)
+                val pairInput = ApsisDeepLinkParser.parsePairingInput(uriStr)
                 when {
                     threadId != null -> {
                         pendingDeepLink.value = null
-                        store.requestOpenThreadInShell(threadId)
-                        navController.popBackStack("home", inclusive = false)
+                        openThreadInHomeShell(threadId)
                     }
                     ApsisDeepLinkParser.isNewSession(uriStr) -> {
                         pendingDeepLink.value = null
                         store.requestOpenNewSessionInShell()
-                        navController.popBackStack("home", inclusive = false)
+                        if (!navController.popBackStack("home", inclusive = false)) {
+                            navController.navigate("home") {
+                                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                    artifactId != null -> {
+                        pendingDeepLink.value = null
+                        deepLinkArtifactId = artifactId
+                    }
+                    destRoute != null -> {
+                        pendingDeepLink.value = null
+                        navigateSingle(destRoute)
+                    }
+                    pairInput != null -> {
+                        pendingDeepLink.value = null
+                        pendingRepairPair = pairInput
                     }
                 }
             }
@@ -320,37 +373,31 @@ class MainActivity : ComponentActivity() {
                             composable("home") {
                                 MainShellScreen(
                                     store = store,
-                                    onOpenThread = { tid -> navController.navigate("chat/$tid") },
-                                    onOpenBrowser = { navController.navigate("browser") },
-                                    onOpenWorkspace = { tid -> navController.navigate("files/$tid") },
-                                    onOpenGit = { tid -> navController.navigate("git/$tid") },
-                                    onOpenGitWorktrees = { tid -> navController.navigate("git/$tid?tab=worktrees") },
-                                    onOpenHost = { navController.navigate("host") },
-                                    onOpenUsage = { navController.navigate("usage") },
-                                    onOpenSettings = { navController.navigate("settings") },
-                                    onOpenSettingsSubPage = { section -> navController.navigate("settings/$section") },
-                                    onNavigateToWorktrees = { navController.navigate("worktrees") },
+                                    onOpenThread = { tid -> navigateSingle("chat/${Uri.encode(tid)}") },
+                                    onOpenBrowser = { navigateSingle("browser") },
+                                    onOpenWorkspace = { tid -> navigateSingle("files/${Uri.encode(tid)}") },
+                                    onOpenGit = { tid -> navigateSingle("git/${Uri.encode(tid)}") },
+                                    onOpenGitWorktrees = { tid -> navigateSingle("git/${Uri.encode(tid)}?tab=worktrees") },
+                                    onOpenHost = { navigateSingle("host") },
+                                    onOpenUsage = { navigateSingle("usage") },
+                                    onOpenSettings = { navigateSingle("settings") },
+                                    onOpenSettingsSubPage = { section -> navigateSingle("settings/${Uri.encode(section)}") },
+                                    onNavigateToWorktrees = { navigateSingle("worktrees") },
                                 )
                             }
                             composable("usage") {
                                 UsageScreen(
                                     store = store,
-                                    onOpenThread = { tid ->
-                                        store.requestOpenThreadInShell(tid)
-                                        navController.popBackStack("home", inclusive = false)
-                                    },
+                                    onOpenThread = { tid -> openThreadInHomeShell(tid) },
                                     onBack = { navController.popBackStack() },
                                 )
                             }
                             composable("host") {
                                 HostRootScreen(
                                     store = store,
-                                    onOpenThread = { tid ->
-                                        store.requestOpenThreadInShell(tid)
-                                        navController.popBackStack("home", inclusive = false)
-                                    },
-                                    onOpenUsage = { navController.navigate("usage") },
-                                    onOpenUpdates = { navController.navigate("settings/updates") },
+                                    onOpenThread = { tid -> openThreadInHomeShell(tid) },
+                                    onOpenUsage = { navigateSingle("usage") },
+                                    onOpenUpdates = { navigateSingle("settings/updates") },
                                     onBack = { navController.popBackStack() },
                                 )
                             }
@@ -363,10 +410,10 @@ class MainActivity : ComponentActivity() {
                                     store = store,
                                     threadId = tid,
                                     onBack = { navController.popBackStack() },
-                                    onOpenFiles = { navController.navigate("files/$it") },
-                                    onOpenGit = { navController.navigate("git/$it") },
-                                    onOpenGitWorktrees = { navController.navigate("git/$it?tab=worktrees") },
-                                    onOpenThread = { navController.navigate("chat/$it") },
+                                    onOpenFiles = { navigateSingle("files/${Uri.encode(it)}") },
+                                    onOpenGit = { navigateSingle("git/${Uri.encode(it)}") },
+                                    onOpenGitWorktrees = { navigateSingle("git/${Uri.encode(it)}?tab=worktrees") },
+                                    onOpenThread = { openThreadInHomeShell(it) },
                                 )
                             }
                             composable(
@@ -396,27 +443,28 @@ class MainActivity : ComponentActivity() {
                                     store = store,
                                     threadId = tid,
                                     initialTab = initialTab,
-                                    onOpenThread = { targetTid ->
-                                        store.requestOpenThreadInShell(targetTid)
-                                        navController.popBackStack("home", inclusive = false)
-                                    },
+                                    onOpenThread = { targetTid -> openThreadInHomeShell(targetTid) },
                                     onBack = { navController.popBackStack() },
                                 )
                             }
                             composable("browser") {
-                                BrowserScreen(onBack = { navController.popBackStack() })
+                                BrowserScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onParseWebPage = { url, html ->
+                                        val creds = store.currentCreds()
+                                            ?: return@BrowserScreen Result.failure(IllegalStateException("尚未连接主机"))
+                                        runCatching { store.api.parseWebPage(creds, url, html) }
+                                    },
+                                )
                             }
                             composable("settings") {
                                 SettingsScreen(
                                     store = store,
                                     onBack = { navController.popBackStack() },
-                                    onNavigateToWorktrees = { navController.navigate("worktrees") },
-                                    onOpenThemeWorkshop = { navController.navigate("theme_workshop") },
-                                    onOpenThread = { tid ->
-                                        store.requestOpenThreadInShell(tid)
-                                        navController.popBackStack("home", inclusive = false)
-                                    },
-                                    onOpenUsage = { navController.navigate("usage") },
+                                    onNavigateToWorktrees = { navigateSingle("worktrees") },
+                                    onOpenThemeWorkshop = { navigateSingle("theme_workshop") },
+                                    onOpenThread = { tid -> openThreadInHomeShell(tid) },
+                                    onOpenUsage = { navigateSingle("usage") },
                                 )
                             }
                             composable(
@@ -428,14 +476,11 @@ class MainActivity : ComponentActivity() {
                                     store = store,
                                     section = section,
                                     onBack = { navController.popBackStack() },
-                                    onNavigateToWorktrees = { navController.navigate("worktrees") },
-                                    onNavigateToSection = { next -> navController.navigate("settings/$next") },
-                                    onOpenThemeWorkshop = { navController.navigate("theme_workshop") },
-                                    onOpenThread = { tid ->
-                                        store.requestOpenThreadInShell(tid)
-                                        navController.popBackStack("home", inclusive = false)
-                                    },
-                                    onOpenUsage = { navController.navigate("usage") },
+                                    onNavigateToWorktrees = { navigateSingle("worktrees") },
+                                    onNavigateToSection = { next -> navigateSingle("settings/${Uri.encode(next)}") },
+                                    onOpenThemeWorkshop = { navigateSingle("theme_workshop") },
+                                    onOpenThread = { tid -> openThreadInHomeShell(tid) },
+                                    onOpenUsage = { navigateSingle("usage") },
                                 )
                             }
                             composable("theme_workshop") {
@@ -454,6 +499,80 @@ class MainActivity : ComponentActivity() {
                     }
                     }
                     AppUpdateDialog(controller = store.appUpdater)
+
+                    deepLinkArtifactId?.let { artId ->
+                        dev.keycode.app.ui.components.ArtifactViewerDialog(
+                            artifactId = artId,
+                            fetchArtifact = { id, version -> store.fetchArtifact(id, version) },
+                            onRestoreVersion = { id, version -> store.restoreArtifactVersion(id, version) },
+                            onOpenArtifact = { targetId -> deepLinkArtifactId = targetId },
+                            onActivateThemePack = { pack ->
+                                lifecycleScope.launch {
+                                    store.prefs.activateThemePack(
+                                        packId = pack.id,
+                                        suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
+                                        topSafeDp = pack.manifest.stage.topSafeDp,
+                                        cardAlpha = pack.manifest.stage.cardAlpha,
+                                        scrimAlpha = pack.manifest.stage.scrimAlpha,
+                                        composerBgAlpha = pack.manifest.composer.bgAlpha,
+                                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
+                                    )
+                                }
+                            },
+                            onDismiss = { deepLinkArtifactId = null },
+                        )
+                    }
+
+                    pendingRepairPair?.let { (pairUrl, pairCode) ->
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = {
+                                if (!repairingFromDeepLink) pendingRepairPair = null
+                            },
+                            title = { androidx.compose.material3.Text("检测到新的主机配对链接") },
+                            text = {
+                                androidx.compose.material3.Text(
+                                    text = "是否切换到以下主机并重新配对？\n\n$pairUrl",
+                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            confirmButton = {
+                                androidx.compose.material3.Button(
+                                    enabled = !repairingFromDeepLink,
+                                    onClick = {
+                                        repairingFromDeepLink = true
+                                        lifecycleScope.launch {
+                                            val res = store.pairWithHost(pairUrl, pairCode)
+                                            repairingFromDeepLink = false
+                                            pendingRepairPair = null
+                                            res.onSuccess {
+                                                android.widget.Toast.makeText(
+                                                    applicationContext,
+                                                    "已重新配对主机",
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }.onFailure { err ->
+                                                android.widget.Toast.makeText(
+                                                    applicationContext,
+                                                    err.message ?: "重新配对失败",
+                                                    android.widget.Toast.LENGTH_LONG,
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    androidx.compose.material3.Text(if (repairingFromDeepLink) "配对中…" else "确认重新配对")
+                                }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(
+                                    enabled = !repairingFromDeepLink,
+                                    onClick = { pendingRepairPair = null },
+                                ) {
+                                    androidx.compose.material3.Text("取消")
+                                }
+                            },
+                        )
+                    }
 
                     // 深链一键导入主题：apsis://theme?url=... 或 keycode://theme?url=...
                     val pendingThemeUrl = remember(deepLink) {
@@ -565,7 +684,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingDeepLink.value = intent.dataString
+        setPendingDeepLink(intent.dataString)
     }
 
     override fun onResume() {
@@ -609,8 +728,10 @@ class MainActivity : ComponentActivity() {
 /** 统一解析深链并双兼容 `apsis://` 与旧版 `keycode://`。 */
 internal object ApsisDeepLinkParser {
     private val THREAD_PREFIXES = listOf("apsis://threads/", "keycode://threads/")
+    private val ARTIFACT_PREFIXES = listOf("apsis://artifact/", "keycode://artifact/")
     private val NEW_SESSION_PREFIXES = listOf("apsis://new-session", "keycode://new-session")
     private val SCHEME_PREFIXES = listOf("apsis://", "keycode://")
+    private val ARTIFACT_ID_RE = Regex("^(art_[A-Za-z0-9_-]+)$")
 
     fun parseThreadId(uriStr: String?): String? {
         val clean = uriStr?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -619,6 +740,49 @@ internal object ApsisDeepLinkParser {
         if (rawId.isEmpty()) return null
         val decoded = runCatching { URLDecoder.decode(rawId.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawId)
         return decoded.trim().takeIf { it.isNotEmpty() }
+    }
+
+    fun parseArtifactId(uriStr: String?): String? {
+        val clean = uriStr?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val prefix = ARTIFACT_PREFIXES.firstOrNull { clean.startsWith(it, ignoreCase = true) } ?: return null
+        val rawId = clean.substring(prefix.length).substringBefore('?').substringBefore('#').trim().trimEnd('/')
+        return ARTIFACT_ID_RE.matchEntire(rawId)?.groupValues?.getOrNull(1)
+    }
+
+    fun parseDestinationRoute(uriStr: String?): String? {
+        val clean = uriStr?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val prefix = SCHEME_PREFIXES.firstOrNull { clean.startsWith(it, ignoreCase = true) } ?: return null
+        val rest = clean.substring(prefix.length).substringBefore('?').substringBefore('#').trim().trimEnd('/')
+        if (rest.isEmpty()) return null
+        val host = rest.substringBefore('/').lowercase()
+        val tail = if (rest.contains('/')) rest.substringAfter('/').trim('/') else ""
+        return when (host) {
+            "settings" -> {
+                if (tail.isEmpty()) {
+                    "settings"
+                } else {
+                    val section = tail.substringBefore('/').trim()
+                    if (section.isEmpty() || section == "." || section == ".." || tail.contains('/')) {
+                        null
+                    } else {
+                        val decoded = runCatching {
+                            URLDecoder.decode(section.replace("+", "%2B"), "UTF-8")
+                        }.getOrDefault(section).trim()
+                        if (decoded.isEmpty() || decoded == "." || decoded == ".." || decoded.contains('/')) {
+                            null
+                        } else {
+                            "settings/" + URLEncoder.encode(decoded, "UTF-8").replace("+", "%20")
+                        }
+                    }
+                }
+            }
+            "usage" -> if (tail.isEmpty()) "usage" else null
+            "host" -> if (tail.isEmpty()) "host" else null
+            "browser" -> if (tail.isEmpty()) "browser" else null
+            "worktrees" -> if (tail.isEmpty()) "worktrees" else null
+            "theme-workshop", "theme_workshop" -> if (tail.isEmpty()) "theme_workshop" else null
+            else -> null
+        }
     }
 
     fun isNewSession(uriStr: String?): Boolean {

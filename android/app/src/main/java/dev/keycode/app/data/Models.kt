@@ -944,6 +944,39 @@ data class PreviewPortsResponse(
     val servers: List<DiscoveredLocalServer> = emptyList(),
 )
 
+@Immutable
+@Serializable
+data class ParsedWebLink(
+    val text: String = "",
+    val url: String = "",
+)
+
+@Immutable
+@Serializable
+data class ParsedWebPage(
+    val url: String = "",
+    val finalUrl: String = "",
+    val title: String = "",
+    val siteName: String = "",
+    val description: String = "",
+    val author: String = "",
+    val publishedAt: String = "",
+    val imageUrl: String = "",
+    val lang: String = "",
+    val excerpt: String = "",
+    val markdown: String = "",
+    val headings: List<String> = emptyList(),
+    val links: List<ParsedWebLink> = emptyList(),
+    val charCount: Int = 0,
+    val wordCount: Int = 0,
+    val readingMinutes: Int = 1,
+    val truncated: Boolean = false,
+    val statusCode: Int = 200,
+    val contentType: String = "text/html",
+    val source: String = "server-fetch",
+    val fetchedAt: String = "",
+)
+
 @Serializable
 data class SettledAlertEvent(
     val threadId: String,

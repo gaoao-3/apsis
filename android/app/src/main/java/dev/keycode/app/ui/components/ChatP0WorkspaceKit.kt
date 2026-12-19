@@ -120,8 +120,34 @@ data class TurnChangedFile(
     val kind: String, // "EDIT" | "NEW"
 )
 
-private val HASH_LINE_RANGE_RE = Regex("^L?(\\d+)(?:-L?(\\d+))?$", RegexOption.IGNORE_CASE)
+private val HASH_LINE_RANGE_RE = Regex("^L?(\\d+)(?:C\\d+)?(?:-L?(\\d+)(?:C\\d+)?)?$", RegexOption.IGNORE_CASE)
+private val COLON_LINE_COL_RE = Regex("^(.*):(\\d+):(\\d+)$")
 private val COLON_LINE_RANGE_RE = Regex("^(.*):(\\d+)(?:-(\\d+))?$")
+private val WINDOWS_DRIVE_ABS_RE = Regex("^[A-Za-z]:/")
+private val WINDOWS_FILE_URI_LEADING_SLASH_RE = Regex("^/[A-Za-z]:/")
+private val BLOCKED_FILE_LINK_PREFIXES = listOf(
+    "http://",
+    "https://",
+    "mailto:",
+    "tel:",
+    "sms:",
+    "geo:",
+    "apsis://",
+    "keycode://",
+    "conversation://",
+    "javascript:",
+    "data:",
+    "blob:",
+    "about:",
+    "chrome:",
+    "content:",
+    "intent:",
+    "intent://",
+    "ftp://",
+    "ssh://",
+    "vscode://",
+    "view-source:",
+)
 private val FILE_EDIT_TOOL_NAMES = setOf(
     "edit_file",
     "write_file",
@@ -157,10 +183,7 @@ internal fun parseHostFileLink(
     val trimmed = rawUri.trim()
     if (trimmed.isEmpty()) return null
     val lower = trimmed.lowercase()
-    if (lower.startsWith("http://") || lower.startsWith("https://") ||
-        lower.startsWith("mailto:") || lower.startsWith("tel:") ||
-        lower.startsWith("apsis://") || lower.startsWith("keycode://")
-    ) {
+    if (BLOCKED_FILE_LINK_PREFIXES.any { lower.startsWith(it) }) {
         return null
     }
 
@@ -171,6 +194,9 @@ internal fun parseHostFileLink(
     val isFileScheme = lower.startsWith("file://")
     if (isFileScheme) {
         body = body.substring(7)
+        if (body.startsWith("localhost/", ignoreCase = true)) {
+            body = body.substring("localhost".length)
+        }
     }
 
     val hashIdx = body.indexOf('#')
@@ -183,13 +209,30 @@ internal fun parseHostFileLink(
         }
     }
 
-    val decoded = runCatching { URLDecoder.decode(body, "UTF-8") }.getOrDefault(body)
-    var cleanPath = decoded
+    val queryIdx = body.indexOf('?')
+    if (queryIdx >= 0) {
+        body = body.substring(0, queryIdx)
+    }
+
+    val decoded = runCatching { URLDecoder.decode(body.replace("+", "%2B"), "UTF-8") }.getOrDefault(body)
+    var cleanPath = decoded.replace('\\', '/').trim()
+    if (isFileScheme && WINDOWS_FILE_URI_LEADING_SLASH_RE.containsMatchIn(cleanPath)) {
+        cleanPath = cleanPath.substring(1)
+    }
     if (startLine == null) {
-        COLON_LINE_RANGE_RE.matchEntire(cleanPath)?.let { m ->
-            cleanPath = m.groupValues[1]
-            startLine = m.groupValues[2].toIntOrNull()?.coerceAtLeast(1)
-            endLine = m.groupValues[3].toIntOrNull()?.coerceAtLeast(startLine ?: 1) ?: startLine
+        val lineColMatch = COLON_LINE_COL_RE.matchEntire(cleanPath)
+        val lineRangeMatch = if (lineColMatch == null) COLON_LINE_RANGE_RE.matchEntire(cleanPath) else null
+        when {
+            lineColMatch != null && lineColMatch.groupValues[1].length > 1 -> {
+                cleanPath = lineColMatch.groupValues[1]
+                startLine = lineColMatch.groupValues[2].toIntOrNull()?.coerceAtLeast(1)
+                endLine = startLine
+            }
+            lineRangeMatch != null && lineRangeMatch.groupValues[1].length > 1 -> {
+                cleanPath = lineRangeMatch.groupValues[1]
+                startLine = lineRangeMatch.groupValues[2].toIntOrNull()?.coerceAtLeast(1)
+                endLine = lineRangeMatch.groupValues[3].toIntOrNull()?.coerceAtLeast(startLine ?: 1) ?: startLine
+            }
         }
     }
 
@@ -197,16 +240,17 @@ internal fun parseHostFileLink(
     if (cleanPath.isEmpty()) return null
 
     val normalizedRoot = workspaceRoot?.replace('\\', '/')?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+    val isWinRoot = normalizedRoot != null && WINDOWS_DRIVE_ABS_RE.containsMatchIn("$normalizedRoot/")
     val relPath = when {
-        normalizedRoot != null && cleanPath.startsWith("$normalizedRoot/") ->
-            cleanPath.removePrefix("$normalizedRoot/").trimStart('/')
-        cleanPath.startsWith("/") -> {
+        normalizedRoot != null && cleanPath.startsWith("$normalizedRoot/", ignoreCase = isWinRoot) ->
+            cleanPath.substring(normalizedRoot.length).trimStart('/')
+        cleanPath.startsWith("/") || WINDOWS_DRIVE_ABS_RE.containsMatchIn(cleanPath) -> {
             // 非当前工作区绝对路径不尝试强行读（防目录穿越）
             return null
         }
         else -> cleanPath.removePrefix("./").trimStart('/')
     }
-    if (relPath.isEmpty() || relPath.contains("..")) return null
+    if (relPath.isEmpty() || relPath.split('/').any { it == ".." }) return null
     return HostFileLinkTarget(relativePath = relPath, startLine = startLine, endLine = endLine)
 }
 
@@ -219,6 +263,7 @@ internal fun extractTurnChangedFiles(
 ): List<TurnChangedFile> {
     if (toolCalls.isEmpty()) return emptyList()
     val normalizedRoot = workspaceRoot?.replace('\\', '/')?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+    val isWinRoot = normalizedRoot != null && WINDOWS_DRIVE_ABS_RE.containsMatchIn("$normalizedRoot/")
     val byPath = LinkedHashMap<String, TurnChangedFile>()
 
     for (tc in toolCalls) {
@@ -228,12 +273,12 @@ internal fun extractTurnChangedFiles(
 
         val clean = rawPath.replace('\\', '/')
         val rel = when {
-            normalizedRoot != null && clean.startsWith("$normalizedRoot/") ->
-                clean.removePrefix("$normalizedRoot/").trimStart('/')
-            clean.startsWith("/") -> continue
+            normalizedRoot != null && clean.startsWith("$normalizedRoot/", ignoreCase = isWinRoot) ->
+                clean.substring(normalizedRoot.length).trimStart('/')
+            clean.startsWith("/") || WINDOWS_DRIVE_ABS_RE.containsMatchIn(clean) -> continue
             else -> clean.removePrefix("./").trimStart('/')
         }
-        if (rel.isEmpty() || rel.contains("..")) continue
+        if (rel.isEmpty() || rel.split('/').any { it == ".." }) continue
 
         val isNew = toolName in FILE_NEW_TOOL_NAMES && !byPath.containsKey(rel)
         val existing = byPath[rel]
@@ -273,7 +318,8 @@ private fun extractToolTargetPath(
     val summary = tc.argsSummary.trim()
     if (summary.isNotEmpty() && !summary.contains('\n')) {
         val cleanSummary = summary.replace('\\', '/')
-        if ((normalizedRoot != null && cleanSummary.startsWith("$normalizedRoot/")) ||
+        val isWinRoot = normalizedRoot != null && WINDOWS_DRIVE_ABS_RE.containsMatchIn("$normalizedRoot/")
+        if ((normalizedRoot != null && cleanSummary.startsWith("$normalizedRoot/", ignoreCase = isWinRoot)) ||
             (!cleanSummary.contains(' ') && cleanSummary.contains('/') && !cleanSummary.startsWith("http"))
         ) {
             return summary

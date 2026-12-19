@@ -25,11 +25,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -40,7 +38,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -59,6 +56,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -68,9 +66,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInBrowser
-import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.TabletAndroid
 import androidx.compose.material.icons.rounded.Terminal
@@ -88,7 +84,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -98,14 +93,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -113,24 +105,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.keycode.app.data.DiscoveredLocalServer
+import dev.keycode.app.data.ParsedWebPage
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.UUID
-import kotlin.math.roundToInt
+import kotlin.coroutines.resume
 
-enum class PreviewBrowserDisplayMode { HIDDEN, MINI_PIP, FULLSCREEN }
+enum class PreviewBrowserDisplayMode { HIDDEN, FULLSCREEN }
 
 internal enum class BrowserViewportPreset(val label: String, val desktopUa: Boolean, val zoomScale: Int) {
     MOBILE("自适应移动端", false, 100),
@@ -349,8 +342,8 @@ private class ApsisBrowserJsBridge(
 }
 
 /**
- * 线程级共享内置浏览器会话：在全屏工作台与可拖拽 PiP 悬浮小窗之间无缝共享同一个活 WebView，
- * 切换形态零重载，保留页面滚动、表单状态与 Console 捕获。
+ * 线程级共享内置浏览器会话：在隐藏与全屏工作台之间复用同一个活 WebView，
+ * 保留页面滚动、多标签状态与 Console 捕获。
  */
 @Stable
 class PreviewBrowserSessionState(
@@ -406,7 +399,7 @@ class PreviewBrowserSessionState(
         val s = wv.settings
         s.userAgentString = if (preset.desktopUa) DESKTOP_USER_AGENT else WebSettings.getDefaultUserAgent(appContext)
         s.useWideViewPort = true
-        s.loadWithOverviewMode = preset != BrowserViewportPreset.MOBILE || displayMode == PreviewBrowserDisplayMode.MINI_PIP
+        s.loadWithOverviewMode = preset != BrowserViewportPreset.MOBILE
         s.textZoom = (zoomPct * preset.zoomScale / 100).coerceIn(55, 160)
     }
 
@@ -426,6 +419,8 @@ class PreviewBrowserSessionState(
             settings.setSupportZoom(true)
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
+            settings.setSupportMultipleWindows(true)
+            settings.javaScriptCanOpenWindowsAutomatically = true
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
@@ -447,6 +442,39 @@ class PreviewBrowserSessionState(
             )
 
             webChromeClient = object : WebChromeClient() {
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message?,
+                ): Boolean {
+                    val wv = view ?: return false
+                    return attachWebViewWindowOpenRouter(wv, resultMsg) { rawUrl ->
+                        val lower = rawUrl.lowercase()
+                        when {
+                            lower.startsWith("http://") || lower.startsWith("https://") -> {
+                                openUrl(rawUrl, displayMode)
+                            }
+                            lower.startsWith("apsis://") || lower.startsWith("keycode://") -> {
+                                hideAndPause()
+                                dispatchAppDeepLinkToMainActivity(appContext, rawUrl)
+                            }
+                            lower.startsWith("intent:") -> {
+                                val fallback = parseAndroidIntentFallbackUrl(rawUrl)
+                                if (fallback != null) {
+                                    openUrl(fallback, displayMode)
+                                } else {
+                                    openExternalUriSafely(appContext, rawUrl)
+                                }
+                            }
+                            lower.startsWith("mailto:") || lower.startsWith("tel:") ||
+                                lower.startsWith("sms:") || lower.startsWith("geo:") -> {
+                                openExternalUriSafely(appContext, rawUrl)
+                            }
+                        }
+                    }
+                }
+
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     updateTab(tabId) { it.copy(progress = newProgress, loading = newProgress < 100) }
                 }
@@ -473,14 +501,36 @@ class PreviewBrowserSessionState(
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val url = request?.url?.toString() ?: return false
-                    if (url.startsWith("http://") || url.startsWith("https://")) {
+                    val url = request?.url?.toString()?.trim() ?: return false
+                    val lower = url.lowercase()
+                    if (lower == "about:blank") return false
+                    if (lower.startsWith("http://") || lower.startsWith("https://")) {
                         val mapped = toWebViewLoadUrl(url, daemonBaseUrlProvider(), accessTokenProvider())
                         if (mapped != url) {
                             view?.loadUrl(mapped)
                             return true
                         }
                         return false
+                    }
+                    if (lower.startsWith("apsis://") || lower.startsWith("keycode://")) {
+                        hideAndPause()
+                        dispatchAppDeepLinkToMainActivity(appContext, url)
+                        return true
+                    }
+                    if (lower.startsWith("intent:")) {
+                        val fallback = parseAndroidIntentFallbackUrl(url)
+                        if (fallback != null) {
+                            navigateTab(tabId, fallback)
+                        } else {
+                            openExternalUriSafely(appContext, url)
+                        }
+                        return true
+                    }
+                    if (lower.startsWith("mailto:") || lower.startsWith("tel:") ||
+                        lower.startsWith("sms:") || lower.startsWith("geo:")
+                    ) {
+                        openExternalUriSafely(appContext, url)
+                        return true
                     }
                     return true
                 }
@@ -592,30 +642,7 @@ class PreviewBrowserSessionState(
         wv.loadUrl(loadUrl)
     }
 
-    fun minimizeToMiniPlayer() {
-        pickerActive = false
-        pickedElement = null
-        displayMode = if (activeTab.displayUrl.isNotBlank()) {
-            PreviewBrowserDisplayMode.MINI_PIP
-        } else {
-            PreviewBrowserDisplayMode.HIDDEN
-        }
-        webViews[activeTab.id]?.let { applyViewportAndZoom(it, viewportPreset, textZoomPercent) }
-    }
-
-    fun expandToFullscreen() {
-        displayMode = PreviewBrowserDisplayMode.FULLSCREEN
-        webViews[activeTab.id]?.let { applyViewportAndZoom(it, viewportPreset, textZoomPercent) }
-    }
-
     fun hideAndPause() {
-        pickerActive = false
-        pickedElement = null
-        webViews[activeTab.id]?.stopLoading()
-        displayMode = PreviewBrowserDisplayMode.HIDDEN
-    }
-
-    fun closeMiniPlayer() {
         pickerActive = false
         pickedElement = null
         webViews[activeTab.id]?.stopLoading()
@@ -625,6 +652,18 @@ class PreviewBrowserSessionState(
     fun reloadActive() {
         webViews[activeTab.id]?.reload()
     }
+
+    suspend fun captureRenderedHtml(tabId: String = activeTab.id): String? =
+        withContext(Dispatchers.Main.immediate) {
+            val wv = webViews[tabId] ?: return@withContext null
+            suspendCancellableCoroutine { cont ->
+                wv.evaluateJavascript(WEBVIEW_CAPTURE_HTML_JS) { raw ->
+                    if (cont.isActive) {
+                        cont.resume(decodeEvaluateJavascriptString(raw))
+                    }
+                }
+            }
+        }
 
     fun removeHistory(url: String) {
         historyEntries = PreviewBrowserHistoryStore.remove(appContext, url)
@@ -700,184 +739,6 @@ fun rememberPreviewBrowserSession(
     return session
 }
 
-/**
- * 参考 t3code ThreadPreviewMiniPlayer：贴在聊天页角落的可拖拽悬浮预览小窗（PiP）。
- * 与全屏浏览器共享同一个活 WebView，边聊天边实时观察页面热更新，点一下即展开全屏。
- */
-@Composable
-fun PreviewMiniPlayerOverlay(
-    session: PreviewBrowserSessionState,
-    modifier: Modifier = Modifier,
-) {
-    if (session.displayMode != PreviewBrowserDisplayMode.MINI_PIP) return
-    val activeTab = session.activeTab
-    if (activeTab.displayUrl.isBlank()) return
-
-    val palette = LocalKeyCodePalette.current
-    val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    val monoFont = LocalCodeFontFamily.current
-
-    val pipWidthDp = 196.dp
-    val pipHeightDp = 252.dp
-
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val maxWpx = with(density) { maxWidth.toPx() }
-        val maxHpx = with(density) { maxHeight.toPx() }
-        val pipWpx = with(density) { pipWidthDp.toPx() }
-        val pipHpx = with(density) { pipHeightDp.toPx() }
-        val marginPx = with(density) { 10.dp.toPx() }
-        val topBoundPx = with(density) { 96.dp.toPx() }
-        val bottomReservePx = with(density) { 164.dp.toPx() }
-
-        var offsetX by remember(maxWpx) {
-            mutableFloatStateOf((maxWpx - pipWpx - marginPx).coerceAtLeast(marginPx))
-        }
-        var offsetY by remember(maxHpx) {
-            mutableFloatStateOf((maxHpx - pipHpx - bottomReservePx).coerceAtLeast(topBoundPx))
-        }
-
-        val headerLabel = remember(activeTab.displayUrl, activeTab.title) {
-            val shortUrl = activeTab.displayUrl
-                .removePrefix("https://")
-                .removePrefix("http://")
-                .trimEnd('/')
-            if (shortUrl.startsWith("localhost:")) shortUrl else activeTab.title.ifBlank { shortUrl }
-        }
-
-        Column(
-            modifier = Modifier
-                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                .width(pipWidthDp)
-                .height(pipHeightDp)
-                .shadow(12.dp, RoundedCornerShape(16.dp))
-                .clip(RoundedCornerShape(16.dp))
-                .background(palette.card)
-                .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
-        ) {
-            // Draggable PiP Titlebar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(30.dp)
-                    .background(palette.cardAlt)
-                    .pointerInput(maxWpx, maxHpx) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            val maxX = (maxWpx - pipWpx - marginPx).coerceAtLeast(marginPx)
-                            val maxY = (maxHpx - pipHpx - marginPx).coerceAtLeast(topBoundPx)
-                            offsetX = (offsetX + dragAmount.x).coerceIn(marginPx, maxX)
-                            offsetY = (offsetY + dragAmount.y).coerceIn(topBoundPx, maxY)
-                        }
-                    }
-                    .padding(horizontal = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(if (activeTab.loading) palette.warning else palette.success),
-                )
-                Text(
-                    text = headerLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = monoFont,
-                        fontSize = 10.sp,
-                    ),
-                    color = palette.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            session.expandToFullscreen()
-                        },
-                )
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "刷新小窗",
-                    tint = palette.foreground,
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            session.reloadActive()
-                        },
-                )
-                Icon(
-                    imageVector = Icons.Rounded.OpenInFull,
-                    contentDescription = "展开全屏",
-                    tint = palette.foreground,
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            session.expandToFullscreen()
-                        },
-                )
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "关闭小窗",
-                    tint = palette.mutedText,
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            session.closeMiniPlayer()
-                        },
-                )
-            }
-
-            if (activeTab.loading && activeTab.progress in 1..99) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(palette.separator.copy(alpha = 0.3f)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(activeTab.progress / 100f)
-                            .fillMaxHeight()
-                            .background(palette.accent),
-                    )
-                }
-            }
-
-            // Live shared WebView viewport inside PiP
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                            )
-                        }
-                    },
-                    update = { container ->
-                        val targetWv = session.obtainWebView(activeTab.id)
-                        if (container.childCount != 1 || container.getChildAt(0) !== targetWv) {
-                            container.removeAllViews()
-                            (targetWv.parent as? ViewGroup)?.removeView(targetWv)
-                            container.addView(targetWv)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PreviewBrowserDialog(
@@ -887,6 +748,8 @@ fun PreviewBrowserDialog(
     onFetchLocalServers: suspend () -> List<DiscoveredLocalServer>,
     onSendToAgent: (String) -> Unit,
     onAttachScreenshot: suspend (fileName: String, base64Png: String, pageUrl: String) -> Result<Unit>,
+    onParseWebPage: (suspend (url: String, renderedHtml: String?) -> Result<ParsedWebPage>)? = null,
+    onAttachParsedWebPage: (suspend (ParsedWebPage) -> Result<Unit>)? = null,
 ) {
     if (session.displayMode != PreviewBrowserDisplayMode.FULLSCREEN) return
 
@@ -907,6 +770,38 @@ fun PreviewBrowserDialog(
     var showConsoleDrawer by remember { mutableStateOf(false) }
     var consoleErrorsOnly by remember { mutableStateOf(false) }
     var capturingScreenshot by remember { mutableStateOf(false) }
+    var showWebParser by remember { mutableStateOf(false) }
+    var parsingPage by remember { mutableStateOf(false) }
+    var parsedPage by remember { mutableStateOf<ParsedWebPage?>(null) }
+    var parseError by remember { mutableStateOf<String?>(null) }
+    var parseTargetUrl by remember { mutableStateOf("") }
+
+    fun triggerParseCurrentPage() {
+        val parser = onParseWebPage
+        val url = activeTab.displayUrl.trim()
+        if (parser == null || url.isBlank()) {
+            Toast.makeText(context, "请先打开一个网页再解析正文", Toast.LENGTH_SHORT).show()
+            return
+        }
+        parseTargetUrl = url
+        showWebParser = true
+        parsingPage = true
+        parsedPage = null
+        parseError = null
+        scope.launch {
+            val renderedHtml = runCatching { session.captureRenderedHtml(activeTab.id) }.getOrNull()
+            parser(url, renderedHtml)
+                .onSuccess { res ->
+                    parsedPage = res
+                    parseError = null
+                }
+                .onFailure { err ->
+                    parsedPage = null
+                    parseError = err.message ?: "网页解析失败"
+                }
+            parsingPage = false
+        }
+    }
 
     var localServers by remember { mutableStateOf<List<DiscoveredLocalServer>>(emptyList()) }
     var loadingServers by remember { mutableStateOf(false) }
@@ -960,7 +855,7 @@ fun PreviewBrowserDialog(
                 onAttachScreenshot(fileName, b64, activeTab.displayUrl)
                     .onSuccess {
                         Toast.makeText(context, "已附加网页截图到聊天输入框", Toast.LENGTH_SHORT).show()
-                        session.minimizeToMiniPlayer()
+                        session.hideAndPause()
                     }
                     .onFailure { err ->
                         Toast.makeText(context, err.message ?: "截图上传失败", Toast.LENGTH_SHORT).show()
@@ -1103,34 +998,6 @@ fun PreviewBrowserDialog(
                     }
                 }
 
-                // Minimize to Draggable PiP MiniPlayer (t3code style)
-                if (activeTab.displayUrl.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.accentSoft)
-                            .border(
-                                0.6.dp,
-                                palette.accent.copy(alpha = 0.45f),
-                                RoundedCornerShape(8.dp),
-                            )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                keyboardController?.hide()
-                                session.minimizeToMiniPlayer()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PictureInPictureAlt,
-                            contentDescription = "缩为悬浮小窗",
-                            tint = palette.accent,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                }
-
                 Box(
                     modifier = Modifier
                         .size(28.dp)
@@ -1267,15 +1134,14 @@ fun PreviewBrowserDialog(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("缩为悬浮小窗（PiP）") },
-                            enabled = activeTab.displayUrl.isNotBlank(),
+                            text = { Text("解析当前网页（提取正文给 AI）") },
+                            enabled = activeTab.displayUrl.isNotBlank() && onParseWebPage != null,
                             leadingIcon = {
-                                Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Article, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
                             onClick = {
                                 showMoreMenu = false
-                                keyboardController?.hide()
-                                session.minimizeToMiniPlayer()
+                                triggerParseCurrentPage()
                             },
                         )
                         HorizontalDivider()
@@ -1333,9 +1199,7 @@ fun PreviewBrowserDialog(
                             onClick = {
                                 showMoreMenu = false
                                 val target = toWebViewLoadUrl(activeTab.displayUrl, daemonBaseUrl, accessToken)
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
-                                }
+                                openExternalUriSafely(context, target, "无法唤起系统浏览器")
                             },
                         )
                     }
@@ -1500,7 +1364,7 @@ fun PreviewBrowserDialog(
                                         session.pickedElement = null
                                         onSendToAgent(prompt)
                                         Toast.makeText(context, "已填入元素上下文到输入框", Toast.LENGTH_SHORT).show()
-                                        session.minimizeToMiniPlayer()
+                                        session.hideAndPause()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 7.dp),
                             ) {
@@ -1588,7 +1452,7 @@ fun PreviewBrowserDialog(
                                         showConsoleDrawer = false
                                         onSendToAgent(prompt)
                                         Toast.makeText(context, "已填入控制台日志到输入框", Toast.LENGTH_SHORT).show()
-                                        session.minimizeToMiniPlayer()
+                                        session.hideAndPause()
                                     },
                                 )
                             }
@@ -1654,7 +1518,7 @@ fun PreviewBrowserDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.card)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = 6.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1683,6 +1547,18 @@ fun PreviewBrowserDialog(
                         }
                     },
                 )
+                if (onParseWebPage != null) {
+                    BrowserDockAction(
+                        icon = Icons.Rounded.Article,
+                        label = if (parsingPage) "解析中" else "解析",
+                        active = showWebParser,
+                        palette = palette,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            triggerParseCurrentPage()
+                        },
+                    )
+                }
                 BrowserDockAction(
                     icon = Icons.Rounded.CameraAlt,
                     label = if (capturingScreenshot) "截图中…" else "截图发AI",
@@ -1710,6 +1586,29 @@ fun PreviewBrowserDialog(
                 )
             }
         }
+    }
+
+    if (showWebParser) {
+        WebPageParserDialog(
+            targetUrl = parseTargetUrl,
+            loading = parsingPage,
+            page = parsedPage,
+            errorMessage = parseError,
+            onDismiss = { showWebParser = false },
+            onRetry = { triggerParseCurrentPage() },
+            onAttachMarkdown = onAttachParsedWebPage?.let { attach ->
+                { page ->
+                    attach(page).onSuccess {
+                        session.hideAndPause()
+                    }
+                }
+            },
+            onInsertToComposer = { page ->
+                onSendToAgent(buildParsedWebInlinePrompt(page))
+                Toast.makeText(context, "已填入网页正文到输入框", Toast.LENGTH_SHORT).show()
+                session.hideAndPause()
+            },
+        )
     }
 }
 
@@ -2000,9 +1899,9 @@ private fun BrowserDockAction(
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) palette.accentSoft else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Box {
             Icon(
@@ -2026,7 +1925,7 @@ private fun BrowserDockAction(
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
                 fontFamily = monoFont,
-                fontSize = 11.sp,
+                fontSize = 10.5.sp,
             ),
             color = when {
                 active -> palette.accent

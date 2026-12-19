@@ -1211,11 +1211,11 @@ private fun AntigravityManagedAuthDialog(
                                     Toast.makeText(context, "登录链接未通过安全域名校验，已拒绝打开", Toast.LENGTH_SHORT).show()
                                     return@Button
                                 }
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
-                                }.onFailure {
-                                    Toast.makeText(context, "无法拉起浏览器，请复制链接打开", Toast.LENGTH_SHORT).show()
-                                }
+                                dev.keycode.app.ui.components.openExternalUriSafely(
+                                    context,
+                                    parsed.toString(),
+                                    "无法拉起浏览器，请复制链接打开",
+                                )
                             },
                             modifier = Modifier.weight(1f),
                         ) {

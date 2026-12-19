@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +80,7 @@ fun MessageQuickMenu(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
     var expanded by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
 
@@ -86,10 +88,11 @@ fun MessageQuickMenu(
     val menuWidthPx = with(density) { (CELL_WIDTH * cells + MENU_H_PADDING * 2).roundToPx() }
     val menuHeightPx = with(density) { (if (expanded) 168.dp else 84.dp).toPx() }
     val gapPx = with(density) { 8.dp.toPx() }
-    // 水平以手指为中心、垂直压在手指上方；贴边时只夹紧到 8dp 安全距离。
+    val maxX = (screenWidthPx - menuWidthPx - gapPx).coerceAtLeast(gapPx)
+    // 水平以手指为中心并同时夹紧左右边界；垂直压在手指上方。
     val offset =
         IntOffset(
-            x = (anchor.x - menuWidthPx / 2f).coerceAtLeast(gapPx).roundToInt(),
+            x = (anchor.x - menuWidthPx / 2f).coerceIn(gapPx, maxX).roundToInt(),
             y = (anchor.y - menuHeightPx - gapPx).coerceAtLeast(gapPx).roundToInt(),
         )
 

@@ -198,8 +198,12 @@ import dev.keycode.app.ui.components.OfflineOutboxStrip
 import dev.keycode.app.ui.components.QueuedMessagesStrip
 import dev.keycode.app.ui.components.PreviewBrowserDialog
 import dev.keycode.app.ui.components.PreviewBrowserDisplayMode
-import dev.keycode.app.ui.components.PreviewMiniPlayerOverlay
-import dev.keycode.app.ui.components.extractLocalPreviewUrls
+import dev.keycode.app.ui.components.WebPageParserDialog
+import dev.keycode.app.ui.components.WebParseUrlDialog
+import dev.keycode.app.ui.components.buildParsedWebAttachmentFileName
+import dev.keycode.app.ui.components.buildParsedWebInlinePrompt
+import dev.keycode.app.ui.components.buildParsedWebMarkdownDocument
+import dev.keycode.app.ui.components.parseSlashParseCommandUrl
 import dev.keycode.app.ui.components.rememberPreviewBrowserSession
 import dev.keycode.app.ui.components.ConversationScrollbar
 import dev.keycode.app.ui.components.GlassActionButton
@@ -313,6 +317,59 @@ fun ChatScreen(
     var artifactsLoading by remember { mutableStateOf(false) }
     var quickPreviewFile by remember { mutableStateOf<HostFileLinkTarget?>(null) }
     var quoteSourceMarkdown by remember { mutableStateOf<String?>(null) }
+    var showWebParseUrlDialog by remember { mutableStateOf(false) }
+    var webParseUrlPrefill by remember { mutableStateOf("") }
+    var webParseActiveUrl by remember { mutableStateOf<String?>(null) }
+    var webParseLoading by remember { mutableStateOf(false) }
+    var webParseResult by remember { mutableStateOf<dev.keycode.app.data.ParsedWebPage?>(null) }
+    var webParseError by remember { mutableStateOf<String?>(null) }
+
+    fun launchWebParse(url: String, renderedHtml: String? = null) {
+        val creds = store.currentCreds()
+        if (creds == null) {
+            Toast.makeText(context, "尚未连接主机", Toast.LENGTH_SHORT).show()
+            return
+        }
+        webParseActiveUrl = url
+        webParseLoading = true
+        webParseResult = null
+        webParseError = null
+        scope.launch {
+            runCatching { store.api.parseWebPage(creds, url, renderedHtml) }
+                .onSuccess { res ->
+                    webParseResult = res
+                    webParseError = null
+                }
+                .onFailure { err ->
+                    webParseResult = null
+                    webParseError = err.message ?: "网页解析失败"
+                }
+            webParseLoading = false
+        }
+    }
+
+    suspend fun attachParsedWebPage(page: dev.keycode.app.data.ParsedWebPage): Result<Unit> {
+        val activeCreds = store.currentCreds()
+            ?: return Result.failure(IllegalStateException("尚未连接主机"))
+        return runCatching {
+            val fileName = buildParsedWebAttachmentFileName(page)
+            val b64 = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                android.util.Base64.encodeToString(
+                    buildParsedWebMarkdownDocument(page).toByteArray(Charsets.UTF_8),
+                    android.util.Base64.NO_WRAP,
+                )
+            }
+            val uploaded = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                store.api.uploadAttachment(activeCreds, fileName, "text/markdown", b64)
+            }
+            pendingAttachments.add(uploaded)
+            if (inputText.value.isBlank()) {
+                val titleLabel = page.title.ifBlank { page.siteName.ifBlank { "网页文档" } }
+                inputText.value = "请阅读并分析这篇解析后的网页内容（$titleLabel）："
+            }
+            Toast.makeText(context, "已附加网页 Markdown 到输入框", Toast.LENGTH_SHORT).show()
+        }
+    }
     var showPromptStashSheet by remember { mutableStateOf(false) }
     var stashedDrafts by remember { mutableStateOf(PromptStashStore.loadStashed(context)) }
     var sentHistory by remember { mutableStateOf(PromptStashStore.loadHistory(context)) }
@@ -741,63 +798,44 @@ fun ChatScreen(
         )
     }
 
-    val systemUriHandler = LocalUriHandler.current
-    val inAppUriHandler = remember(systemUriHandler, browserSession, workspaceCwd) {
+    val inAppUriHandler = remember(browserSession, workspaceCwd, context, onOpenThread, onReturnHome, onBack, store) {
         object : UriHandler {
             override fun openUri(uri: String) {
-                val trimmed = uri.trim()
-                val fileTarget = parseHostFileLink(trimmed, workspaceCwd)
-                if (fileTarget != null) {
-                    quickPreviewFile = fileTarget
-                } else if (trimmed.startsWith("http://", ignoreCase = true) ||
-                    trimmed.startsWith("https://", ignoreCase = true)
-                ) {
-                    browserSession.openUrl(trimmed, PreviewBrowserDisplayMode.FULLSCREEN)
-                } else {
-                    systemUriHandler.openUri(trimmed)
+                when (val action = dev.keycode.app.ui.components.classifyInAppLink(uri, workspaceCwd)) {
+                    is dev.keycode.app.ui.components.InAppLinkAction.OpenArtifact -> {
+                        openArtifactId = action.artifactId
+                    }
+                    is dev.keycode.app.ui.components.InAppLinkAction.OpenThread -> {
+                        if (onOpenThread != null) {
+                            onOpenThread(action.threadId)
+                        } else {
+                            store.requestOpenThreadInShell(action.threadId)
+                            onBack()
+                        }
+                    }
+                    dev.keycode.app.ui.components.InAppLinkAction.OpenNewSession -> {
+                        store.requestOpenNewSessionInShell()
+                        (onReturnHome ?: onBack)()
+                    }
+                    is dev.keycode.app.ui.components.InAppLinkAction.OpenThemeDeepLink -> {
+                        dev.keycode.app.ui.components.dispatchAppDeepLinkToMainActivity(context, action.rawUri)
+                    }
+                    is dev.keycode.app.ui.components.InAppLinkAction.OpenAppDeepLink -> {
+                        dev.keycode.app.ui.components.dispatchAppDeepLinkToMainActivity(context, action.rawUri)
+                    }
+                    is dev.keycode.app.ui.components.InAppLinkAction.OpenHostFile -> {
+                        quickPreviewFile = action.target
+                    }
+                    is dev.keycode.app.ui.components.InAppLinkAction.OpenWebUrl -> {
+                        browserSession.openUrl(action.url, PreviewBrowserDisplayMode.FULLSCREEN)
+                    }
+                    is dev.keycode.app.ui.components.InAppLinkAction.OpenExternalSystem -> {
+                        dev.keycode.app.ui.components.openExternalUriSafely(context, action.uri)
+                    }
+                    is dev.keycode.app.ui.components.InAppLinkAction.Blocked -> {
+                        Toast.makeText(context, action.reason, Toast.LENGTH_SHORT).show()
+                    }
                 }
-            }
-        }
-    }
-
-    // 参考 t3code agentOpenedPreviews：首次进入历史会话时只记录已有链接不打扰；
-    // 回合运行中或新消息出现新的本机 localhost:xxxx 服务链接时，自动弹出可拖拽悬浮小窗（PiP）。
-    val seenAutoPreviewUrls = remember(threadId) { LinkedHashSet<String>() }
-    var seededAutoPreviewUrls by remember(threadId) { mutableStateOf(false) }
-    LaunchedEffect(threadId, detail?.messages?.size, liveStream?.text, liveStream?.toolCalls) {
-        val allMsgs = detail?.messages ?: return@LaunchedEffect
-        val liveTexts = buildList {
-            liveStream?.text?.let { add(it) }
-            liveStream?.toolCalls?.forEach { tc ->
-                tc.resultText?.let { add(it) }
-            }
-        }
-        if (!seededAutoPreviewUrls) {
-            allMsgs.forEach { m ->
-                extractLocalPreviewUrls(m.text).forEach { seenAutoPreviewUrls.add(it) }
-                m.toolCalls.forEach { tc ->
-                    tc.resultText?.let { extractLocalPreviewUrls(it).forEach { u -> seenAutoPreviewUrls.add(u) } }
-                }
-            }
-            liveTexts.forEach { t -> extractLocalPreviewUrls(t).forEach { seenAutoPreviewUrls.add(it) } }
-            seededAutoPreviewUrls = true
-            return@LaunchedEffect
-        }
-        val candidateTexts = buildList {
-            allMsgs.lastOrNull { it.role == "assistant" }?.let { last ->
-                add(last.text)
-                last.toolCalls.forEach { tc -> tc.resultText?.let { add(it) } }
-            }
-            addAll(liveTexts)
-        }
-        val freshUrl = candidateTexts
-            .asSequence()
-            .flatMap { extractLocalPreviewUrls(it).asSequence() }
-            .firstOrNull { it !in seenAutoPreviewUrls }
-        if (freshUrl != null) {
-            seenAutoPreviewUrls.add(freshUrl)
-            if (browserSession.displayMode == PreviewBrowserDisplayMode.HIDDEN) {
-                browserSession.openUrl(freshUrl, PreviewBrowserDisplayMode.MINI_PIP)
             }
         }
     }
@@ -1211,6 +1249,9 @@ fun ChatScreen(
                                     onOpenArtifact = { id -> openArtifactId = id },
                                     onPreviewAttachment = { att -> previewingAttachment = att },
                                     onQuoteText = { md -> quoteSourceMarkdown = md },
+                                    onInsertToInput = { text ->
+                                        inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
+                                    },
                                 )
                             }
 
@@ -1228,6 +1269,9 @@ fun ChatScreen(
                                     onOpenArtifact = { id -> openArtifactId = id },
                                     onPreviewAttachment = { att -> previewingAttachment = att },
                                     onQuoteText = { md -> quoteSourceMarkdown = md },
+                                    onInsertToInput = { text ->
+                                        inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
+                                    },
                                 )
                             }
 
@@ -1248,6 +1292,9 @@ fun ChatScreen(
                                     onOpenGitDiff = { onOpenGit(threadId) },
                                     onOpenCheckpoints = { showCheckpointsSheet = true },
                                     onQuoteText = { md -> quoteSourceMarkdown = md },
+                                    onInsertToInput = { text ->
+                                        inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
+                                    },
                                     onForkFromMessage = { msgId, preview -> forkTarget = msgId to preview },
                                 )
                             }
@@ -1685,7 +1732,6 @@ fun ChatScreen(
                                 expanded = showWorkspaceMenu,
                                 dark = dark,
                                 hasArtifacts = workspaceArtifacts.isNotEmpty(),
-                                isMiniPipActive = browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP,
                                 onToggle = { showWorkspaceMenu = !showWorkspaceMenu },
                                 shape = topBarOrbShape,
                             )
@@ -2367,6 +2413,22 @@ fun ChatScreen(
                             }
                             return@ThreeTierComposer
                         }
+                        if (outgoing == "/parse") {
+                            inputText.value = ""
+                            webParseUrlPrefill = ""
+                            showWebParseUrlDialog = true
+                            return@ThreeTierComposer
+                        }
+                        if (outgoing.startsWith("/parse ") || outgoing.startsWith("/parse\n")) {
+                            val parsedTarget = parseSlashParseCommandUrl(outgoing)
+                            if (parsedTarget != null) {
+                                inputText.value = ""
+                                launchWebParse(parsedTarget)
+                            } else {
+                                Toast.makeText(context, "请输入有效链接，例如：/parse https://example.com", Toast.LENGTH_SHORT).show()
+                            }
+                            return@ThreeTierComposer
+                        }
 
                         inputText.value = ""
                         pendingAttachments.clear()
@@ -2448,6 +2510,10 @@ fun ChatScreen(
                         sentHistory = PromptStashStore.loadHistory(context)
                         showPromptStashSheet = true
                     },
+                    onOpenWebParse = { prefill ->
+                        webParseUrlPrefill = prefill.orEmpty()
+                        showWebParseUrlDialog = true
+                    },
                 )
                 }
             }
@@ -2459,7 +2525,6 @@ fun ChatScreen(
                 dark = chromeDark,
                 artifactCount = workspaceArtifacts.size,
                 shortBranch = thread?.branch?.takeIf { it.isNotBlank() && it.length <= 14 },
-                isMiniPipActive = browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP,
                 isAgyThread = isAgyThread,
                 isWorktreeThread = thread?.worktreePath != null,
                 onWorktreeAction = {
@@ -2482,11 +2547,7 @@ fun ChatScreen(
                 onOpenGit = { onOpenGit(threadId) },
                 onOpenTerminal = { showBashSheet = true },
                 onOpenBrowser = {
-                    if (browserSession.displayMode == PreviewBrowserDisplayMode.MINI_PIP) {
-                        browserSession.expandToFullscreen()
-                    } else {
-                        browserSession.openStartPage()
-                    }
+                    browserSession.openStartPage()
                 },
                 onOpenCheckpoints = { showCheckpointsSheet = true },
                 onForkThread = { forkTarget = null to "" },
@@ -2494,9 +2555,6 @@ fun ChatScreen(
                 onReturnHome = { (onReturnHome ?: onBack)() },
             )
         }
-
-        // t3code 同款可拖拽画中画悬浮预览小窗（与全屏内置浏览器共享同一个活 WebView）
-        PreviewMiniPlayerOverlay(session = browserSession)
     }
 
 
@@ -2713,7 +2771,7 @@ fun ChatScreen(
                 inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n$snippet"
             },
             onOpenUrl = { url ->
-                browserSession.openUrl(url, PreviewBrowserDisplayMode.MINI_PIP)
+                browserSession.openUrl(url, PreviewBrowserDisplayMode.FULLSCREEN)
             },
             onLoadProjectActions = {
                 val creds = store.currentCreds() ?: return@QuickBashSheet emptyList()
@@ -2769,6 +2827,50 @@ fun ChatScreen(
                         inputText.value = "请查看这张浏览器截图（$pageUrl）："
                     }
                 }
+            },
+            onParseWebPage = { url, renderedHtml ->
+                val activeCreds = store.currentCreds()
+                    ?: return@PreviewBrowserDialog Result.failure(IllegalStateException("尚未连接主机"))
+                runCatching { store.api.parseWebPage(activeCreds, url, renderedHtml) }
+            },
+            onAttachParsedWebPage = { page ->
+                attachParsedWebPage(page)
+            },
+        )
+    }
+
+    if (showWebParseUrlDialog) {
+        WebParseUrlDialog(
+            initialUrl = webParseUrlPrefill,
+            onDismiss = { showWebParseUrlDialog = false },
+            onSubmit = { targetUrl ->
+                showWebParseUrlDialog = false
+                launchWebParse(targetUrl)
+            },
+        )
+    }
+
+    webParseActiveUrl?.let { targetUrl ->
+        WebPageParserDialog(
+            targetUrl = targetUrl,
+            loading = webParseLoading,
+            page = webParseResult,
+            errorMessage = webParseError,
+            onDismiss = {
+                webParseActiveUrl = null
+                webParseLoading = false
+                webParseResult = null
+                webParseError = null
+            },
+            onRetry = { launchWebParse(targetUrl) },
+            onOpenInBrowser = { url ->
+                browserSession.openUrl(url, PreviewBrowserDisplayMode.FULLSCREEN)
+            },
+            onAttachMarkdown = { page -> attachParsedWebPage(page) },
+            onInsertToComposer = { page ->
+                val snippet = buildParsedWebInlinePrompt(page)
+                inputText.value = if (inputText.value.isBlank()) snippet else "${inputText.value}\n\n$snippet"
+                Toast.makeText(context, "已填入网页正文到输入框", Toast.LENGTH_SHORT).show()
             },
         )
     }

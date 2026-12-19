@@ -173,6 +173,19 @@ class MarkdownAndSyntaxTest {
     }
 
     @Test
+    fun `renderInline preserves balanced parens and routes bare apsis artifact and file urls`() {
+        val md = "见 https://en.wikipedia.org/wiki/Kotlin_(programming_language)。还有 apsis://artifact/art_bare01 和 file:///home/u/repo/a.kt#L9"
+        val para = splitBlocks(md).filterIsInstance<MdBlock.Paragraph>().single()
+        val opened = mutableListOf<String>()
+        val annotated = renderInline(para.inline, inlineColors) { opened.add(it) }
+        val links = annotated.getLinkAnnotations(0, annotated.length)
+
+        assertTrue(links.any { it.item.toString().contains("https://en.wikipedia.org/wiki/Kotlin_(programming_language)") })
+        assertTrue(links.any { it.item.toString().contains("artifact:art_bare01") })
+        assertTrue(links.any { it.item.toString().contains("file:///home/u/repo/a.kt#L9") })
+    }
+
+    @Test
     fun `highlightCode colors kotlin diff and returns null for unknown language`() {
         val kt = highlightCode("kotlin", "fun greet(name: String) = \"hi\" // ok", highlightColors)
         assertNotNull(kt)
@@ -204,5 +217,72 @@ class MarkdownAndSyntaxTest {
         val md = formatTableAsMarkdown(headers, rows)
         assertTrue(md.contains("""正常 \| 已上线"""))
         assertTrue(md.contains("| 2 | 短 |  |"))
+    }
+
+    @Test
+    fun `splitBlocks handles inline html, callouts, and list continuation paragraphs`() {
+        val md =
+            """
+            按 <kbd>Ctrl+C</kbd> 中断，<b>加粗</b> <u>下划线</u> <mark>高亮</mark> 第一行<br/>第二行。
+
+            > [!WARNING]
+            > 注意 **参数** 校验。
+
+            > [!NOTE]
+            > 补充说明。
+
+            - 第一项
+
+              第一项的续段文本。
+            """.trimIndent()
+
+        val blocks = splitBlocks(md)
+        val para = blocks.filterIsInstance<MdBlock.Paragraph>().first()
+        assertTrue(para.inline.any { it is MdInline.CodeSpan && it.text == "Ctrl+C" })
+        assertTrue(para.inline.any { it is MdInline.Strong })
+        assertTrue(para.inline.any { it is MdInline.Underline })
+        assertTrue(para.inline.any { it is MdInline.Mark })
+        assertTrue(para.inline.any { it === MdInline.LineBreak })
+
+        val quotes = blocks.filterIsInstance<MdBlock.QuoteBlock>()
+        assertEquals(2, quotes.size)
+        assertEquals(MdCalloutKind.WARNING, quotes[0].callout)
+        assertEquals(MdCalloutKind.NOTE, quotes[1].callout)
+        assertFalse(quotes[0].blocks.toString().contains("[!WARNING]"))
+
+        val listItems = blocks.filterIsInstance<MdBlock.ListItemBlock>()
+        assertEquals(2, listItems.size)
+        assertFalse(listItems[0].isContinuation)
+        assertTrue(listItems[1].isContinuation)
+        assertEquals("", listItems[1].marker)
+    }
+
+    @Test
+    fun `table alignments, width expansion, markdown alignment markers, and tsv export work`() {
+        val md =
+            """
+            | 名称 | 数量 | 占比 |
+            | :--- | :---: | ---: |
+            | A | 10 | 20% |
+            """.trimIndent()
+        val table = splitBlocks(md).filterIsInstance<MdBlock.TableBlock>().single()
+        assertEquals(listOf(MdTableAlign.LEFT, MdTableAlign.CENTER, MdTableAlign.RIGHT), table.alignments)
+
+        val expanded = computeExpandedTableColumnWidthsDp(listOf(80, 80), 320)
+        assertEquals(319, expanded.sum())
+        assertTrue(computeExpandedTableColumnWidthsDp(listOf(200, 200), 320) == listOf(200, 200))
+
+        val exportedMd = formatTableAsMarkdown(
+            listOf("名称", "数量", "占比"),
+            listOf(listOf("A", "10", "20%")),
+            table.alignments,
+        )
+        assertTrue(exportedMd.contains("| :--- | :---: | ---: |"))
+
+        val tsv = formatTableAsTsv(
+            listOf("名称", "说明"),
+            listOf(listOf("A", "第一行\n第二行\t列")),
+        )
+        assertEquals("名称\t说明\nA\t第一行 第二行 列", tsv)
     }
 }

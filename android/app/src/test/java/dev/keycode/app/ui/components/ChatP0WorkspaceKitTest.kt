@@ -24,6 +24,45 @@ class ChatP0WorkspaceKitTest {
     }
 
     @Test
+    fun parsesWindowsFileLinksLocalhostPlusColonLineAndRejectsExternalDrives() {
+        val winRoot = "C:\\Users\\demo\\Projects\\apsis"
+        assertEquals(
+            HostFileLinkTarget("daemon/src/db.ts", 10, 20),
+            parseHostFileLink("file:///C:/Users/demo/Projects/apsis/daemon/src/db.ts#L10C5-L20C8", winRoot),
+        )
+        assertEquals(
+            HostFileLinkTarget("android/Main+Helper.kt", 42, 42),
+            parseHostFileLink("file://localhost/c:/Users/demo/Projects/apsis/android/Main+Helper.kt:42:10?raw=1", winRoot),
+        )
+        assertEquals(
+            HostFileLinkTarget("docs/foo..bar.md", null, null),
+            parseHostFileLink("./docs/foo..bar.md", winRoot),
+        )
+        assertNull(parseHostFileLink("file:///D:/other/secret.kt", winRoot))
+        assertNull(parseHostFileLink("D:\\other\\secret.kt", winRoot))
+        assertNull(parseHostFileLink("javascript:alert(1)", winRoot))
+        assertNull(parseHostFileLink("conversation://abc-123", winRoot))
+
+        val tools = listOf(
+            ToolCallRecord(
+                toolCallId = "w1",
+                toolName = "edit_file",
+                argsJson = """{"Path":"c:\\Users\\demo\\Projects\\apsis\\daemon\\src\\platform.ts"}""",
+                status = "completed",
+            ),
+            ToolCallRecord(
+                toolCallId = "w2",
+                toolName = "edit_file",
+                argsJson = """{"Path":"D:\\outside\\secret.ts"}""",
+                status = "completed",
+            ),
+        )
+        val changed = extractTurnChangedFiles(tools, winRoot)
+        assertEquals(1, changed.size)
+        assertEquals("daemon/src/platform.ts", changed[0].relativePath)
+    }
+
+    @Test
     fun extractsUniqueTurnChangedFilesFromToolCalls() {
         val root = "/home/hina/数据盘/projects/keycode"
         val tools = listOf(

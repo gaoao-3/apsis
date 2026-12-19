@@ -218,10 +218,11 @@ function splitCmdTokens(line: string): string[] {
 
 function expandCmdDirVars(raw: string, shimDir: string): string {
   const dirNoTrail = shimDir.replace(/[\\/]+$/, "");
-  const dirWithTrail = `${dirNoTrail}\\`;
-  return raw
+  const dirWithTrail = `${dirNoTrail}${path.sep}`;
+  const expanded = raw
     .replace(/%~dp0/gi, dirWithTrail)
     .replace(/%dp0%/gi, dirNoTrail);
+  return path.sep === "/" ? expanded.replace(/\\/g, "/") : expanded;
 }
 
 function pickNodeExecutable(shimDir: string, explicitToken?: string): string {
@@ -416,7 +417,7 @@ export function resolveCommandShell(
   if (platform === "win32") {
     const override = env.APSIS_SHELL?.trim() || env.KEYCODE_SHELL?.trim();
     const comSpec = override || env.ComSpec?.trim() || env.COMSPEC?.trim() || "cmd.exe";
-    const base = path.basename(comSpec).toLowerCase();
+    const base = path.win32.basename(comSpec).toLowerCase();
     if (base === "pwsh.exe" || base === "pwsh" || base === "powershell.exe" || base === "powershell") {
       return {
         command: comSpec,
@@ -456,7 +457,7 @@ export function resolveInteractiveShell(options?: {
     const override = env.APSIS_TERMINAL_SHELL?.trim() || env.KEYCODE_TERMINAL_SHELL?.trim();
     if (override) {
       const resolvedOverride = resolveExecutablePath(override, { env, platform }) ?? override;
-      const base = path.basename(resolvedOverride).toLowerCase();
+      const base = path.win32.basename(resolvedOverride).toLowerCase();
       if (base === "cmd.exe" || base === "cmd") {
         return { executable: resolvedOverride, args: [] };
       }
@@ -553,8 +554,9 @@ export function samePathForPlatform(
   b: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  const normA = path.resolve(a.replace(/^\\\\\?\\/, ""));
-  const normB = path.resolve(b.replace(/^\\\\\?\\/, ""));
+  const pathImpl = platform === "win32" ? path.win32 : path.posix;
+  const normA = pathImpl.resolve(a.replace(/^\\\\\?\\/, ""));
+  const normB = pathImpl.resolve(b.replace(/^\\\\\?\\/, ""));
   if (platform === "win32") {
     return normA.toLowerCase() === normB.toLowerCase();
   }

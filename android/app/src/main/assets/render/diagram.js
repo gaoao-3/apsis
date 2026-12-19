@@ -75,25 +75,31 @@ async function rasterizeSvgElement(svgEl, intrinsicW, intrinsicH, dpr, maxSide) 
     return { ok: false, message: 'SVG 缺少有效尺寸' };
   }
 
-  const clampedW = Math.min(cssW, 3600);
-  const clampedH = Math.min(cssH, 2400);
+  const clampScale = Math.min(1, 3600 / cssW, 3600 / cssH);
+  const clampedW = Math.max(1, Math.round(cssW * clampScale));
+  const clampedH = Math.max(1, Math.round(cssH * clampScale));
   const safeDpr = (typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0) ? dpr : 2.25;
+  const effectiveDpr = Math.max(clampedW, clampedH) <= 140
+    ? Math.max(safeDpr, 320 / Math.max(clampedW, clampedH))
+    : safeDpr;
   const cap = (typeof maxSide === 'number' && maxSide > 0) ? maxSide : 2200;
 
   const padCss = 12;
   const totalCssW = clampedW + padCss * 2;
   const totalCssH = clampedH + padCss * 2;
 
-  const rawW = Math.max(1, Math.ceil(totalCssW * safeDpr));
-  const rawH = Math.max(1, Math.ceil(totalCssH * safeDpr));
+  const rawW = Math.max(1, Math.ceil(totalCssW * effectiveDpr));
+  const rawH = Math.max(1, Math.ceil(totalCssH * effectiveDpr));
   const scale = Math.max(rawW, rawH) > cap ? cap / Math.max(rawW, rawH) : 1;
   const bmpW = Math.max(1, Math.round(rawW * scale));
   const bmpH = Math.max(1, Math.round(rawH * scale));
-  const padPx = Math.round(padCss * safeDpr * scale);
+  const padPx = Math.round(padCss * effectiveDpr * scale);
 
   const canvas = getCanvas(bmpW, bmpH);
   const ctx = canvas.getContext('2d', { alpha: true });
   ctx.clearRect(0, 0, bmpW, bmpH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, padPx, padPx, bmpW - padPx * 2, bmpH - padPx * 2);
 
   const imgBase64 = encodeCanvasFast(canvas);
@@ -101,12 +107,20 @@ async function rasterizeSvgElement(svgEl, intrinsicW, intrinsicH, dpr, maxSide) 
     return { ok: false, message: 'Canvas 导出失败' };
   }
 
-  const titleEl = svgEl.querySelector('title');
+  let title = '';
+  for (const sel of ['title', '.pieTitleText', '.chart-title', '.titleText', 'text.title']) {
+    const el = svgEl.querySelector(sel);
+    const txt = el && el.textContent ? el.textContent.trim() : '';
+    if (txt) {
+      title = txt;
+      break;
+    }
+  }
   return {
     ok: true,
     width: totalCssW,
     height: totalCssH,
-    title: titleEl ? titleEl.textContent.trim() : '',
+    title: title,
     imgBase64: imgBase64,
   };
 }
@@ -132,11 +146,18 @@ window.apsisRenderMermaid = async function (reqId, code, themeVarsJson, dpr, max
         theme: 'base',
         themeVariables: vars,
         themeCSS:
-          '.node rect, .node polygon { rx: 8px; ry: 8px; } ' +
+          '.node rect, .node polygon { rx: 8px; ry: 8px; stroke-width: 1.5px; } ' +
           '.cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; } ' +
-          '.edgeLabel { font-size: 12px; }',
-        flowchart: { htmlLabels: false, padding: 14, curve: 'basis' },
-        sequence: { useMaxWidth: false, actorMargin: 44 },
+          '.edgeLabel { font-size: 12px; } ' +
+          '.edgeLabel rect { rx: 5px; ry: 5px; opacity: 0.94; } ' +
+          '.flowchart-link, .edgePath .path { stroke-width: 1.6px; } ' +
+          '.pieCircle { stroke-width: 1.5px; } ' +
+          '.pieTitleText { font-weight: 700; } ' +
+          'text { text-rendering: geometricPrecision; }',
+        flowchart: { htmlLabels: false, padding: 15, curve: 'basis', nodeSpacing: 42, rankSpacing: 48 },
+        sequence: { useMaxWidth: false, actorMargin: 42, boxMargin: 10, messageMargin: 34, mirrorActors: false },
+        pie: { textPosition: 0.72 },
+        gantt: { barHeight: 22, barGap: 6, fontSize: 12 },
       });
     }
     const id = 'apsis-mmd-' + (++renderSeq);

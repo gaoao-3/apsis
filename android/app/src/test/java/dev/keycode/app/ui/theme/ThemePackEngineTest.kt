@@ -6,6 +6,8 @@ import dev.keycode.app.data.ThemeMode
 import dev.keycode.app.data.ThemePreset
 import dev.keycode.app.ui.components.applyTintToIconSvg
 import dev.keycode.app.ui.components.isMonochromeIconSvg
+import dev.keycode.app.ui.components.isSvgIconModel
+import dev.keycode.app.ui.components.sanitizeIconSvgForRender
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -507,6 +509,38 @@ class ThemePackEngineTest {
         val forcedTint = applyTintToIconSvg(multiColorSvg, "#FFFFFF", forceAllFills = true)
         assertFalse(forcedTint.contains("#FF5566"))
         assertTrue(forcedTint.contains("#FFFFFF"))
+    }
+
+    @Test
+    fun svgCssInkAndUriDetectionWorkForThemePackIcons() {
+        val cssMonoSvg = """<svg viewBox="0 0 24 24"><path style="fill:#000;stroke:none" d="M2 2h20v20H2z"/></svg>"""
+        assertTrue(isMonochromeIconSvg(cssMonoSvg))
+        val cssTinted = applyTintToIconSvg(cssMonoSvg, "#FFFFFF", forceAllFills = false)
+        assertTrue(cssTinted.contains("fill:#FFFFFF"))
+        assertTrue(cssTinted.contains("stroke:none"))
+
+        val styleBlockMono = """<svg viewBox="0 0 24 24"><style>.a{fill:#111;stroke:#333}</style><rect class="a" width="20" height="20"/></svg>"""
+        assertTrue(isMonochromeIconSvg(styleBlockMono))
+        val styleTinted = applyTintToIconSvg(styleBlockMono, "#E8B954", forceAllFills = false)
+        assertTrue(styleTinted.contains("fill:#E8B954"))
+        assertTrue(styleTinted.contains("stroke:#E8B954"))
+
+        val rgbMono = """<svg viewBox="0 0 24 24"><path fill="rgb(0, 0, 0)" d="M4 4h16v16H4z"/></svg>"""
+        assertTrue(isMonochromeIconSvg(rgbMono))
+
+        val implicitFillWithStrokeNone = """<svg viewBox="0 0 24 24"><rect stroke="none" fill="none" width="24" height="24"/><path d="M5 12h14"/></svg>"""
+        assertTrue(isMonochromeIconSvg(implicitFillWithStrokeNone))
+        val implicitTinted = applyTintToIconSvg(implicitFillWithStrokeNone, "#FFFFFF", forceAllFills = false)
+        assertTrue(implicitTinted.contains("<svg fill=\"#FFFFFF\""))
+
+        val bomMissingXmlns = "\uFEFF<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 24 24\"><path d=\"M0 0\"/></svg>"
+        val sanitized = sanitizeIconSvgForRender(bomMissingXmlns)
+        assertFalse(sanitized.startsWith("\uFEFF"))
+        assertTrue(sanitized.contains("""xmlns="http://www.w3.org/2000/svg""""))
+
+        assertTrue(isSvgIconModel("file:///data/user/0/icons/send.svg?v=2#main"))
+        assertTrue(isSvgIconModel("data:image/svg+xml;utf8,<svg></svg>"))
+        assertFalse(isSvgIconModel("file:///data/user/0/icons/avatar.webp"))
     }
 
     @Test

@@ -1,8 +1,16 @@
 package dev.keycode.app.ui.components
 
+import coil3.size.Scale
+import dev.keycode.app.data.ThemePreset
 import dev.keycode.app.data.ToolCallRecord
+import dev.keycode.app.ui.theme.staticPalette
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -171,5 +179,88 @@ class DiagramAndNextStepTest {
         assertTrue(NativeSvgRenderer.hasOpaqueCanvasBackground(posterSvg))
         val posterAdapted = NativeSvgRenderer.adaptSvgForTheme(posterSvg, isDark = true, foregroundHex = "#EEF1F6")
         assertTrue(posterAdapted.contains("""fill="#000000""""))
+    }
+
+    @Test
+    fun darkModeMonochromeSvgFillAndCoilDecoderHelpersWorkCleanly() {
+        val explicitBlackFill = """<svg viewBox="0 0 24 24"><path fill="#000" d="M4 4h16v16H4z"/></svg>"""
+        val darkExplicit = NativeSvgRenderer.adaptSvgForTheme(explicitBlackFill, isDark = true, foregroundHex = "#EEF1F6")
+        assertTrue(darkExplicit.contains("""fill="#EEF1F6""""))
+
+        val implicitSolidIcon = """<svg viewBox="0 0 24 24"><path d="M12 2L2 22h20z"/></svg>"""
+        val darkImplicit = NativeSvgRenderer.adaptSvgForTheme(implicitSolidIcon, isDark = true, foregroundHex = "#EEF1F6")
+        assertTrue(darkImplicit.contains("""<svg fill="#EEF1F6""""))
+
+        assertTrue(looksLikeSvgXml("\uFEFF<?xml version=\"1.0\"?><svg viewBox=\"0 0 24 24\"></svg>"))
+        assertTrue(looksLikeSvgXml("<!-- badge --><svg xmlns=\"http://www.w3.org/2000/svg\"/>"))
+        assertFalse(looksLikeSvgXml("<html><body>not svg</body></html>"))
+
+        // Small 24x24 icon upscales crisply without inflating to 1080px when height is unbounded
+        assertEquals(
+            120 to 120,
+            computeSvgDecodeDimensions(24f, 24f, 1080, null, Scale.FIT),
+        )
+        // Compact 96x24 shields badge stays razor-sharp (~3.5x) without full-width distortion
+        assertEquals(
+            336 to 84,
+            computeSvgDecodeDimensions(96f, 24f, 1080, null, Scale.FIT),
+        )
+        // Large diagram uses available width cleanly
+        assertEquals(
+            1080 to 540,
+            computeSvgDecodeDimensions(800f, 400f, 1080, null, Scale.FIT),
+        )
+        // Explicit target box respects exact constraints
+        assertEquals(
+            64 to 64,
+            computeSvgDecodeDimensions(24f, 24f, 64, 64, Scale.FIT),
+        )
+    }
+
+    @Test
+    fun mermaidMetaClassificationLayoutAndThemePaletteCoverAllChartTypes() {
+        val fmFlow = """
+            ---
+            title: 请求路由链路
+            ---
+            flowchart LR
+              A[App] --> B[Daemon]
+        """.trimIndent()
+        val flowMeta = extractMermaidMeta(fmFlow)
+        assertEquals("流程图", flowMeta.typeLabel)
+        assertEquals("请求路由链路", flowMeta.title)
+
+        val pieSrc = "%% comment\npie title 模块耗时占比\n  \"SSE\" : 45\n  \"Render\" : 55"
+        val pieMeta = extractMermaidMeta(pieSrc)
+        assertEquals("饼图", pieMeta.typeLabel)
+        assertEquals("模块耗时占比", pieMeta.title)
+
+        val xySrc = """
+            xychart-beta
+              title "周调用趋势"
+              x-axis [Mon, Tue, Wed]
+              bar [12, 18, 25]
+        """.trimIndent()
+        val xyMeta = extractMermaidMeta(xySrc)
+        assertEquals("趋势图", xyMeta.typeLabel)
+        assertEquals("周调用趋势", xyMeta.title)
+
+        assertEquals("时序图", extractMermaidMeta("%%{init: {}}%%\nsequenceDiagram\nA->>B: hi").typeLabel)
+        assertEquals("甘特图", extractMermaidMeta("gantt\n  title 发布计划").typeLabel)
+
+        assertEquals(DiagramLayoutMode.COMPACT_ICON, classifyDiagramLayout(DiagramKind.SVG, 24, 24))
+        assertEquals(DiagramLayoutMode.PANORAMIC_SCROLL, classifyDiagramLayout(DiagramKind.MERMAID, 920, 300))
+        assertEquals(DiagramLayoutMode.TALL, classifyDiagramLayout(DiagramKind.MERMAID, 280, 640))
+        assertEquals(DiagramLayoutMode.STANDARD, classifyDiagramLayout(DiagramKind.MERMAID, 420, 320))
+
+        val darkJson = DiagramRenderer.buildMermaidThemeVarsJson(
+            palette = staticPalette(ThemePreset.T3_CODE, dark = true),
+            isDark = true,
+        )
+        val obj = Json.parseToJsonElement(darkJson).jsonObject
+        assertEquals("transparent", obj["xyChart"]?.jsonObject?.get("backgroundColor")?.jsonPrimitive?.contentOrNull)
+        assertNotNull(obj["pie1"]?.jsonPrimitive?.contentOrNull)
+        assertNotNull(obj["taskBkgColor"]?.jsonPrimitive?.contentOrNull)
+        assertNotNull(obj["cScale0"]?.jsonPrimitive?.contentOrNull)
     }
 }

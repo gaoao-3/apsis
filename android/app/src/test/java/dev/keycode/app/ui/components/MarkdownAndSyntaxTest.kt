@@ -188,4 +188,21 @@ class MarkdownAndSyntaxTest {
 
         assertNull(highlightCode("brainfuck", "+++++.", highlightColors))
     }
+
+    @Test
+    fun `computeMarkdownTableColumnWidthsDp and formatTableAsMarkdown handle mixed CJK widths and pipes`() {
+        val headers = listOf("ID", "模块名称与职责说明", "状态")
+        val rows = listOf(
+            listOf("1", "流式渲染与图表离线引擎", "正常 | 已上线"),
+            listOf("2", "短"),
+        )
+        val widths = computeMarkdownTableColumnWidthsDp(headers, rows)
+        assertEquals(3, widths.size)
+        assertTrue(widths[1] > widths[0])
+        assertTrue(widths.all { it in 76..224 })
+
+        val md = formatTableAsMarkdown(headers, rows)
+        assertTrue(md.contains("""正常 \| 已上线"""))
+        assertTrue(md.contains("| 2 | 短 |  |"))
+    }
 }

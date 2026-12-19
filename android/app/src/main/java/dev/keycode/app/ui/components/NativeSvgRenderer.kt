@@ -26,6 +26,8 @@ internal object NativeSvgRenderer {
     private val WIDTH_ATTR_REGEX = Regex("""\bwidth\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']""", RegexOption.IGNORE_CASE)
     private val HEIGHT_ATTR_REGEX = Regex("""\bheight\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']""", RegexOption.IGNORE_CASE)
     private val RECT_TAG_REGEX = Regex("<rect\\b([^>]*)/?>", RegexOption.IGNORE_CASE)
+    private val SVG_CSS_COLOR_REGEX = Regex("""((?:^|[;{\s"'])(?:fill|stroke)\s*:\s*)([^;}"'\r\n]+)""", RegexOption.IGNORE_CASE)
+    private val NON_NONE_STROKE_REGEX = Regex("""(?:\bstroke\s*=\s*["'](?!(?:none|transparent)["'])[^"']+["']|stroke\s*:\s*(?!(?:none|transparent)\b)[^;}"'\r\n]+)""", RegexOption.IGNORE_CASE)
     private val FILL_ATTR_REGEX = Regex("""\bfill\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val STROKE_ATTR_REGEX = Regex("""\bstroke\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val CURRENT_COLOR_REGEX = Regex("""\bcurrentColor\b""", RegexOption.IGNORE_CASE)
@@ -95,14 +97,15 @@ internal object NativeSvgRenderer {
 
     /** 清洗并提取纯净 `<svg>...</svg>` XML，补齐默认命名空间。 */
     fun sanitizeSvgXml(rawSvg: String): String? {
-        val noScript = SCRIPT_BLOCK_REGEX.replace(rawSvg, "")
+        val noBom = rawSvg.trimStart('\uFEFF')
+        val noScript = SCRIPT_BLOCK_REGEX.replace(noBom, "")
         val start = noScript.indexOf("<svg", ignoreCase = true)
         val end = noScript.lastIndexOf("</svg>", ignoreCase = true)
         if (start < 0 || end < start) return null
         var slice = noScript.substring(start, end + 6).trim()
         val openMatch = SVG_OPEN_TAG_REGEX.find(slice) ?: return null
         val attrs = openMatch.groupValues[1]
-        if (!attrs.contains("xmlns=", ignoreCase = true)) {
+        if (!Regex("""\bxmlns\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)) {
             slice = slice.replaceRange(
                 openMatch.range,
                 "<svg xmlns=\"http://www.w3.org/2000/svg\"$attrs>",
@@ -150,18 +153,35 @@ internal object NativeSvgRenderer {
 
         val targetIncompatible = if (isDark) DARK_INK_COLORS else LIGHT_INK_COLORS
 
-        // 1. Remap incompatible stroke colors (e.g. black strokes on dark canvas / white strokes on light canvas)
+        // 1. Remap incompatible stroke & fill colors in attributes and inline styles
         adapted = STROKE_ATTR_REGEX.replace(adapted) { m ->
-            val rawColor = m.groupValues[1].trim()
-            val norm = rawColor.lowercase().replace(" ", "")
-            if (norm in targetIncompatible) {
-                """stroke="$foregroundHex""""
-            } else {
-                m.value
+            val norm = m.groupValues[1].trim().lowercase().replace(" ", "")
+            if (norm in targetIncompatible) """stroke="$foregroundHex"""" else m.value
+        }
+        adapted = FILL_ATTR_REGEX.replace(adapted) { m ->
+            val norm = m.groupValues[1].trim().lowercase().replace(" ", "")
+            if (norm in targetIncompatible) """fill="$foregroundHex"""" else m.value
+        }
+        adapted = SVG_CSS_COLOR_REGEX.replace(adapted) { m ->
+            val prefix = m.groupValues[1]
+            val norm = m.groupValues[2].trim().lowercase().replace(" ", "")
+            if (norm in targetIncompatible) "$prefix$foregroundHex" else m.value
+        }
+
+        // 2. Dark mode: inject root foreground fill on fill-only icons that omit fill altogether (default black ink)
+        if (isDark) {
+            val openMatch = SVG_OPEN_TAG_REGEX.find(adapted)
+            if (openMatch != null) {
+                val rootAttrs = openMatch.groupValues[1]
+                val hasRootFill = FILL_ATTR_REGEX.containsMatchIn(rootAttrs) ||
+                    Regex("""(?:^|[;\s"'])fill\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(rootAttrs)
+                if (!hasRootFill && !NON_NONE_STROKE_REGEX.containsMatchIn(adapted)) {
+                    adapted = adapted.replaceRange(openMatch.range, "<svg fill=\"$foregroundHex\"$rootAttrs>")
+                }
             }
         }
 
-        // 2. Fix <text> / <tspan> fills: inject foregroundHex when omitted or incompatible with current theme
+        // 3. Fix <text> / <tspan> fills: inject foregroundHex when omitted or incompatible with current theme
         adapted = TEXT_OPEN_TAG_REGEX.replace(adapted) { m ->
             val tag = m.groupValues[1]
             val attrs = m.groupValues[2]
@@ -227,8 +247,16 @@ internal object NativeSvgRenderer {
             val totalCssH = ceil(intrinsicH + padCss * 2f).toInt()
 
             val safeDpr = dpr.coerceIn(1.5f, 3.0f)
-            val rawW = max(1, ceil(totalCssW * safeDpr).toInt())
-            val rawH = max(1, ceil(totalCssH * safeDpr).toInt())
+            var rawW = max(1, ceil(totalCssW * safeDpr).toInt())
+            var rawH = max(1, ceil(totalCssH * safeDpr).toInt())
+            if (max(intrinsicW, intrinsicH) <= 128f) {
+                val rawLongest = max(rawW, rawH)
+                if (rawLongest in 1 until 320) {
+                    val iconBoost = 320f / rawLongest.toFloat()
+                    rawW = ceil(rawW * iconBoost).toInt()
+                    rawH = ceil(rawH * iconBoost).toInt()
+                }
+            }
             val longest = max(rawW, rawH)
             val scale = if (longest > maxBitmapSide) maxBitmapSide.toFloat() / longest.toFloat() else 1f
             val bmpW = max(1, (rawW * scale).roundToInt())

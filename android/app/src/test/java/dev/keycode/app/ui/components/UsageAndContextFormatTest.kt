@@ -7,6 +7,7 @@ import dev.keycode.app.data.ContextStats
 import dev.keycode.app.data.SlashCommandDescriptor
 import dev.keycode.app.data.UsageDailyStat
 import dev.keycode.app.ui.screens.buildUsageChartSeries
+import dev.keycode.app.ui.screens.computeUsageChartScale
 import dev.keycode.app.ui.screens.formatQuotaRefreshIntervalLabel
 import dev.keycode.app.ui.screens.formatUsageBucketLabel
 import dev.keycode.app.ui.screens.splitTokenDisplay
@@ -265,5 +266,21 @@ class UsageAndContextFormatTest {
         assertEquals(1, merged.count { it.name == "compact" })
         assertEquals("usage", merged.first().name)
         assertTrue(merged.any { it.name == "a11y-debugging" })
+    }
+
+    @Test
+    fun computeUsageChartScaleHandlesZeroPeakAndNormalizesMidAndAverage() {
+        val emptyScale = computeUsageChartScale(0.0, 0.0)
+        assertEquals(0.0, emptyScale.peak, 0.0001)
+        assertEquals(0.0, emptyScale.mid, 0.0001)
+        assertNull(emptyScale.avgRatio)
+
+        val activeScale = computeUsageChartScale(10.0, 3.5)
+        assertEquals(10.0, activeScale.peak, 0.0001)
+        assertEquals(5.0, activeScale.mid, 0.0001)
+        assertEquals(0.35f, activeScale.avgRatio!!, 0.0001f)
+
+        val extremeLowScale = computeUsageChartScale(1000.0, 1.0)
+        assertEquals(0.06f, extremeLowScale.avgRatio!!, 0.0001f)
     }
 }

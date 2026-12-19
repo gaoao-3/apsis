@@ -45,14 +45,19 @@ import dev.keycode.app.ui.components.processTextWithSystem
 import dev.keycode.app.ui.components.sharePlainText
 import dev.keycode.app.ui.components.ProviderBrandIcon
 import dev.keycode.app.ui.components.formatCleanModelName
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -210,6 +215,7 @@ internal fun ChatScrollOverlay(
     state: androidx.compose.foundation.lazy.LazyListState,
     onJumpToBottom: () -> Unit,
     modifier: Modifier = Modifier,
+    isStreaming: Boolean = false,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -242,21 +248,43 @@ internal fun ChatScrollOverlay(
             val dark = palette.canvas.luminance() < 0.18f
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
+                    .then(if (isStreaming) Modifier.height(38.dp) else Modifier.size(40.dp))
                     .springPress(targetScale = 0.90f)
                     .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onJumpToBottom()
-                    },
+                    }
+                    .then(if (isStreaming) Modifier.padding(horizontal = 12.dp) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "回到底部",
-                    tint = palette.foreground,
-                    modifier = Modifier.size(22.dp),
-                )
+                if (isStreaming) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LivingStreamingDot(color = palette.accent)
+                        Text(
+                            text = "正在回复",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.foreground,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "回到底部",
+                            tint = palette.foreground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "回到底部",
+                        tint = palette.foreground,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
     }
@@ -491,22 +519,36 @@ internal fun MessageItem(
                 MessageQuickMenu(
                     anchor = anchor,
                     actions =
-                        listOf(
-                            QuickAction(Icons.Rounded.ContentCopy, "复制") {
-                                clipboard.setText(AnnotatedString(copyableText))
-                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                            },
-                            QuickAction(Icons.Rounded.Forward, "转发") {
-                                onQuoteText?.invoke(copyableText)
-                                    ?: clipboard.setText(AnnotatedString(copyableText))
-                                Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
-                            },
-                            QuickAction(Icons.Rounded.Translate, "翻译") {
-                                onQuoteText?.invoke(translationPrompt(copyableText))
-                                    ?: clipboard.setText(AnnotatedString(copyableText))
-                                Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
-                            },
-                        ),
+                        buildList {
+                            add(
+                                QuickAction(Icons.Rounded.ContentCopy, "复制") {
+                                    clipboard.setText(AnnotatedString(copyableText))
+                                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                            if (onQuoteText != null) {
+                                add(
+                                    QuickAction(Icons.Rounded.Edit, "重新编辑") {
+                                        onQuoteText(copyableText)
+                                        Toast.makeText(context, "已填入输入框", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            } else {
+                                add(
+                                    QuickAction(Icons.Rounded.Forward, "转发") {
+                                        clipboard.setText(AnnotatedString(copyableText))
+                                        Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            }
+                            add(
+                                QuickAction(Icons.Rounded.Translate, "翻译") {
+                                    onQuoteText?.invoke(translationPrompt(copyableText))
+                                        ?: clipboard.setText(AnnotatedString(copyableText))
+                                    Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        },
                     moreActions =
                         listOf(
                             QuickAction(Icons.Rounded.Notes, "纯文本") {
@@ -1052,14 +1094,39 @@ internal fun AssistantTurnItem(
                 } ?: Spacer(Modifier.width(1.dp))
 
                 if (turn.finalAnswerText.isNotBlank()) {
+                    val actionHaptic = LocalHapticFeedback.current
+                    var copiedRecently by remember(turn.id, turn.finalAnswerText) { mutableStateOf(false) }
+                    LaunchedEffect(copiedRecently) {
+                        if (copiedRecently) {
+                            delay(1600L)
+                            copiedRecently = false
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        IconButton(
+                            onClick = {
+                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                segmentText = NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.TextFields,
+                                contentDescription = "分段选择",
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         if (onQuoteText != null) {
                             IconButton(
-                                onClick = { onQuoteText(turn.finalAnswerText) },
-                                modifier = Modifier.size(28.dp),
+                                onClick = {
+                                    actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onQuoteText(turn.finalAnswerText)
+                                },
+                                modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.FormatQuote,
@@ -1071,17 +1138,36 @@ internal fun AssistantTurnItem(
                         }
                         IconButton(
                             onClick = {
+                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 clipboard.setText(AnnotatedString(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)))
+                                copiedRecently = true
                                 Toast.makeText(context, "回复已复制", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(32.dp),
                         ) {
-                            KcIcon(
-                                resId = R.drawable.ic_kc_copy,
-                                contentDescription = "复制回复",
-                                tint = palette.mutedText,
-                                size = 15.dp,
-                            )
+                            AnimatedContent(
+                                targetState = copiedRecently,
+                                transitionSpec = {
+                                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                                },
+                                label = "turn-copy-check",
+                            ) { copied ->
+                                if (copied) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "已复制",
+                                        tint = palette.success,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                } else {
+                                    KcIcon(
+                                        resId = R.drawable.ic_kc_copy,
+                                        contentDescription = "复制回复",
+                                        tint = palette.mutedText,
+                                        size = 15.dp,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

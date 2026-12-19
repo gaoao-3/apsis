@@ -427,7 +427,13 @@ fun AttachmentPreviewSheet(
                             AttachmentMediaKind.AUDIO -> InlineAudioPlayer(file = file)
                             AttachmentMediaKind.VIDEO -> InlineVideoPlayer(file = file)
                             AttachmentMediaKind.PDF -> InlinePdfPreview(file = file)
-                            AttachmentMediaKind.TEXT -> InlineTextPreview(file = file)
+                            AttachmentMediaKind.TEXT -> {
+                                if (resolvedMime == "image/svg+xml") {
+                                    InlineSvgAttachmentPreview(file = file)
+                                } else {
+                                    InlineTextPreview(file = file)
+                                }
+                            }
                             AttachmentMediaKind.OTHER -> Unit
                         }
                     }
@@ -613,6 +619,44 @@ fun AttachmentPreviewSheet(
                     Text("复制路径", modifier = Modifier.padding(start = 6.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InlineSvgAttachmentPreview(file: File) {
+    var svgSource by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+    var fallbackText by remember(file.absolutePath) { mutableStateOf(false) }
+
+    LaunchedEffect(file.absolutePath) {
+        val text = withContext(Dispatchers.IO) {
+            runCatching {
+                if (file.isFile && file.length() in 1L..(512L * 1024L)) {
+                    file.readText(Charsets.UTF_8)
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
+        val clean = text?.takeIf { NativeSvgRenderer.sanitizeSvgXml(it) != null }
+        if (clean != null) {
+            svgSource = clean
+            fallbackText = false
+        } else {
+            fallbackText = true
+        }
+    }
+
+    when {
+        svgSource != null -> DiagramCard(kind = DiagramKind.SVG, source = svgSource!!)
+        fallbackText -> InlineTextPreview(file = file)
+        else -> Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
         }
     }
 }

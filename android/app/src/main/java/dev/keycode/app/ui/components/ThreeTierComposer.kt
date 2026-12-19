@@ -718,6 +718,7 @@ fun ThreeTierComposer(
                 ) {
                     val canSend = text.isNotBlank() || pendingAttachments.isNotEmpty()
                     val isSendOnEnter = enterBehavior == "send"
+                    val showQuickClear = text.length >= 24 || text.contains('\n')
                     val haptic = LocalHapticFeedback.current
 
                     BasicTextField(
@@ -738,12 +739,14 @@ fun ThreeTierComposer(
                                 atSuggestions = emptyList()
                             }
                         },
+                        maxLines = 6,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                             color = palette.foreground,
                         ),
                         cursorBrush = SolidColor(palette.accent),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(end = if (showQuickClear) 28.dp else 0.dp)
                             .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
                             .defaultMinSize(minHeight = 28.dp)
                             .focusRequester(inputFocus)
@@ -803,6 +806,30 @@ fun ThreeTierComposer(
                             innerTextField()
                         },
                     )
+
+                    if (showQuickClear) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 2.dp)
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(palette.cardAlt.copy(alpha = 0.85f))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTextChange("")
+                                    atSuggestions = emptyList()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清空输入",
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
                 }
             }
             } // end if (!voiceState.isActive)

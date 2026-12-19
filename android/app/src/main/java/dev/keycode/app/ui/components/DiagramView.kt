@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -67,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +78,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -84,6 +88,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -92,10 +97,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlin.math.abs
 import dev.keycode.app.R
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
@@ -237,7 +245,7 @@ object DiagramRenderer {
         accentArgb: Int,
         maxBitmapSide: Int = INLINE_MAX_BITMAP_SIDE,
     ): String {
-        val raw = "${kind.name}|v3|$isDark|$accentArgb|$maxBitmapSide|$source"
+        val raw = "${kind.name}|v4|$isDark|$accentArgb|$maxBitmapSide|$source"
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         val sb = StringBuilder(digest.size * 2)
         for (b in digest) {
@@ -568,6 +576,11 @@ object DiagramRenderer {
         val clusterFill = if (isDark) "#171A21" else "#F7F8FB"
         val clusterBorder = if (isDark) "#3A4458" else "#CBD5E1"
         val edgeLabelBg = if (isDark) "#181B22" else "#FFFFFF"
+        val seriesColors = if (isDark) {
+            listOf("#60A5FA", "#34D399", "#FBBF24", "#A78BFA", "#F472B6", "#38BDF8", "#FB923C", "#94A3B8")
+        } else {
+            listOf("#2563EB", "#059669", "#D97706", "#7C3AED", "#DB2777", "#0284C7", "#EA580C", "#64748B")
+        }
 
         return buildJsonObject {
             put("darkMode", isDark)
@@ -587,14 +600,100 @@ object DiagramRenderer {
             put("clusterBkg", clusterFill)
             put("clusterBorder", clusterBorder)
             put("edgeLabelBackground", edgeLabelBg)
+
+            // Sequence loops & activations
             put("actorBkg", primaryFill)
             put("actorBorder", accentHex)
             put("actorTextColor", fgHex)
             put("signalColor", secondaryTextHex)
             put("signalTextColor", fgHex)
+            put("labelBoxBkgColor", clusterFill)
+            put("labelBoxBorderColor", clusterBorder)
+            put("labelTextColor", fgHex)
+            put("loopTextColor", fgHex)
+            put("activationBkgColor", secondaryFill)
+            put("activationBorderColor", secondaryBorder)
             put("noteBkgColor", secondaryFill)
             put("noteBorderColor", secondaryBorder)
             put("noteTextColor", fgHex)
+
+            // Pie chart
+            seriesColors.forEachIndexed { idx, hex ->
+                put("pie${idx + 1}", hex)
+            }
+            put("pieTitleTextColor", fgHex)
+            put("pieSectionTextColor", "#FFFFFF")
+            put("pieLegendTextColor", fgHex)
+            put("pieStrokeColor", if (isDark) "#111622" else "#FFFFFF")
+            put("pieOuterStrokeColor", clusterBorder)
+            put("pieOpacity", "0.92")
+
+            // XY Chart
+            put(
+                "xyChart",
+                buildJsonObject {
+                    put("backgroundColor", "transparent")
+                    put("titleColor", fgHex)
+                    put("xAxisLabelColor", secondaryTextHex)
+                    put("xAxisTitleColor", fgHex)
+                    put("xAxisTickColor", clusterBorder)
+                    put("xAxisLineColor", clusterBorder)
+                    put("yAxisLabelColor", secondaryTextHex)
+                    put("yAxisTitleColor", fgHex)
+                    put("yAxisTickColor", clusterBorder)
+                    put("yAxisLineColor", clusterBorder)
+                    put("plotColorPalette", seriesColors.take(6).joinToString(","))
+                },
+            )
+
+            // Gantt chart
+            put("gridColor", clusterBorder)
+            put("todayLineColor", if (isDark) "#F87171" else "#DC2626")
+            put("sectionBkgColor", clusterFill)
+            put("altSectionBkgColor", if (isDark) "#1C212E" else "#EEF2F7")
+            put("taskBkgColor", primaryFill)
+            put("taskBorderColor", accentHex)
+            put("taskTextColor", fgHex)
+            put("taskTextDarkColor", fgHex)
+            put("taskTextOutsideColor", fgHex)
+            put("activeTaskBkgColor", secondaryFill)
+            put("activeTaskBorderColor", secondaryBorder)
+            put("doneTaskBkgColor", tertiaryFill)
+            put("doneTaskBorderColor", if (isDark) "#34D399" else "#059669")
+            put("critBkgColor", if (isDark) "#3B1D26" else "#FEE2E2")
+            put("critBorderColor", if (isDark) "#F87171" else "#DC2626")
+
+            // ER & Class diagrams
+            put("attributeBackgroundColorOdd", primaryFill)
+            put("attributeBackgroundColorEven", clusterFill)
+            put("classText", fgHex)
+
+            // Mindmap & Timeline
+            seriesColors.take(6).forEachIndexed { idx, hex ->
+                put("cScale$idx", hex)
+                put("cScaleLabel$idx", "#FFFFFF")
+                put("git$idx", hex)
+            }
+
+            // GitGraph labels
+            put("commitLabelColor", fgHex)
+            put("commitLabelBackground", edgeLabelBg)
+            put("tagLabelColor", fgHex)
+            put("tagLabelBackground", secondaryFill)
+
+            // Quadrant Chart
+            put("quadrant1Fill", if (isDark) "#172536" else "#EFF6FF")
+            put("quadrant2Fill", if (isDark) "#1E1B33" else "#F5F3FF")
+            put("quadrant3Fill", if (isDark) "#152620" else "#ECFDF5")
+            put("quadrant4Fill", if (isDark) "#292017" else "#FFFBEB")
+            put("quadrantTitleFill", fgHex)
+            put("quadrantPointFill", seriesColors[0])
+            put("quadrantPointTextFill", fgHex)
+            put("quadrantXAxisTextFill", secondaryTextHex)
+            put("quadrantYAxisTextFill", secondaryTextHex)
+            put("quadrantInternalBorderStrokeFill", clusterBorder)
+            put("quadrantExternalBorderStrokeFill", accentHex)
+
             put("fontFamily", "-apple-system, BlinkMacSystemFont, Roboto, Noto Sans SC, sans-serif")
             put("fontSize", "14px")
         }.toString()
@@ -606,6 +705,102 @@ object DiagramRenderer {
 }
 
 private enum class DiagramTab { PREVIEW, SOURCE }
+
+internal data class MermaidDiagramMeta(
+    val typeLabel: String,
+    val title: String?,
+)
+
+internal enum class DiagramLayoutMode {
+    COMPACT_ICON,
+    PANORAMIC_SCROLL,
+    TALL,
+    STANDARD,
+}
+
+private val MERMAID_FRONTMATTER_TITLE_REGEX = Regex("""(?im)^\s*title\s*:\s*["']?([^"'\r\n]+?)["']?\s*$""")
+private val MERMAID_INLINE_TITLE_REGEX = Regex("""(?im)^\s*(?:pie\b.*?\btitle|title|accTitle\s*:)\s+["']?([^"'\r\n]+?)["']?\s*$""")
+
+/** 解析 Mermaid 图表类型标签与内嵌标题（兼容 YAML Frontmatter 与声明行内 title）。 */
+internal fun extractMermaidMeta(source: String): MermaidDiagramMeta {
+    val trimmed = source.trim()
+    var body = trimmed
+    var fmTitle: String? = null
+    if (trimmed.startsWith("---")) {
+        val endIdx = trimmed.indexOf("\n---", startIndex = 3)
+        if (endIdx > 0) {
+            val frontmatter = trimmed.substring(3, endIdx)
+            fmTitle = MERMAID_FRONTMATTER_TITLE_REGEX.find(frontmatter)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+            body = trimmed.substring(endIdx + 4)
+        }
+    }
+
+    val lines = body.lines()
+    var firstHeader = ""
+    for (rawLine in lines) {
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("%%")) continue
+        firstHeader = line
+        break
+    }
+
+    val norm = firstHeader.lowercase()
+    val typeLabel = when {
+        norm.startsWith("flowchart") || norm.startsWith("graph") -> "流程图"
+        norm.startsWith("sequencediagram") -> "时序图"
+        norm.startsWith("classdiagram") -> "类图"
+        norm.startsWith("statediagram") -> "状态图"
+        norm.startsWith("erdiagram") -> "ER 关系图"
+        norm.startsWith("gantt") -> "甘特图"
+        norm.startsWith("pie") -> "饼图"
+        norm.startsWith("xychart") -> "趋势图"
+        norm.startsWith("mindmap") -> "思维导图"
+        norm.startsWith("timeline") -> "时间线"
+        norm.startsWith("gitgraph") -> "Git 分支图"
+        norm.startsWith("quadrantchart") -> "四象限图"
+        norm.startsWith("journey") -> "用户旅程"
+        norm.startsWith("c4") -> "C4 架构图"
+        else -> "Mermaid 图表"
+    }
+
+    val inlineTitle = lines.asSequence()
+        .take(12)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("%%") }
+        .mapNotNull { line ->
+            MERMAID_INLINE_TITLE_REGEX.find(line)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        .firstOrNull()
+
+    return MermaidDiagramMeta(
+        typeLabel = typeLabel,
+        title = fmTitle ?: inlineTitle,
+    )
+}
+
+/** 按渲染后 CSS 逻辑宽高智能选择内联布局形态：紧凑图标 / 全景横滚 / 竖长图 / 标准画幅。 */
+internal fun classifyDiagramLayout(kind: DiagramKind, cssWidth: Int, cssHeight: Int): DiagramLayoutMode {
+    val safeW = cssWidth.coerceAtLeast(1)
+    val safeH = cssHeight.coerceAtLeast(1)
+    if (kind == DiagramKind.SVG && maxOf(safeW, safeH) <= 152) {
+        return DiagramLayoutMode.COMPACT_ICON
+    }
+    val rawAspect = safeW.toFloat() / safeH.toFloat()
+    return when {
+        rawAspect > 2.25f || (safeW >= 680 && rawAspect >= 1.55f) -> DiagramLayoutMode.PANORAMIC_SCROLL
+        rawAspect < 0.68f -> DiagramLayoutMode.TALL
+        else -> DiagramLayoutMode.STANDARD
+    }
+}
+
+private fun clampLightboxPan(rawX: Float, rawY: Float, scale: Float, containerSize: IntSize): Pair<Float, Float> {
+    if (scale <= 1.02f) return 0f to 0f
+    val w = (containerSize.width.takeIf { it > 0 } ?: 1080).toFloat()
+    val h = (containerSize.height.takeIf { it > 0 } ?: 1920).toFloat()
+    val maxX = (w * (scale - 1f) * 0.65f).coerceAtLeast(180f)
+    val maxY = (h * (scale - 1f) * 0.65f).coerceAtLeast(180f)
+    return rawX.coerceIn(-maxX, maxX) to rawY.coerceIn(-maxY, maxY)
+}
 
 /**
  * 原生 Compose 矢量图表卡片（Mermaid 流程图 / SVG 矢量图）：
@@ -631,6 +826,9 @@ fun DiagramCard(
     val cacheKey = remember(kind, source, isDark, palette.accent) {
         DiagramRenderer.buildCacheKey(kind, source, isDark, palette.accent.toArgb())
     }
+    val mermaidMeta = remember(kind, source) {
+        if (kind == DiagramKind.MERMAID) extractMermaidMeta(source) else null
+    }
     val preMeasuredAspect = remember(kind, source) {
         if (kind == DiagramKind.SVG) NativeSvgRenderer.extractAspectRatio(source) else null
     }
@@ -644,9 +842,10 @@ fun DiagramCard(
     var activeTab by remember(cacheKey) { mutableStateOf(DiagramTab.PREVIEW) }
     var showFullscreen by remember(cacheKey) { mutableStateOf(false) }
     var copiedRecently by remember(source) { mutableStateOf(false) }
+    var retryNonce by remember(cacheKey) { mutableIntStateOf(0) }
 
-    LaunchedEffect(cacheKey) {
-        if (rendered != null) {
+    LaunchedEffect(cacheKey, retryNonce) {
+        if (rendered != null && retryNonce == 0) {
             loading = false
             return@LaunchedEffect
         }
@@ -678,8 +877,11 @@ fun DiagramCard(
         if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
     }
     val headerTitle = rendered?.title?.takeIf { it.isNotBlank() }
+        ?: mermaidMeta?.title
         ?: preMeasuredTitle
-        ?: if (kind == DiagramKind.MERMAID) "Mermaid 图表" else "SVG 矢量图"
+        ?: mermaidMeta?.typeLabel
+        ?: "SVG 矢量图"
+    val typeBadgeLabel = mermaidMeta?.typeLabel?.takeIf { it != headerTitle }
 
     Column(
         modifier = modifier
@@ -722,7 +924,22 @@ fun DiagramCard(
                     color = palette.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (typeBadgeLabel != null) {
+                    Text(
+                        text = typeBadgeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = badgeTint,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(badgeTint.copy(alpha = if (isDark) 0.16f else 0.11f))
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    )
+                }
             }
 
             Row(
@@ -872,62 +1089,121 @@ fun DiagramCard(
                 }
             } else if (stage == "ready" && rendered != null) {
                 val diagram = rendered!!
-                val rawAspect = diagram.cssWidth.toFloat() / diagram.cssHeight.coerceAtLeast(1).toFloat()
-                if (rawAspect > 3.0f) {
-                    val targetHeightDp = 128.dp
-                    val targetWidthDp = (targetHeightDp.value * rawAspect).coerceIn(320f, 1600f).dp
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showFullscreen = true
-                            }
-                            .padding(vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp),
-                        ) {
-                            Image(
-                                bitmap = diagram.imageBitmap,
-                                contentDescription = headerTitle,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .width(targetWidthDp)
-                                    .height(targetHeightDp),
-                            )
-                        }
-                        Text(
-                            text = "左右滑动浏览 · 点击全屏高清缩放",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedText,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        )
-                    }
-                } else {
-                    val aspect = rawAspect.coerceIn(0.65f, 3.0f)
+                val rawAspect = (diagram.cssWidth.toFloat() / diagram.cssHeight.coerceAtLeast(1).toFloat())
+                    .coerceIn(0.25f, 8.0f)
+                val layoutMode = classifyDiagramLayout(kind, diagram.cssWidth, diagram.cssHeight)
+                val stageShape = RoundedCornerShape(10.dp)
+                val stageBg = palette.canvas.copy(alpha = if (isDark) 0.44f else 0.56f)
+                val stageBorder = palette.border.copy(alpha = 0.65f)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(stageShape)
+                            .background(stageBg)
+                            .border(0.5.dp, stageBorder, stageShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showFullscreen = true
-                            }
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
+                            },
                     ) {
-                        Image(
-                            bitmap = diagram.imageBitmap,
-                            contentDescription = headerTitle,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 84.dp, max = 380.dp)
-                                .aspectRatio(aspect, matchHeightConstraintsFirst = false),
+                        when (layoutMode) {
+                            DiagramLayoutMode.PANORAMIC_SCROLL -> {
+                                val targetHeightDp = (if (rawAspect > 3.2f) 156f else 204f).dp
+                                val targetWidthDp = (targetHeightDp.value * rawAspect).coerceIn(380f, 1800f).dp
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Image(
+                                        bitmap = diagram.imageBitmap,
+                                        contentDescription = headerTitle,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .width(targetWidthDp)
+                                            .height(targetHeightDp),
+                                    )
+                                }
+                            }
+                            DiagramLayoutMode.COMPACT_ICON -> {
+                                val targetWidthDp = (diagram.cssWidth * 2f).coerceIn(72f, 144f).dp
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = diagram.imageBitmap,
+                                        contentDescription = headerTitle,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .width(targetWidthDp)
+                                            .sizeIn(minWidth = 72.dp, minHeight = 48.dp, maxWidth = 148.dp, maxHeight = 148.dp)
+                                            .aspectRatio(rawAspect.coerceIn(0.65f, 3.0f), matchHeightConstraintsFirst = false),
+                                    )
+                                }
+                            }
+                            DiagramLayoutMode.TALL -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = diagram.imageBitmap,
+                                        contentDescription = headerTitle,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 140.dp, max = 440.dp)
+                                            .aspectRatio(rawAspect.coerceIn(0.48f, 0.72f), matchHeightConstraintsFirst = false),
+                                    )
+                                }
+                            }
+                            DiagramLayoutMode.STANDARD -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = diagram.imageBitmap,
+                                        contentDescription = headerTitle,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 110.dp, max = 380.dp)
+                                            .aspectRatio(rawAspect.coerceIn(0.68f, 2.25f), matchHeightConstraintsFirst = false),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val footerHint = when (layoutMode) {
+                        DiagramLayoutMode.PANORAMIC_SCROLL -> "左右滑动浏览 · 点击全屏高清缩放"
+                        DiagramLayoutMode.TALL -> "点击全屏高清查看"
+                        DiagramLayoutMode.STANDARD ->
+                            if (maxOf(diagram.cssWidth, diagram.cssHeight) > 200) "点击全屏 1x–5x 缩放" else null
+                        DiagramLayoutMode.COMPACT_ICON -> null
+                    }
+                    if (footerHint != null) {
+                        Text(
+                            text = footerHint,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = palette.mutedText,
+                            modifier = Modifier.padding(horizontal = 4.dp),
                         )
                     }
                 }
@@ -940,11 +1216,42 @@ fun DiagramCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (renderError != null && activeTab == DiagramTab.PREVIEW) {
-                        Text(
-                            text = "图表语法暂无法渲染：$renderError",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.danger,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "图表语法暂无法渲染：$renderError",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.danger,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.danger.copy(alpha = 0.14f))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        retryNonce++
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "重试渲染",
+                                    tint = palette.danger,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "重试渲染",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.danger,
+                                )
+                            }
+                        }
                     }
                     val highlightColors = rememberHighlightColors(palette)
                     val lang = if (kind == DiagramKind.MERMAID) "mermaid" else "xml"
@@ -1079,6 +1386,7 @@ private fun DiagramFullscreenLightbox(
     val offsetYAnim = remember { Animatable(0f) }
     val lightboxReveal = remember { Animatable(0f) }
     var dismissing by remember { mutableStateOf(false) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
     LaunchedEffect(Unit) {
         scheduler.pulseAutoAnimation(
@@ -1140,22 +1448,25 @@ private fun DiagramFullscreenLightbox(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onSizeChanged { containerSize = it }
                 .graphicsLayer {
                     alpha = lightboxReveal.value.coerceIn(0f, 1f)
                 }
                 .background(bg)
-                .pointerInput(activeDiagram) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val next = (scaleAnim.value * zoom).coerceIn(1f, 5f)
+                .pointerInput(activeDiagram, containerSize) {
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        val prevScale = scaleAnim.value
+                        val next = (prevScale * zoom).coerceIn(1f, 5f)
+                        val factor = if (prevScale > 0f) next / prevScale else 1f
+                        val cx = containerSize.width / 2f
+                        val cy = containerSize.height / 2f
+                        val rawX = (offsetXAnim.value + pan.x) * factor + (centroid.x - cx) * (1f - factor)
+                        val rawY = (offsetYAnim.value + pan.y) * factor + (centroid.y - cy) * (1f - factor)
+                        val (clampedX, clampedY) = clampLightboxPan(rawX, rawY, next, containerSize)
                         scope.launch {
                             scaleAnim.snapTo(next)
-                            if (next <= 1.02f) {
-                                offsetXAnim.snapTo(0f)
-                                offsetYAnim.snapTo(0f)
-                            } else {
-                                offsetXAnim.snapTo((offsetXAnim.value + pan.x).coerceIn(-1600f, 1600f))
-                                offsetYAnim.snapTo((offsetYAnim.value + pan.y).coerceIn(-1600f, 1600f))
-                            }
+                            offsetXAnim.snapTo(clampedX)
+                            offsetYAnim.snapTo(clampedY)
                         }
                     }
                 }
@@ -1179,6 +1490,21 @@ private fun DiagramFullscreenLightbox(
                     )
                 },
         ) {
+            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                val step = 24.dp.toPx()
+                val radius = 1.dp.toPx()
+                val dotColor = fg.copy(alpha = 0.07f)
+                var x = step * 0.5f
+                while (x < size.width) {
+                    var y = step * 0.5f
+                    while (y < size.height) {
+                        drawCircle(color = dotColor, radius = radius, center = Offset(x, y))
+                        y += step
+                    }
+                    x += step
+                }
+            }
+
             Image(
                 bitmap = activeDiagram.imageBitmap,
                 contentDescription = title,
@@ -1297,14 +1623,81 @@ private fun DiagramFullscreenLightbox(
                 }
             }
 
-            Text(
-                text = "双指缩放 · 双击放大/复位 · 右上角可切换底色或存相册",
-                style = MaterialTheme.typography.labelSmall,
-                color = fg.copy(alpha = 0.55f),
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 28.dp),
-            )
+                    .navigationBarsPadding()
+                    .padding(bottom = 18.dp)
+                    .clip(CircleShape)
+                    .background(bg.copy(alpha = 0.84f))
+                    .border(0.75.dp, fg.copy(alpha = 0.14f), CircleShape)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(1f to "1x", 2f to "2x", 3f to "3x").forEach { (targetScale, label) ->
+                    val active = abs(scaleAnim.value - targetScale) < 0.2f
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (active) fg.copy(alpha = 0.16f) else Color.Transparent)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    scheduler.pulseAutoAnimation(
+                                        level = MotionPriority.INTERACTIVE,
+                                        durationNanos = 240_000_000L,
+                                    )
+                                    val (tx, ty) = clampLightboxPan(
+                                        offsetXAnim.value,
+                                        offsetYAnim.value,
+                                        targetScale,
+                                        containerSize,
+                                    )
+                                    launch { scaleAnim.animateTo(targetScale, MotionTokens.LightboxZoomSpring) }
+                                    launch { offsetXAnim.animateTo(tx, MotionTokens.LightboxZoomSpring) }
+                                    launch { offsetYAnim.animateTo(ty, MotionTokens.LightboxZoomSpring) }
+                                }
+                            }
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = if (active) fg else fg.copy(alpha = 0.68f),
+                        )
+                    }
+                }
+                if (scaleAnim.value > 1.05f) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.accent.copy(alpha = 0.18f))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    scheduler.pulseAutoAnimation(
+                                        level = MotionPriority.INTERACTIVE,
+                                        durationNanos = 240_000_000L,
+                                    )
+                                    launch { scaleAnim.animateTo(1f, MotionTokens.LightboxZoomSpring) }
+                                    launch { offsetXAnim.animateTo(0f, MotionTokens.LightboxZoomSpring) }
+                                    launch { offsetYAnim.animateTo(0f, MotionTokens.LightboxZoomSpring) }
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "复位",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                        )
+                    }
+                }
+            }
         }
     }
 }

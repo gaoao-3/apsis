@@ -5,6 +5,9 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.RectF
+import android.net.Uri
+import android.util.Base64
 import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
@@ -42,56 +45,133 @@ import dev.keycode.app.ui.theme.ThemePackIconTintMode
 import dev.keycode.app.ui.theme.themePackModelCacheKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.URLDecoder
 import java.util.Locale
 import kotlin.math.roundToInt
 
 private val SVG_COLOR_ATTR_REGEX = Regex("""\b(?:fill|stroke)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+private val SVG_CSS_COLOR_REGEX = Regex("""(?:^|[;{\s"'])(?:fill|stroke)\s*:\s*([^;}"'\r\n]+)""", RegexOption.IGNORE_CASE)
 private val SVG_CURRENT_COLOR_REGEX = Regex("""\bcurrentColor\b""", RegexOption.IGNORE_CASE)
+private val SVG_SCRIPT_REGEX = Regex("<script\\b[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE)
+private val SVG_OPEN_TAG_REGEX = Regex("<svg\\b([^>]*)>", RegexOption.IGNORE_CASE)
 private val SVG_MONOCHROME_INK_TOKENS = setOf(
-    "#000", "#000000", "#111", "#111111", "#222", "#222222", "#333", "#333333",
-    "#fff", "#ffffff", "#eee", "#eeeeee", "black", "white", "currentcolor",
+    "#000", "#0000", "#000000", "#000000ff",
+    "#111", "#111111", "#222", "#222222", "#333", "#333333",
+    "#444", "#444444", "#555", "#555555", "#666", "#666666",
+    "#777", "#777777", "#888", "#888888", "#999", "#999999",
+    "#aaa", "#aaaaaa", "#bbb", "#bbbbbb", "#ccc", "#cccccc",
+    "#ddd", "#dddddd", "#eee", "#eeeeee",
+    "#fff", "#ffff", "#ffffff", "#ffffffff",
+    "black", "white", "currentcolor", "rgb(0,0,0)", "rgb(255,255,255)",
 )
+
+internal fun sanitizeIconSvgForRender(rawXml: String): String {
+    val cleaned = rawXml
+        .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        .replace(SVG_SCRIPT_REGEX, "")
+    val start = cleaned.indexOf("<svg", ignoreCase = true)
+    val end = cleaned.lastIndexOf("</svg>", ignoreCase = true)
+    if (start < 0 || end < start) return cleaned.trim()
+    val slice = cleaned.substring(start, end + 6).trim()
+    val openMatch = SVG_OPEN_TAG_REGEX.find(slice) ?: return slice
+    val attrs = openMatch.groupValues[1]
+    return if (Regex("""\bxmlns\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)) {
+        slice
+    } else {
+        slice.replaceRange(openMatch.range, "<svg xmlns=\"http://www.w3.org/2000/svg\"$attrs>")
+    }
+}
+
+private fun isMonochromeInkToken(rawColor: String): Boolean {
+    val norm = rawColor.trim().lowercase(Locale.US).replace(Regex("\\s+"), "")
+    if (norm in SVG_MONOCHROME_INK_TOKENS) return true
+    if (norm.startsWith("rgba(0,0,0,") || norm.startsWith("rgba(255,255,255,")) return true
+    if (norm.startsWith("#")) {
+        val hex = norm.substring(1)
+        when (hex.length) {
+            3, 4 -> return hex[0] == hex[1] && hex[1] == hex[2]
+            6, 8 -> return hex.substring(0, 2) == hex.substring(2, 4) &&
+                hex.substring(2, 4) == hex.substring(4, 6)
+        }
+    }
+    return false
+}
 
 /**
  * 纯 Kotlin 判断 SVG 图标是否为单色图标（供 AUTO 模式决定是否随界面字色/强调色自动染色）。
- * - 含 `currentColor`：必然为单色适配图标
- * - 含 2 种以上不同彩色 fill/stroke：判定为多色图标，保留原彩
+ * 兼容 XML 属性 (`fill="..."`) 与 CSS/内联样式 (`style="fill:#000"`)：
+ * - 含 `currentColor` 或全部为黑白灰中性色：判定为单色适配图标
+ * - 含彩色调或 `url(...)` 渐变：保留原彩
  */
 internal fun isMonochromeIconSvg(svgXml: String): Boolean {
     if (SVG_CURRENT_COLOR_REGEX.containsMatchIn(svgXml)) return true
     val distinctColors = linkedSetOf<String>()
+    fun collect(raw: String): Boolean {
+        val norm = raw.trim().lowercase(Locale.US).replace(Regex("\\s+"), "")
+        if (norm.isEmpty() || norm == "none" || norm == "transparent" || norm == "inherit") return true
+        if (norm.startsWith("url(")) return false
+        distinctColors.add(norm)
+        return true
+    }
     for (m in SVG_COLOR_ATTR_REGEX.findAll(svgXml)) {
-        val raw = m.groupValues[1].trim().lowercase(Locale.US)
-        if (raw.isEmpty() || raw == "none" || raw == "transparent") continue
-        if (raw.startsWith("url(")) return false
-        distinctColors.add(raw)
-        if (distinctColors.size > 1) return false
+        if (!collect(m.groupValues[1])) return false
+    }
+    for (m in SVG_CSS_COLOR_REGEX.findAll(svgXml)) {
+        if (!collect(m.groupValues[1])) return false
     }
     if (distinctColors.isEmpty()) return true
-    return distinctColors.first() in SVG_MONOCHROME_INK_TOKENS
+    return distinctColors.all { isMonochromeInkToken(it) }
 }
 
 /**
- * 将 SVG 图标中的 `currentColor` 或单色墨水替换为目标 `#RRGGBB` 颜色。
+ * 将 SVG 图标中的 `currentColor`、XML 属性色及 CSS 内联样式色替换为目标 `#RRGGBB` 颜色。
  */
 internal fun applyTintToIconSvg(svgXml: String, tintHex: String, forceAllFills: Boolean): String {
     var out = SVG_CURRENT_COLOR_REGEX.replace(svgXml, tintHex)
     if (forceAllFills || isMonochromeIconSvg(svgXml)) {
+        fun shouldReplaceColor(raw: String): Boolean {
+            val norm = raw.trim().lowercase(Locale.US)
+            return norm.isNotEmpty() &&
+                norm != "none" &&
+                norm != "transparent" &&
+                norm != "inherit" &&
+                !norm.startsWith("url(")
+        }
         out = SVG_COLOR_ATTR_REGEX.replace(out) { m ->
-            val raw = m.groupValues[1].trim().lowercase(Locale.US)
-            if (raw.isEmpty() || raw == "none" || raw == "transparent" || raw.startsWith("url(")) {
-                m.value
+            val raw = m.groupValues[1]
+            if (shouldReplaceColor(raw)) {
+                m.value.replace(raw, tintHex)
             } else {
-                m.value.replace(m.groupValues[1], tintHex)
+                m.value
             }
         }
-        // 处理未显式声明 fill/stroke 的纯 <path> 图形（默认黑色填充）
-        if (!out.contains("fill=", ignoreCase = true) && !out.contains("stroke=", ignoreCase = true)) {
-            out = out.replaceFirst(
-                Regex("<svg\\b", RegexOption.IGNORE_CASE),
-                "<svg fill=\"$tintHex\"",
-            )
+        out = SVG_CSS_COLOR_REGEX.replace(out) { m ->
+            val raw = m.groupValues[1]
+            if (shouldReplaceColor(raw)) {
+                val idx = m.value.lastIndexOf(raw)
+                if (idx >= 0) {
+                    m.value.substring(0, idx) + tintHex + m.value.substring(idx + raw.length)
+                } else {
+                    m.value
+                }
+            } else {
+                m.value
+            }
+        }
+        // 处理根节点未显式声明 fill 的纯填充图标（默认黑色 fill，如 <svg><path d="..."/></svg> 或含 stroke="none" 的图标）
+        val openMatch = SVG_OPEN_TAG_REGEX.find(out)
+        if (openMatch != null) {
+            val attrs = openMatch.groupValues[1]
+            val hasRootFill = Regex("""\bfill\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(attrs) ||
+                Regex("""(?:^|[;\s"'])fill\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+            if (!hasRootFill) {
+                out = out.replaceRange(
+                    openMatch.range,
+                    "<svg fill=\"$tintHex\"$attrs>",
+                )
+            }
         }
     }
     return out
@@ -102,16 +182,21 @@ internal fun colorToRgbHex(color: Color): String {
     return String.format(Locale.US, "#%06X", rgb)
 }
 
+internal data class CachedSvgIcon(
+    val bitmap: ImageBitmap,
+    val applyGpuTint: Boolean,
+)
+
 /**
- * 进程级 SVG 图标光栅化内存缓存（最多 96 项，单张 48–96px 仅 ~16KB），保证 120Hz 滚动零重绘开销。
+ * 进程级 SVG 图标光栅化内存缓存（以白模底稿缓存，着色切换走零耗时 GPU ColorFilter），保证 120Hz 滚动零重绘开销。
  */
 internal object ThemePackSvgIconCache {
-    private val cache = LruCache<String, ImageBitmap>(96)
+    private val cache = LruCache<String, CachedSvgIcon>(96)
 
-    fun get(key: String): ImageBitmap? = synchronized(cache) { cache.get(key) }
+    fun get(key: String): CachedSvgIcon? = synchronized(cache) { cache.get(key) }
 
-    fun put(key: String, bitmap: ImageBitmap) {
-        synchronized(cache) { cache.put(key, bitmap) }
+    fun put(key: String, item: CachedSvgIcon) {
+        synchronized(cache) { cache.put(key, item) }
     }
 
     fun clear() {
@@ -123,43 +208,99 @@ private const val MAX_ICON_READ_BYTES = 4 * 1024 * 1024
 
 internal fun isSvgIconModel(model: Any?): Boolean = when (model) {
     is File -> model.name.endsWith(".svg", ignoreCase = true)
-    is String -> model.endsWith(".svg", ignoreCase = true)
+    is Uri -> {
+        val raw = model.toString()
+        val noQuery = raw.substringBefore('?').substringBefore('#')
+        noQuery.endsWith(".svg", ignoreCase = true) ||
+            raw.startsWith("data:image/svg+xml", ignoreCase = true)
+    }
+    is String -> {
+        val raw = model.trim()
+        val noQuery = raw.substringBefore('?').substringBefore('#')
+        noQuery.endsWith(".svg", ignoreCase = true) ||
+            raw.startsWith("data:image/svg+xml", ignoreCase = true)
+    }
     else -> false
+}
+
+private fun decodeDataSvgUri(uriStr: String): ByteArray? = runCatching {
+    val commaIdx = uriStr.indexOf(',')
+    if (commaIdx <= 0 || commaIdx >= uriStr.length - 1) return@runCatching null
+    val meta = uriStr.substring(0, commaIdx).lowercase(Locale.US)
+    val payload = uriStr.substring(commaIdx + 1)
+    if (!meta.startsWith("data:image/svg+xml")) return@runCatching null
+    if (meta.contains(";base64")) {
+        Base64.decode(payload, Base64.DEFAULT)
+    } else {
+        runCatching { URLDecoder.decode(payload, "UTF-8") }.getOrElse { payload }.toByteArray(Charsets.UTF_8)
+    }
+}.getOrNull()
+
+private fun readBoundedStream(input: java.io.InputStream): ByteArray? = input.use { stream ->
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(16384)
+    var total = 0
+    while (true) {
+        val n = stream.read(buf)
+        if (n <= 0) break
+        total += n
+        if (total > MAX_ICON_READ_BYTES) return null
+        out.write(buf, 0, n)
+    }
+    out.toByteArray()
 }
 
 private fun readIconModelBytes(context: Context, model: Any): ByteArray? = runCatching {
     when (model) {
         is File -> if (model.isFile && model.length() in 1L..MAX_ICON_READ_BYTES.toLong()) model.readBytes() else null
+        is Uri -> when {
+            model.toString().startsWith("file:///android_asset/") -> {
+                val assetRel = model.toString().removePrefix("file:///android_asset/").substringBefore('?').substringBefore('#')
+                readBoundedStream(context.assets.open(assetRel))
+            }
+            model.scheme == "file" -> {
+                val p = model.path?.let { File(it) }
+                if (p != null && p.isFile && p.length() in 1L..MAX_ICON_READ_BYTES.toLong()) p.readBytes() else null
+            }
+            model.scheme == "content" -> context.contentResolver.openInputStream(model)?.let(::readBoundedStream)
+            model.scheme == "data" -> decodeDataSvgUri(model.toString())
+            else -> null
+        }
         is String -> {
-            val prefix = "file:///android_asset/"
-            if (model.startsWith(prefix)) {
-                context.assets.open(model.removePrefix(prefix)).use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(16384)
-                    var total = 0
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > MAX_ICON_READ_BYTES) return@runCatching null
-                        out.write(buf, 0, n)
-                    }
-                    out.toByteArray()
+            val trimmed = model.trim()
+            val assetPrefix = "file:///android_asset/"
+            when {
+                trimmed.startsWith("data:image/svg+xml", ignoreCase = true) -> decodeDataSvgUri(trimmed)
+                trimmed.startsWith(assetPrefix) -> {
+                    val assetRel = trimmed.removePrefix(assetPrefix).substringBefore('?').substringBefore('#')
+                    readBoundedStream(context.assets.open(assetRel))
                 }
-            } else {
-                val f = File(model)
-                if (f.isFile && f.length() in 1L..MAX_ICON_READ_BYTES.toLong()) f.readBytes() else null
+                trimmed.startsWith("file://") -> {
+                    val path = Uri.parse(trimmed).path ?: trimmed.removePrefix("file://").substringBefore('?').substringBefore('#')
+                    val f = File(path)
+                    if (f.isFile && f.length() in 1L..MAX_ICON_READ_BYTES.toLong()) f.readBytes() else null
+                }
+                trimmed.startsWith("content://") -> {
+                    context.contentResolver.openInputStream(Uri.parse(trimmed))?.let(::readBoundedStream)
+                }
+                else -> {
+                    val cleanPath = trimmed.substringBefore('?').substringBefore('#')
+                    val f = File(cleanPath)
+                    if (f.isFile && f.length() in 1L..MAX_ICON_READ_BYTES.toLong()) f.readBytes() else null
+                }
             }
         }
         else -> null
     }
 }.getOrNull()
 
-private fun ensureSvgViewBox(svg: SVG) {
-    if (svg.documentViewBox == null) {
-        val w = svg.documentWidth.takeIf { it > 0f } ?: 24f
-        val h = svg.documentHeight.takeIf { it > 0f } ?: 24f
-        svg.setDocumentViewBox(0f, 0f, w, h)
+private fun ensureSvgViewBox(svg: SVG, rawXml: String = "") {
+    val vb = svg.documentViewBox
+    if (vb == null || vb.width() <= 0f || vb.height() <= 0f) {
+        val parsed = if (rawXml.isNotEmpty()) NativeSvgRenderer.extractIntrinsicSize(rawXml) else null
+        val w = parsed?.first ?: svg.documentWidth.takeIf { it > 0f } ?: 24f
+        val h = parsed?.second ?: svg.documentHeight.takeIf { it > 0f } ?: 24f
+        svg.setDocumentViewBox(0f, 0f, w.coerceAtLeast(1f), h.coerceAtLeast(1f))
     }
 }
 
@@ -167,35 +308,39 @@ private fun renderSvgIconBitmap(
     context: Context,
     model: Any,
     sizePx: Int,
-    tint: Color,
     tintMode: ThemePackIconTintMode,
-): ImageBitmap? = runCatching {
+): CachedSvgIcon? = runCatching {
     val bytes = readIconModelBytes(context, model) ?: return null
-    val rawXml = bytes.toString(Charsets.UTF_8)
-    val shouldTint = tint != Color.Unspecified && when (tintMode) {
+    val cleanXml = sanitizeIconSvgForRender(bytes.toString(Charsets.UTF_8))
+    val applyGpuTint = when (tintMode) {
         ThemePackIconTintMode.TINT -> true
         ThemePackIconTintMode.ORIGINAL -> false
-        ThemePackIconTintMode.AUTO -> isMonochromeIconSvg(rawXml)
+        ThemePackIconTintMode.AUTO -> isMonochromeIconSvg(cleanXml)
     }
-    val finalXml = if (shouldTint) {
+    val finalXml = if (applyGpuTint) {
+        // 统一烘培为纯白矢量底稿，后续任意主题切换/按压态颜色变化均走零成本 GPU ColorFilter
         applyTintToIconSvg(
-            svgXml = rawXml,
-            tintHex = colorToRgbHex(tint),
-            forceAllFills = tintMode == ThemePackIconTintMode.TINT,
+            svgXml = cleanXml,
+            tintHex = "#FFFFFF",
+            forceAllFills = true,
         )
     } else {
-        rawXml
+        cleanXml
     }
     val svg = SVG.getFromString(finalXml)
-    ensureSvgViewBox(svg)
+    ensureSvgViewBox(svg, cleanXml)
     val dim = sizePx.coerceIn(24, 256)
     svg.setDocumentWidth(dim.toFloat())
     svg.setDocumentHeight(dim.toFloat())
     svg.setDocumentPreserveAspectRatio(PreserveAspectRatio.LETTERBOX)
     val bmp = Bitmap.createBitmap(dim, dim, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
-    svg.renderToCanvas(canvas)
-    bmp.asImageBitmap()
+    svg.renderToCanvas(canvas, RectF(0f, 0f, dim.toFloat(), dim.toFloat()))
+    bmp.prepareToDraw()
+    CachedSvgIcon(
+        bitmap = bmp.asImageBitmap(),
+        applyGpuTint = applyGpuTint,
+    )
 }.getOrNull()
 
 /**
@@ -234,38 +379,31 @@ fun ThemePackIconModelView(
     val modelKey = themePackModelCacheKey(model) ?: model.toString()
 
     if (isSvgIconModel(model)) {
-        val tintKey = if (tintMode == ThemePackIconTintMode.ORIGINAL || tint == Color.Unspecified) {
-            "orig"
-        } else {
-            "${tintMode.key}:${colorToRgbHex(tint)}"
-        }
-        val cacheKey = "$modelKey|$sizePx|$tintKey"
-        var bitmap by remember(cacheKey) { mutableStateOf(ThemePackSvgIconCache.get(cacheKey)) }
-        var failed by remember(cacheKey) { mutableStateOf(false) }
+        val cacheKey = "$modelKey|$sizePx|${tintMode.key}"
+        var cached by remember(cacheKey) { mutableStateOf(ThemePackSvgIconCache.get(cacheKey)) }
         LaunchedEffect(cacheKey) {
-            if (bitmap == null) {
+            if (cached == null) {
                 val rendered = withContext(Dispatchers.IO) {
-                    renderSvgIconBitmap(context.applicationContext, model, sizePx, tint, tintMode)
+                    renderSvgIconBitmap(context.applicationContext, model, sizePx, tintMode)
                 }
                 if (rendered != null) {
                     ThemePackSvgIconCache.put(cacheKey, rendered)
-                    bitmap = rendered
-                } else {
-                    failed = true
+                    cached = rendered
                 }
             }
         }
-        val ready = bitmap
+        val ready = cached
         if (ready != null) {
             Image(
-                bitmap = ready,
+                bitmap = ready.bitmap,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Fit,
                 filterQuality = FilterQuality.High,
-                alpha = if (tint != Color.Unspecified) tint.alpha else 1f,
+                colorFilter = if (ready.applyGpuTint && tint != Color.Unspecified) ColorFilter.tint(tint) else null,
+                alpha = if (!ready.applyGpuTint && tint != Color.Unspecified) tint.alpha else 1f,
                 modifier = modifier.size(size),
             )
-        } else if (failed && fallback != null) {
+        } else if (fallback != null) {
             fallback()
         } else {
             Box(modifier = modifier.size(size))
@@ -339,8 +477,9 @@ suspend fun pinThemePackDesktopShortcut(
         val paletteSpec = pack.manifest.paletteFor(isDark)
         val backdropColor = (paletteSpec.canvasArgb ?: if (isDark) 0xFF141820L else 0xFFF7F4EEL).toInt()
         val iconBitmap: Bitmap = if (isSvgIconModel(iconModel)) {
-            val svg = SVG.getFromString(rawBytes.toString(Charsets.UTF_8))
-            ensureSvgViewBox(svg)
+            val cleanXml = sanitizeIconSvgForRender(rawBytes.toString(Charsets.UTF_8))
+            val svg = SVG.getFromString(cleanXml)
+            ensureSvgViewBox(svg, cleanXml)
             // 自适应图标外圈约 16.7% 会被启动器裁切，将矢量绘制在 72% 安全区并铺上主题底色
             val safeDim = 184f
             svg.setDocumentWidth(safeDim)
@@ -351,7 +490,7 @@ suspend fun pinThemePackDesktopShortcut(
                 canvas.drawColor(backdropColor)
                 canvas.save()
                 canvas.translate((256f - safeDim) * 0.5f, (256f - safeDim) * 0.5f)
-                svg.renderToCanvas(canvas)
+                svg.renderToCanvas(canvas, RectF(0f, 0f, safeDim, safeDim))
                 canvas.restore()
             }
         } else {

@@ -16,9 +16,11 @@ import dev.keycode.app.ui.theme.shiftFontWeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +59,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1356,6 +1361,76 @@ private fun MarkdownQuoteBox(
     }
 }
 
+internal fun estimateCellVisualLength(text: String): Float {
+    var total = 0f
+    for (ch in text.trim()) {
+        total += if (ch.code > 0x2E7F) 1.8f else 1.0f
+    }
+    return total
+}
+
+internal fun computeMarkdownTableColumnWidthsDp(
+    headers: List<String>,
+    rows: List<List<String>>,
+): List<Int> {
+    val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
+    if (colCount <= 0) return emptyList()
+    return List(colCount) { col ->
+        var maxVisual = estimateCellVisualLength(headers.getOrNull(col).orEmpty())
+        for (row in rows) {
+            val v = estimateCellVisualLength(row.getOrNull(col).orEmpty())
+            if (v > maxVisual) maxVisual = v
+        }
+        (maxVisual * 7.8f + 28f).roundToInt().coerceIn(76, 224)
+    }
+}
+
+internal fun formatTableAsMarkdown(
+    headers: List<String>,
+    rows: List<List<String>>,
+): String {
+    val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
+    if (colCount <= 0) return ""
+    fun sanitize(cell: String): String =
+        cell.replace("\r\n", " ").replace("\n", " ").replace("|", "\\|").trim()
+    val sb = StringBuilder()
+    sb.append("| ")
+    for (c in 0 until colCount) {
+        if (c > 0) sb.append(" | ")
+        sb.append(sanitize(headers.getOrNull(c).orEmpty()))
+    }
+    sb.append(" |\n|")
+    for (c in 0 until colCount) {
+        sb.append(" --- |")
+    }
+    for (row in rows) {
+        sb.append("\n| ")
+        for (c in 0 until colCount) {
+            if (c > 0) sb.append(" | ")
+            sb.append(sanitize(row.getOrNull(c).orEmpty()))
+        }
+        sb.append(" |")
+    }
+    return sb.toString()
+}
+
+private fun flattenInlineText(inlines: List<MdInline>): String =
+    buildString {
+        for (node in inlines) {
+            when (node) {
+                is MdInline.Plain -> append(node.text)
+                is MdInline.CodeSpan -> append(node.text)
+                is MdInline.Emph -> append(flattenInlineText(node.children))
+                is MdInline.Strong -> append(flattenInlineText(node.children))
+                is MdInline.Strike -> append(flattenInlineText(node.children))
+                is MdInline.LinkSpan -> append(flattenInlineText(node.children))
+                is MdInline.ImageSpan -> append(node.alt.ifBlank { node.url })
+                is MdInline.MathSpan -> append(node.formula)
+                MdInline.LineBreak -> append(' ')
+            }
+        }
+    }
+
 @Composable
 private fun MarkdownTableBox(
     block: MdBlock.TableBlock,
@@ -1363,52 +1438,162 @@ private fun MarkdownTableBox(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(10.dp)
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val shape = RoundedCornerShape(12.dp)
+
+    val plainHeaders = remember(block.headers) { block.headers.map { flattenInlineText(it) } }
+    val plainRows = remember(block.rows) { block.rows.map { r -> r.map { flattenInlineText(it) } } }
+    val colWidths = remember(plainHeaders, plainRows) {
+        computeMarkdownTableColumnWidthsDp(plainHeaders, plainRows)
+    }
+    val colCount = colWidths.size
+    val tableGridWidth = (colWidths.sum() + (colCount - 1).coerceAtLeast(0)).dp
+    var copiedTable by remember(block) { mutableStateOf(false) }
+
     Column(
         modifier =
             modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(palette.groupedCard)
-                .border(1.dp, palette.separator, shape)
-                .horizontalScroll(rememberScrollState()),
+                .border(0.75.dp, palette.separator, shape),
     ) {
         Row(
-            modifier =
-                Modifier
-                    .background(palette.cardAlt)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.cardAlt.copy(alpha = 0.88f))
+                .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            block.headers.forEach { cell ->
-                Text(
-                    text = renderInline(cell, colors.copy(text = palette.foreground)),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = palette.foreground,
-                    modifier = Modifier.defaultMinSize(minWidth = 72.dp),
-                )
-            }
-        }
-        HorizontalDivider(color = palette.separator, thickness = 1.dp)
-        block.rows.forEachIndexed { idx, row ->
+            Text(
+                text = "${colCount} 列 · ${block.rows.size} 行",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedText,
+            )
             Row(
-                modifier =
-                    Modifier
-                        .background(if (idx % 2 == 1) palette.cardAlt.copy(alpha = 0.35f) else Color.Transparent)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        clipboard.setText(AnnotatedString(formatTableAsMarkdown(plainHeaders, plainRows)))
+                        copiedTable = true
+                        scope.launch {
+                            delay(1500L)
+                            copiedTable = false
+                        }
+                    }
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                row.forEach { cell ->
+                if (copiedTable) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "已复制",
+                        tint = palette.success,
+                        modifier = Modifier.size(13.dp),
+                    )
                     Text(
-                        text = renderInline(cell, colors.copy(text = palette.secondaryText)),
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "已复制",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = palette.success,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "复制表格",
+                        tint = palette.secondaryText,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = "复制表格",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = palette.secondaryText,
-                        modifier = Modifier.defaultMinSize(minWidth = 72.dp),
                     )
                 }
             }
-            if (idx < block.rows.lastIndex) {
-                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+        }
+        HorizontalDivider(color = palette.separator, thickness = 0.75.dp)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            Row(
+                modifier = Modifier
+                    .width(tableGridWidth)
+                    .height(IntrinsicSize.Min)
+                    .background(palette.cardAlt.copy(alpha = 0.55f)),
+            ) {
+                for (c in 0 until colCount) {
+                    val cellInlines = block.headers.getOrNull(c).orEmpty()
+                    Box(
+                        modifier = Modifier
+                            .width(colWidths[c].dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = renderInline(cellInlines, colors.copy(text = palette.foreground)),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = palette.foreground,
+                        )
+                    }
+                    if (c < colCount - 1) {
+                        VerticalDivider(
+                            modifier = Modifier.fillMaxHeight(),
+                            thickness = 0.5.dp,
+                            color = palette.separator.copy(alpha = 0.45f),
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.width(tableGridWidth),
+                color = palette.separator,
+                thickness = 1.dp,
+            )
+            block.rows.forEachIndexed { idx, row ->
+                Row(
+                    modifier = Modifier
+                        .width(tableGridWidth)
+                        .height(IntrinsicSize.Min)
+                        .background(if (idx % 2 == 1) palette.cardAlt.copy(alpha = 0.35f) else Color.Transparent),
+                ) {
+                    for (c in 0 until colCount) {
+                        val cellInlines = row.getOrNull(c).orEmpty()
+                        Box(
+                            modifier = Modifier
+                                .width(colWidths[c].dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = renderInline(cellInlines, colors.copy(text = palette.secondaryText)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                            )
+                        }
+                        if (c < colCount - 1) {
+                            VerticalDivider(
+                                modifier = Modifier.fillMaxHeight(),
+                                thickness = 0.5.dp,
+                                color = palette.separator.copy(alpha = 0.32f),
+                            )
+                        }
+                    }
+                }
+                if (idx < block.rows.lastIndex) {
+                    HorizontalDivider(
+                        modifier = Modifier.width(tableGridWidth),
+                        color = palette.separator.copy(alpha = 0.5f),
+                        thickness = 0.5.dp,
+                    )
+                }
             }
         }
     }
@@ -1425,18 +1610,38 @@ private fun MarkdownImageBlock(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalKeyCodePalette.current
+    val density = LocalDensity.current.density
     val shape = RoundedCornerShape(12.dp)
     var showFull by remember(url) { mutableStateOf(false) }
     var failed by remember(url) { mutableStateOf(false) }
     var loading by remember(url) { mutableStateOf(true) }
+    var intrinsicWidthDp by remember(url) { mutableStateOf<Float?>(null) }
+    var intrinsicHeightDp by remember(url) { mutableStateOf<Float?>(null) }
+
+    val wDp = intrinsicWidthDp
+    val hDp = intrinsicHeightDp
+    val isCompactBadgeOrIcon =
+        !failed && wDp != null && hDp != null && (wDp <= 140f || (hDp <= 48f && wDp <= 320f))
 
     Box(
         modifier =
             modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(palette.groupedCard)
-                .border(1.dp, palette.separator, shape)
+                .then(
+                    if (isCompactBadgeOrIcon) {
+                        Modifier.wrapContentWidth()
+                    } else {
+                        Modifier.fillMaxWidth()
+                    },
+                )
+                .clip(if (isCompactBadgeOrIcon) RoundedCornerShape(8.dp) else shape)
+                .background(if (isCompactBadgeOrIcon) Color.Transparent else palette.groupedCard)
+                .then(
+                    if (isCompactBadgeOrIcon) {
+                        Modifier
+                    } else {
+                        Modifier.border(1.dp, palette.separator, shape)
+                    },
+                )
                 .clickable(enabled = !failed) { showFull = true }
                 .padding(if (failed) 12.dp else 0.dp),
     ) {
@@ -1450,10 +1655,24 @@ private fun MarkdownImageBlock(
             AsyncImage(
                 model = url,
                 contentDescription = alt.ifBlank { "图片" },
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier.fillMaxWidth(),
+                contentScale = if (isCompactBadgeOrIcon) ContentScale.Fit else ContentScale.FillWidth,
+                modifier =
+                    if (isCompactBadgeOrIcon) {
+                        Modifier
+                            .width(wDp!!.coerceIn(24f, 320f).dp)
+                            .height(hDp!!.coerceIn(18f, 140f).dp)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    },
                 onLoading = { loading = true },
-                onSuccess = { loading = false },
+                onSuccess = { state ->
+                    val sz = state.painter.intrinsicSize
+                    if (sz.width.isFinite() && sz.width > 0f && sz.height.isFinite() && sz.height > 0f) {
+                        intrinsicWidthDp = sz.width / density
+                        intrinsicHeightDp = sz.height / density
+                    }
+                    loading = false
+                },
                 onError = {
                     loading = false
                     failed = true

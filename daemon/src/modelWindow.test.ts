@@ -18,6 +18,8 @@ test("inferKnownModelContextWindow 区分 Antigravity 实际有效容量与直�
   // Gemini 4 = 512K，Claude 5.5 = 840K，Gemini 3.8 = 256K，Claude 4.6 = 160K，gpt-oss = 80K
   assert.equal(inferKnownModelContextWindow("gemini-4-neon", "agy"), 512_000);
   assert.equal(inferKnownModelContextWindow("gemini-4-hydrogen-high", "agy"), 512_000);
+  assert.equal(inferKnownModelContextWindow("gemini-helium", "agy"), 512_000);
+  assert.equal(inferKnownModelContextWindow("gemini-helium-xhigh", "agy"), 512_000);
   assert.equal(inferKnownModelContextWindow("claude-opus-5-5", "agy"), 840_000);
   assert.equal(inferKnownModelContextWindow("claude-sonnet-5-5-high", "agy"), 840_000);
   assert.equal(inferKnownModelContextWindow("gemini-3.8-flash-n", "agy"), 256_000);
@@ -25,6 +27,7 @@ test("inferKnownModelContextWindow 区分 Antigravity 实际有效容量与直�
   assert.equal(inferKnownModelContextWindow("gpt-oss-120b-medium", "agy"), 80_000);
   // 直连 API（Pi）保留模型公开窗口
   assert.equal(inferKnownModelContextWindow("gemini-4-neon", "pi"), 1_048_576);
+  assert.equal(inferKnownModelContextWindow("gemini-helium", "pi"), 1_048_576);
   assert.equal(inferKnownModelContextWindow("claude-sonnet-4-6", "pi"), 200_000);
   assert.equal(inferKnownModelContextWindow("gpt-5", "pi"), 400_000);
   assert.equal(inferKnownModelContextWindow("gpt-oss-120b-medium", "pi"), 128_000);

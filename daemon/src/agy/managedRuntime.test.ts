@@ -4,6 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import {
+  createDirectoryLinkSync,
+  normalizeLinkTarget,
+  samePathForPlatform,
+} from "../platform.ts";
+import { canCreateFileSymlink } from "../testUtils.ts";
 
 import {
   antigravityCliTarget,
@@ -131,6 +137,9 @@ test("AntigravityManagedRuntimeService 完成动态清单拉取、SHA-512 校验
       extractArchive: async (_archivePath, destDir) => {
         fs.writeFileSync(path.join(destDir, "antigravity"), "#!/bin/sh\necho ok\n");
       },
+      validateBinary: async (execPath) => {
+        assert.ok(fs.readFileSync(execPath, "utf8").includes("echo ok"));
+      },
       onBeforeRuntimeStop: () => {
         stoppedCount += 1;
       },
@@ -188,8 +197,13 @@ test("AntigravityManagedRuntimeService 完成动态清单拉取、SHA-512 校验
     assert.equal(spec.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
     assert.equal(spec.env.AGY_ACP_FORCE_FILE_STORAGE, "1");
     assert.equal(spec.processTempDir, null);
-    assert.equal(fs.lstatSync(path.join(service.profileDir, "GEMINI.md")).isSymbolicLink(), true);
-    assert.equal(fs.lstatSync(path.join(service.profileDir, "AGENTS.md")).isSymbolicLink(), true);
+    if (canCreateFileSymlink()) {
+      assert.equal(fs.lstatSync(path.join(service.profileDir, "GEMINI.md")).isSymbolicLink(), true);
+      assert.equal(fs.lstatSync(path.join(service.profileDir, "AGENTS.md")).isSymbolicLink(), true);
+    } else {
+      assert.equal(fs.readFileSync(path.join(service.profileDir, "GEMINI.md"), "utf8"), "# global rules\n");
+      assert.equal(fs.readFileSync(path.join(service.profileDir, "AGENTS.md"), "utf8"), "# global agents\n");
+    }
     assert.equal(fs.lstatSync(path.join(service.profileDir, "config", "rules")).isSymbolicLink(), true);
 
     // 4. 卸载托管运行时：移除二进制但保留登录凭据
@@ -263,7 +277,13 @@ test("AntigravityManagedRuntimeService 在 SHA-512 不匹配、超限流、软�
       }),
       fetchImpl: (async () => new Response(goodBytes, { status: 200 })) as typeof fetch,
       extractArchive: async (_zip, destDir) => {
-        fs.symlinkSync(outsideTarget, path.join(destDir, "antigravity"));
+        if (canCreateFileSymlink()) {
+          fs.symlinkSync(outsideTarget, path.join(destDir, "antigravity"));
+        } else {
+          const outsideDir = path.join(dir, "outside-bin-dir");
+          fs.mkdirSync(outsideDir, { recursive: true });
+          createDirectoryLinkSync(outsideDir, path.join(destDir, "antigravity"));
+        }
       },
     });
     await assert.rejects(() => symlinkInstaller.startInstall(), /缺少可执行文件/);
@@ -453,6 +473,12 @@ test("managedRuntime 下载后二进制冒烟校验失败时保留原有可用�
           target === "1.5.31" ? "#!/bin/sh\necho bad-glibc >&2\nexit 127\n" : "#!/bin/sh\necho 1.5.30\n";
         fs.writeFileSync(path.join(destDir, "antigravity"), script);
       },
+      validateBinary: async (execPath) => {
+        const content = fs.readFileSync(execPath, "utf8");
+        if (content.includes("bad-glibc")) {
+          throw new Error("下载的 Antigravity 二进制校验失败（已保留原有版本）: bad-glibc");
+        }
+      },
     });
 
     const v1 = await service.startInstall();
@@ -553,26 +579,49 @@ test("syncUserConfigIntoProfile 保留自定义软链、尊重父目录软链并
     const customRulesTarget = path.join(dir, "custom-rules");
     fs.mkdirSync(customRulesTarget, { recursive: true });
     fs.mkdirSync(path.join(svc.profileDir, "config"), { recursive: true });
-    fs.symlinkSync("../custom-rules", path.join(svc.profileDir, "rules"));
+    const rulesLinkPath = path.join(svc.profileDir, "rules");
+    if (canCreateFileSymlink()) {
+      fs.symlinkSync("../custom-rules", rulesLinkPath);
+    } else {
+      createDirectoryLinkSync(customRulesTarget, rulesLinkPath);
+    }
     fs.writeFileSync(path.join(svc.profileDir, "config", "mcp_config.json"), "");
 
     svc.syncUserConfigIntoProfile();
 
-    // 自定义相对软链应原封不动保留，0 字节占位应被替换为指向宿主 mcp_config.json 的软链
-    assert.equal(fs.readlinkSync(path.join(svc.profileDir, "rules")), "../custom-rules");
-    assert.equal(
-      fs.lstatSync(path.join(svc.profileDir, "config", "mcp_config.json")).isSymbolicLink(),
-      true,
-    );
-    assert.equal(
-      fs.readlinkSync(path.join(svc.profileDir, "config", "mcp_config.json")),
-      path.join(userHome, ".gemini", "config", "mcp_config.json"),
-    );
+    // 自定义软链/Junction 应原封不动保留，0 字节占位应被替换为宿主 mcp_config.json
+    if (canCreateFileSymlink()) {
+      assert.equal(fs.readlinkSync(rulesLinkPath), "../custom-rules");
+      assert.equal(
+        fs.lstatSync(path.join(svc.profileDir, "config", "mcp_config.json")).isSymbolicLink(),
+        true,
+      );
+      assert.equal(
+        fs.readlinkSync(path.join(svc.profileDir, "config", "mcp_config.json")),
+        path.join(userHome, ".gemini", "config", "mcp_config.json"),
+      );
+    } else {
+      assert.equal(
+        samePathForPlatform(normalizeLinkTarget(rulesLinkPath, fs.readlinkSync(rulesLinkPath)), customRulesTarget),
+        true,
+      );
+      assert.equal(
+        fs.readFileSync(path.join(svc.profileDir, "config", "mcp_config.json"), "utf8"),
+        '{"mcpServers":{"x":{}}}\n',
+      );
+    }
 
-    // 若宿主目标被移除，自定义软链也不能被误删
+    // 若宿主目标被移除，自定义软链/Junction 也不能被误删
     fs.rmSync(path.join(userHome, ".gemini", "rules"), { recursive: true, force: true });
     svc.syncUserConfigIntoProfile();
-    assert.equal(fs.readlinkSync(path.join(svc.profileDir, "rules")), "../custom-rules");
+    if (canCreateFileSymlink()) {
+      assert.equal(fs.readlinkSync(rulesLinkPath), "../custom-rules");
+    } else {
+      assert.equal(
+        samePathForPlatform(normalizeLinkTarget(rulesLinkPath, fs.readlinkSync(rulesLinkPath)), customRulesTarget),
+        true,
+      );
+    }
   } finally {
     cleanup();
   }
@@ -615,6 +664,75 @@ test("syncManagedState 在外部修改 active.json 后刷新安装态与就绪�
     const synced = svc.syncManagedState();
     assert.equal(synced.activeVersion, "1.6.0");
     assert.equal(synced.install.message, "托管运行时 v1.6.0 已就绪");
+  } finally {
+    cleanup();
+  }
+});
+
+test("updateConfig 持久化 orchestrator 编排并保留 settings.json 已有字段且触发重启回调", async () => {
+  const { dir, cleanup } = makeTempDir();
+  try {
+    let stopCount = 0;
+    const svc = new AntigravityManagedRuntimeService({
+      dataDir: path.join(dir, "data"),
+      platform: "linux",
+      arch: "x64",
+      musl: false,
+      discoverPathCli: () => null,
+      onBeforeRuntimeStop: () => {
+        stopCount += 1;
+      },
+    });
+    fs.mkdirSync(svc.acpDir, { recursive: true });
+    const settingsPath = path.join(svc.acpDir, "settings.json");
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        permissions: { allow: ["custom(a)"] },
+        customFlag: "keep",
+      }),
+    );
+
+    const saved = await svc.updateConfig({
+      orchestrator: { planner: " gemini-4-neon ", executor: " gemini-helium-high " },
+    });
+    assert.equal(stopCount, 1);
+    assert.deepEqual(saved.config.orchestrator, {
+      planner: "gemini-4-neon",
+      executor: "gemini-helium-high",
+    });
+
+    const onDisk = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as {
+      auth?: { type?: string };
+      customFlag?: string;
+      permissions?: { allow?: string[] };
+      orchestrator?: { planner?: string; executor?: string };
+    };
+    assert.equal(onDisk.auth?.type, "oauth-personal");
+    assert.equal(onDisk.customFlag, "keep");
+    assert.deepEqual(onDisk.permissions?.allow, ["custom(a)"]);
+    assert.deepEqual(onDisk.orchestrator, {
+      planner: "gemini-4-neon",
+      executor: "gemini-helium-high",
+    });
+
+    // 非法输入（控制字符 / 非字符串）必须拒绝
+    await assert.rejects(
+      () => svc.updateConfig({ orchestrator: { planner: "bad\nmodel" } }),
+      /控制字符/,
+    );
+    await assert.rejects(
+      () => svc.updateConfig({ orchestrator: "invalid" as unknown as null }),
+      /必须是对象或 null/,
+    );
+
+    // 传入 null 恢复默认并从 settings.json 中删除 orchestrator 字段
+    const reset = await svc.updateConfig({ orchestrator: null });
+    assert.equal(stopCount, 2);
+    assert.deepEqual(reset.config.orchestrator, { planner: "", executor: "" });
+    const afterReset = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+    assert.equal("orchestrator" in afterReset, false);
+    assert.equal(afterReset.customFlag, "keep");
   } finally {
     cleanup();
   }

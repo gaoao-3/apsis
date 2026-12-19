@@ -7,6 +7,13 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 
+import {
+  createFileLinkOrHardlinkSync,
+  normalizeLinkTarget,
+  prepareCommandForSpawn,
+  removeLinkSync,
+  samePathForPlatform,
+} from "../platform.ts";
 import { compareVersions } from "../update.ts";
 import { ANTIGRAVITY_AUTH_BROWSER_MARKER } from "./AgyAcpProcess.ts";
 import {
@@ -39,7 +46,7 @@ export const ANTIGRAVITY_MIN_SUPPORTED_VERSION = "1.5.1";
 /** `agy` 1.5.26+ 默认将客户端注入的 MCP Server 懒加载，需在 `_meta.antigravity.eagerMcpServers` 显式声明。 */
 export const ANTIGRAVITY_EAGER_MCP_MIN_VERSION = "1.5.26";
 /** 尚未在线拉取 manifest 时的离线展示基线版本（不写死下载 URL/哈希，安装时始终拉官方 manifest）。 */
-export const ANTIGRAVITY_MANAGED_VERSION = "1.5.30";
+export const ANTIGRAVITY_MANAGED_VERSION = "1.6.0";
 
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const UPDATE_CHECK_CACHE_MS = 60 * 60 * 1000;
@@ -164,12 +171,18 @@ export function isAgyCliBinaryName(binPath: string): boolean {
   return /^(?:agy|antigravity)(?:\.(?:exe|cmd|bat))?$/i.test(base);
 }
 
+export interface AntigravityOrchestratorConfig {
+  readonly planner: string;
+  readonly executor: string;
+}
+
 export interface AntigravityManagedConfig {
   /** 空字符串表示默认走托管/PATH 单二进制；非空表示手动指定的二进制路径。 */
   readonly binaryPath: string;
   readonly authMethod: AntigravityAuthMethod;
   readonly gcpProject: string;
   readonly gcpLocation: string;
+  readonly orchestrator: AntigravityOrchestratorConfig;
 }
 
 export interface AntigravityManagedConfigUpdate {
@@ -178,6 +191,10 @@ export interface AntigravityManagedConfigUpdate {
   readonly apiKey?: string | null;
   readonly gcpProject?: string;
   readonly gcpLocation?: string;
+  readonly orchestrator?: {
+    readonly planner?: string;
+    readonly executor?: string;
+  } | null;
 }
 
 export interface AntigravityPublicConfig extends AntigravityManagedConfig {
@@ -247,7 +264,41 @@ const DEFAULT_CONFIG: AntigravityManagedConfig = {
   authMethod: "oauth-personal",
   gcpProject: "",
   gcpLocation: "",
+  orchestrator: {
+    planner: "",
+    executor: "",
+  },
 };
+
+function normalizeOrchestratorModelField(raw: unknown, fieldName: string): string {
+  if (typeof raw !== "string") {
+    throw new Error(`orchestrator.${fieldName} 必须是字符串`);
+  }
+  if (/[\r\n\0]/.test(raw)) {
+    throw new Error(`orchestrator.${fieldName} 不能包含控制字符`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 128) {
+    throw new Error(`orchestrator.${fieldName} 长度不能超过 128 个字符`);
+  }
+  return trimmed;
+}
+
+function readOrchestratorConfig(raw: unknown): AntigravityOrchestratorConfig {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { planner: "", executor: "" };
+  }
+  const rec = raw as Record<string, unknown>;
+  const planner =
+    typeof rec.planner === "string" && !/[\r\n\0]/.test(rec.planner)
+      ? rec.planner.trim().slice(0, 128)
+      : "";
+  const executor =
+    typeof rec.executor === "string" && !/[\r\n\0]/.test(rec.executor)
+      ? rec.executor.trim().slice(0, 128)
+      : "";
+  return { planner, executor };
+}
 
 const BROWSER_HELPER_SOURCE =
   `process.stderr.on("error",()=>process.exit(0)).write(` +
@@ -429,6 +480,7 @@ export class AntigravityManagedRuntimeService {
         authMethod,
         gcpProject: typeof raw.gcpProject === "string" ? raw.gcpProject.trim() : "",
         gcpLocation: typeof raw.gcpLocation === "string" ? raw.gcpLocation.trim() : "",
+        orchestrator: readOrchestratorConfig(raw.orchestrator),
       };
     } catch {
       return { ...DEFAULT_CONFIG };
@@ -471,17 +523,38 @@ export class AntigravityManagedRuntimeService {
     if (patch.authMethod !== undefined && !VALID_ANTIGRAVITY_AUTH_METHODS.has(patch.authMethod)) {
       throw new Error(`不支持的认证方式: ${String(patch.authMethod)}`);
     }
+    let nextOrchestrator = prev.orchestrator;
+    if (patch.orchestrator !== undefined) {
+      if (patch.orchestrator === null) {
+        nextOrchestrator = { planner: "", executor: "" };
+      } else if (typeof patch.orchestrator !== "object" || Array.isArray(patch.orchestrator)) {
+        throw new Error("orchestrator 必须是对象或 null");
+      } else {
+        const planner =
+          patch.orchestrator.planner !== undefined
+            ? normalizeOrchestratorModelField(patch.orchestrator.planner, "planner")
+            : prev.orchestrator.planner;
+        const executor =
+          patch.orchestrator.executor !== undefined
+            ? normalizeOrchestratorModelField(patch.orchestrator.executor, "executor")
+            : prev.orchestrator.executor;
+        nextOrchestrator = { planner, executor };
+      }
+    }
     const next: AntigravityManagedConfig = {
       binaryPath: patch.binaryPath !== undefined ? patch.binaryPath.trim() : prev.binaryPath,
       authMethod: patch.authMethod ?? prev.authMethod,
       gcpProject: patch.gcpProject !== undefined ? patch.gcpProject.trim() : prev.gcpProject,
       gcpLocation: patch.gcpLocation !== undefined ? patch.gcpLocation.trim() : prev.gcpLocation,
+      orchestrator: nextOrchestrator,
     };
     const runtimeChanged =
       next.binaryPath !== prev.binaryPath ||
       next.authMethod !== prev.authMethod ||
       next.gcpProject !== prev.gcpProject ||
       next.gcpLocation !== prev.gcpLocation ||
+      next.orchestrator.planner !== prev.orchestrator.planner ||
+      next.orchestrator.executor !== prev.orchestrator.executor ||
       patch.apiKey !== undefined;
 
     if (runtimeChanged) {
@@ -490,6 +563,7 @@ export class AntigravityManagedRuntimeService {
 
     fs.mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
     writeJsonAtomicSync(this.configPath, next, this.platform);
+    this.syncProfileSettingsFile(next);
 
     if (patch.apiKey !== undefined) {
       const cleanedKey = (patch.apiKey ?? "").trim();
@@ -595,10 +669,19 @@ export class AntigravityManagedRuntimeService {
     if (active) {
       const candidate = path.join(this.runtimeDir, active.version, active.executableName);
       if (isExecutableFile(candidate)) {
+        let harnessPath: string | null = null;
+        if (!isAgyCliBinaryName(candidate)) {
+          const harnessName =
+            this.platform === "win32" ? "localharness_external.exe" : "localharness_external";
+          const maybeHarness = path.join(path.dirname(candidate), harnessName);
+          if (isExecutableFile(maybeHarness)) {
+            harnessPath = maybeHarness;
+          }
+        }
         return {
           source: "managed",
           executablePath: candidate,
-          harnessPath: null,
+          harnessPath,
           version: active.version,
         };
       }
@@ -1078,6 +1161,51 @@ export class AntigravityManagedRuntimeService {
     }
   }
 
+  private syncProfileSettingsFile(config: AntigravityManagedConfig): void {
+    for (const dir of [this.profileDir, this.acpDir]) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (this.platform !== "win32") {
+        try {
+          fs.chmodSync(dir, 0o700);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    // 合并保留 settings.json 中已持久化的 permissions 等字段，仅原子更新 auth / gcp / orchestrator
+    const settingsPath = path.join(this.acpDir, "settings.json");
+    let existingSettings: Record<string, unknown> = {};
+    try {
+      const stat = fs.lstatSync(settingsPath);
+      if (stat.isFile() && !stat.isSymbolicLink()) {
+        const parsed: unknown = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          existingSettings = { ...(parsed as Record<string, unknown>) };
+        }
+      }
+    } catch {
+      /* 不存在或不可读时从空对象起步 */
+    }
+    existingSettings.auth = { type: config.authMethod };
+    if (config.gcpProject || config.gcpLocation) {
+      existingSettings.gcp = {
+        ...(config.gcpProject ? { project: config.gcpProject } : {}),
+        ...(config.gcpLocation ? { location: config.gcpLocation } : {}),
+      };
+    } else {
+      delete existingSettings.gcp;
+    }
+    if (config.orchestrator.planner || config.orchestrator.executor) {
+      existingSettings.orchestrator = {
+        planner: config.orchestrator.planner,
+        executor: config.orchestrator.executor,
+      };
+    } else {
+      delete existingSettings.orchestrator;
+    }
+    writeJsonAtomicSync(settingsPath, existingSettings, this.platform);
+  }
+
   /**
    * 准备独立 `GEMINI_HOME` profile 目录、写 `settings.json`、桥接用户全局配置（skills/rules/GEMINI.md/AGENTS.md），
    * 并返回启动进程所需的完整干净环境变量与参数。
@@ -1113,30 +1241,7 @@ export class AntigravityManagedRuntimeService {
       }
     }
 
-    // 合并保留 settings.json 中已持久化的 permissions 等字段，仅原子更新 auth / gcp
-    const settingsPath = path.join(this.acpDir, "settings.json");
-    let existingSettings: Record<string, unknown> = {};
-    try {
-      const stat = fs.lstatSync(settingsPath);
-      if (stat.isFile() && !stat.isSymbolicLink()) {
-        const parsed: unknown = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          existingSettings = { ...(parsed as Record<string, unknown>) };
-        }
-      }
-    } catch {
-      /* 不存在或不可读时从空对象起步 */
-    }
-    existingSettings.auth = { type: config.authMethod };
-    if (config.gcpProject || config.gcpLocation) {
-      existingSettings.gcp = {
-        ...(config.gcpProject ? { project: config.gcpProject } : {}),
-        ...(config.gcpLocation ? { location: config.gcpLocation } : {}),
-      };
-    } else {
-      delete existingSettings.gcp;
-    }
-    writeJsonAtomicSync(settingsPath, existingSettings, this.platform);
+    this.syncProfileSettingsFile(config);
 
     this.linkUserConfigIntoProfile();
 
@@ -1325,7 +1430,7 @@ export class AntigravityManagedRuntimeService {
       [path.join(this.profileDir, "antigravity-acp", "rules"), path.join(userGemini, "antigravity-cli", "rules")],
     ] as const;
 
-    const dirKind = this.platform === "win32" ? "junction" : "dir";
+    const dirKind = process.platform === "win32" ? "junction" : "dir";
     for (const [linkPath, targetPath] of dirPairs) {
       this.syncSymlink(linkPath, targetPath, dirKind);
     }
@@ -1360,8 +1465,14 @@ export class AntigravityManagedRuntimeService {
 
       if (!fs.existsSync(targetPath)) {
         try {
-          if (fs.lstatSync(linkPath).isSymbolicLink() && fs.readlinkSync(linkPath) === targetPath) {
-            fs.unlinkSync(linkPath);
+          if (
+            fs.lstatSync(linkPath).isSymbolicLink() &&
+            samePathForPlatform(
+              normalizeLinkTarget(linkPath, fs.readlinkSync(linkPath)),
+              targetPath,
+            )
+          ) {
+            removeLinkSync(linkPath);
           }
         } catch {
           /* not present */
@@ -1397,7 +1508,11 @@ export class AntigravityManagedRuntimeService {
         fs.unlinkSync(linkPath);
       }
       fs.mkdirSync(parentDir, { recursive: true });
-      fs.symlinkSync(targetPath, linkPath, kind);
+      if (kind === "file") {
+        createFileLinkOrHardlinkSync(targetPath, linkPath);
+      } else {
+        fs.symlinkSync(targetPath, linkPath, kind);
+      }
     } catch {
       /* non-fatal */
     }
@@ -1454,10 +1569,13 @@ async function writeJsonAtomicAsync(
 
 function probeBinarySemver(executablePath: string): string | null {
   try {
-    const out = execFileSync(executablePath, ["--version"], {
+    const prepared = prepareCommandForSpawn(executablePath, ["--version"]);
+    const out = execFileSync(prepared.command, prepared.args, {
       encoding: "utf8",
       timeout: 2_500,
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     const match = /\b(\d+\.\d+\.\d+)\b/.exec(out);
     return match?.[1] ?? null;
@@ -1537,10 +1655,14 @@ async function defaultValidateExtractedBinary(
     throw new Error("安装已取消");
   }
   try {
-    await execFileAsync(executablePath, ["--version"], {
+    const env = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+    const prepared = prepareCommandForSpawn(executablePath, ["--version"], { env });
+    await execFileAsync(prepared.command, prepared.args, {
       timeout: 15_000,
       signal,
-      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+      env,
+      windowsHide: prepared.windowsHide,
+      ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err ?? "");

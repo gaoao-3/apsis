@@ -168,6 +168,7 @@ test("AgyLogSyncService 增量同步 .db 与 transcript 回退，并在 scope=al
     // 4. 在 KeyCodeDatabase 中创建两条 Apsis 会话：一条绑定 sharedSessionId（模拟同源），一条 Pi 会话
     const db = new KeyCodeDatabase(path.join(dir, "keycode.sqlite"));
     const nowIso = new Date(nowSec * 1000).toISOString();
+    try {
     const tAgy = db.createThread({
       projectId: null,
       title: "Apsis 实时会话",
@@ -269,6 +270,9 @@ test("AgyLogSyncService 增量同步 .db 与 transcript 回退，并在 scope=al
     assert.equal(dayStats.bucketUnit, "hour");
     assert.equal(dayStats.daily.length, 24);
     assert.ok(dayStats.daily.every((b) => /^\d{4}-\d{2}-\d{2} \d{2}:00$/.test(b.date)));
+    } finally {
+      db.sqlite.close();
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -278,7 +282,8 @@ test("scope=apsis 优先采用 Apsis 会话对应的 agy_log 完整步级用量�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-usage-apsis-scope-"));
   try {
     const db = new KeyCodeDatabase(path.join(dir, "keycode.sqlite"));
-    const apsisSid = "22222222-3333-4444-5555-666666666666";
+    try {
+      const apsisSid = "22222222-3333-4444-5555-666666666666";
     const extSid = "77777777-8888-9999-aaaa-bbbbbbbbbbbb";
     const nowIso = new Date().toISOString();
 
@@ -365,9 +370,12 @@ test("scope=apsis 优先采用 Apsis 会话对应的 agy_log 完整步级用量�
     assert.equal(apsisOnly.threads.length, 1);
     assert.equal(apsisOnly.threads[0]!.id, tAgy.id);
 
-    const allScope = db.getUsageAggregation(7, "all");
-    assert.ok(Math.abs(allScope.totalCostUsd - 13.95) < 1e-3, `expected 13.95, got ${allScope.totalCostUsd}`);
-    assert.equal(allScope.threads.length, 2);
+      const allScope = db.getUsageAggregation(7, "all");
+      assert.ok(Math.abs(allScope.totalCostUsd - 13.95) < 1e-3, `expected 13.95, got ${allScope.totalCostUsd}`);
+      assert.equal(allScope.threads.length, 2);
+    } finally {
+      db.sqlite.close();
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -441,6 +449,47 @@ test("readAgySessionWorkspacePaths 解析 trajectory_metadata_blob 中的工作�
 
     const paths = await readAgySessionWorkspacePaths(profileDir, sid);
     assert.deepEqual(paths, ["/tmp/repo-main"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extractAgyConversationDbRows 精确解析 Orchestrator 新模型枚举 ID", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-agy-orch-"));
+  try {
+    const cases: Array<[number, string]> = [
+      [1537, "gemini-pro-orchestrator-neon"],
+      [1667, "gemini-pro-orchestrator"],
+      [1669, "gemini-4-hydrogen-orchestrator"],
+      [1681, "gemini-pro-orchestrator-argon"],
+    ];
+    const dbPath = path.join(dir, "orch.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);");
+    const nowSec = Math.floor(Date.now() / 1000);
+    cases.forEach(([enumId], i) => {
+      const stepMeta = concatBytes(
+        pbFieldBytes(7, pbFieldVarint(1, nowSec + i)),
+        pbFieldBytes(
+          9,
+          concatBytes(
+            pbFieldVarint(1, enumId),
+            pbFieldVarint(2, 100 + i),
+            pbFieldVarint(3, 50 + i),
+          ),
+        ),
+        pbFieldBytes(20, concatBytes(pbFieldVarint(2, 1), pbFieldVarint(3, i))),
+      );
+      db.prepare("INSERT INTO steps (idx, metadata) VALUES (?, ?)").run(i + 1, stepMeta);
+    });
+    db.close();
+
+    const rows = extractAgyConversationDbRows(dbPath, "sess-orch", null, Date.now());
+    assert.ok(rows);
+    assert.deepEqual(
+      rows.map((r) => r.modelId),
+      cases.map(([, expected]) => expected),
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

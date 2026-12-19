@@ -190,6 +190,7 @@ test("KeyCodeDatabase.getUsageAggregation 聚合真实模型费用、订阅等�
     assert.ok(Math.abs(agyModel.costUsd - 4.8) < 1e-3);
     assert.ok(Math.abs(agyModel.cacheSavedUsd - 5.7) < 1e-3);
   } finally {
+    db.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -249,6 +250,7 @@ test("usage_ledger 独立持久化：删会话、清消息、updateMessageUsage 
     assert.equal(agg.threads[0]?.title, "重要重构任务");
     assert.equal(agg.threads[0]?.modelId, "gemini-4-neon");
   } finally {
+    db.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -317,6 +319,7 @@ test("usage_ledger 同会话中途切换模型时逐轮冻结各自模型与单�
     assert.ok(Math.abs(neon.costUsd - 4.5) < 1e-3);
     assert.ok(Math.abs(opus.costUsd - 7.5) < 1e-3);
   } finally {
+    db.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -324,9 +327,11 @@ test("usage_ledger 同会话中途切换模型时逐轮冻结各自模型与单�
 test("usage_ledger 自动幂等回填旧库历史 messages，并在删会话后保留", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-usage-backfill-"));
   const dbPath = path.join(dir, "keycode.sqlite");
+  let db1: KeyCodeDatabase | null = null;
+  let db2: KeyCodeDatabase | null = null;
   try {
     const now = new Date().toISOString();
-    const db1 = new KeyCodeDatabase(dbPath);
+    db1 = new KeyCodeDatabase(dbPath);
     const t = db1.createThread({
       projectId: null,
       title: "历史遗留会话",
@@ -356,7 +361,7 @@ test("usage_ledger 自动幂等回填旧库历史 messages，并在删会话后�
     db1.sqlite.exec("DELETE FROM usage_ledger");
     assert.equal(db1.getUsageAggregation(30).totalProcessed, 0);
 
-    const db2 = new KeyCodeDatabase(dbPath);
+    db2 = new KeyCodeDatabase(dbPath);
     // 1M in ($1.50) + 0.1M out ($0.75) = $2.25
     const afterBackfill = db2.getUsageAggregation(30);
     assert.equal(afterBackfill.totalProcessed, 1_100_000);
@@ -369,6 +374,34 @@ test("usage_ledger 自动幂等回填旧库历史 messages，并在删会话后�
     assert.ok(Math.abs(afterDelete.totalCostUsd - 2.25) < 1e-3);
     assert.equal(afterDelete.threads[0]?.title, "历史遗留会话");
   } finally {
+    db2?.sqlite.close();
+    db1?.sqlite.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("resolveModelPricing 精确归并 Orchestrator 与 Gemini Helium 单价", () => {
+  const orchNeon = resolveModelPricing("gemini-pro-orchestrator-neon");
+  assert.ok(orchNeon);
+  assert.equal(orchNeon.family, "Gemini 4 Neon");
+  assert.equal(orchNeon.inputPerMillion, 3.0);
+
+  const orchCarbon = resolveModelPricing("gemini-pro-orchestrator");
+  assert.ok(orchCarbon);
+  assert.equal(orchCarbon.family, "Gemini 4 Carbon");
+  assert.equal(orchCarbon.inputPerMillion, 4.0);
+
+  const orchHydrogen = resolveModelPricing("gemini-4-hydrogen-orchestrator");
+  assert.ok(orchHydrogen);
+  assert.equal(orchHydrogen.family, "Gemini 4 Hydrogen");
+  assert.equal(orchHydrogen.inputPerMillion, 1.5);
+
+  const helium = resolveModelPricing("gemini-helium");
+  assert.ok(helium);
+  assert.equal(helium.family, "Gemini Helium");
+  assert.equal(helium.inputPerMillion, 1.5);
+
+  const heliumExtra = resolveModelPricing("gemini-helium-xhigh");
+  assert.ok(heliumExtra);
+  assert.equal(heliumExtra.family, "Gemini Helium");
 });

@@ -142,16 +142,25 @@ const PRICING_RULES: readonly PricingRule[] = [
   // Google Gemini (Implicit Caching: 95% off on 4+, 90% off on 2.5/3.x, no write surcharge)
   // =========================================================================
   {
-    match: (k) => k.startsWith("gemini-4-argon") || k.startsWith("gemini-4-carbon"),
+    match: (k) =>
+      k.startsWith("gemini-4-argon") ||
+      k.startsWith("gemini-4-carbon") ||
+      k === "gemini-pro-orchestrator" ||
+      k === "gemini-pro-orchestrator-argon" ||
+      k === "gemini-pro-orchestrator-g1-pro",
     pricing: p("Gemini 4 Carbon", 4.0, 0.2, 4.0, 20.0),
   },
   {
-    match: (k) => k.startsWith("gemini-4-neon"),
+    match: (k) => k.startsWith("gemini-4-neon") || k === "gemini-pro-orchestrator-neon",
     pricing: p("Gemini 4 Neon", 3.0, 0.15, 3.0, 15.0),
   },
   {
     match: (k) => k.startsWith("gemini-4-hydrogen"),
     pricing: p("Gemini 4 Hydrogen", 1.5, 0.075, 1.5, 7.5),
+  },
+  {
+    match: (k) => k.startsWith("gemini-helium"),
+    pricing: p("Gemini Helium", 1.5, 0.075, 1.5, 7.5),
   },
   {
     match: (k) => k.startsWith("gemini-4"),

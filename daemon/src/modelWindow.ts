@@ -87,6 +87,7 @@ export function inferKnownModelContextWindow(
   // Gemini 2.5 / 3 / 4 & Orchestrator
   if (
     key.startsWith("gemini-4") ||
+    key.startsWith("gemini-helium") ||
     key.startsWith("gemini-3") ||
     key.startsWith("gemini-2.5") ||
     key.startsWith("gemini-2.0") ||

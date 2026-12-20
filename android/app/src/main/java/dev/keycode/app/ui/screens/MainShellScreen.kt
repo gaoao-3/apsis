@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -142,6 +143,15 @@ import dev.keycode.app.data.formatWorktreeFolderName
 import dev.keycode.app.data.summarizeWorktreeMetaFeedback
 import dev.keycode.app.data.toWorktreeCreateOptions
 import dev.keycode.app.ui.components.BottomDockRoundedMask
+import dev.keycode.app.ui.components.BentoDrawerBannerCard
+import dev.keycode.app.ui.components.BentoDrawerDockKey
+import dev.keycode.app.ui.components.BentoPortraitHeroCard
+import dev.keycode.app.ui.components.BentoQuickActionDock
+import dev.keycode.app.ui.components.BentoRecentThreadCard
+import dev.keycode.app.ui.components.bentoDoubleBezelSurface
+import dev.keycode.app.ui.components.bentoHardSurface
+import dev.keycode.app.ui.components.bentoMicroDotCanvas
+import dev.keycode.app.ui.components.bentoPrimaryBezelColor
 import dev.keycode.app.ui.components.DeleteWorktreeThreadDialog
 import dev.keycode.app.ui.components.EditorialHairline
 import dev.keycode.app.ui.components.TopChromeEdgeMask
@@ -504,6 +514,9 @@ fun MainShellScreen(
                             lastVisitedThreadId = tid
                             allowHomeExit = false
                         },
+                        onOpenScheduledTasks = { showScheduledTasksSheet = true },
+                        onOpenCapabilities = { showAgyCapabilitiesSheet = true },
+                        onOpenAppearance = { onOpenSettingsSubPage("appearance") },
                     )
                 }
             }
@@ -763,6 +776,7 @@ private fun GeminiFloatingDrawerContent(
     val isSplitOrbitDrawer = drawerTokens?.useSplitOrbitDrawer == true
     val isRailDrawer = drawerTokens?.useRightThumbRail == true
     val isZenDrawer = drawerTokens?.useZenManuscript == true
+    val isBentoDrawer = drawerTokens?.useBentoStudio == true
     val drawerCardCorner = (drawerTokens?.drawerCardCornerDp ?: 14).dp
     val drawerCardShape = RoundedCornerShape(drawerCardCorner)
     val drawerIslandShape = RoundedCornerShape(22.dp)
@@ -778,8 +792,21 @@ private fun GeminiFloatingDrawerContent(
             .fillMaxHeight()
             .widthIn(min = 300.dp, max = 328.dp),
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (hasDrawerPackWallpaper) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (isBentoDrawer) {
+                        Modifier.bentoMicroDotCanvas(
+                            canvasColor = palette.canvas,
+                            dotColor = palette.mutedText.copy(alpha = if (dark) 0.14f else 0.12f),
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            if (hasDrawerPackWallpaper && !isBentoDrawer) {
                 dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                     slot = dev.keycode.app.ui.theme.ThemePackSlot.DRAWER_BG,
                 )
@@ -850,7 +877,14 @@ private fun GeminiFloatingDrawerContent(
                             .background(palette.accent.copy(alpha = 0.45f)),
                     )
                 }
-                // Header: Apsis 品牌标 + 添加项目 + 轻盈液态玻璃态「新对话」按钮
+                // Header: BENTO_STUDIO 使用紧凑隔离头图模块，其余骨架保持品牌标 + 添加项目 + 「新对话」胶囊
+                if (isBentoDrawer) {
+                    BentoDrawerBannerCard(
+                        activePack = activeDrawerPack,
+                        onAddProject = onAddProject,
+                        onNewChat = onStartNewChat,
+                    )
+                } else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -954,6 +988,7 @@ private fun GeminiFloatingDrawerContent(
                             )
                         }
                     }
+                }
                 }
 
                 // 中段主区：在三拼浮岛骨架下聚合成独立会话卡片（搜索 + 待审批 + 会话树）
@@ -1210,7 +1245,7 @@ private fun GeminiFloatingDrawerContent(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .drawBehind {
-                                                val x = 14.dp.toPx()
+                                                val x = if (isBentoDrawer) 8.dp.toPx() else 14.dp.toPx()
                                                 drawLine(
                                                     color = railColor,
                                                     start = Offset(x, 2.dp.toPx()),
@@ -1219,13 +1254,14 @@ private fun GeminiFloatingDrawerContent(
                                                     cap = StrokeCap.Round,
                                                 )
                                             }
-                                            .padding(start = 22.dp, top = 2.dp, bottom = 4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            .padding(start = if (isBentoDrawer) 14.dp else 22.dp, top = if (isBentoDrawer) 4.dp else 2.dp, bottom = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(if (isBentoDrawer) 6.dp else 3.dp),
                                     ) {
                                         projThreads.forEach { thread ->
                                             DrawerThreadRow(
                                                 thread = thread,
                                                 selected = thread.id == activeThreadId,
+                                                isBentoStyle = isBentoDrawer,
                                                 onClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     onSelectThread(thread.id)
@@ -1276,10 +1312,15 @@ private fun GeminiFloatingDrawerContent(
                             )
                         }
                         items(orphanThreads, key = { it.id }, contentType = { "drawer_thread" }) { thread ->
-                            Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.PlacementSpring)) {
+                            Box(
+                                modifier = Modifier
+                                    .animateItem(placementSpec = MotionTokens.PlacementSpring)
+                                    .padding(bottom = if (isBentoDrawer) 6.dp else 0.dp),
+                            ) {
                                 DrawerThreadRow(
                                     thread = thread,
                                     selected = thread.id == activeThreadId,
+                                    isBentoStyle = isBentoDrawer,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSelectThread(thread.id)
@@ -1363,14 +1404,15 @@ private fun GeminiFloatingDrawerContent(
                                     exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(tween(140)),
                                 ) {
                                     Column(
-                                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, top = 2.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(start = if (isBentoDrawer) 8.dp else 10.dp, top = 2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(if (isBentoDrawer) 6.dp else 3.dp),
                                     ) {
                                         filteredArchived.forEach { thread ->
                                             DrawerThreadRow(
                                                 thread = thread,
                                                 selected = thread.id == activeThreadId,
                                                 isArchived = true,
+                                                isBentoStyle = isBentoDrawer,
                                                 onClick = { onSelectThread(thread.id) },
                                                 onPinToggle = {},
                                                 onRename = { onRenameThread(thread) },
@@ -1464,18 +1506,27 @@ private fun GeminiFloatingDrawerContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(if (isSplitOrbitDrawer) drawerIslandShape else RoundedCornerShape(18.dp))
-                        .background(
-                            if (isSplitOrbitDrawer) {
-                                palette.card.copy(alpha = drawerIslandAlpha)
+                        .then(
+                            if (isBentoDrawer) {
+                                Modifier.bentoHardSurface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    bgColor = palette.card,
+                                    borderColor = palette.border,
+                                    borderWidthDp = 1.25.dp,
+                                )
                             } else {
-                                palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f)
+                                val dockShape = if (isSplitOrbitDrawer) drawerIslandShape else RoundedCornerShape(18.dp)
+                                Modifier
+                                    .clip(dockShape)
+                                    .background(
+                                        if (isSplitOrbitDrawer) {
+                                            palette.card.copy(alpha = drawerIslandAlpha)
+                                        } else {
+                                            palette.cardAlt.copy(alpha = if (dark) 0.50f else 0.72f)
+                                        },
+                                    )
+                                    .border(0.75.dp, palette.border, dockShape)
                             },
-                        )
-                        .border(
-                            0.75.dp,
-                            palette.border,
-                            if (isSplitOrbitDrawer) drawerIslandShape else RoundedCornerShape(18.dp),
                         ),
                 ) {
                     Row(
@@ -1545,6 +1596,114 @@ private fun GeminiFloatingDrawerContent(
                         )
                     }
 
+                    if (isBentoDrawer) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                BentoDrawerDockKey(
+                                    icon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoveToInbox,
+                                            contentDescription = "电脑接力",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    },
+                                    label = "接力",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenExternalSessions()
+                                    },
+                                )
+                                BentoDrawerDockKey(
+                                    icon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Schedule,
+                                            contentDescription = "定时巡检",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    },
+                                    label = "巡检",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenScheduledTasks()
+                                    },
+                                )
+                                BentoDrawerDockKey(
+                                    icon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = "能力中心",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    },
+                                    label = "能力",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenAgyCapabilities()
+                                    },
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                BentoDrawerDockKey(
+                                    icon = { KcIcon(resId = R.drawable.ic_kc_usage, size = 14.dp, tint = palette.accent) },
+                                    label = "用量",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenUsage()
+                                    },
+                                )
+                                BentoDrawerDockKey(
+                                    icon = { KcIcon(resId = R.drawable.ic_kc_globe, size = 14.dp, tint = palette.accent) },
+                                    label = "浏览",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenBrowser()
+                                    },
+                                )
+                                BentoDrawerDockKey(
+                                    icon = {
+                                        ThemePackIconOrFallback(
+                                            slot = ThemePackIconSlot.SETTINGS,
+                                            size = 14.dp,
+                                            tint = palette.accent,
+                                            contentDescription = "设置",
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Tune,
+                                                contentDescription = "设置",
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                    },
+                                    label = "设置",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenSettings()
+                                    },
+                                )
+                            }
+                        }
+                    } else {
                     EditorialHairline(startIndent = 10.dp, endIndent = 10.dp)
 
                     Row(
@@ -1677,6 +1836,7 @@ private fun GeminiFloatingDrawerContent(
                             },
                         )
                     }
+                    }
                 }
             }
             }
@@ -1689,6 +1849,7 @@ private fun DrawerThreadRow(
     thread: ThreadSummary,
     selected: Boolean,
     isArchived: Boolean = false,
+    isBentoStyle: Boolean = false,
     onClick: () -> Unit,
     onPinToggle: () -> Unit,
     onRename: () -> Unit,
@@ -1701,12 +1862,22 @@ private fun DrawerThreadRow(
     var menuOpen by remember { mutableStateOf(false) }
 
     val rowBgState = animateColorAsState(
-        targetValue = if (selected) palette.accent.copy(alpha = if (dark) 0.16f else 0.11f) else Color.Transparent,
+        targetValue = when {
+            isBentoStyle && selected -> palette.accent.copy(alpha = if (dark) 0.16f else 0.10f)
+            isBentoStyle -> palette.card
+            selected -> palette.accent.copy(alpha = if (dark) 0.16f else 0.11f)
+            else -> Color.Transparent
+        },
         animationSpec = tween(180, easing = FastOutSlowInEasing),
         label = "drawer-row-bg",
     )
     val rowBorderState = animateColorAsState(
-        targetValue = if (selected) palette.accent.copy(alpha = if (dark) 0.30f else 0.24f) else Color.Transparent,
+        targetValue = when {
+            isBentoStyle && selected -> palette.accent.copy(alpha = 0.55f)
+            isBentoStyle -> palette.border
+            selected -> palette.accent.copy(alpha = if (dark) 0.30f else 0.24f)
+            else -> Color.Transparent
+        },
         animationSpec = tween(180, easing = FastOutSlowInEasing),
         label = "drawer-row-border",
     )
@@ -1735,13 +1906,15 @@ private fun DrawerThreadRow(
         }.joinToString(" · ")
     }
 
+    val rowCornerDp = if (isBentoStyle) 11.dp else 13.dp
+    val rowStrokeDp = if (isBentoStyle && selected) 1.25.dp else if (isBentoStyle) 1.dp else 0.75.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .springPress(0.985f)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(rowCornerDp))
             .drawBehind {
-                val radiusPx = 13.dp.toPx()
+                val radiusPx = rowCornerDp.toPx()
                 val cr = CornerRadius(radiusPx, radiusPx)
                 val bg = rowBgState.value
                 if (bg.alpha > 0.005f) {
@@ -1749,7 +1922,7 @@ private fun DrawerThreadRow(
                 }
                 val bd = rowBorderState.value
                 if (bd.alpha > 0.005f) {
-                    drawRoundRect(color = bd, cornerRadius = cr, style = Stroke(width = 0.75.dp.toPx()))
+                    drawRoundRect(color = bd, cornerRadius = cr, style = Stroke(width = rowStrokeDp.toPx()))
                 }
             }
             .clickable(onClick = onClick)
@@ -1937,6 +2110,9 @@ private fun GeminiWelcomeCanvas(
     onOpenNewThreadSheet: (String?) -> Unit,
     onOpenExistingThread: (String) -> Unit,
     onCreatedAndSent: (String) -> Unit,
+    onOpenScheduledTasks: () -> Unit = {},
+    onOpenCapabilities: () -> Unit = {},
+    onOpenAppearance: () -> Unit = {},
 ) {
     val state by store.state.collectAsState()
     val palette = LocalKeyCodePalette.current
@@ -2119,17 +2295,72 @@ private fun GeminiWelcomeCanvas(
         val isFolioHome = hasHomePackWallpaper && homeTokens?.useFolioStageSheet == true
         val isRailHome = homeTokens?.useRightThumbRail == true
         val isZenHome = homeTokens?.useZenManuscript == true
+        val isBentoHome = homeTokens?.useBentoStudio == true
         var homeRailCollapsed by rememberSaveable { mutableStateOf(false) }
-        val effectiveHomeStartPad = if (isFolioHome) 14.dp else homeHorizontalPad
-        val effectiveHomeEndPad = if (isFolioHome) 14.dp else homeHorizontalPad + if (isRailHome && !homeRailCollapsed) 48.dp else 0.dp
+        val effectiveHomeStartPad = if (isFolioHome || isBentoHome) 14.dp else homeHorizontalPad
+        val effectiveHomeEndPad = if (isFolioHome || isBentoHome) 14.dp else homeHorizontalPad + if (isRailHome && !homeRailCollapsed) 48.dp else 0.dp
+
+        // 预先汇总首页用量/主机状态，供 BENTO_STUDIO 顶部双堆叠模块舱与其余骨架共用
+        val defaultAgy = remember(state.agyAccounts) {
+            state.agyAccounts.firstOrNull { it.isDefault && it.enabled }
+                ?: state.agyAccounts.firstOrNull { it.enabled }
+        }
+        val minQuotaPct = remember(defaultAgy) {
+            defaultAgy?.quota?.groups
+                ?.flatMap { it.buckets }
+                ?.mapNotNull { it.remainingFraction }
+                ?.minOrNull()
+                ?.let { (it * 100.0).coerceIn(0.0, 100.0).toInt() }
+        }
+        val homeUsage = state.homeUsageStats30d
+            ?: state.usageStats?.takeIf { it.rangeDays == 30 }
+            ?: state.usageStats
+        val usageCost30d = homeUsage?.totalCostUsd ?: 0.0
+        val homeUsageRangeTag = when (homeUsage?.rangeDays) {
+            1 -> "24h"
+            7 -> "7天"
+            90 -> "90天"
+            else -> "30天"
+        }
+        val homeUsageKindLabel = when {
+            homeUsage != null && homeUsage.apiPaidCostUsd > 0.0 && homeUsage.subscriptionCostUsd <= 0.0 -> "${homeUsageRangeTag}实付"
+            homeUsage != null && homeUsage.apiPaidCostUsd > 0.0 -> "${homeUsageRangeTag}消耗"
+            else -> "${homeUsageRangeTag}等价"
+        }
+        val activeCreds = state.preferences.credentials
+        val hostLabel = activeCreds?.label?.takeIf { it.isNotBlank() }
+            ?: state.hostname.ifBlank { activeCreds?.hostname ?: "开发主机" }
+        val hostBadgeColor = dev.keycode.app.ui.components.resolveHostBadgeColor(
+            activeCreds?.badgeColorHex,
+            if (connectionState == ConnectionState.CONNECTED) palette.success else palette.warning,
+        )
+        val hostOnline = connectionState == ConnectionState.CONNECTED
+        val usageHeadline = if (usageCost30d > 0.0) {
+            if (usageCost30d >= 1.0) String.format(java.util.Locale.US, "$%.2f", usageCost30d)
+            else String.format(java.util.Locale.US, "$%.4f", usageCost30d)
+        } else if (minQuotaPct != null) {
+            "${minQuotaPct}%"
+        } else {
+            "查看详情"
+        }
 
         // 底层背景与首页滚动内容统一纳入 welcomeBackdrop，供顶栏与底栏输入框实时折射壁纸与卡片
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(welcomeBackdrop),
+                .layerBackdrop(welcomeBackdrop)
+                .then(
+                    if (isBentoHome) {
+                        Modifier.bentoMicroDotCanvas(
+                            canvasColor = palette.canvas,
+                            dotColor = palette.mutedText.copy(alpha = if (dark) 0.14f else 0.12f),
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
-        if (hasHomePackWallpaper) {
+        if (hasHomePackWallpaper && !isBentoHome) {
             dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                 slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
             )
@@ -2157,13 +2388,169 @@ private fun GeminiWelcomeCanvas(
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                .padding(top = 74.dp + (if (hasHomePackWallpaper) (homeScaledTopSafe / 2).dp else 0.dp), bottom = 176.dp),
+                .padding(
+                    top = if (isBentoHome) 56.dp else 74.dp + (if (hasHomePackWallpaper) (homeScaledTopSafe / 2).dp else 0.dp),
+                    bottom = 176.dp,
+                ),
             verticalArrangement = Arrangement.spacedBy(homeSectionGap),
         ) {
-            Spacer(Modifier.height(10.dp))
+            if (!isBentoHome) {
+                Spacer(Modifier.height(10.dp))
+            }
 
-            // 主界面欢迎区：启用子主题包时移除旧像素标与异角色看板娘，按布局骨架呈现左对齐画卷 / 居中广角浮岛 / 画室边轨
-            if (hasHomePackWallpaper) {
+            // 主界面欢迎区：BENTO_STUDIO 使用 14dp 齐边非对称模块舱；其余骨架保持既有排版
+            if (isBentoHome) {
+                val bentoKpiColor = activeHomePack.effectiveAccent2Color ?: palette.accent
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .height(228.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    BentoPortraitHeroCard(
+                        activePack = activeHomePack,
+                        modifier = Modifier
+                            .weight(0.46f)
+                            .fillMaxHeight(),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(0.54f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .springPress(0.97f)
+                                .bentoHardSurface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    bgColor = palette.card,
+                                    borderColor = palette.border,
+                                    borderWidthDp = 1.5.dp,
+                                )
+                                .clickable(onClick = onOpenUsage)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "用量与额度",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.mutedText,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (minQuotaPct != null && minQuotaPct < 25) palette.warning else bentoKpiColor),
+                                )
+                            }
+                            Text(
+                                text = usageHeadline,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                ),
+                                color = bentoKpiColor,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = buildString {
+                                    if (minQuotaPct != null) append("余量 ${minQuotaPct}%")
+                                    if (usageCost30d > 0.0) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(homeUsageKindLabel)
+                                    }
+                                    if (isEmpty()) append("查看真实配额")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (minQuotaPct != null && minQuotaPct < 25) palette.warning else palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .springPress(0.97f)
+                                .bentoHardSurface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    bgColor = palette.card,
+                                    borderColor = palette.border,
+                                    borderWidthDp = 1.5.dp,
+                                )
+                                .clickable(onClick = onOpenHost)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (hostOnline) hostBadgeColor else palette.warning),
+                                    )
+                                    Text(
+                                        text = "开发主机",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.mutedText,
+                                    )
+                                }
+                                Text(
+                                    text = if (state.preferences.savedHosts.size > 1) "切换(${state.preferences.savedHosts.size})" else "切换",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(palette.accentSoft)
+                                        .clickable { showHostFleetSheet = true }
+                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                )
+                            }
+                            Text(
+                                text = hostLabel,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    latencyMs?.let { append("${it}ms · ") }
+                                    append("${projects.size} 项目 · ${threads.size} 会话")
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current),
+                                color = palette.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                BentoQuickActionDock(
+                    onNewChat = { onOpenNewThreadSheet(selectedProject?.id) },
+                    onOpenScheduled = onOpenScheduledTasks,
+                    onOpenCapabilities = onOpenCapabilities,
+                    onOpenAppearance = onOpenAppearance,
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                )
+            } else if (hasHomePackWallpaper) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2493,6 +2880,26 @@ private fun GeminiWelcomeCanvas(
                                 }
                             }
                         }
+                    } else if (isBentoHome) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            recentThreads.forEach { thread ->
+                                val relTime = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
+                                val sub = listOfNotNull(
+                                    thread.projectName?.takeIf { it.isNotBlank() },
+                                    thread.modelId?.takeIf { it.isNotBlank() }?.let { formatCleanModelName(it, it) },
+                                    relTime.takeIf { it.isNotBlank() },
+                                ).joinToString(" · ").ifBlank { "最近更新" }
+                                BentoRecentThreadCard(
+                                    title = thread.title.ifBlank { "未命名会话" },
+                                    subtitle = sub,
+                                    hasWorktree = !thread.worktreePath.isNullOrBlank(),
+                                    onClick = { onOpenExistingThread(thread.id) },
+                                )
+                            }
+                        }
                     } else {
                     Column(
                         modifier = Modifier
@@ -2612,51 +3019,10 @@ private fun GeminiWelcomeCanvas(
                 }
             }
 
-            // Compact Workbench Status Glance Row (Usage & Quota + Host Telemetry)
-            val defaultAgy = remember(state.agyAccounts) {
-                state.agyAccounts.firstOrNull { it.isDefault && it.enabled }
-                    ?: state.agyAccounts.firstOrNull { it.enabled }
-            }
-            val minQuotaPct = remember(defaultAgy) {
-                defaultAgy?.quota?.groups
-                    ?.flatMap { it.buckets }
-                    ?.mapNotNull { it.remainingFraction }
-                    ?.minOrNull()
-                    ?.let { (it * 100.0).coerceIn(0.0, 100.0).toInt() }
-            }
-            val homeUsage = state.homeUsageStats30d
-                ?: state.usageStats?.takeIf { it.rangeDays == 30 }
-                ?: state.usageStats
-            val usageCost30d = homeUsage?.totalCostUsd ?: 0.0
-            val homeUsageRangeTag = when (homeUsage?.rangeDays) {
-                1 -> "24h"
-                7 -> "7天"
-                90 -> "90天"
-                else -> "30天"
-            }
-            val homeUsageKindLabel = when {
-                homeUsage != null && homeUsage.apiPaidCostUsd > 0.0 && homeUsage.subscriptionCostUsd <= 0.0 -> "${homeUsageRangeTag}实付"
-                homeUsage != null && homeUsage.apiPaidCostUsd > 0.0 -> "${homeUsageRangeTag}消耗"
-                else -> "${homeUsageRangeTag}等价"
-            }
-            val activeCreds = state.preferences.credentials
-            val hostLabel = activeCreds?.label?.takeIf { it.isNotBlank() }
-                ?: state.hostname.ifBlank { activeCreds?.hostname ?: "开发主机" }
-            val hostBadgeColor = dev.keycode.app.ui.components.resolveHostBadgeColor(
-                activeCreds?.badgeColorHex,
-                if (connectionState == ConnectionState.CONNECTED) palette.success else palette.warning,
-            )
-            val hostOnline = connectionState == ConnectionState.CONNECTED
-            val usageHeadline = if (usageCost30d > 0.0) {
-                if (usageCost30d >= 1.0) String.format(java.util.Locale.US, "$%.2f", usageCost30d)
-                else String.format(java.util.Locale.US, "$%.4f", usageCost30d)
-            } else if (minQuotaPct != null) {
-                "${minQuotaPct}%"
-            } else {
-                "查看详情"
-            }
-
-            if (homeTokens?.homeCompactGlanceStrip == true) {
+            // Compact Workbench Status Glance Row (Usage & Quota + Host Telemetry; BENTO_STUDIO 已置顶至双堆叠模块舱)
+            if (isBentoHome) {
+                // Already rendered in top Bento grid.
+            } else if (homeTokens?.homeCompactGlanceStrip == true) {
                 // 禅意文档流：轻盈单行状态条，将双列信息折叠进一条通透横栏以保留大面积画幅呼吸感
                 Row(
                     modifier = Modifier
@@ -2922,15 +3288,17 @@ private fun GeminiWelcomeCanvas(
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
-            BottomDockRoundedMask(
-                height = if (hasHomePackWallpaper) 114.dp else 164.dp,
-                color = palette.canvas,
-                dark = dark,
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .windowInsetsPadding(WindowInsets.ime),
-            )
+            if (!isBentoHome) {
+                BottomDockRoundedMask(
+                    height = if (hasHomePackWallpaper) 114.dp else 164.dp,
+                    color = palette.canvas,
+                    dark = dark,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.ime),
+                )
+            }
 
             val homeTopBarOrbShape = dev.keycode.app.ui.components.resolveThemePackTopBarOrbShape(activeHomePack, CircleShape)
             val homeTopBarCapsuleShape = dev.keycode.app.ui.components.resolveThemePackTopBarCapsuleShape(activeHomePack, CircleShape)
@@ -2949,12 +3317,23 @@ private fun GeminiWelcomeCanvas(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Left 44dp Menu Glass Orb
+                    // Left Menu Button（BENTO_STUDIO 使用 38dp 实底硬框，其余保持 44dp 液态玻璃）
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(if (isBentoHome) 38.dp else 44.dp)
                             .springPress(0.90f)
-                            .liquidGlassPill(shape = homeTopBarOrbShape, dark = dark, baseColor = palette.card)
+                            .then(
+                                if (isBentoHome) {
+                                    Modifier.bentoHardSurface(
+                                        shape = homeTopBarOrbShape,
+                                        bgColor = palette.card,
+                                        borderColor = bentoPrimaryBezelColor(dark, palette.border),
+                                        borderWidthDp = 1.5.dp,
+                                    )
+                                } else {
+                                    Modifier.liquidGlassPill(shape = homeTopBarOrbShape, dark = dark, baseColor = palette.card)
+                                },
+                            )
                             .clickable(onClick = onOpenDrawer),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2986,9 +3365,20 @@ private fun GeminiWelcomeCanvas(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
+                            .height(if (isBentoHome) 38.dp else 44.dp)
                             .springPress(0.97f)
-                            .liquidGlassPill(shape = homeTopBarCapsuleShape, dark = dark, baseColor = palette.card)
+                            .then(
+                                if (isBentoHome) {
+                                    Modifier.bentoHardSurface(
+                                        shape = homeTopBarCapsuleShape,
+                                        bgColor = palette.card,
+                                        borderColor = bentoPrimaryBezelColor(dark, palette.border),
+                                        borderWidthDp = 1.5.dp,
+                                    )
+                                } else {
+                                    Modifier.liquidGlassPill(shape = homeTopBarCapsuleShape, dark = dark, baseColor = palette.card)
+                                },
+                            )
                             .then(
                                 if (homeTokens?.topBarAccentHairline == true) {
                                     Modifier.drawWithContent {
@@ -3165,13 +3555,28 @@ private fun GeminiWelcomeCanvas(
                         }
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(if (isBentoHome) 38.dp else 44.dp)
                                 .springPress(0.90f)
-                                .liquidGlassPill(shape = homeTopBarOrbShape, dark = dark, baseColor = palette.card)
+                                .then(
+                                    if (isBentoHome) {
+                                        Modifier.bentoHardSurface(
+                                            shape = homeTopBarOrbShape,
+                                            bgColor = palette.card,
+                                            borderColor = bentoPrimaryBezelColor(dark, palette.border),
+                                            borderWidthDp = 1.5.dp,
+                                        )
+                                    } else {
+                                        Modifier.liquidGlassPill(shape = homeTopBarOrbShape, dark = dark, baseColor = palette.card)
+                                    },
+                                )
                                 .clickable(onClick = onOpenHost),
                             contentAlignment = Alignment.Center,
                         ) {
-                            KcIcon(resId = R.drawable.ic_kc_host, size = 18.dp, tint = palette.foreground)
+                            KcIcon(
+                                resId = R.drawable.ic_kc_host,
+                                size = 18.dp,
+                                tint = if (isBentoHome) palette.accent else palette.foreground,
+                            )
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -3337,15 +3742,34 @@ private fun GeminiWelcomeCanvas(
                 }
 
                 val isY2kHome = dev.keycode.app.ui.components.LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
-                val heroComposerShape = RoundedCornerShape(if (isY2kHome) 20.dp else (homeTokens?.composerCornerDp ?: 28).dp)
+                val heroComposerCornerDp = if (isBentoHome) {
+                    (homeTokens?.composerCornerDp ?: 16).dp
+                } else if (isY2kHome) {
+                    20.dp
+                } else {
+                    (homeTokens?.composerCornerDp ?: 28).dp
+                }
+                val heroComposerShape = RoundedCornerShape(heroComposerCornerDp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlassComposer(
-                            shape = heroComposerShape,
-                            focused = heroFocused || heroVoiceState.isActive,
-                            dark = dark,
-                            baseColor = palette.composer,
+                        .then(
+                            if (isBentoHome) {
+                                Modifier.bentoDoubleBezelSurface(
+                                    cornerDp = heroComposerCornerDp,
+                                    bgColor = palette.card,
+                                    outerBorderColor = bentoPrimaryBezelColor(dark, palette.border),
+                                    innerBezelColor = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
+                                    borderWidthDp = 1.5.dp,
+                                )
+                            } else {
+                                Modifier.liquidGlassComposer(
+                                    shape = heroComposerShape,
+                                    focused = heroFocused || heroVoiceState.isActive,
+                                    dark = dark,
+                                    baseColor = palette.composer,
+                                )
+                            },
                         )
                         .then(
                             if (homeTokens?.composerLeftAccentRail == true || homeTokens?.composerTopAccentHairline == true) {
@@ -3392,28 +3816,38 @@ private fun GeminiWelcomeCanvas(
                         )
                         .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
                 ) {
-                    dev.keycode.app.ui.components.ThemePackComposerBackgroundLayer(
-                        shape = heroComposerShape,
-                        modifier = Modifier.matchParentSize(),
-                    )
+                    if (!isBentoHome) {
+                        dev.keycode.app.ui.components.ThemePackComposerBackgroundLayer(
+                            shape = heroComposerShape,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(heroComposerShape),
                 ) {
-                if (isY2kHome && !heroVoiceState.isActive) {
+                if ((isY2kHome || isBentoHome) && !heroVoiceState.isActive) {
+                    val heroAccent2 = activeHomePack?.effectiveAccent2Color ?: palette.success
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
                                 Brush.horizontalGradient(
-                                    listOf(
-                                        palette.accent.copy(alpha = if (dark) 0.24f else 0.20f),
-                                        palette.success.copy(alpha = if (dark) 0.16f else 0.14f),
-                                    ),
+                                    if (isBentoHome) {
+                                        listOf(
+                                            palette.accent.copy(alpha = if (dark) 0.24f else 0.15f),
+                                            heroAccent2.copy(alpha = if (dark) 0.16f else 0.10f),
+                                        )
+                                    } else {
+                                        listOf(
+                                            palette.accent.copy(alpha = if (dark) 0.24f else 0.20f),
+                                            palette.success.copy(alpha = if (dark) 0.16f else 0.14f),
+                                        )
+                                    },
                                 ),
                             )
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .padding(horizontal = if (isBentoHome) 12.dp else 14.dp, vertical = if (isBentoHome) 5.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -3425,7 +3859,7 @@ private fun GeminiWelcomeCanvas(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(palette.success),
+                                    .background(if (isBentoHome) heroAccent2 else palette.success),
                             )
                             Text(
                                 text = "APSIS // ${(selectedProject?.name ?: "NEW_CHAT").uppercase()}",
@@ -3442,8 +3876,8 @@ private fun GeminiWelcomeCanvas(
                         dev.keycode.app.ui.components.Y2kWindowControlsStrip(dark = dark)
                     }
                     HorizontalDivider(
-                        thickness = 1.1.dp,
-                        color = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
+                        thickness = if (isBentoHome) 1.dp else 1.1.dp,
+                        color = if (isBentoHome) palette.border else palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
                     )
                 }
                 Column(
@@ -3502,15 +3936,20 @@ private fun GeminiWelcomeCanvas(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 // "+" Advanced New Thread Sheet (Worktree / Channel / Account)
-                                val homeChipShape = if (isY2kHome) RoundedCornerShape(10.dp) else CircleShape
+                                val homeChipShape = if (isBentoHome) RoundedCornerShape(9.dp) else if (isY2kHome) RoundedCornerShape(10.dp) else CircleShape
                                 Box(
                                     modifier = Modifier
-                                        .size(if (isY2kHome) 34.dp else 32.dp)
+                                        .size(if (isBentoHome) 30.dp else if (isY2kHome) 34.dp else 32.dp)
                                         .springPress(0.90f)
                                         .clip(homeChipShape)
-                                        .background(palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f))
+                                        .background(
+                                            if (isBentoHome) palette.cardAlt
+                                            else palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f),
+                                        )
                                         .then(
-                                            if (isY2kHome) {
+                                            if (isBentoHome) {
+                                                Modifier.border(1.dp, palette.border, homeChipShape)
+                                            } else if (isY2kHome) {
                                                 Modifier.border(1.1.dp, palette.accent.copy(alpha = if (dark) 0.44f else 0.36f), homeChipShape)
                                             } else {
                                                 Modifier
@@ -3526,12 +3965,20 @@ private fun GeminiWelcomeCanvas(
                                 Box(modifier = Modifier.weight(1f, fill = false)) {
                                     Row(
                                         modifier = Modifier
+                                            .then(if (isBentoHome) Modifier.height(30.dp) else Modifier)
                                             .springPress(0.95f)
                                             .clip(homeChipShape)
-                                            .background(palette.accent.copy(alpha = if (dark) 0.18f else 0.13f))
-                                            .border(if (isY2kHome) 1.15.dp else 0.75.dp, palette.accent.copy(alpha = if (isY2kHome) 0.56f else if (dark) 0.34f else 0.28f), homeChipShape)
+                                            .background(
+                                                if (isBentoHome) palette.cardAlt
+                                                else palette.accent.copy(alpha = if (dark) 0.18f else 0.13f),
+                                            )
+                                            .border(
+                                                if (isBentoHome) 1.dp else if (isY2kHome) 1.15.dp else 0.75.dp,
+                                                if (isBentoHome) palette.accent.copy(alpha = 0.50f) else palette.accent.copy(alpha = if (isY2kHome) 0.56f else if (dark) 0.34f else 0.28f),
+                                                homeChipShape,
+                                            )
                                             .clickable { projectMenuOpen = true }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .padding(horizontal = 10.dp, vertical = if (isBentoHome) 0.dp else 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
@@ -3584,17 +4031,20 @@ private fun GeminiWelcomeCanvas(
                                 Box {
                                     Row(
                                         modifier = Modifier
+                                            .then(if (isBentoHome) Modifier.height(30.dp) else Modifier)
                                             .springPress(0.95f)
                                             .clip(homeChipShape)
                                             .background(
                                                 if (isWtMode) {
                                                     palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
+                                                } else if (isBentoHome) {
+                                                    palette.cardAlt
                                                 } else {
                                                     palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f)
                                                 },
                                             )
                                             .border(
-                                                width = if (isY2kHome || isWtMode) 1.0.dp else 0.75.dp,
+                                                width = if (isBentoHome) 1.dp else if (isY2kHome || isWtMode) 1.0.dp else 0.75.dp,
                                                 color = if (isWtMode) {
                                                     palette.accent.copy(alpha = if (dark) 0.50f else 0.40f)
                                                 } else {
@@ -3603,7 +4053,7 @@ private fun GeminiWelcomeCanvas(
                                                 shape = homeChipShape,
                                             )
                                             .clickable { heroWorktreeMenuOpen = true }
-                                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                                            .padding(horizontal = 9.dp, vertical = if (isBentoHome) 0.dp else 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -3787,21 +4237,25 @@ private fun GeminiWelcomeCanvas(
                                     }
                                 }
                                 "send" -> {
-                                    val homeSendShape = if (isY2kHome) RoundedCornerShape(13.dp) else CircleShape
+                                    val homeSendShape = if (isBentoHome) RoundedCornerShape(9.dp) else if (isY2kHome) RoundedCornerShape(13.dp) else CircleShape
                                     Box(
                                         modifier = Modifier
-                                            .size(if (isY2kHome) 38.dp else 36.dp)
+                                            .then(if (isBentoHome) Modifier.size(width = 34.dp, height = 30.dp) else Modifier.size(if (isY2kHome) 38.dp else 36.dp))
                                             .springPress(0.90f)
                                             .clip(homeSendShape)
                                             .background(
-                                                if (isY2kHome) {
+                                                if (isBentoHome) {
+                                                    SolidColor(palette.accent)
+                                                } else if (isY2kHome) {
                                                     Brush.linearGradient(listOf(palette.accent, palette.success))
                                                 } else {
                                                     SolidColor(palette.accent)
                                                 },
                                             )
                                             .then(
-                                                if (isY2kHome) {
+                                                if (isBentoHome) {
+                                                    Modifier
+                                                } else if (isY2kHome) {
                                                     Modifier.border(1.5.dp, Color.White.copy(alpha = 0.92f), homeSendShape)
                                                 } else {
                                                     Modifier
@@ -3812,7 +4266,7 @@ private fun GeminiWelcomeCanvas(
                                     ) {
                                         KcIcon(
                                             resId = R.drawable.ic_kc_send_up,
-                                            size = 18.dp,
+                                            size = if (isBentoHome) 16.dp else 18.dp,
                                             tint = palette.onAccent,
                                         )
                                     }

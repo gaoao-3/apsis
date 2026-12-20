@@ -58,6 +58,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
@@ -697,10 +698,11 @@ internal fun MessageItem(
                     }
                 }
 
+                val isBentoMsg = LocalActiveThemePack.current?.layoutTokens?.useBentoStudio == true
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp),
+                        .padding(top = if (isBentoMsg) 4.dp else 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -731,7 +733,14 @@ internal fun MessageItem(
                                 hitRate,
                                 fmtTokenNum(animOutput),
                             ),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = if (isBentoMsg) {
+                                MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                    fontSize = 10.5.sp,
+                                )
+                            } else {
+                                MaterialTheme.typography.labelSmall
+                            },
                             color = palette.mutedText,
                         )
                     } ?: Spacer(Modifier.width(1.dp))
@@ -745,6 +754,97 @@ internal fun MessageItem(
                                 copiedRecently = false
                             }
                         }
+                        if (isBentoMsg) {
+                            val chipShape = RoundedCornerShape(7.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .height(24.dp)
+                                        .clip(chipShape)
+                                        .background(palette.cardAlt)
+                                        .border(1.dp, palette.border, chipShape)
+                                        .clickable {
+                                            actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            segmentText = copyableText
+                                        }
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "选段",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (onQuoteText != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .height(24.dp)
+                                            .clip(chipShape)
+                                            .background(palette.cardAlt)
+                                            .border(1.dp, palette.border, chipShape)
+                                            .clickable {
+                                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onQuoteText(copyableText)
+                                            }
+                                            .padding(horizontal = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "引用",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = palette.foreground,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .height(24.dp)
+                                        .clip(chipShape)
+                                        .background(if (copiedRecently) palette.accentSoft else palette.cardAlt)
+                                        .border(
+                                            1.dp,
+                                            if (copiedRecently) palette.accent.copy(alpha = 0.55f) else palette.border,
+                                            chipShape,
+                                        )
+                                        .combinedClickable(
+                                            onClick = {
+                                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                copyPlainTextToClipboard(context, copyableText, label = "Markdown", toastMessage = "已复制 Markdown（长按复制纯文本）")
+                                                copiedRecently = true
+                                            },
+                                            onLongClick = {
+                                                actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), label = "Plain text", toastMessage = "已复制纯文本")
+                                                copiedRecently = true
+                                            },
+                                        )
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (copiedRecently) "已复制" else "复制",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = if (copiedRecently) palette.accent else palette.foreground,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        } else {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -819,6 +919,7 @@ internal fun MessageItem(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -1174,6 +1275,7 @@ internal fun AssistantTurnItem(
                     val denom = u.latestInputTokens + u.latestCachedTokens
                     val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
                     val outputLabel = if (u.stepCountWithUsage > 1) "累计输出" else "输出"
+                    val isBentoTurnStats = LocalActiveThemePack.current?.layoutTokens?.useBentoStudio == true
                     Text(
                         text =
                             String.format(
@@ -1185,12 +1287,20 @@ internal fun AssistantTurnItem(
                                 outputLabel,
                                 fmtTokenNum(animOutput),
                             ),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = if (isBentoTurnStats) {
+                            MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                fontSize = 10.5.sp,
+                            )
+                        } else {
+                            MaterialTheme.typography.labelSmall
+                        },
                         color = palette.mutedText,
                     )
                 } ?: Spacer(Modifier.width(1.dp))
 
                 if (turn.finalAnswerText.isNotBlank()) {
+                    val isBentoTurnActions = LocalActiveThemePack.current?.layoutTokens?.useBentoStudio == true
                     val actionHaptic = LocalHapticFeedback.current
                     var copiedRecently by remember(turn.id, turn.finalAnswerText) { mutableStateOf(false) }
                     LaunchedEffect(copiedRecently) {
@@ -1199,6 +1309,107 @@ internal fun AssistantTurnItem(
                             copiedRecently = false
                         }
                     }
+                    if (isBentoTurnActions) {
+                        val chipShape = RoundedCornerShape(7.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .height(24.dp)
+                                    .clip(chipShape)
+                                    .background(palette.cardAlt)
+                                    .border(1.dp, palette.border, chipShape)
+                                    .clickable {
+                                        actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        segmentText = NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
+                                    }
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "选段",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = palette.foreground,
+                                    maxLines = 1,
+                                )
+                            }
+                            if (onQuoteText != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .height(24.dp)
+                                        .clip(chipShape)
+                                        .background(palette.cardAlt)
+                                        .border(1.dp, palette.border, chipShape)
+                                        .clickable {
+                                            actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onQuoteText(turn.finalAnswerText)
+                                        }
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "引用",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .height(24.dp)
+                                    .clip(chipShape)
+                                    .background(if (copiedRecently) palette.accentSoft else palette.cardAlt)
+                                    .border(
+                                        1.dp,
+                                        if (copiedRecently) palette.accent.copy(alpha = 0.55f) else palette.border,
+                                        chipShape,
+                                    )
+                                    .combinedClickable(
+                                        onClick = {
+                                            actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            copyPlainTextToClipboard(
+                                                context,
+                                                NextStepExtractor.stripNextStepComments(turn.finalAnswerText),
+                                                label = "Markdown",
+                                                toastMessage = "已复制 Markdown（长按复制纯文本）",
+                                            )
+                                            copiedRecently = true
+                                        },
+                                        onLongClick = {
+                                            actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            copyPlainTextToClipboard(
+                                                context,
+                                                MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)),
+                                                label = "Plain text",
+                                                toastMessage = "已复制纯文本",
+                                            )
+                                            copiedRecently = true
+                                        },
+                                    )
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (copiedRecently) "已复制" else "复制",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = if (copiedRecently) palette.accent else palette.foreground,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1285,6 +1496,7 @@ internal fun AssistantTurnItem(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

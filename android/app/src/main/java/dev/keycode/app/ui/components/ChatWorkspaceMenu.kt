@@ -70,6 +70,7 @@ fun ChatTopRightExtensionOrb(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     shape: androidx.compose.ui.graphics.Shape = CircleShape,
+    useBentoHardBezel: Boolean = false,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -78,9 +79,20 @@ fun ChatTopRightExtensionOrb(
 
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(if (useBentoHardBezel) 38.dp else 44.dp)
             .springPress(0.90f)
-            .liquidGlassPill(shape = shape, dark = dark, baseColor = palette.card)
+            .then(
+                if (useBentoHardBezel) {
+                    Modifier.bentoHardSurface(
+                        shape = shape,
+                        bgColor = palette.card,
+                        borderColor = bentoPrimaryBezelColor(dark, palette.border),
+                        borderWidthDp = 1.5.dp,
+                    )
+                } else {
+                    Modifier.liquidGlassPill(shape = shape, dark = dark, baseColor = palette.card)
+                },
+            )
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onToggle()
@@ -95,16 +107,17 @@ fun ChatTopRightExtensionOrb(
                 modifier = Modifier.size(18.dp),
             )
         } else {
+            val iconTint = if (useBentoHardBezel) palette.accent else palette.foreground
             ThemePackIconOrFallback(
                 slot = ThemePackIconSlot.WORKSPACE,
                 size = 18.dp,
-                tint = palette.foreground,
+                tint = iconTint,
                 contentDescription = "打开工作区拓展",
             ) {
                 Icon(
                     imageVector = Icons.Rounded.GridView,
                     contentDescription = "打开工作区拓展",
-                    tint = palette.foreground,
+                    tint = iconTint,
                     modifier = Modifier.size(18.dp),
                 )
             }

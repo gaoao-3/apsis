@@ -337,22 +337,26 @@ fun Modifier.livingUserBubble(
                     }
                 }
                 if (bubbleStyle == ThemePackBubbleStyle.Y2K_ACRYLIC) {
-                    // Y2K 双层硬质亚克力边线（外 1.55dp 亮白硬框 + 内缩 2.3dp 主题荧光细线，与糖果视窗输入框统一语言）
+                    // Y2K 双层硬质亚克力边线（外 1.55dp 亮白硬框 + 内缩 2.3dp 撞色细线，裁切在轮廓内避免右上尖角溢出）
                     drawOutline(
                         outline = outline,
-                        color = Color.White.copy(alpha = if (isDark) 0.76f else 0.96f),
+                        color = Color.White.copy(alpha = if (isDark) 0.78f else 0.94f),
                         style = Stroke(width = 1.55.dp.toPx(), join = StrokeJoin.Round),
                     )
-                    val inset = 2.4.dp.toPx()
-                    val rOuter = min(cornerRadiusDp.toPx(), min(w, h) * 0.44f)
-                    val rInner = (rOuter - inset).coerceAtLeast(3f)
-                    drawRoundRect(
-                        color = accentColor.copy(alpha = if (isDark) 0.62f else 0.48f),
-                        topLeft = Offset(inset, inset),
-                        size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
-                        cornerRadius = CornerRadius(rInner, rInner),
-                        style = Stroke(width = 1.0.dp.toPx()),
-                    )
+                    clipOutlinePath.reset()
+                    clipOutlinePath.addOutline(outline)
+                    clipPath(clipOutlinePath) {
+                        val inset = 2.3.dp.toPx()
+                        val rOuter = min(cornerRadiusDp.toPx(), min(w, h) * 0.44f)
+                        val rInner = (rOuter - inset).coerceAtLeast(3f)
+                        drawRoundRect(
+                            color = secondaryAccent.copy(alpha = if (isDark) 0.62f else 0.54f),
+                            topLeft = Offset(inset, inset),
+                            size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
+                            cornerRadius = CornerRadius(rInner, rInner),
+                            style = Stroke(width = 1.0.dp.toPx()),
+                        )
+                    }
                 } else {
                     val strokeW = when (bubbleStyle) {
                         ThemePackBubbleStyle.ORBIT_PRISM,
@@ -868,7 +872,9 @@ fun LivingAiReplySurface(
     }
 
     val corner = when (tokens.aiCardChrome) {
-        ThemePackAiCardChrome.ATELIER_RAIL -> tokens.aiCardCornerDp
+        ThemePackAiCardChrome.ATELIER_RAIL,
+        ThemePackAiCardChrome.BENTO_MODULE,
+        -> tokens.aiCardCornerDp
         ThemePackAiCardChrome.FLOATING_ISLAND ->
             maxOf(tokens.aiCardCornerDp, activePack.effectiveBubbleCornerDp + 4).coerceAtMost(24)
         else -> ((tokens.aiCardCornerDp + activePack.effectiveBubbleCornerDp) / 2).coerceIn(14, 20)
@@ -881,9 +887,14 @@ fun LivingAiReplySurface(
             bottomEnd = corner.dp,
         )
     }
-    val cardAlpha = (activePack.effectiveCardAlpha * tokens.aiCardAlphaMultiplier).coerceIn(0.84f, 0.96f)
+    val cardAlpha = if (tokens.aiCardChrome == ThemePackAiCardChrome.BENTO_MODULE) {
+        (activePack.effectiveCardAlpha * tokens.aiCardAlphaMultiplier).coerceIn(0.88f, 1.0f)
+    } else {
+        (activePack.effectiveCardAlpha * tokens.aiCardAlphaMultiplier).coerceIn(0.84f, 0.96f)
+    }
     val startPad = when (tokens.aiCardChrome) {
         ThemePackAiCardChrome.ATELIER_RAIL -> (tokens.aiCardHorizontalPaddingDp + 4).dp
+        ThemePackAiCardChrome.BENTO_MODULE -> (tokens.aiCardHorizontalPaddingDp + 3).dp
         ThemePackAiCardChrome.FOLIO_CARD -> (tokens.aiCardHorizontalPaddingDp + 2).dp
         else -> tokens.aiCardHorizontalPaddingDp.dp
     }
@@ -945,11 +956,13 @@ fun LivingAiReplySurface(
                 val gyroShift = (env?.gyroX ?: 0f) * w * 0.20f
                 val streamGlow = streamGlowState?.value ?: 0f
 
-                // 内层柔和顶面受光（在内容下方渲染，保持文字锐利，缓存零逐帧分配）
+                // 内层柔和顶面受光（在内容下方渲染，保持文字锐利，缓存零逐帧分配；BENTO_MODULE 走哑光硬边跳过顶白晕）
                 clipPath.reset()
                 clipPath.addOutline(outline)
                 clipPath(clipPath) {
-                    aiDrawCache.cachedTopWash?.let { drawRect(brush = it) }
+                    if (tokens.aiCardChrome != ThemePackAiCardChrome.BENTO_MODULE) {
+                        aiDrawCache.cachedTopWash?.let { drawRect(brush = it) }
+                    }
                     if (tokens.aiCardChrome == ThemePackAiCardChrome.ATELIER_RAIL) {
                         // 左侧极轻强调色内晕
                         val glowWidth = 28.dp.toPx().coerceAtMost(w * 0.18f)
@@ -1111,6 +1124,28 @@ fun LivingAiReplySurface(
                             outline = outline,
                             brush = borderBrush,
                             style = Stroke(width = if (isStreaming) 1.2.dp.toPx() else 0.85.dp.toPx()),
+                        )
+                    }
+
+                    ThemePackAiCardChrome.BENTO_MODULE -> {
+                        // 潮玩模块舱：裁切在 12dp 轮廓内的 3dp 左强调边轨 + 1.5dp 硬质外框
+                        val railW = 3.dp.toPx()
+                        val railAlpha = if (isStreaming) (0.62f + streamGlow * 0.38f).coerceAtMost(1f) else 0.92f
+                        clipPath(clipPath) {
+                            drawRect(
+                                color = palette.accent.copy(alpha = railAlpha),
+                                topLeft = Offset.Zero,
+                                size = Size(railW, h),
+                            )
+                        }
+                        drawOutline(
+                            outline = outline,
+                            color = if (isStreaming) {
+                                palette.accent.copy(alpha = (0.58f + streamGlow * 0.42f).coerceAtMost(1f))
+                            } else {
+                                palette.border
+                            },
+                            style = Stroke(width = 1.5.dp.toPx()),
                         )
                     }
 

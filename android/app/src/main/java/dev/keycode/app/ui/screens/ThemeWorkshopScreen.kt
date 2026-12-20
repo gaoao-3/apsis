@@ -107,6 +107,7 @@ private enum class WorkshopFilter(val label: String) {
     ORBIT("沉浸浮岛"),
     ATELIER("工作台"),
     ZEN("禅意流"),
+    BENTO("模块舱"),
 }
 
 @Composable
@@ -332,6 +333,7 @@ fun ThemeWorkshopScreen(
                 WorkshopFilter.ORBIT -> item.resolvedLayout == ThemePackLayoutArchetype.ORBIT_FLOAT
                 WorkshopFilter.ATELIER -> item.resolvedLayout == ThemePackLayoutArchetype.ATELIER_RAIL
                 WorkshopFilter.ZEN -> item.resolvedLayout == ThemePackLayoutArchetype.ZEN_SCROLL
+                WorkshopFilter.BENTO -> item.resolvedLayout == ThemePackLayoutArchetype.BENTO_STUDIO
             }
             val matchQuery = q.isEmpty() ||
                 item.name.lowercase().contains(q) ||

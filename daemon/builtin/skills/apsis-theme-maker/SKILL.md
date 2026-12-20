@@ -28,6 +28,8 @@ Pick the best `layoutArchetype` (strictly bound to the theme pack — users no l
 | `ORBIT_FLOAT` | Frameless floating islands + split 3-panel drawer | `ORBIT_PRISM` | `topSafeDp: 128`, `cardAlpha: 0.88`, `scrimAlpha: 0.10` |
 | `ATELIER_RAIL` | Crisp studio topbar + foldable right thumb rail | `ATELIER_BLUEPRINT` | `topSafeDp: 96`, `cardAlpha: 0.92`, `scrimAlpha: 0.12` |
 | `ZEN_SCROLL` | Editorial frameless manuscript stream | `ZEN_MANUSCRIPT` | `topSafeDp: 88`, `cardAlpha: 0.94`, `scrimAlpha: 0.16` |
+| `BENTO_STUDIO` | 14dp unified-rail Bento hero isolation + micro-dot pure reading canvas | `Y2K_ACRYLIC` | `topSafeDp: 0`, `cardAlpha: 1.0`, `scrimAlpha: 0.08` |
+| `BENTO_STUDIO` | 14dp unified-rail Bento hero isolation + micro-dot pure reading canvas | `Y2K_ACRYLIC` | `topSafeDp: 0`, `cardAlpha: 1.0`, `scrimAlpha: 0.08` |
 
 ### 2. Author `manifest.json` (Schema v3)
 

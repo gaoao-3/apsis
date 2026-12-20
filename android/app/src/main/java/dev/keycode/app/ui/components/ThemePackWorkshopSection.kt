@@ -1493,12 +1493,14 @@ private fun ThemePackLayoutWireframeCard(
                     ThemePackLayoutArchetype.ORBIT_FLOAT -> 8.dp.toPx()
                     ThemePackLayoutArchetype.ZEN_SCROLL -> 9.dp.toPx()
                     ThemePackLayoutArchetype.FOLIO_STAGE -> 8.dp.toPx()
+                    ThemePackLayoutArchetype.BENTO_STUDIO -> 7.dp.toPx()
                 }
                 val topSafeH = when (archetype) {
                     ThemePackLayoutArchetype.ORBIT_FLOAT -> h * 0.22f
                     ThemePackLayoutArchetype.ATELIER_RAIL -> h * 0.16f
                     ThemePackLayoutArchetype.ZEN_SCROLL -> h * 0.20f
                     ThemePackLayoutArchetype.FOLIO_STAGE -> h * 0.26f
+                    ThemePackLayoutArchetype.BENTO_STUDIO -> h * 0.18f
                 }
 
                 // 顶部壁纸安全窗柔光示意
@@ -1522,6 +1524,7 @@ private fun ThemePackLayoutWireframeCard(
                     ThemePackLayoutArchetype.ATELIER_RAIL -> 2.dp.toPx()
                     ThemePackLayoutArchetype.ZEN_SCROLL -> 3.5.dp.toPx()
                     ThemePackLayoutArchetype.FOLIO_STAGE -> 3.5.dp.toPx()
+                    ThemePackLayoutArchetype.BENTO_STUDIO -> 2.5.dp.toPx()
                 }
                 val topBarInset = if (archetype == ThemePackLayoutArchetype.ORBIT_FLOAT) padX + 4.dp.toPx() else padX
                 val topBarEndInset = if (archetype == ThemePackLayoutArchetype.ATELIER_RAIL) 18.dp.toPx() else topBarInset
@@ -1652,6 +1655,7 @@ private fun ThemePackLayoutWireframeCard(
                     ThemePackLayoutArchetype.ORBIT_FLOAT -> 7.dp.toPx()
                     ThemePackLayoutArchetype.ATELIER_RAIL -> 2.5.dp.toPx()
                     ThemePackLayoutArchetype.FOLIO_STAGE -> 4.dp.toPx()
+                    ThemePackLayoutArchetype.BENTO_STUDIO -> 3.5.dp.toPx()
                     ThemePackLayoutArchetype.ZEN_SCROLL -> 0f
                 }
 
@@ -1700,7 +1704,7 @@ private fun ThemePackLayoutWireframeCard(
                             strokeWidth = 1.3.dp.toPx(),
                             cap = StrokeCap.Round,
                         )
-                    } else if (archetype == ThemePackLayoutArchetype.ATELIER_RAIL) {
+                    } else if (archetype == ThemePackLayoutArchetype.ATELIER_RAIL || archetype == ThemePackLayoutArchetype.BENTO_STUDIO) {
                         drawRect(
                             color = palette.accent,
                             topLeft = Offset(contentPadStart, aiY + 1.dp.toPx()),
@@ -1752,6 +1756,7 @@ private fun ThemePackLayoutWireframeCard(
                     ThemePackLayoutArchetype.ATELIER_RAIL -> 2.5.dp.toPx()
                     ThemePackLayoutArchetype.ZEN_SCROLL -> 4.dp.toPx()
                     ThemePackLayoutArchetype.FOLIO_STAGE -> 4.dp.toPx()
+                    ThemePackLayoutArchetype.BENTO_STUDIO -> 3.dp.toPx()
                 }
                 drawRoundRect(
                     color = if (archetype == ThemePackLayoutArchetype.FOLIO_STAGE) palette.cardAlt else palette.card.copy(alpha = 0.94f),

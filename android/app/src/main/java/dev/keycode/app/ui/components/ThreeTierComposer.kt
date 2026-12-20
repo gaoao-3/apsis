@@ -414,9 +414,17 @@ fun ThreeTierComposer(
     val isY2kWindow = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
     val activeComposerPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val composerTokens = activeComposerPack?.layoutTokens
-    val composerShape = RoundedCornerShape(if (isY2kWindow) 20.dp else (composerTokens?.composerCornerDp ?: 28).dp)
-    val toolChipShape = if (isY2kWindow) RoundedCornerShape(10.dp) else CircleShape
-    val actionOrbShape = if (isY2kWindow) RoundedCornerShape(13.dp) else CircleShape
+    val isBentoComposer = composerTokens?.useBentoStudio == true
+    val composerCornerDp = if (isBentoComposer) {
+        composerTokens.composerCornerDp.dp
+    } else if (isY2kWindow) {
+        20.dp
+    } else {
+        (composerTokens?.composerCornerDp ?: 28).dp
+    }
+    val composerShape = RoundedCornerShape(composerCornerDp)
+    val toolChipShape = if (isBentoComposer) RoundedCornerShape(9.dp) else if (isY2kWindow) RoundedCornerShape(10.dp) else CircleShape
+    val actionOrbShape = if (isBentoComposer) RoundedCornerShape(9.dp) else if (isY2kWindow) RoundedCornerShape(13.dp) else CircleShape
     val composerHorizontalMargin = (composerTokens?.composerHorizontalMarginDp ?: 10).dp
     val composerBottomMargin = (composerTokens?.composerBottomMarginDp ?: 10).dp
     val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
@@ -502,11 +510,23 @@ fun ThreeTierComposer(
                         composerBoundsInWindow = next
                     }
                 }
-                .liquidGlassComposer(
-                    shape = composerShape,
-                    focused = isInputFocused || voiceState.isActive,
-                    dark = dark,
-                    baseColor = palette.composer,
+                .then(
+                    if (isBentoComposer) {
+                        Modifier.bentoDoubleBezelSurface(
+                            cornerDp = composerCornerDp,
+                            bgColor = palette.card,
+                            outerBorderColor = bentoPrimaryBezelColor(dark, palette.border),
+                            innerBezelColor = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
+                            borderWidthDp = 1.5.dp,
+                        )
+                    } else {
+                        Modifier.liquidGlassComposer(
+                            shape = composerShape,
+                            focused = isInputFocused || voiceState.isActive,
+                            dark = dark,
+                            baseColor = palette.composer,
+                        )
+                    },
                 )
                 .then(
                     if (composerTokens?.composerLeftAccentRail == true || composerTokens?.composerTopAccentHairline == true) {
@@ -553,10 +573,12 @@ fun ThreeTierComposer(
                 )
                 .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
         ) {
-            ThemePackComposerBackgroundLayer(
-                shape = composerShape,
-                modifier = Modifier.matchParentSize(),
-            )
+            if (!isBentoComposer) {
+                ThemePackComposerBackgroundLayer(
+                    shape = composerShape,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -898,16 +920,23 @@ fun ThreeTierComposer(
                     Box {
                         Box(
                             modifier = Modifier
-                                .size(if (isY2kWindow) 34.dp else 32.dp)
+                                .size(if (isBentoComposer) 30.dp else if (isY2kWindow) 34.dp else 32.dp)
                                 .springPress(0.90f)
-                                .clip(if (isY2kWindow) RoundedCornerShape(11.dp) else CircleShape)
+                                .clip(if (isBentoComposer) RoundedCornerShape(9.dp) else if (isY2kWindow) RoundedCornerShape(11.dp) else CircleShape)
                                 .background(
                                     if (showAttachMenu) palette.accent
+                                    else if (isBentoComposer) palette.cardAlt
                                     else if (isY2kWindow) palette.cardAlt.copy(alpha = if (dark) 0.56f else 0.85f)
                                     else palette.cardAlt.copy(alpha = 0.72f),
                                 )
                                 .then(
-                                    if (isY2kWindow) {
+                                    if (isBentoComposer) {
+                                        Modifier.border(
+                                            1.dp,
+                                            if (showAttachMenu) palette.accent else palette.border,
+                                            RoundedCornerShape(9.dp),
+                                        )
+                                    } else if (isY2kWindow) {
                                         Modifier.border(
                                             1.1.dp,
                                             if (showAttachMenu) Color.White.copy(alpha = 0.85f) else palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
@@ -1563,11 +1592,11 @@ fun ThreeTierComposer(
                             "stop" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .then(if (isBentoComposer) Modifier.size(width = 34.dp, height = 30.dp) else Modifier.size(38.dp))
                                         .springPress(0.90f)
                                         .clip(actionOrbShape)
                                         .background(palette.dangerSoft)
-                                        .border(if (isY2kWindow) 1.4.dp else 0.9.dp, palette.danger.copy(alpha = if (isY2kWindow) 0.62f else 0.42f), actionOrbShape)
+                                        .border(if (isBentoComposer) 1.dp else if (isY2kWindow) 1.4.dp else 0.9.dp, palette.danger.copy(alpha = if (isY2kWindow) 0.62f else 0.42f), actionOrbShape)
                                         .clickable {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onAbort()
@@ -1576,7 +1605,7 @@ fun ThreeTierComposer(
                                 ) {
                                     KcIcon(
                                         resId = R.drawable.ic_kc_stop,
-                                        size = 17.dp,
+                                        size = if (isBentoComposer) 15.dp else 17.dp,
                                         tint = palette.danger,
                                     )
                                 }
@@ -1613,11 +1642,13 @@ fun ThreeTierComposer(
                             "send" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .then(if (isBentoComposer) Modifier.size(width = 34.dp, height = 30.dp) else Modifier.size(38.dp))
                                         .springPress(0.90f)
                                         .clip(actionOrbShape)
                                         .background(
-                                            if (isY2kWindow) {
+                                            if (isBentoComposer) {
+                                                SolidColor(palette.accent)
+                                            } else if (isY2kWindow) {
                                                 Brush.linearGradient(
                                                     listOf(palette.accent, palette.success),
                                                 )
@@ -1625,10 +1656,16 @@ fun ThreeTierComposer(
                                                 SolidColor(palette.accent)
                                             },
                                         )
-                                        .border(
-                                            if (isY2kWindow) 1.5.dp else 0.9.dp,
-                                            Color.White.copy(alpha = if (isY2kWindow) 0.92f else 0.28f),
-                                            actionOrbShape,
+                                        .then(
+                                            if (isBentoComposer) {
+                                                Modifier
+                                            } else {
+                                                Modifier.border(
+                                                    if (isY2kWindow) 1.5.dp else 0.9.dp,
+                                                    Color.White.copy(alpha = if (isY2kWindow) 0.92f else 0.28f),
+                                                    actionOrbShape,
+                                                )
+                                            },
                                         )
                                         .clickable {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1638,7 +1675,7 @@ fun ThreeTierComposer(
                                 ) {
                                     KcIcon(
                                         resId = R.drawable.ic_kc_send_up,
-                                        size = 18.dp,
+                                        size = if (isBentoComposer) 16.dp else 18.dp,
                                         tint = palette.onAccent,
                                     )
                                 }
@@ -2095,6 +2132,8 @@ private fun ComposerTopTelemetryHeader(
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val glassMode = LocalGlassMaterialMode.current
+    val activeHeaderPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val isBentoHeader = activeHeaderPack?.layoutTokens?.useBentoStudio == true
     val isY2k = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
     val isLiquidGlass = glassMode == dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
     val headerBg = if (quotaDrawerExpanded) {
@@ -2104,13 +2143,23 @@ private fun ComposerTopTelemetryHeader(
     } else {
         palette.cardAlt.copy(alpha = if (dark) 0.42f else 0.30f)
     }
-    val y2kHeaderBrush = remember(palette.accent, palette.success, dark) {
-        Brush.horizontalGradient(
-            listOf(
-                palette.accent.copy(alpha = if (dark) 0.24f else 0.21f),
-                palette.success.copy(alpha = if (dark) 0.16f else 0.14f),
-            ),
-        )
+    val headerAccent2 = activeHeaderPack?.effectiveAccent2Color ?: palette.success
+    val y2kHeaderBrush = remember(palette.accent, headerAccent2, palette.success, dark, isBentoHeader) {
+        if (isBentoHeader) {
+            Brush.horizontalGradient(
+                listOf(
+                    palette.accent.copy(alpha = if (dark) 0.24f else 0.15f),
+                    headerAccent2.copy(alpha = if (dark) 0.16f else 0.10f),
+                ),
+            )
+        } else {
+            Brush.horizontalGradient(
+                listOf(
+                    palette.accent.copy(alpha = if (dark) 0.24f else 0.21f),
+                    palette.success.copy(alpha = if (dark) 0.16f else 0.14f),
+                ),
+            )
+        }
     }
     val fgPrimary = palette.foreground
     val fgMuted = palette.mutedText
@@ -2119,17 +2168,17 @@ private fun ComposerTopTelemetryHeader(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (isY2k) Modifier.background(y2kHeaderBrush) else Modifier.background(headerBg),
+                if (isY2k || isBentoHeader) Modifier.background(y2kHeaderBrush) else Modifier.background(headerBg),
             ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = 15.dp,
+                    start = if (isBentoHeader) 12.dp else 15.dp,
                     end = 12.dp,
-                    top = 7.dp,
-                    bottom = 7.dp,
+                    top = if (isBentoHeader) 5.dp else 7.dp,
+                    bottom = if (isBentoHeader) 5.dp else 7.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2315,8 +2364,8 @@ private fun ComposerTopTelemetryHeader(
         }
 
         HorizontalDivider(
-            thickness = if (isY2k) 1.1.dp else 0.5.dp,
-            color = if (isY2k) palette.accent.copy(alpha = if (dark) 0.44f else 0.36f) else palette.separator.copy(alpha = 0.45f),
+            thickness = if (isBentoHeader) 1.dp else if (isY2k) 1.1.dp else 0.5.dp,
+            color = if (isBentoHeader) palette.border else if (isY2k) palette.accent.copy(alpha = if (dark) 0.44f else 0.36f) else palette.separator.copy(alpha = 0.45f),
         )
     }
 }

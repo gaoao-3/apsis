@@ -1107,4 +1107,53 @@ class ThemePackEngineTest {
         assertEquals(dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS, defaultState.effectiveMaterialStyle)
         assertEquals(ThemePackComposerStyle.DEFAULT, defaultState.effectiveComposerStyle)
     }
+
+    @Test
+    fun bentoStudioArchetypeEnforcesUnified14dpHorizontalRailAndDefaults() {
+        val json = """
+            {
+              "schemaVersion": 3,
+              "id": "bento-rail-test",
+              "name": "Bento 模块舱测试",
+              "layoutArchetype": "BENTO_STUDIO",
+              "materialStyle": "Y2K_ACRYLIC",
+              "composer": { "style": "Y2K_WINDOW", "cornerDp": 16 }
+            }
+        """.trimIndent()
+        val manifest = parseThemePackManifestJson(json, fallbackId = "fb")
+        assertEquals("BENTO_STUDIO", manifest.layoutArchetype)
+        assertEquals(ThemePackLayoutArchetype.BENTO_STUDIO, ThemePackLayoutArchetype.fromKey("BENTO_STUDIO"))
+
+        val state = ActiveThemePackState(
+            pack = ResolvedThemePack(manifest = manifest, isBuiltIn = false),
+            overrides = ThemePackOverrides(),
+        )
+        val tokens = state.layoutTokens
+        assertEquals(true, tokens.useBentoStudio)
+        assertEquals(14, tokens.topBarHorizontalPaddingDp)
+        assertEquals(10, tokens.topBarCapsuleCornerDp)
+        assertEquals(10, tokens.topBarOrbCornerDp)
+        assertEquals(12, tokens.aiCardCornerDp)
+        assertEquals(12, tokens.userBubbleCornerOverrideDp)
+        assertEquals(11, tokens.drawerCardCornerDp)
+        assertEquals(14, tokens.chatHorizontalPaddingDp)
+        assertEquals(14, tokens.composerHorizontalMarginDp)
+        assertEquals(14, tokens.homeHorizontalPaddingDp)
+        assertEquals(0f, tokens.topSafeMultiplier, 0.001f)
+        assertEquals(ThemePackAiCardChrome.BENTO_MODULE, tokens.aiCardChrome)
+        assertEquals(ThemePackBubbleStyle.Y2K_ACRYLIC, state.effectiveBubbleStyle)
+
+        val defaultBubbleState = ActiveThemePackState(
+            pack = ResolvedThemePack(
+                manifest = ThemePackManifest(id = "plain-bento", name = "Plain Bento", layoutArchetype = "BENTO_STUDIO"),
+                isBuiltIn = false,
+            ),
+            overrides = ThemePackOverrides(),
+        )
+        assertEquals(ThemePackBubbleStyle.Y2K_ACRYLIC, defaultBubbleState.effectiveBubbleStyle)
+
+        val roundTripped = parseThemePackManifestJson(serializeThemePackManifestJson(manifest), fallbackId = "rt")
+        assertEquals("BENTO_STUDIO", roundTripped.layoutArchetype)
+        assertEquals(ThemePackLayoutArchetype.BENTO_STUDIO, roundTripped.resolvedLayout)
+    }
 }

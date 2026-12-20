@@ -172,6 +172,7 @@ import dev.keycode.app.data.resolveChatTopBarTitleDisplay
 import dev.keycode.app.data.summarizeWorktreeMetaFeedback
 import dev.keycode.app.data.toWorktreeCreateOptions
 import dev.keycode.app.ui.components.WorktreeHandoffDialog
+import dev.keycode.app.ui.components.bentoMicroDotCanvas
 import dev.keycode.app.voice.toVoiceConfig
 import dev.keycode.app.ui.components.ChatScrollingBus
 import dev.keycode.app.ui.components.AgyQuotaSheet
@@ -229,6 +230,8 @@ import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.BottomDockRoundedMask
 import dev.keycode.app.ui.components.ChatTopRightExtensionOrb
 import dev.keycode.app.ui.components.ChatWorkspaceExtensionOverlay
+import dev.keycode.app.ui.components.bentoHardSurface
+import dev.keycode.app.ui.components.bentoPrimaryBezelColor
 import dev.keycode.app.ui.components.themePackEnvironmentTouchPassThrough
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.liquidGlassPill
@@ -847,9 +850,10 @@ fun ChatScreen(
     val activeThemePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val hasChatPackWallpaper = activeThemePack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG) != null
     val chatLayoutTokens = activeThemePack?.layoutTokens
-    val isFolioStage = hasChatPackWallpaper && chatLayoutTokens?.useFolioStageSheet == true
+    val isBentoStudio = chatLayoutTokens?.useBentoStudio == true
+    val isFolioStage = !isBentoStudio && hasChatPackWallpaper && chatLayoutTokens?.useFolioStageSheet == true
     val isRightThumbRail = chatLayoutTokens?.useRightThumbRail == true
-    val isZenManuscript = hasChatPackWallpaper && chatLayoutTokens?.useZenManuscript == true
+    val isZenManuscript = !isBentoStudio && hasChatPackWallpaper && chatLayoutTokens?.useZenManuscript == true
     var rightRailCollapsed by rememberSaveable(threadId) { mutableStateOf(false) }
     val animatedFolioTopSafeState = animateDpAsState(
         targetValue = if (!isFolioStage) {
@@ -890,10 +894,19 @@ fun ChatScreen(
                 Modifier
                     .fillMaxSize()
                     .layerBackdrop(chatBackdrop)
-                    .then(if (hasChatPackWallpaper) Modifier else Modifier.ambientCanvas(palette))
+                    .then(
+                        when {
+                            isBentoStudio -> Modifier.bentoMicroDotCanvas(
+                                canvasColor = palette.canvas,
+                                dotColor = palette.mutedText.copy(alpha = if (palette.canvas.luminance() < 0.18f) 0.14f else 0.12f),
+                            )
+                            hasChatPackWallpaper -> Modifier
+                            else -> Modifier.ambientCanvas(palette)
+                        },
+                    )
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
-            if (hasChatPackWallpaper) {
+            if (hasChatPackWallpaper && !isBentoStudio) {
                 dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                     slot = dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG,
                 )
@@ -1372,20 +1385,22 @@ fun ChatScreen(
                 )
             }
 
-            // 底部单层柔和 S 曲线羽化遮罩（画卷承托使用承托卡同色并收窄高度，避免洗白底部边缘）
-            BottomDockRoundedMask(
-                height = when {
-                    isFolioStage -> bottomBarHeightDp + dockMaskBottomInset + 8.dp
-                    hasChatPackWallpaper -> bottomBarHeightDp * 0.72f + dockMaskBottomInset + 12.dp
-                    else -> bottomBarHeightDp + dockMaskBottomInset + 28.dp
-                },
-                color = if (isFolioStage) palette.card else palette.canvas,
-                dark = chromeDark,
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .windowInsetsPadding(WindowInsets.ime),
-            )
+            // 底部单层柔和 S 曲线羽化遮罩（BENTO_STUDIO 零雾面纯底跳过；画卷承托使用承托卡同色并收窄高度）
+            if (!isBentoStudio) {
+                BottomDockRoundedMask(
+                    height = when {
+                        isFolioStage -> bottomBarHeightDp + dockMaskBottomInset + 8.dp
+                        hasChatPackWallpaper -> bottomBarHeightDp * 0.72f + dockMaskBottomInset + 12.dp
+                        else -> bottomBarHeightDp + dockMaskBottomInset + 28.dp
+                    },
+                    color = if (isFolioStage) palette.card else palette.canvas,
+                    dark = chromeDark,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.ime),
+                )
+            }
 
             ChatScrollOverlay(
                 state = listState,
@@ -1488,12 +1503,23 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Left 44dp Liquid Glass Menu / Back Orb（与主页顶栏高度统一）
+                        // Left Menu / Back Button（BENTO_STUDIO 使用 38dp 实底硬框，其余保持 44dp 液态玻璃）
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(if (isBentoStudio) 38.dp else 44.dp)
                                 .springPress(0.90f)
-                                .liquidGlassPill(shape = topBarOrbShape, dark = dark, baseColor = palette.card)
+                                .then(
+                                    if (isBentoStudio) {
+                                        Modifier.bentoHardSurface(
+                                            shape = topBarOrbShape,
+                                            bgColor = palette.card,
+                                            borderColor = bentoPrimaryBezelColor(dark, palette.border),
+                                            borderWidthDp = 1.5.dp,
+                                        )
+                                    } else {
+                                        Modifier.liquidGlassPill(shape = topBarOrbShape, dark = dark, baseColor = palette.card)
+                                    },
+                                )
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (isDrawerRoot && onOpenDrawer != null) onOpenDrawer() else onBack()
@@ -1522,13 +1548,24 @@ fun ChatScreen(
                             }
                         }
 
-                        // Center Floating 44dp Model & Context Capsule (Liquid Glass)
+                        // Center Floating Model & Context Capsule
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp)
+                                .height(if (isBentoStudio) 38.dp else 44.dp)
                                 .springPress(0.97f)
-                                .liquidGlassPill(shape = topBarCapsuleShape, dark = dark, baseColor = palette.card)
+                                .then(
+                                    if (isBentoStudio) {
+                                        Modifier.bentoHardSurface(
+                                            shape = topBarCapsuleShape,
+                                            bgColor = palette.card,
+                                            borderColor = bentoPrimaryBezelColor(dark, palette.border),
+                                            borderWidthDp = 1.5.dp,
+                                        )
+                                    } else {
+                                        Modifier.liquidGlassPill(shape = topBarCapsuleShape, dark = dark, baseColor = palette.card)
+                                    },
+                                )
                                 .then(
                                     if (topBarTokens?.topBarAccentHairline == true) {
                                         Modifier.drawWithContent {
@@ -1560,10 +1597,12 @@ fun ChatScreen(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
-                                shape = topBarCapsuleShape,
-                                modifier = Modifier.matchParentSize(),
-                            )
+                            if (!isBentoStudio) {
+                                dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
+                                    shape = topBarCapsuleShape,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1734,6 +1773,7 @@ fun ChatScreen(
                                 hasArtifacts = workspaceArtifacts.isNotEmpty(),
                                 onToggle = { showWorkspaceMenu = !showWorkspaceMenu },
                                 shape = topBarOrbShape,
+                                useBentoHardBezel = isBentoStudio,
                             )
                         }
                     }

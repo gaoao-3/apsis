@@ -722,20 +722,33 @@ fun VoiceMicOrb(
 
     val latestHandle by rememberUpdatedState(voiceHandle)
     val isY2kMic = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
-    val micShape = if (isY2kMic && !isHoldRecording) RoundedCornerShape(13.dp) else CircleShape
+    val isBentoMic = dev.keycode.app.ui.theme.LocalActiveThemePack.current?.layoutTokens?.useBentoStudio == true
+    val micShape = when {
+        isBentoMic && !isHoldRecording -> RoundedCornerShape(9.dp)
+        isY2kMic && !isHoldRecording -> RoundedCornerShape(13.dp)
+        else -> CircleShape
+    }
 
     Box(
         modifier = modifier
-            .size(if (isY2kMic) 38.dp else 36.dp)
+            .then(
+                if (isBentoMic && !isHoldRecording) {
+                    Modifier.size(width = 34.dp, height = 30.dp)
+                } else {
+                    Modifier.size(if (isY2kMic) 38.dp else 36.dp)
+                },
+            )
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
             .clip(micShape)
-            .drawBehind { drawRect(bgColorState.value) }
+            .drawBehind { drawRect(if (isBentoMic && !isHoldRecording && !isCancelling) palette.cardAlt else bgColorState.value) }
             .then(
-                if (isY2kMic) {
+                if (isBentoMic && !isHoldRecording) {
+                    Modifier.border(1.dp, palette.border, micShape)
+                } else if (isY2kMic) {
                     Modifier.border(
                         1.2.dp,
                         if (isHoldRecording) Color.White.copy(alpha = 0.90f) else palette.accent.copy(alpha = 0.44f),

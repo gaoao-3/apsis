@@ -236,6 +236,8 @@ enum class ThemePackAiCardChrome {
     ATELIER_RAIL,
     /** 禅意文档流：无框阅读 + 左侧极细呼吸边线 */
     ZEN_FRAMELESS,
+    /** 潮玩模块舱：14dp 齐边 Bento 模块 + 1.25dp 硬质描边 + 左侧 3dp 强调轨 */
+    BENTO_MODULE,
 }
 
 enum class ThemePackHomeHeroAlignment {
@@ -295,6 +297,7 @@ data class ThemePackLayoutTokens(
     val useSplitOrbitDrawer: Boolean = false,
     val useRightThumbRail: Boolean = false,
     val useZenManuscript: Boolean = false,
+    val useBentoStudio: Boolean = false,
 )
 
 /**
@@ -305,6 +308,7 @@ enum class ThemePackLayoutArchetype(val key: String, val label: String, val subt
     ORBIT_FLOAT("ORBIT_FLOAT", "沉浸浮岛", "去底板浮岛 + 三拼侧滑抽屉"),
     ATELIER_RAIL("ATELIER_RAIL", "右侧竖栏", "极简顶栏 + 右缘可折叠拇指竖条"),
     ZEN_SCROLL("ZEN_SCROLL", "禅意文档流", "无框手稿流 + 目录索引首页"),
+    BENTO_STUDIO("BENTO_STUDIO", "潮玩模块舱", "14dp 齐边 Bento 画幅隔离 + 微点纯底阅读"),
     ;
 
     fun layoutTokens(): ThemePackLayoutTokens = when (this) {
@@ -458,6 +462,44 @@ enum class ThemePackLayoutArchetype(val key: String, val label: String, val subt
             homeCompactGlanceStrip = true,
             drawerCardCornerDp = 14,
             useZenManuscript = true,
+        )
+
+        BENTO_STUDIO -> ThemePackLayoutTokens(
+            archetype = BENTO_STUDIO,
+            shortTrait = "14dp 齐边 · Bento 模块",
+            chatHorizontalPaddingDp = 14,
+            chatItemSpacingDp = 12,
+            topSafeMultiplier = 0.0f,
+            topBarHorizontalPaddingDp = 14,
+            topBarCapsuleCornerDp = 10,
+            topBarOrbCornerDp = 10,
+            topBarAccentHairline = false,
+            aiCardChrome = ThemePackAiCardChrome.BENTO_MODULE,
+            aiCardCornerDp = 12,
+            aiCardTopStartCornerDp = 12,
+            aiCardAlphaMultiplier = 1.0f,
+            aiCardHorizontalPaddingDp = 14,
+            aiCardVerticalPaddingDp = 11,
+            userBubbleCornerOffsetDp = 0,
+            userBubbleCornerOverrideDp = 12,
+            userBubbleSymmetrical = false,
+            userBubbleBorderWidthDp = 1.5f,
+            userBubbleAccentBorder = true,
+            userBubbleAlphaMultiplier = 1.0f,
+            composerCornerDp = 16,
+            composerHorizontalMarginDp = 14,
+            composerBottomMarginDp = 10,
+            composerTopAccentHairline = false,
+            composerLeftAccentRail = false,
+            homeHeroAlignment = ThemePackHomeHeroAlignment.START,
+            homeHorizontalPaddingDp = 14,
+            homeSectionSpacingDp = 10,
+            homeCardCornerDp = 14,
+            homeCardAlphaMultiplier = 1.0f,
+            homeShowLeftAccentRail = false,
+            homeCompactGlanceStrip = false,
+            drawerCardCornerDp = 11,
+            useBentoStudio = true,
         )
     }
 
@@ -944,6 +986,7 @@ data class ActiveThemePackState(
                 effectiveLayout == ThemePackLayoutArchetype.ZEN_SCROLL -> ThemePackBubbleStyle.ZEN_MANUSCRIPT
                 effectiveLayout == ThemePackLayoutArchetype.ORBIT_FLOAT -> ThemePackBubbleStyle.ORBIT_PRISM
                 effectiveLayout == ThemePackLayoutArchetype.FOLIO_STAGE -> ThemePackBubbleStyle.WASHI_FOLIO
+                effectiveLayout == ThemePackLayoutArchetype.BENTO_STUDIO -> ThemePackBubbleStyle.Y2K_ACRYLIC
                 else -> ThemePackBubbleStyle.DEFAULT
             }
         }

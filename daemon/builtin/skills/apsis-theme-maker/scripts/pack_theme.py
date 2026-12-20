@@ -28,7 +28,125 @@ VALID_MATERIAL_STYLES = {"", "LIQUID_GLASS", "Y2K_ACRYLIC", "Y2K_WINDOW", "FROST
 VALID_COMPOSER_STYLES = {"", "DEFAULT", "Y2K_WINDOW"}
 VALID_BUBBLE_STYLES = {"", "DEFAULT", "Y2K_ACRYLIC", "WASHI_FOLIO", "ORBIT_PRISM", "ATELIER_BLUEPRINT", "ZEN_MANUSCRIPT", "IMAGE_CROP"}
 VALID_ATMOSPHERES = {"", "NONE", "SAKURA", "GOLD_DUST", "RAIN", "FIREFLIES", "STARFIELD", "SPIRIT_ORBS"}
+VALID_DSL_SURFACES = {"LIQUID_GLASS", "HARD_BEZEL", "DOUBLE_BEZEL", "SOLID_CARD", "FRAMELESS_RAIL", "FROSTED"}
+VALID_DSL_BACKDROPS = {"FULL_WALLPAPER", "MICRO_DOT", "BLUEPRINT_GRID", "SOLID_CANVAS", "FEATHERED_TOP"}
+VALID_DSL_TONES = {"BORDER", "WHITE_DARK", "ACCENT", "ACCENT2"}
+VALID_DSL_HERO_STYLES = {"PORTRAIT", "CANOPY", "CINEMA"}
+VALID_DSL_RECENT_STYLES = {"SPLIT_RAIL_CARDS", "SINGLE_CARD", "INDEX_LIST"}
+VALID_DSL_CHAT_STAGES = {"NONE", "SCROLL_AWAY_HERO", "COLLAPSIBLE_CANOPY"}
+VALID_DSL_AI_FOOTERS = {"ICON_ROW", "HARDWARE_CHIPS"}
+VALID_DSL_COMP_HEADERS = {"DEFAULT", "Y2K_WINDOW_BAR", "COMPACT_TELEMETRY", "NONE"}
+VALID_DSL_SEND_STYLES = {"CIRCLE_ORB", "SOLID_RECT", "GRADIENT_RECT"}
+VALID_DSL_DRAWER_THREADS = {"FLAT_TREE", "CARDED"}
+VALID_DSL_DRAWER_DOCKS = {"HAIRLINE_TRAY", "GRID_3X2"}
+VALID_DSL_QUICK_ACTIONS = {"new_chat", "scheduled", "capabilities", "appearance", "usage", "browser", "external_sessions"}
+VALID_DSL_NODE_TYPES = {
+    "row", "column", "hero_card", "kpi_card", "host_card",
+    "telemetry_strip", "quick_dock", "recent_threads", "prompt_chips", "spacer",
+}
 HEX_RE = re.compile(r"^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
+def validate_layout_json(layout_path: Path, errors: list, warnings: list):
+    try:
+        raw = layout_path.read_text("utf-8")
+        if len(raw.encode("utf-8")) > 256 * 1024:
+            errors.append("layout.json exceeds 256 KB limit")
+            return
+        data = json.loads(raw)
+    except Exception as exc:
+        errors.append(f"Invalid layout.json: {exc}")
+        return
+    if not isinstance(data, dict):
+        errors.append("layout.json root must be a JSON object")
+        return
+    ver = data.get("schemaVersion", 4)
+    if ver != 4:
+        warnings.append(f"layout.json schemaVersion={ver} (expected 4)")
+
+    def check_enum(obj, key, allowed, label):
+        if isinstance(obj, dict) and obj.get(key) is not None:
+            val = str(obj[key]).upper()
+            if val not in allowed:
+                errors.append(f"layout.json invalid {label}.{key}: {val}")
+
+    check_enum(data.get("backdrop"), "kind", VALID_DSL_BACKDROPS, "backdrop")
+    check_enum(data.get("darkBackdrop"), "kind", VALID_DSL_BACKDROPS, "darkBackdrop")
+    top = data.get("topBar")
+    check_enum(top, "surface", VALID_DSL_SURFACES, "topBar")
+    check_enum(top, "bezelTone", VALID_DSL_TONES, "topBar")
+
+    drawer = data.get("drawer")
+    if isinstance(drawer, dict):
+        check_enum(drawer.get("backdrop"), "kind", VALID_DSL_BACKDROPS, "drawer.backdrop")
+        check_enum(drawer.get("darkBackdrop"), "kind", VALID_DSL_BACKDROPS, "drawer.darkBackdrop")
+        check_enum(drawer, "bannerSurface", VALID_DSL_SURFACES, "drawer")
+        check_enum(drawer, "bannerBezelTone", VALID_DSL_TONES, "drawer")
+        check_enum(drawer, "threadsStyle", VALID_DSL_DRAWER_THREADS, "drawer")
+        check_enum(drawer, "dockStyle", VALID_DSL_DRAWER_DOCKS, "drawer")
+
+    chat = data.get("chat")
+    if isinstance(chat, dict):
+        check_enum(chat.get("backdrop"), "kind", VALID_DSL_BACKDROPS, "chat.backdrop")
+        check_enum(chat.get("darkBackdrop"), "kind", VALID_DSL_BACKDROPS, "chat.darkBackdrop")
+        hs = chat.get("headerStage")
+        check_enum(hs, "kind", VALID_DSL_CHAT_STAGES, "chat.headerStage")
+        check_enum(hs, "surface", VALID_DSL_SURFACES, "chat.headerStage")
+        ub = chat.get("userBubble")
+        check_enum(ub, "surface", VALID_DSL_SURFACES, "chat.userBubble")
+        check_enum(ub, "innerBezelTone", VALID_DSL_TONES, "chat.userBubble")
+        ai = chat.get("aiBlock")
+        check_enum(ai, "surface", VALID_DSL_SURFACES, "chat.aiBlock")
+        check_enum(ai, "footerStyle", VALID_DSL_AI_FOOTERS, "chat.aiBlock")
+        comp = chat.get("composer")
+        check_enum(comp, "surface", VALID_DSL_SURFACES, "chat.composer")
+        check_enum(comp, "bezelTone", VALID_DSL_TONES, "chat.composer")
+        check_enum(comp, "headerStyle", VALID_DSL_COMP_HEADERS, "chat.composer")
+        check_enum(comp, "sendStyle", VALID_DSL_SEND_STYLES, "chat.composer")
+
+    node_count = [0]
+
+    def walk(node, depth):
+        if not isinstance(node, dict):
+            errors.append("layout.json home node must be an object")
+            return
+        if depth > 4:
+            errors.append("layout.json home tree exceeds max depth 4")
+            return
+        node_count[0] += 1
+        if node_count[0] > 24:
+            errors.append("layout.json home tree exceeds max 24 nodes")
+            return
+        ntype = str(node.get("type") or "").lower()
+        if ntype not in VALID_DSL_NODE_TYPES:
+            errors.append(f"layout.json unknown home node type: {ntype!r}")
+            return
+        if ntype == "hero_card":
+            check_enum(node, "style", VALID_DSL_HERO_STYLES, "hero_card")
+            check_enum(node, "surface", VALID_DSL_SURFACES, "hero_card")
+        elif ntype == "recent_threads":
+            check_enum(node, "style", VALID_DSL_RECENT_STYLES, "recent_threads")
+        elif ntype == "quick_dock":
+            acts = node.get("actions")
+            if isinstance(acts, list):
+                for a in acts:
+                    if str(a).lower() not in VALID_DSL_QUICK_ACTIONS:
+                        warnings.append(f"layout.json unknown quick_dock action (will be ignored): {a!r}")
+        elif ntype in ("row", "column"):
+            children = node.get("children")
+            if not isinstance(children, list) or not children:
+                errors.append(f"layout.json {ntype} node requires non-empty children")
+            else:
+                for ch in children:
+                    walk(ch, depth + 1)
+
+    home = data.get("home")
+    if home is not None:
+        if not isinstance(home, list):
+            errors.append("layout.json home must be an array")
+        else:
+            for item in home:
+                walk(item, 1)
 
 
 def parse_hex_rgb(raw: str):
@@ -225,6 +343,12 @@ def main():
                 if fpath.suffix.lower() == ".svg":
                     validate_svg(fpath, errors)
 
+    layout_json_path = src_dir / "layout.json"
+    has_layout_json = False
+    if layout_json_path.is_file():
+        validate_layout_json(layout_json_path, errors, warnings)
+        has_layout_json = True
+
     if warnings:
         for w in warnings:
             print(f"WARN: {w}")
@@ -236,6 +360,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="apsis-pack-") as tmp:
         stage = Path(tmp)
         (stage / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), "utf-8")
+        if has_layout_json:
+            shutil.copy2(layout_json_path, stage / "layout.json")
         for rel, slot_key in referenced.items():
             src_file = src_dir / rel
             dst_file = stage / rel
@@ -280,7 +406,7 @@ def main():
             print(f"POLYGLOT: {poly_out} ({poly_out.stat().st_size / 1024:.1f} KB)")
 
         for t in targets:
-            print(f"PACKED: {t} ({len(zip_bytes) / 1024:.1f} KB, {len(referenced) + 1} files)")
+            print(f"PACKED: {t} ({len(zip_bytes) / 1024:.1f} KB, {len(referenced) + 1 + (1 if has_layout_json else 0)} files)")
     return 0
 
 

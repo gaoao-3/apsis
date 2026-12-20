@@ -1,0 +1,172 @@
+package dev.keycode.app.ui.theme
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ThemePackLayoutDslTest {
+
+    @Test
+    fun parsesCanopyDeckLayoutWithCollapsibleCanopyAndHardChips() {
+        val raw = """
+            {
+              "schemaVersion": 4,
+              "name": "顶篷甲板",
+              "railDp": 14,
+              "gapDp": 10,
+              "backdrop": { "kind": "SOLID_CANVAS" },
+              "topBar": { "heightDp": 38, "cornerDp": 12, "surface": "SOLID_CARD", "bezelTone": "BORDER" },
+              "home": [
+                { "type": "hero_card", "style": "CANOPY", "heightDp": 184, "cornerDp": 20, "surface": "HARD_BEZEL" },
+                {
+                  "type": "row",
+                  "heightDp": 108,
+                  "gapDp": 10,
+                  "children": [
+                    { "type": "kpi_card", "valueTone": "ACCENT2", "weight": 1 },
+                    { "type": "host_card", "weight": 1 }
+                  ]
+                },
+                { "type": "quick_dock", "heightDp": 42, "actions": ["new_chat", "scheduled", "bogus_evil", "appearance"] },
+                { "type": "recent_threads", "limit": 2, "style": "SPLIT_RAIL_CARDS" }
+              ],
+              "chat": {
+                "headerStage": { "kind": "COLLAPSIBLE_CANOPY", "expandedHeightDp": 148, "collapsedHeightDp": 48 },
+                "aiBlock": { "surface": "SOLID_CARD", "cornerDp": 16, "showLeftRail": false, "footerStyle": "HARDWARE_CHIPS" },
+                "userBubble": { "surface": "SOLID_CARD", "cornerDp": 14, "asymmetricTail": true },
+                "composer": { "surface": "HARD_BEZEL", "headerStyle": "COMPACT_TELEMETRY", "cornerDp": 18, "keyCornerDp": 10, "sendStyle": "SOLID_RECT" }
+              }
+            }
+        """.trimIndent()
+
+        val dsl = parseThemePackLayoutDslJson(raw)
+        assertNotNull(dsl)
+        dsl!!
+        assertEquals(4, dsl.schemaVersion)
+        assertEquals(14, dsl.railDp)
+        assertEquals(DslBackdropKind.SOLID_CANVAS, dsl.backdrop.kind)
+        assertEquals(DslSurfaceKind.SOLID_CARD, dsl.topBar.surface)
+        assertEquals(4, dsl.home.size)
+        val hero = dsl.home[0] as DslHomeNode.HeroCard
+        assertEquals(DslHeroStyle.CANOPY, hero.style)
+        assertEquals(184, hero.heightDp)
+        val dock = dsl.home[2] as DslHomeNode.QuickDock
+        assertEquals(listOf("new_chat", "scheduled", "appearance"), dock.actions)
+        assertEquals(DslChatHeaderStageKind.COLLAPSIBLE_CANOPY, dsl.chat.headerStage.kind)
+        assertEquals(148, dsl.chat.headerStage.expandedHeightDp)
+        assertEquals(48, dsl.chat.headerStage.collapsedHeightDp)
+        assertEquals(DslComposerHeaderStyle.COMPACT_TELEMETRY, dsl.chat.composer.headerStyle)
+        assertEquals(DslAiFooterStyle.HARDWARE_CHIPS, dsl.chat.aiBlock.footerStyle)
+    }
+
+    @Test
+    fun parsesCinemaSplitLayoutWithFramelessAiAndPromptChips() {
+        val raw = """
+            {
+              "schemaVersion": 4,
+              "name": "电影宽幅流",
+              "railDp": 14,
+              "backdrop": { "kind": "BLUEPRINT_GRID", "pitchDp": 18, "dotAlpha": 0.12 },
+              "topBar": { "heightDp": 36, "cornerDp": 50, "surface": "SOLID_CARD" },
+              "home": [
+                { "type": "hero_card", "style": "CINEMA", "heightDp": 152, "cornerDp": 14 },
+                { "type": "telemetry_strip", "cornerDp": 10 },
+                { "type": "prompt_chips", "title": "快捷开场", "prompts": ["检查分支", "总结改动", "跑单测"] },
+                { "type": "recent_threads", "limit": 3, "style": "INDEX_LIST" }
+              ],
+              "chat": {
+                "headerStage": { "kind": "NONE" },
+                "aiBlock": { "surface": "FRAMELESS_RAIL", "railWidthDp": 2.5, "footerStyle": "HARDWARE_CHIPS" },
+                "composer": { "surface": "SOLID_CARD", "headerStyle": "NONE", "cornerDp": 22, "keyCornerDp": 22, "sendStyle": "CIRCLE_ORB" }
+              }
+            }
+        """.trimIndent()
+
+        val dsl = parseThemePackLayoutDslJson(raw)!!
+        assertEquals(DslBackdropKind.BLUEPRINT_GRID, dsl.backdrop.kind)
+        assertEquals(50, dsl.topBar.cornerDp)
+        assertEquals(DslHeroStyle.CINEMA, (dsl.home[0] as DslHomeNode.HeroCard).style)
+        assertTrue(dsl.home[1] is DslHomeNode.TelemetryStrip)
+        assertEquals(listOf("检查分支", "总结改动", "跑单测"), (dsl.home[2] as DslHomeNode.PromptChips).prompts)
+        assertEquals(DslRecentStyle.INDEX_LIST, (dsl.home[3] as DslHomeNode.RecentThreads).style)
+        assertEquals(DslSurfaceKind.FRAMELESS_RAIL, dsl.chat.aiBlock.surface)
+        assertEquals(2.5f, dsl.chat.aiBlock.railWidthDp, 0.001f)
+        assertEquals(DslSendButtonStyle.CIRCLE_ORB, dsl.chat.composer.sendStyle)
+
+        val tokens = dsl.toLayoutTokens(ThemePackLayoutArchetype.FOLIO_STAGE)
+        assertEquals(ThemePackAiCardChrome.ZEN_FRAMELESS, tokens.aiCardChrome)
+        assertEquals(50, tokens.topBarCapsuleCornerDp)
+        assertEquals(22, tokens.composerCornerDp)
+    }
+
+    @Test
+    fun clampsOutOfRangeValuesAndEnforcesDepthAndNodeCaps() {
+        val manySpacers = (1..30).joinToString(",") { """{"type":"spacer","heightDp":99}""" }
+        val deepTree = """
+            {"type":"column","children":[
+              {"type":"row","children":[
+                {"type":"column","children":[
+                  {"type":"row","children":[
+                    {"type":"kpi_card"}
+                  ]}
+                ]}
+              ]}
+            ]}
+        """.trimIndent()
+        val raw = """
+            {
+              "railDp": 99,
+              "topBar": { "heightDp": 10, "cornerDp": 2 },
+              "chat": {
+                "headerStage": { "expandedHeightDp": 500, "collapsedHeightDp": 200 },
+                "composer": { "cornerDp": 99, "keyHeightDp": 12 }
+              },
+              "home": [$deepTree, $manySpacers]
+            }
+        """.trimIndent()
+
+        val dsl = parseThemePackLayoutDslJson(raw)!!
+        assertEquals(24, dsl.railDp)
+        assertEquals(34, dsl.topBar.heightDp)
+        assertEquals(6, dsl.topBar.cornerDp)
+        assertEquals(220, dsl.chat.headerStage.expandedHeightDp)
+        assertEquals(64, dsl.chat.headerStage.collapsedHeightDp)
+        assertEquals(30, dsl.chat.composer.cornerDp)
+        assertEquals(26, dsl.chat.composer.keyHeightDp)
+
+        fun countNodes(list: List<DslHomeNode>): Int = list.sumOf { n ->
+            when (n) {
+                is DslHomeNode.Row -> 1 + countNodes(n.children)
+                is DslHomeNode.Column -> 1 + countNodes(n.children)
+                else -> 1
+            }
+        }
+        assertTrue(countNodes(dsl.home) <= MAX_LAYOUT_DSL_NODES)
+    }
+
+    @Test
+    fun rejectsMalformedJsonAndFallsBackToArchetypeTokens() {
+        assertNull(parseThemePackLayoutDslJson("not-json"))
+        assertNull(parseThemePackLayoutDslJson("[1,2,3]"))
+        assertNull(parseThemePackLayoutDslJson(""))
+
+        val manifest = ThemePackManifest(id = "v3-pack", name = "v3", layoutArchetype = "BENTO_STUDIO")
+        val fallbackState = ActiveThemePackState(
+            pack = ResolvedThemePack(manifest = manifest, isBuiltIn = false, layoutDsl = null),
+            overrides = ThemePackOverrides(),
+        )
+        assertEquals(false, fallbackState.hasDynamicLayout)
+        assertEquals(true, fallbackState.layoutTokens.useBentoStudio)
+
+        val dsl = parseThemePackLayoutDslJson("""{"schemaVersion":4,"railDp":16,"chat":{"aiBlock":{"surface":"FRAMELESS_RAIL"}}}""")!!
+        val hotPlugState = ActiveThemePackState(
+            pack = ResolvedThemePack(manifest = manifest, isBuiltIn = false, layoutDsl = dsl),
+            overrides = ThemePackOverrides(),
+        )
+        assertEquals(true, hotPlugState.hasDynamicLayout)
+        assertEquals(16, hotPlugState.layoutTokens.chatHorizontalPaddingDp)
+        assertEquals(ThemePackAiCardChrome.ZEN_FRAMELESS, hotPlugState.layoutTokens.aiCardChrome)
+    }
+}

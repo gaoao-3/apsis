@@ -71,26 +71,45 @@ fun ChatTopRightExtensionOrb(
     modifier: Modifier = Modifier,
     shape: androidx.compose.ui.graphics.Shape = CircleShape,
     useBentoHardBezel: Boolean = false,
+    dslTopBar: dev.keycode.app.ui.theme.DslTopBarSpec? = null,
+    dslBezelColor: androidx.compose.ui.graphics.Color? = null,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val showBadgeDot = !expanded && hasArtifacts
     val badgeColor = palette.accent
+    val effectiveSize = when {
+        dslTopBar != null -> dslTopBar.heightDp.dp
+        useBentoHardBezel -> 38.dp
+        else -> 44.dp
+    }
+    val effectiveShape = if (dslTopBar != null) {
+        if (dslTopBar.cornerDp >= 50) CircleShape else RoundedCornerShape(dslTopBar.cornerDp.dp)
+    } else {
+        shape
+    }
 
     Box(
         modifier = modifier
-            .size(if (useBentoHardBezel) 38.dp else 44.dp)
+            .size(effectiveSize)
             .springPress(0.90f)
             .then(
-                if (useBentoHardBezel) {
-                    Modifier.bentoHardSurface(
-                        shape = shape,
+                when {
+                    dslTopBar != null -> Modifier.dslSurface(
+                        kind = dslTopBar.surface,
+                        cornerDp = dslTopBar.cornerDp.dp,
+                        bgColor = palette.card,
+                        borderColor = dslBezelColor ?: bentoPrimaryBezelColor(dark, palette.border),
+                        innerBezelColor = palette.accent.copy(alpha = 0.36f),
+                        dark = dark,
+                    )
+                    useBentoHardBezel -> Modifier.bentoHardSurface(
+                        shape = effectiveShape,
                         bgColor = palette.card,
                         borderColor = bentoPrimaryBezelColor(dark, palette.border),
                         borderWidthDp = 1.5.dp,
                     )
-                } else {
-                    Modifier.liquidGlassPill(shape = shape, dark = dark, baseColor = palette.card)
+                    else -> Modifier.liquidGlassPill(shape = effectiveShape, dark = dark, baseColor = palette.card)
                 },
             )
             .clickable {
@@ -107,7 +126,8 @@ fun ChatTopRightExtensionOrb(
                 modifier = Modifier.size(18.dp),
             )
         } else {
-            val iconTint = if (useBentoHardBezel) palette.accent else palette.foreground
+            val useAccentTint = (dslTopBar?.accentRightIcon ?: useBentoHardBezel)
+            val iconTint = if (useAccentTint) palette.accent else palette.foreground
             ThemePackIconOrFallback(
                 slot = ThemePackIconSlot.WORKSPACE,
                 size = 18.dp,

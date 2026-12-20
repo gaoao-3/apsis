@@ -88,6 +88,7 @@ fun Modifier.livingUserBubble(
     onCenterChanged: ((Offset) -> Unit)? = null,
 ): Modifier = composed {
     val env = LocalThemePackEnvironment.current
+    val dslUserBubble = dev.keycode.app.ui.theme.LocalActiveThemePack.current?.layoutDsl?.chat?.userBubble
     val pressed by interactionSource.collectIsPressedAsState()
 
     val enterScale = remember(messageId) { Animatable(if (isFreshMessage) 0.94f else 1f) }
@@ -336,7 +337,72 @@ fun Modifier.livingUserBubble(
                         drawCache.cachedRimBrush = it
                     }
                 }
-                if (bubbleStyle == ThemePackBubbleStyle.Y2K_ACRYLIC) {
+                if (dslUserBubble != null) {
+                    when (dslUserBubble.surface) {
+                        dev.keycode.app.ui.theme.DslSurfaceKind.DOUBLE_BEZEL -> {
+                            drawOutline(
+                                outline = outline,
+                                color = Color.White.copy(alpha = if (isDark) 0.78f else 0.94f),
+                                style = Stroke(width = 1.55.dp.toPx(), join = StrokeJoin.Round),
+                            )
+                            val innerTone = when (dslUserBubble.innerBezelTone) {
+                                dev.keycode.app.ui.theme.DslBezelTone.ACCENT -> accentColor
+                                dev.keycode.app.ui.theme.DslBezelTone.ACCENT2 -> secondaryAccent
+                                dev.keycode.app.ui.theme.DslBezelTone.WHITE_DARK -> Color.White
+                                dev.keycode.app.ui.theme.DslBezelTone.BORDER -> accentColor.copy(alpha = 0.45f)
+                            }
+                            clipOutlinePath.reset()
+                            clipOutlinePath.addOutline(outline)
+                            clipPath(clipOutlinePath) {
+                                val inset = 2.3.dp.toPx()
+                                val rOuter = min(cornerRadiusDp.toPx(), min(w, h) * 0.44f)
+                                val rInner = (rOuter - inset).coerceAtLeast(3f)
+                                drawRoundRect(
+                                    color = innerTone.copy(alpha = if (isDark) 0.62f else 0.54f),
+                                    topLeft = Offset(inset, inset),
+                                    size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
+                                    cornerRadius = CornerRadius(rInner, rInner),
+                                    style = Stroke(width = 1.0.dp.toPx()),
+                                )
+                            }
+                        }
+
+                        dev.keycode.app.ui.theme.DslSurfaceKind.HARD_BEZEL -> {
+                            drawOutline(
+                                outline = outline,
+                                color = Color.White.copy(alpha = if (isDark) 0.72f else 0.90f),
+                                style = Stroke(width = 1.5.dp.toPx(), join = StrokeJoin.Round),
+                            )
+                        }
+
+                        dev.keycode.app.ui.theme.DslSurfaceKind.SOLID_CARD -> {
+                            drawOutline(
+                                outline = outline,
+                                color = accentColor.copy(alpha = if (isDark) 0.36f else 0.28f),
+                                style = Stroke(width = 1.0.dp.toPx(), join = StrokeJoin.Round),
+                            )
+                        }
+
+                        dev.keycode.app.ui.theme.DslSurfaceKind.FRAMELESS_RAIL -> {
+                            val railW = 2.8.dp.toPx()
+                            drawLine(
+                                color = accentColor.copy(alpha = 0.85f),
+                                start = Offset(railW * 0.5f, 4.dp.toPx()),
+                                end = Offset(railW * 0.5f, (h - 4.dp.toPx()).coerceAtLeast(4.dp.toPx())),
+                                strokeWidth = railW,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+
+                        else -> {
+                            drawOutline(
+                                outline = outline,
+                                brush = rimBrush,
+                                style = Stroke(width = 0.9.dp.toPx(), join = StrokeJoin.Round),
+                            )
+                        }
+                    }
+                } else if (bubbleStyle == ThemePackBubbleStyle.Y2K_ACRYLIC) {
                     // Y2K 双层硬质亚克力边线（外 1.55dp 亮白硬框 + 内缩 2.3dp 撞色细线，裁切在轮廓内避免右上尖角溢出）
                     drawOutline(
                         outline = outline,
@@ -1128,15 +1194,19 @@ fun LivingAiReplySurface(
                     }
 
                     ThemePackAiCardChrome.BENTO_MODULE -> {
-                        // 潮玩模块舱：裁切在 12dp 轮廓内的 3dp 左强调边轨 + 1.5dp 硬质外框
-                        val railW = 3.dp.toPx()
-                        val railAlpha = if (isStreaming) (0.62f + streamGlow * 0.38f).coerceAtMost(1f) else 0.92f
-                        clipPath(clipPath) {
-                            drawRect(
-                                color = palette.accent.copy(alpha = railAlpha),
-                                topLeft = Offset.Zero,
-                                size = Size(railW, h),
-                            )
+                        val dslAi = activePack.layoutDsl?.chat?.aiBlock
+                        val showRail = dslAi?.showLeftRail ?: true
+                        val railW = (dslAi?.railWidthDp ?: 3f).dp.toPx()
+                        val strokeW = if (dslAi?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOLID_CARD) 1.dp.toPx() else 1.5.dp.toPx()
+                        if (showRail) {
+                            val railAlpha = if (isStreaming) (0.62f + streamGlow * 0.38f).coerceAtMost(1f) else 0.92f
+                            clipPath(clipPath) {
+                                drawRect(
+                                    color = palette.accent.copy(alpha = railAlpha),
+                                    topLeft = Offset.Zero,
+                                    size = Size(railW, h),
+                                )
+                            }
                         }
                         drawOutline(
                             outline = outline,
@@ -1145,7 +1215,7 @@ fun LivingAiReplySurface(
                             } else {
                                 palette.border
                             },
-                            style = Stroke(width = 1.5.dp.toPx()),
+                            style = Stroke(width = strokeW),
                         )
                     }
 

@@ -722,8 +722,13 @@ fun VoiceMicOrb(
 
     val latestHandle by rememberUpdatedState(voiceHandle)
     val isY2kMic = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
-    val isBentoMic = dev.keycode.app.ui.theme.LocalActiveThemePack.current?.layoutTokens?.useBentoStudio == true
+    val activeMicPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val dslMic = activeMicPack?.layoutDsl?.chat?.composer
+    val isBentoMic = dslMic != null || activeMicPack?.layoutTokens?.useBentoStudio == true
+    val micCorner = if (dslMic != null) dslMic.keyCornerDp.dp else 9.dp
+    val micHeight = if (dslMic != null) dslMic.keyHeightDp.dp else 30.dp
     val micShape = when {
+        dslMic != null && !isHoldRecording -> RoundedCornerShape(micCorner)
         isBentoMic && !isHoldRecording -> RoundedCornerShape(9.dp)
         isY2kMic && !isHoldRecording -> RoundedCornerShape(13.dp)
         else -> CircleShape
@@ -733,7 +738,7 @@ fun VoiceMicOrb(
         modifier = modifier
             .then(
                 if (isBentoMic && !isHoldRecording) {
-                    Modifier.size(width = 34.dp, height = 30.dp)
+                    Modifier.size(width = if (dslMic != null && dslMic.keyCornerDp >= 18) micHeight else 34.dp, height = micHeight)
                 } else {
                     Modifier.size(if (isY2kMic) 38.dp else 36.dp)
                 },

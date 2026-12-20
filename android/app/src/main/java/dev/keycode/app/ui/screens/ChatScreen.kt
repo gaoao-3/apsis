@@ -124,6 +124,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -132,6 +133,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -230,8 +234,12 @@ import dev.keycode.app.ui.components.isConversationAtBottom
 import dev.keycode.app.ui.components.BottomDockRoundedMask
 import dev.keycode.app.ui.components.ChatTopRightExtensionOrb
 import dev.keycode.app.ui.components.ChatWorkspaceExtensionOverlay
+import dev.keycode.app.ui.components.DslChatHeaderStage
 import dev.keycode.app.ui.components.bentoHardSurface
 import dev.keycode.app.ui.components.bentoPrimaryBezelColor
+import dev.keycode.app.ui.components.dslBackdropCanvas
+import dev.keycode.app.ui.components.dslSurface
+import dev.keycode.app.ui.components.resolveDslToneColor
 import dev.keycode.app.ui.components.themePackEnvironmentTouchPassThrough
 import dev.keycode.app.ui.components.TopChromeEdgeMask
 import dev.keycode.app.ui.components.liquidGlassPill
@@ -851,9 +859,33 @@ fun ChatScreen(
     val hasChatPackWallpaper = activeThemePack?.pack?.modelFor(dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG) != null
     val chatLayoutTokens = activeThemePack?.layoutTokens
     val isBentoStudio = chatLayoutTokens?.useBentoStudio == true
-    val isFolioStage = !isBentoStudio && hasChatPackWallpaper && chatLayoutTokens?.useFolioStageSheet == true
+    val chatDsl = activeThemePack?.layoutDsl
+    val chatDslBackdrop = activeThemePack?.effectiveBackdropFor("chat")
+    val showChatWallpaperLayer = hasChatPackWallpaper && when {
+        chatDslBackdrop != null -> chatDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.FULL_WALLPAPER ||
+            chatDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP
+        else -> !isBentoStudio
+    }
+    val isFolioStage = chatDsl == null && !isBentoStudio && hasChatPackWallpaper && chatLayoutTokens?.useFolioStageSheet == true
     val isRightThumbRail = chatLayoutTokens?.useRightThumbRail == true
-    val isZenManuscript = !isBentoStudio && hasChatPackWallpaper && chatLayoutTokens?.useZenManuscript == true
+    val isZenManuscript = chatDsl == null && !isBentoStudio && hasChatPackWallpaper && chatLayoutTokens?.useZenManuscript == true
+    val hasCollapsibleCanopy = chatDsl?.chat?.headerStage?.kind == dev.keycode.app.ui.theme.DslChatHeaderStageKind.COLLAPSIBLE_CANOPY
+    var canopyCollapsed by rememberSaveable(threadId) { mutableStateOf(false) }
+    val canopyNestedScroll = remember(threadId, hasCollapsibleCanopy) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (hasCollapsibleCanopy && source == NestedScrollSource.UserInput) {
+                    val atVeryTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                    if (!canopyCollapsed && kotlin.math.abs(available.y) > 10f && !(available.y > 0f && atVeryTop)) {
+                        canopyCollapsed = true
+                    } else if (canopyCollapsed && available.y > 20f && atVeryTop) {
+                        canopyCollapsed = false
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
     var rightRailCollapsed by rememberSaveable(threadId) { mutableStateOf(false) }
     val animatedFolioTopSafeState = animateDpAsState(
         targetValue = if (!isFolioStage) {
@@ -896,6 +928,11 @@ fun ChatScreen(
                     .layerBackdrop(chatBackdrop)
                     .then(
                         when {
+                            chatDslBackdrop != null -> Modifier.dslBackdropCanvas(
+                                spec = chatDslBackdrop,
+                                palette = palette,
+                                isDark = palette.canvas.luminance() < 0.18f,
+                            )
                             isBentoStudio -> Modifier.bentoMicroDotCanvas(
                                 canvasColor = palette.canvas,
                                 dotColor = palette.mutedText.copy(alpha = if (palette.canvas.luminance() < 0.18f) 0.14f else 0.12f),
@@ -906,9 +943,24 @@ fun ChatScreen(
                     )
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
-            if (hasChatPackWallpaper && !isBentoStudio) {
+            if (showChatWallpaperLayer) {
                 dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                     slot = dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG,
+                )
+            }
+            if (chatDslBackdrop?.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP && hasChatPackWallpaper) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0f to Color.Transparent,
+                                    0.22f to palette.canvas.copy(alpha = 0.86f),
+                                    1f to palette.canvas.copy(alpha = 0.96f),
+                                ),
+                            ),
+                        ),
                 )
             }
             if (isZenManuscript) {
@@ -1118,15 +1170,15 @@ fun ChatScreen(
                             .drawWithContent {
                                 drawContent()
                                 // 顶部渐隐遮罩：画卷承托在卡顶淡出，其余骨架在悬浮顶栏下方淡出
-                                val fadeEndPx = if (isFolioStage) {
-                                    20.dp.toPx()
-                                } else {
-                                    (topBarHeightDp + 14.dp).toPx().coerceAtMost(size.height * 0.34f)
+                                val fadeEndPx = when {
+                                    isFolioStage -> 20.dp.toPx()
+                                    hasCollapsibleCanopy -> (topBarHeightDp + 10.dp).toPx().coerceAtMost(size.height * 0.42f)
+                                    else -> (topBarHeightDp + 14.dp).toPx().coerceAtMost(size.height * 0.34f)
                                 }
-                                val fadeStartPx = if (isFolioStage) {
-                                    4.dp.toPx()
-                                } else {
-                                    (topBarHeightDp * 0.56f).toPx().coerceAtMost(fadeEndPx * 0.72f)
+                                val fadeStartPx = when {
+                                    isFolioStage -> 4.dp.toPx()
+                                    hasCollapsibleCanopy -> (topBarHeightDp - 4.dp).coerceAtLeast(0.dp).toPx()
+                                    else -> (topBarHeightDp * 0.56f).toPx().coerceAtMost(fadeEndPx * 0.72f)
                                 }
                                 if (fadeEndPx > 1f) {
                                     val stop = (fadeStartPx / fadeEndPx).coerceIn(0f, 0.85f)
@@ -1145,6 +1197,7 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                            .then(if (hasCollapsibleCanopy) Modifier.nestedScroll(canopyNestedScroll) else Modifier)
                             .overscroll(rememberOverscrollEffect())
                             .pointerInput(Unit) {
                                 detectTapGestures(
@@ -1174,7 +1227,17 @@ fun ChatScreen(
                         (chatLayoutTokens?.chatItemSpacingDp ?: 12).dp,
                     ),
                 ) {
-                    if (!isFolioStage && hasChatPackWallpaper && activeThemePack.effectiveScaledTopSafeDp > 0) {
+                    if (chatDsl?.chat?.headerStage?.kind == dev.keycode.app.ui.theme.DslChatHeaderStageKind.SCROLL_AWAY_HERO && activeThemePack != null) {
+                        item(key = "dsl-chat-scroll-hero") {
+                            DslChatHeaderStage(
+                                spec = chatDsl.chat.headerStage,
+                                activePack = activeThemePack,
+                                collapsed = false,
+                                onToggleCollapse = {},
+                            )
+                        }
+                    }
+                    if (!isFolioStage && chatDsl == null && hasChatPackWallpaper && activeThemePack.effectiveScaledTopSafeDp > 0) {
                         item(key = "theme-pack-top-safe-window") {
                             Spacer(Modifier.height(activeThemePack.effectiveScaledTopSafeDp.dp))
                         }
@@ -1385,8 +1448,9 @@ fun ChatScreen(
                 )
             }
 
-            // 底部单层柔和 S 曲线羽化遮罩（BENTO_STUDIO 零雾面纯底跳过；画卷承托使用承托卡同色并收窄高度）
-            if (!isBentoStudio) {
+            // 底部单层柔和 S 曲线羽化遮罩（BENTO_STUDIO 与非玻璃 DSL 表面跳过）
+            val hideChatDockMask = isBentoStudio || (chatDsl != null && chatDsl.chat.composer.surface != dev.keycode.app.ui.theme.DslSurfaceKind.LIQUID_GLASS)
+            if (!hideChatDockMask) {
                 BottomDockRoundedMask(
                     height = when {
                         isFolioStage -> bottomBarHeightDp + dockMaskBottomInset + 8.dp
@@ -1503,21 +1567,36 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Left Menu / Back Button（BENTO_STUDIO 使用 38dp 实底硬框，其余保持 44dp 液态玻璃）
+                        val dslTop = chatDsl?.topBar
+                        val topBarControlSize = when {
+                            dslTop != null -> dslTop.heightDp.dp
+                            isBentoStudio -> 38.dp
+                            else -> 44.dp
+                        }
+                        val topBarBezel = dslTop?.let { resolveDslToneColor(it.bezelTone, palette, activeThemePack, dark) }
+                            ?: bentoPrimaryBezelColor(dark, palette.border)
+                        // Left Menu / Back Button
                         Box(
                             modifier = Modifier
-                                .size(if (isBentoStudio) 38.dp else 44.dp)
+                                .size(topBarControlSize)
                                 .springPress(0.90f)
                                 .then(
-                                    if (isBentoStudio) {
-                                        Modifier.bentoHardSurface(
+                                    when {
+                                        dslTop != null -> Modifier.dslSurface(
+                                            kind = dslTop.surface,
+                                            cornerDp = dslTop.cornerDp.dp,
+                                            bgColor = palette.card,
+                                            borderColor = topBarBezel,
+                                            innerBezelColor = palette.accent.copy(alpha = 0.36f),
+                                            dark = dark,
+                                        )
+                                        isBentoStudio -> Modifier.bentoHardSurface(
                                             shape = topBarOrbShape,
                                             bgColor = palette.card,
-                                            borderColor = bentoPrimaryBezelColor(dark, palette.border),
+                                            borderColor = topBarBezel,
                                             borderWidthDp = 1.5.dp,
                                         )
-                                    } else {
-                                        Modifier.liquidGlassPill(shape = topBarOrbShape, dark = dark, baseColor = palette.card)
+                                        else -> Modifier.liquidGlassPill(shape = topBarOrbShape, dark = dark, baseColor = palette.card)
                                     },
                                 )
                                 .clickable {
@@ -1552,18 +1631,25 @@ fun ChatScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(if (isBentoStudio) 38.dp else 44.dp)
+                                .height(topBarControlSize)
                                 .springPress(0.97f)
                                 .then(
-                                    if (isBentoStudio) {
-                                        Modifier.bentoHardSurface(
+                                    when {
+                                        dslTop != null -> Modifier.dslSurface(
+                                            kind = dslTop.surface,
+                                            cornerDp = dslTop.cornerDp.dp,
+                                            bgColor = palette.card,
+                                            borderColor = topBarBezel,
+                                            innerBezelColor = palette.accent.copy(alpha = 0.36f),
+                                            dark = dark,
+                                        )
+                                        isBentoStudio -> Modifier.bentoHardSurface(
                                             shape = topBarCapsuleShape,
                                             bgColor = palette.card,
-                                            borderColor = bentoPrimaryBezelColor(dark, palette.border),
+                                            borderColor = topBarBezel,
                                             borderWidthDp = 1.5.dp,
                                         )
-                                    } else {
-                                        Modifier.liquidGlassPill(shape = topBarCapsuleShape, dark = dark, baseColor = palette.card)
+                                        else -> Modifier.liquidGlassPill(shape = topBarCapsuleShape, dark = dark, baseColor = palette.card)
                                     },
                                 )
                                 .then(
@@ -1597,7 +1683,7 @@ fun ChatScreen(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (!isBentoStudio) {
+                            if (!isBentoStudio && dslTop == null) {
                                 dev.keycode.app.ui.components.ThemePackTopbarBackgroundLayer(
                                     shape = topBarCapsuleShape,
                                     modifier = Modifier.matchParentSize(),
@@ -1774,6 +1860,25 @@ fun ChatScreen(
                                 onToggle = { showWorkspaceMenu = !showWorkspaceMenu },
                                 shape = topBarOrbShape,
                                 useBentoHardBezel = isBentoStudio,
+                                dslTopBar = dslTop,
+                                dslBezelColor = if (dslTop != null) topBarBezel else null,
+                            )
+                        }
+                    }
+
+                    if (chatDsl?.chat?.headerStage?.kind == dev.keycode.app.ui.theme.DslChatHeaderStageKind.COLLAPSIBLE_CANOPY && activeThemePack != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = chatDsl.railDp.dp, vertical = 2.dp),
+                        ) {
+                            DslChatHeaderStage(
+                                spec = chatDsl.chat.headerStage,
+                                activePack = activeThemePack,
+                                collapsed = canopyCollapsed,
+                                onToggleCollapse = {
+                                    canopyCollapsed = !canopyCollapsed
+                                },
                             )
                         }
                     }

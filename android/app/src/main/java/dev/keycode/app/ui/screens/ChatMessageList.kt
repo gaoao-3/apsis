@@ -356,8 +356,14 @@ internal fun MessageItem(
                 bubbleTokens?.userBubbleCornerOverrideDp
                     ?: ((activeBubblePack?.effectiveBubbleCornerDp ?: 18) + (bubbleTokens?.userBubbleCornerOffsetDp ?: 0)).coerceIn(6, 28)
                 ).dp
-            val isZenBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ZEN_MANUSCRIPT ||
-                bubbleTokens?.useZenManuscript == true
+            val dslUserBubble = activeBubblePack?.layoutDsl?.chat?.userBubble
+            val isZenBubble = if (dslUserBubble != null) {
+                dslUserBubble.surface == dev.keycode.app.ui.theme.DslSurfaceKind.FRAMELESS_RAIL
+            } else {
+                resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ZEN_MANUSCRIPT ||
+                    bubbleTokens?.useZenManuscript == true
+            }
+            val isFullWidthUserBubble = dslUserBubble?.fullWidth ?: isZenBubble
             val isAtelierBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ATELIER_BLUEPRINT
             val isY2kBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.Y2K_ACRYLIC
             val hasTailSpace = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.WASHI_FOLIO
@@ -391,7 +397,7 @@ internal fun MessageItem(
                     shape = resolvedBubbleShape,
                     border = null,
                     modifier = Modifier
-                        .then(if (isZenBubble) Modifier.fillMaxWidth() else Modifier.widthIn(max = bubbleMaxWidth))
+                        .then(if (isFullWidthUserBubble) Modifier.fillMaxWidth() else Modifier.widthIn(max = bubbleMaxWidth))
                         .livingUserBubble(
                             messageId = message.id,
                             isFreshMessage = message.status == "sending",
@@ -698,7 +704,10 @@ internal fun MessageItem(
                     }
                 }
 
-                val isBentoMsg = LocalActiveThemePack.current?.layoutTokens?.useBentoStudio == true
+                val isBentoMsg = LocalActiveThemePack.current?.let { p ->
+                    p.layoutDsl?.chat?.aiBlock?.footerStyle == dev.keycode.app.ui.theme.DslAiFooterStyle.HARDWARE_CHIPS ||
+                        (p.layoutDsl == null && p.layoutTokens.useBentoStudio)
+                } == true
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1275,7 +1284,10 @@ internal fun AssistantTurnItem(
                     val denom = u.latestInputTokens + u.latestCachedTokens
                     val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
                     val outputLabel = if (u.stepCountWithUsage > 1) "累计输出" else "输出"
-                    val isBentoTurnStats = LocalActiveThemePack.current?.layoutTokens?.useBentoStudio == true
+                    val isBentoTurnStats = LocalActiveThemePack.current?.let { p ->
+                        p.layoutDsl?.chat?.aiBlock?.footerStyle == dev.keycode.app.ui.theme.DslAiFooterStyle.HARDWARE_CHIPS ||
+                            (p.layoutDsl == null && p.layoutTokens.useBentoStudio)
+                    } == true
                     Text(
                         text =
                             String.format(
@@ -1300,7 +1312,10 @@ internal fun AssistantTurnItem(
                 } ?: Spacer(Modifier.width(1.dp))
 
                 if (turn.finalAnswerText.isNotBlank()) {
-                    val isBentoTurnActions = LocalActiveThemePack.current?.layoutTokens?.useBentoStudio == true
+                    val isBentoTurnActions = LocalActiveThemePack.current?.let { p ->
+                        p.layoutDsl?.chat?.aiBlock?.footerStyle == dev.keycode.app.ui.theme.DslAiFooterStyle.HARDWARE_CHIPS ||
+                            (p.layoutDsl == null && p.layoutTokens.useBentoStudio)
+                    } == true
                     val actionHaptic = LocalHapticFeedback.current
                     var copiedRecently by remember(turn.id, turn.finalAnswerText) { mutableStateOf(false) }
                     LaunchedEffect(copiedRecently) {

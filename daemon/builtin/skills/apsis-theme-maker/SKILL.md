@@ -200,3 +200,17 @@ Or invoke directly by absolute path (`<skill-dir>/scripts/pack_theme.py`):
 After publishing to `~/.keycode/themes/`:
 1. Optionally create a compact interactive Apsis HTML preview artifact (`apsis-artifact create`) displaying the Day/Night color tokens, sculpted bubble with `bubble_crest.svg`, and custom icons.
 2. Tell the user the pack is live in **设置 → 主题工坊 → 工坊广场** (tap refresh → **一键安装**).
+
+### Optional: Schema v4 Hot-Pluggable Skeleton (`layout.json`)
+
+To ship a **custom layout skeleton** inside the theme pack without updating the Android APK, place an optional declarative `layout.json` beside `manifest.json` (`pack_theme.py` validates & bundles it automatically):
+
+- Pure JSON only (<= 256 KB, `home` tree depth <= 4, <= 24 nodes; falls back to `manifest.layoutArchetype` if absent/invalid).
+- Shared primitives:
+  - `backdrop` / `darkBackdrop`: `{ "kind": "SOLID_CANVAS" | "MICRO_DOT" | "BLUEPRINT_GRID" | "FEATHERED_TOP" | "FULL_WALLPAPER", "pitchDp": 14, "dotAlpha": 0.14 }`
+  - `surface`: `"HARD_BEZEL"` | `"DOUBLE_BEZEL"` | `"SOLID_CARD"` | `"LIQUID_GLASS"` | `"FROSTED"` | `"FRAMELESS_RAIL"`
+  - `bezelTone`: `"BORDER"` | `"WHITE_DARK"` | `"ACCENT"` | `"ACCENT2"`
+- `topBar`: `{ "heightDp": 38, "cornerDp": 10, "surface": "HARD_BEZEL", "bezelTone": "WHITE_DARK", "accentRightIcon": true }`
+- `home` nodes: `row`, `column`, `hero_card` (`PORTRAIT` / `CANOPY` / `CINEMA`), `kpi_card`, `host_card`, `telemetry_strip`, `quick_dock` (whitelist: `new_chat`, `scheduled`, `capabilities`, `appearance`, `usage`, `browser`, `external_sessions`), `recent_threads` (`SPLIT_RAIL_CARDS` / `SINGLE_CARD` / `INDEX_LIST`), `prompt_chips`, `spacer`.
+- `drawer`: `bannerEnabled`, `bannerHeightDp`, `bannerCornerDp`, `bannerSurface`, `threadsStyle` (`FLAT_TREE` / `CARDED`), `dockStyle` (`HAIRLINE_TRAY` / `GRID_3X2`).
+- `chat`: `headerStage` (`NONE` / `SCROLL_AWAY_HERO` / `COLLAPSIBLE_CANOPY`), `userBubble`, `aiBlock` (`footerStyle`: `ICON_ROW` / `HARDWARE_CHIPS`), `composer` (`headerStyle`: `DEFAULT` / `Y2K_WINDOW_BAR` / `COMPACT_TELEMETRY` / `NONE`, `sendStyle`: `CIRCLE_ORB` / `SOLID_RECT` / `GRADIENT_RECT`).

@@ -751,6 +751,7 @@ data class ResolvedThemePack(
     val appIconModel: Any? = null,
     val darkAppIconModel: Any? = null,
     val installedDir: File? = null,
+    val layoutDsl: ThemePackLayoutDsl? = null,
 ) {
     val id: String get() = manifest.id
     val hasAltAvatar: Boolean get() = aiAvatarAltModel != null || darkAiAvatarAltModel != null
@@ -945,12 +946,21 @@ data class ActiveThemePackState(
     val effectiveDrawerBrand: String?
         get() = pack.manifest.copyFor(isDark).drawerBrand.takeIf { it.isNotBlank() }
 
-    /** 布局骨架严格与主题包绑定，由主题包 manifest 直接决定。 */
+    /** 布局骨架严格与主题包绑定；若自带 Schema v4 `layout.json` 则优先由热插 DSL 驱动。 */
+    val layoutDsl: ThemePackLayoutDsl?
+        get() = pack.layoutDsl
+
+    val hasDynamicLayout: Boolean
+        get() = layoutDsl != null
+
     val effectiveLayout: ThemePackLayoutArchetype
         get() = pack.manifest.resolvedLayout
 
     val layoutTokens: ThemePackLayoutTokens
-        get() = effectiveLayout.layoutTokens()
+        get() = layoutDsl?.toLayoutTokens(effectiveLayout) ?: effectiveLayout.layoutTokens()
+
+    fun effectiveBackdropFor(section: String): DslBackdropSpec? =
+        layoutDsl?.effectiveBackdrop(section, isDark)
 
     /** 仅按 manifest 显式材质风格与输入框风格解析面板渲染材质（未声明时默认原生液态玻璃）。 */
     val effectiveMaterialStyle: dev.keycode.app.data.GlassMaterialMode
@@ -1951,9 +1961,18 @@ object ThemePackRepository {
                     "code_font.otf",
                     "code_font.ttc",
                 )
+                val builtInLayoutDsl = if ("layout.json" in topEntries) {
+                    runCatching {
+                        val layoutBytes = readBoundedBytes(am.open("$basePath/layout.json"), MAX_LAYOUT_DSL_BYTES.toLong(), "layout.json 体积超限")
+                        parseThemePackLayoutDslJson(layoutBytes.toString(Charsets.UTF_8))
+                    }.getOrNull()
+                } else {
+                    null
+                }
                 ResolvedThemePack(
                     manifest = manifest,
                     isBuiltIn = true,
+                    layoutDsl = builtInLayoutDsl,
                     homeBgModel = assetUri(manifest.assets.homeBg, "home_bg.webp"),
                     chatBgModel = assetUri(manifest.assets.chatBg, "chat_bg.webp"),
                     drawerBgModel = assetUri(manifest.assets.drawerBg, "drawer_bg.webp"),
@@ -2050,9 +2069,16 @@ object ThemePackRepository {
                 ?: resolveFile(manifest.icons.appIcon, "app_icon.png", "assets/app_icon.png", "app_icon.webp")
             val localDarkAppIcon = resolveIconFile(manifest.darkIcons.appIcon, "app_icon", darkVariant = true)
                 ?: resolveFile(manifest.darkIcons.appIcon, "dark/app_icon.png", "assets/dark/app_icon.png", "dark/app_icon.webp")
+            val localLayoutDsl = File(dir, "layout.json").takeIf { it.isFile && it.length() in 1..MAX_LAYOUT_DSL_BYTES.toLong() }?.let { lf ->
+                runCatching {
+                    val bytes = readBoundedBytes(lf.inputStream(), MAX_LAYOUT_DSL_BYTES.toLong(), "layout.json 体积超限")
+                    parseThemePackLayoutDslJson(bytes.toString(Charsets.UTF_8))
+                }.getOrNull()
+            }
             ResolvedThemePack(
                 manifest = manifest,
                 isBuiltIn = false,
+                layoutDsl = localLayoutDsl,
                 homeBgModel = resolveFile(manifest.assets.homeBg, "home_bg.webp", "assets/home_bg.webp", "home_bg.png", "home_bg.jpg"),
                 chatBgModel = resolveFile(manifest.assets.chatBg, "chat_bg.webp", "assets/chat_bg.webp", "chat_bg.png", "chat_bg.jpg"),
                 drawerBgModel = resolveFile(manifest.assets.drawerBg, "drawer_bg.webp", "assets/drawer_bg.webp", "drawer_bg.png", "drawer_bg.jpg"),
@@ -3068,6 +3094,7 @@ object ThemePackRepository {
                 zos.closeEntry()
             }
             putEntry("manifest.json", serializeThemePackManifestJson(pack.manifest).toByteArray(Charsets.UTF_8))
+            readAssetBytes(context, pack, "layout.json")?.let { putEntry("layout.json", it) }
 
             val assetPaths = (
                 pack.manifest.assets.allPaths() +

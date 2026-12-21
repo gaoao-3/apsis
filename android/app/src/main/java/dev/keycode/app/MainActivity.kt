@@ -163,6 +163,10 @@ class MainActivity : ComponentActivity() {
 
             val deepLinkEvent = pendingDeepLink.value
             val deepLink = deepLinkEvent?.uri
+            // 记录深链抵达时是否已配对：未配对态由 PairingScreen 直接消费，配对完成后不再重复弹出「重新配对」
+            val wasPairedWhenDeepLinkArrived = remember(deepLinkEvent) {
+                state.preferences.credentials != null
+            }
             var deepLinkArtifactId by remember { mutableStateOf<String?>(null) }
             var pendingRepairPair by remember { mutableStateOf<Pair<String, String>?>(null) }
             var repairingFromDeepLink by remember { mutableStateOf(false) }
@@ -214,7 +218,9 @@ class MainActivity : ComponentActivity() {
                     }
                     pairInput != null -> {
                         pendingDeepLink.value = null
-                        pendingRepairPair = pairInput
+                        if (wasPairedWhenDeepLinkArrived) {
+                            pendingRepairPair = pairInput
+                        }
                     }
                 }
             }

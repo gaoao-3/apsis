@@ -28,6 +28,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -138,6 +140,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1349,6 +1352,30 @@ fun ChatScreen(
                             )
                             .then(if (hasCollapsibleCanopy) Modifier.nestedScroll(canopyNestedScroll) else Modifier)
                             .overscroll(rememberOverscrollEffect())
+                            .pointerInput(Unit) {
+                                // 使用 Initial 阶段无侵入监听轻点，确保点在消息正文/SelectionContainer 上也能收起浮层附件抽屉
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(
+                                        requireUnconsumed = false,
+                                        pass = PointerEventPass.Initial,
+                                    )
+                                    val slop = viewConfiguration.touchSlop
+                                    var moved = false
+                                    while (true) {
+                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if ((change.position - down.position).getDistance() > slop) {
+                                            moved = true
+                                        }
+                                        if (!change.pressed) {
+                                            if (!moved) {
+                                                dismissAttachDrawerNonce++
+                                            }
+                                            break
+                                        }
+                                    }
+                                }
+                            }
                             .pointerInput(Unit) {
                                 detectTapGestures(
                                     onTap = {

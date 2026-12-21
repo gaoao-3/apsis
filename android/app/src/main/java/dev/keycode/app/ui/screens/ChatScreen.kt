@@ -140,6 +140,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -789,6 +790,8 @@ fun ChatScreen(
     val chatBackdrop = rememberLayerBackdrop()
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    val attachOverlayExtraHeightPx = remember { intArrayOf(0) }
+    var dismissAttachDrawerNonce by remember(threadId) { mutableIntStateOf(0) }
     var expandedCapsuleDrawer by rememberSaveable(threadId) { mutableStateOf(ExpandedCapsuleDrawer.NONE) }
     val topBarHeightDp = with(density) { if (topBarHeightPx > 0) topBarHeightPx.toDp() else 84.dp }
     val bottomBarHeightDp = with(density) { if (bottomBarHeightPx > 0) bottomBarHeightPx.toDp() else 148.dp }
@@ -1357,6 +1360,7 @@ fun ChatScreen(
                                         if (showWorkspaceMenu) {
                                             showWorkspaceMenu = false
                                         }
+                                        dismissAttachDrawerNonce++
                                     },
                                 )
                             },
@@ -2278,12 +2282,18 @@ fun ChatScreen(
                     onRecycleIdleProcesses = recycleIdleHostProcesses,
                 )
 
-                // 常驻底部 Dock（胶囊行 + 扒栏挂件同层并排 + 待审批条 + 输入框）：消除挂件把胶囊顶高的空白带
+                // 常驻底部 Dock（胶囊行 + 扒栏挂件同层并排 + 待审批条 + 输入框）：
+                // 扣除附件弹出层带来的额外高度，确保弹出附件时直接浮于对话上方、不抬高聊天窗口。
                 Column(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .onSizeChanged { bottomBarHeightPx = it.height },
+                            .onGloballyPositioned { coords ->
+                                val baseHeightPx = (coords.size.height - attachOverlayExtraHeightPx[0]).coerceAtLeast(0)
+                                if (baseHeightPx > 0 && bottomBarHeightPx != baseHeightPx) {
+                                    bottomBarHeightPx = baseHeightPx
+                                }
+                            },
                 ) {
                     val hasComposerPeek = activeThemePack?.effectiveComposerPeekModel != null
                     val hasFloatingCapsules = queuedForThread.isNotEmpty()
@@ -2473,6 +2483,8 @@ fun ChatScreen(
                     }
 
                     ThreeTierComposer(
+                    attachOverlayExtraHeightOut = attachOverlayExtraHeightPx,
+                    dismissAttachDrawerNonce = dismissAttachDrawerNonce,
                     attachedTopContent = if (attachedDrawerEntries.isNotEmpty()) {
                         {
                             ComposerAttachedDrawerStack(

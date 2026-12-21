@@ -37,6 +37,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,10 +108,47 @@ internal fun resolveComposerDrawerStackTone(
     return ComposerDrawerTone.DEFAULT
 }
 
+internal data class AttachedSurfaceMetrics(
+    val overlayExtraPx: Int,
+    val attachedExtraPx: Int,
+    val baseHeightPx: Int,
+    val totalHeightPx: Int,
+)
+
+internal fun computeAttachedSurfaceMetrics(
+    overlayHeightPx: Int,
+    attachedTopHeightPx: Int,
+    bodyHeightPx: Int,
+    tuckPx: Int,
+): AttachedSurfaceMetrics {
+    val safeTuck = tuckPx.coerceAtLeast(0)
+    val safeOverlay = overlayHeightPx.coerceAtLeast(0)
+    val safeAttached = attachedTopHeightPx.coerceAtLeast(0)
+    val safeBody = bodyHeightPx.coerceAtLeast(0)
+
+    val topOverlapPx = if (safeAttached > 0) safeTuck.coerceAtMost(safeAttached) else 0
+    val attachedExtraPx = (safeAttached - topOverlapPx).coerceAtLeast(0)
+    val baseHeightPx = attachedExtraPx + safeBody
+
+    val overlayOverlapPx = if (safeOverlay > 0) safeTuck.coerceAtMost(safeOverlay) else 0
+    val overlayExtraPx = (safeOverlay - overlayOverlapPx).coerceAtLeast(0)
+    val totalHeightPx = overlayExtraPx + baseHeightPx
+
+    return AttachedSurfaceMetrics(
+        overlayExtraPx = overlayExtraPx,
+        attachedExtraPx = attachedExtraPx,
+        baseHeightPx = baseHeightPx,
+        totalHeightPx = totalHeightPx,
+    )
+}
+
 /**
  * t3code 风格贴合式顶部抽屉宿主：
- * 抽屉底缘向下自然延伸 [tuckOverlapDp] 藏进下方悬浮输入框圆角之后，输入框位于上层（zIndex = 1f），
- * 抽屉内容区预留等高底部内边距，确保交互触控零遮挡且视觉上从输入框顶边一体生长出来。
+ * - [attachedTop]（常驻连接/队列/审批）底缘向下延伸 [tuckOverlapDp] 藏进输入框圆角后，计入底部基础高度；
+ * - [overlayTop]（临时弹出的附件面板）同样以 [tuckOverlapDp] 藏在 [attachedTop] 或输入框后，
+ *   但所有子节点坐标均为非负（保证 Compose 触控命中与无障碍边界完全准确），
+ *   并通过 [overlayExtraHeightOut] 精确上报自身额外高度，便于外层在测量底部 Dock 时扣除，
+ *   避免临时弹出层抬高聊天窗口。
  */
 @Composable
 internal fun ComposerAttachedSurfaceHost(
@@ -118,9 +156,17 @@ internal fun ComposerAttachedSurfaceHost(
     tuckOverlapDp: Dp = 14.dp,
     attachedTop: @Composable () -> Unit,
     composerBody: @Composable () -> Unit,
+    overlayTop: (@Composable () -> Unit)? = null,
+    overlayExtraHeightOut: IntArray? = null,
     modifier: Modifier = Modifier,
 ) {
-    if (!hasAttachedTop) {
+    if (overlayExtraHeightOut != null) {
+        DisposableEffect(overlayExtraHeightOut) {
+            onDispose { overlayExtraHeightOut[0] = 0 }
+        }
+    }
+    if (!hasAttachedTop && overlayTop == null) {
+        overlayExtraHeightOut?.let { it[0] = 0 }
         composerBody()
         return
     }
@@ -128,28 +174,35 @@ internal fun ComposerAttachedSurfaceHost(
         modifier = modifier.fillMaxWidth(),
         content = {
             Box(modifier = Modifier.zIndex(0f)) {
-                attachedTop()
+                overlayTop?.invoke()
+            }
+            Box(modifier = Modifier.zIndex(0.5f)) {
+                if (hasAttachedTop) attachedTop()
             }
             Box(modifier = Modifier.zIndex(1f)) {
                 composerBody()
             }
         },
     ) { measurables, constraints ->
-        val topMeasurable = measurables[0]
-        val bodyMeasurable = measurables[1]
+        val overlayMeasurable = measurables[0]
+        val topMeasurable = measurables[1]
+        val bodyMeasurable = measurables[2]
         val loose = constraints.copy(minHeight = 0)
+        val overlayPlaceable = overlayMeasurable.measure(loose)
         val topPlaceable = topMeasurable.measure(loose)
         val bodyPlaceable = bodyMeasurable.measure(loose)
-        val overlapPx = if (topPlaceable.height > 0) {
-            tuckOverlapDp.roundToPx().coerceAtMost(topPlaceable.height)
-        } else {
-            0
-        }
-        val totalHeight = (topPlaceable.height + bodyPlaceable.height - overlapPx).coerceAtLeast(bodyPlaceable.height)
-        val totalWidth = maxOf(topPlaceable.width, bodyPlaceable.width)
-        layout(totalWidth, totalHeight) {
-            topPlaceable.placeRelative(0, 0)
-            bodyPlaceable.placeRelative(0, (topPlaceable.height - overlapPx).coerceAtLeast(0))
+        val metrics = computeAttachedSurfaceMetrics(
+            overlayHeightPx = overlayPlaceable.height,
+            attachedTopHeightPx = topPlaceable.height,
+            bodyHeightPx = bodyPlaceable.height,
+            tuckPx = tuckOverlapDp.roundToPx(),
+        )
+        overlayExtraHeightOut?.let { it[0] = metrics.overlayExtraPx }
+        val totalWidth = maxOf(overlayPlaceable.width, topPlaceable.width, bodyPlaceable.width)
+        layout(totalWidth, metrics.totalHeightPx) {
+            overlayPlaceable.placeRelative(0, 0)
+            topPlaceable.placeRelative(0, metrics.overlayExtraPx)
+            bodyPlaceable.placeRelative(0, metrics.overlayExtraPx + metrics.attachedExtraPx)
         }
     }
 }

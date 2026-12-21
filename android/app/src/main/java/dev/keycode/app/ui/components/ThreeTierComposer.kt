@@ -11,6 +11,7 @@ import dev.keycode.app.voice.VoiceConfig
 import dev.keycode.app.voice.VoicePhase
 import dev.keycode.app.voice.VoiceTextMerger
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -140,6 +141,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -223,6 +225,43 @@ internal fun mergeComposerSlashCommands(
         .take(30)
 }
 
+internal const val MAX_MULTI_PICK_ATTACHMENTS = 20
+
+internal data class BatchAttachmentUploadStats(
+    val totalCount: Int,
+    val successCount: Int = 0,
+    val tooLargeCount: Int = 0,
+    val emptyCount: Int = 0,
+    val readFailCount: Int = 0,
+    val uploadFailCount: Int = 0,
+)
+
+internal fun formatBatchAttachmentUploadError(stats: BatchAttachmentUploadStats): String? {
+    val failedTotal = stats.tooLargeCount + stats.emptyCount + stats.readFailCount + stats.uploadFailCount
+    if (failedTotal <= 0) return null
+    val maxMb = MAX_CLIENT_ATTACHMENT_BYTES / (1024 * 1024)
+    if (stats.totalCount == 1) {
+        return when {
+            stats.tooLargeCount > 0 -> "单个附件不能超过 ${maxMb}MB"
+            stats.emptyCount > 0 -> "附件内容为空，无法上传"
+            stats.readFailCount > 0 -> "读取附件失败"
+            else -> "上传附件失败，请检查连接后重试"
+        }
+    }
+    val reasons = buildList {
+        if (stats.tooLargeCount > 0) add("${stats.tooLargeCount} 个超过 ${maxMb}MB")
+        if (stats.emptyCount > 0) add("${stats.emptyCount} 个为空")
+        if (stats.readFailCount > 0) add("${stats.readFailCount} 个读取失败")
+        if (stats.uploadFailCount > 0) add("${stats.uploadFailCount} 个上传失败")
+    }
+    val detail = reasons.joinToString("、")
+    return if (stats.successCount > 0) {
+        "已添加 ${stats.successCount} 个附件，$detail"
+    } else {
+        detail
+    }
+}
+
 private sealed interface PickedAttachmentReadResult {
     data object TooLarge : PickedAttachmentReadResult
     data object Empty : PickedAttachmentReadResult
@@ -291,6 +330,10 @@ fun ThreeTierComposer(
     bottomMarginOverrideDp: Dp? = null,
     /** t3code 风格贴合式顶部抽屉栈（环境通知 / 待发队列 / 极简审批与问答），自然贴合在悬浮输入框顶边。 */
     attachedTopContent: (@Composable () -> Unit)? = null,
+    /** 输出临时附件弹出层带来的额外高度（px），便于外层扣除以避免抬高聊天窗口。 */
+    attachOverlayExtraHeightOut: IntArray? = null,
+    /** 递增时收起附件弹出层（例如点击聊天列表空白处）。 */
+    dismissAttachDrawerNonce: Int = 0,
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
     val text by textState
@@ -305,92 +348,123 @@ fun ThreeTierComposer(
     var isInputFocused by remember { mutableStateOf(false) }
     var atSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var showSlashMenu by remember { mutableStateOf(false) }
-    var uploading by remember { mutableStateOf(false) }
+    var activeUploadBatches by remember { mutableIntStateOf(0) }
+    var uploadingTotal by remember { mutableIntStateOf(0) }
+    var uploadingDone by remember { mutableIntStateOf(0) }
+    val uploading = uploadingTotal > 0
     var dismissedComposerUrl by remember { mutableStateOf<String?>(null) }
 
-    val handleUriPicked: (Uri?) -> Unit = { uri ->
-        if (uri != null) {
+    LaunchedEffect(dismissAttachDrawerNonce) {
+        if (dismissAttachDrawerNonce > 0) {
+            showAttachMenu = false
+        }
+    }
+
+    val handleUrisPicked: (List<Uri>) -> Unit = { uris ->
+        val uniqueUris = uris.distinct()
+        if (uniqueUris.isNotEmpty()) {
             scope.launch {
-                uploading = true
-                runCatching {
-                    val prepared = withContext(Dispatchers.IO) {
-                        val cr = context.contentResolver
-                        var name = "attachment"
-                        var reportedSize = -1L
-                        cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) {
-                                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                                if (nameIdx >= 0) name = c.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: name
-                                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                                if (sizeIdx >= 0 && !c.isNull(sizeIdx)) reportedSize = c.getLong(sizeIdx)
-                            }
-                        }
-                        if (reportedSize > MAX_CLIENT_ATTACHMENT_BYTES) {
-                            return@withContext PickedAttachmentReadResult.TooLarge
-                        }
-                        val stream = cr.openInputStream(uri)
-                            ?: return@withContext PickedAttachmentReadResult.ReadFailed
-                        var exceeded = false
-                        val bytes = stream.use { input ->
-                            val out = ByteArrayOutputStream()
-                            val buf = ByteArray(16 * 1024)
-                            var total = 0L
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                total += n
-                                if (total > MAX_CLIENT_ATTACHMENT_BYTES) {
-                                    exceeded = true
-                                    return@use null
+                activeUploadBatches++
+                uploadingTotal += uniqueUris.size
+                var successCount = 0
+                var tooLargeCount = 0
+                var emptyCount = 0
+                var readFailCount = 0
+                var uploadFailCount = 0
+                try {
+                    for (uri in uniqueUris) {
+                        val outcome = runCatching {
+                            val prepared = withContext(Dispatchers.IO) {
+                                val cr = context.contentResolver
+                                var name = "attachment"
+                                var reportedSize = -1L
+                                cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                                    if (c.moveToFirst()) {
+                                        val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                        if (nameIdx >= 0) name = c.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: name
+                                        val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                                        if (sizeIdx >= 0 && !c.isNull(sizeIdx)) reportedSize = c.getLong(sizeIdx)
+                                    }
                                 }
-                                out.write(buf, 0, n)
+                                if (reportedSize > MAX_CLIENT_ATTACHMENT_BYTES) {
+                                    return@withContext PickedAttachmentReadResult.TooLarge
+                                }
+                                val stream = cr.openInputStream(uri)
+                                    ?: return@withContext PickedAttachmentReadResult.ReadFailed
+                                var exceeded = false
+                                val bytes = stream.use { input ->
+                                    val out = ByteArrayOutputStream()
+                                    val buf = ByteArray(16 * 1024)
+                                    var total = 0L
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        total += n
+                                        if (total > MAX_CLIENT_ATTACHMENT_BYTES) {
+                                            exceeded = true
+                                            return@use null
+                                        }
+                                        out.write(buf, 0, n)
+                                    }
+                                    out.toByteArray()
+                                }
+                                if (exceeded) return@withContext PickedAttachmentReadResult.TooLarge
+                                if (bytes == null) return@withContext PickedAttachmentReadResult.ReadFailed
+                                if (bytes.isEmpty()) return@withContext PickedAttachmentReadResult.Empty
+                                val mime = resolveAttachmentMimeType(name, cr.getType(uri))
+                                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                                PickedAttachmentReadResult.Ready(name = name, mime = mime, base64 = b64)
                             }
-                            out.toByteArray()
-                        }
-                        if (exceeded) return@withContext PickedAttachmentReadResult.TooLarge
-                        if (bytes == null) return@withContext PickedAttachmentReadResult.ReadFailed
-                        if (bytes.isEmpty()) return@withContext PickedAttachmentReadResult.Empty
-                        val mime = resolveAttachmentMimeType(name, cr.getType(uri))
-                        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                        PickedAttachmentReadResult.Ready(name = name, mime = mime, base64 = b64)
-                    }
-                    when (prepared) {
-                        PickedAttachmentReadResult.TooLarge -> Toast.makeText(
-                            context,
-                            "单个附件不能超过 ${MAX_CLIENT_ATTACHMENT_BYTES / (1024 * 1024)}MB",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        PickedAttachmentReadResult.Empty -> Toast.makeText(
-                            context,
-                            "附件内容为空，无法上传",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        PickedAttachmentReadResult.ReadFailed -> Toast.makeText(
-                            context,
-                            "读取附件失败",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        is PickedAttachmentReadResult.Ready -> {
-                            val ref = onUploadAttachment(prepared.name, prepared.mime, prepared.base64)
-                            if (ref != null) {
-                                onAddAttachment(ref)
-                            } else {
-                                Toast.makeText(context, "上传附件失败，请检查连接后重试", Toast.LENGTH_SHORT).show()
+                            when (prepared) {
+                                PickedAttachmentReadResult.TooLarge -> tooLargeCount++
+                                PickedAttachmentReadResult.Empty -> emptyCount++
+                                PickedAttachmentReadResult.ReadFailed -> readFailCount++
+                                is PickedAttachmentReadResult.Ready -> {
+                                    val ref = onUploadAttachment(prepared.name, prepared.mime, prepared.base64)
+                                    if (ref != null) {
+                                        onAddAttachment(ref)
+                                        successCount++
+                                    } else {
+                                        uploadFailCount++
+                                    }
+                                }
                             }
                         }
+                        if (outcome.isFailure) {
+                            readFailCount++
+                        }
+                        uploadingDone++
                     }
-                }.onFailure {
-                    Toast.makeText(context, "读取附件失败", Toast.LENGTH_SHORT).show()
+                    formatBatchAttachmentUploadError(
+                        BatchAttachmentUploadStats(
+                            totalCount = uniqueUris.size,
+                            successCount = successCount,
+                            tooLargeCount = tooLargeCount,
+                            emptyCount = emptyCount,
+                            readFailCount = readFailCount,
+                            uploadFailCount = uploadFailCount,
+                        ),
+                    )?.let { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                } finally {
+                    activeUploadBatches = (activeUploadBatches - 1).coerceAtLeast(0)
+                    if (activeUploadBatches == 0) {
+                        uploadingTotal = 0
+                        uploadingDone = 0
+                    }
                 }
-                uploading = false
             }
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent(), handleUriPicked)
-    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
-    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(MAX_MULTI_PICK_ATTACHMENTS),
+        handleUrisPicked,
+    )
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), handleUrisPicked)
+    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), handleUrisPicked)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), handleUrisPicked)
     val voiceHandle = rememberVoiceInputHandle(
         config = voiceConfig,
         onCommitText = { spoken, autoSend ->
@@ -444,7 +518,6 @@ fun ThreeTierComposer(
         pendingCitations.isEmpty() &&
         !voiceState.isActive &&
         !showSlashMenu &&
-        !showAttachMenu &&
         stashedDraftCount == 0
     val composerCornerDp = when {
         dslComp != null -> dslComp.cornerDp.dp
@@ -539,88 +612,92 @@ fun ThreeTierComposer(
             }
         }
         val showAttachDrawer = showAttachMenu && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete
-        val showAttachedTop = (attachedTopContent != null || showAttachDrawer) && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete
+        val showAttachedTop = attachedTopContent != null && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete
+        val drawerMotionScheduler = LocalMotionScheduler.current
+        LaunchedEffect(showAttachDrawer) {
+            drawerMotionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 280_000_000L)
+        }
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (showPeekSticker && !showAttachedTop && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
+            if (showPeekSticker && !showAttachedTop && !showAttachDrawer && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
                 ThemePackComposerPeekSticker(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         ComposerAttachedSurfaceHost(
-            hasAttachedTop = true,
+            hasAttachedTop = showAttachedTop,
             tuckOverlapDp = 14.dp,
+            overlayExtraHeightOut = attachOverlayExtraHeightOut,
+            overlayTop = {
+                AnimatedVisibility(
+                    visible = showAttachDrawer,
+                    enter = expandVertically(
+                        expandFrom = Alignment.Bottom,
+                        animationSpec = MotionTokens.SheetExpandSpring,
+                    ) + fadeIn(MotionTokens.FadeTween),
+                    exit = shrinkVertically(
+                        shrinkTowards = Alignment.Bottom,
+                        animationSpec = MotionTokens.SheetCollapseSpring,
+                    ) + fadeOut(MotionTokens.ExitFadeTween),
+                ) {
+                    ComposerAttachmentDrawer(
+                        hasText = text.isNotBlank(),
+                        stashedDraftCount = stashedDraftCount,
+                        horizontalInsetDp = if (showAttachedTop) 10.dp else 4.dp,
+                        onPickImage = {
+                            showAttachMenu = false
+                            imagePicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onPickPdf = {
+                            showAttachMenu = false
+                            pdfPicker.launch(arrayOf("application/pdf"))
+                        },
+                        onPickMedia = {
+                            showAttachMenu = false
+                            mediaPicker.launch(arrayOf("audio/*", "video/*"))
+                        },
+                        onPickFile = {
+                            showAttachMenu = false
+                            filePicker.launch(arrayOf("*/*"))
+                        },
+                        onInsertAt = {
+                            showAttachMenu = false
+                            onTextChange("$text@")
+                            scope.launch { atSuggestions = onSearchFiles("").take(8) }
+                        },
+                        onInsertSlash = {
+                            showAttachMenu = false
+                            if (!text.startsWith("/")) onTextChange("/$text")
+                            showSlashMenu = true
+                        },
+                        onOpenWebParse = onOpenWebParse?.let { cb ->
+                            {
+                                showAttachMenu = false
+                                cb(extractFirstHttpUrl(text))
+                            }
+                        },
+                        onStashDraft = if (onStashCurrentDraft != null && text.isNotBlank()) {
+                            {
+                                showAttachMenu = false
+                                onStashCurrentDraft()
+                            }
+                        } else {
+                            null
+                        },
+                        onOpenStashSheet = onOpenStashSheet?.let { cb ->
+                            {
+                                showAttachMenu = false
+                                cb()
+                            }
+                        },
+                        onDismiss = { showAttachMenu = false },
+                    )
+                }
+            },
             attachedTop = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    val drawerMotionScheduler = LocalMotionScheduler.current
-                    LaunchedEffect(showAttachDrawer) {
-                        drawerMotionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 280_000_000L)
-                    }
-                    AnimatedVisibility(
-                        visible = showAttachDrawer,
-                        enter = expandVertically(
-                            expandFrom = Alignment.Bottom,
-                            animationSpec = MotionTokens.SheetExpandSpring,
-                        ) + fadeIn(MotionTokens.FadeTween),
-                        exit = shrinkVertically(
-                            shrinkTowards = Alignment.Bottom,
-                            animationSpec = MotionTokens.SheetCollapseSpring,
-                        ) + fadeOut(MotionTokens.ExitFadeTween),
-                    ) {
-                        ComposerAttachmentDrawer(
-                            hasText = text.isNotBlank(),
-                            stashedDraftCount = stashedDraftCount,
-                            onPickImage = {
-                                showAttachMenu = false
-                                imagePicker.launch("image/*")
-                            },
-                            onPickPdf = {
-                                showAttachMenu = false
-                                pdfPicker.launch(arrayOf("application/pdf"))
-                            },
-                            onPickMedia = {
-                                showAttachMenu = false
-                                mediaPicker.launch(arrayOf("audio/*", "video/*"))
-                            },
-                            onPickFile = {
-                                showAttachMenu = false
-                                filePicker.launch(arrayOf("*/*"))
-                            },
-                            onInsertAt = {
-                                showAttachMenu = false
-                                onTextChange("$text@")
-                                scope.launch { atSuggestions = onSearchFiles("").take(8) }
-                            },
-                            onInsertSlash = {
-                                showAttachMenu = false
-                                if (!text.startsWith("/")) onTextChange("/$text")
-                                showSlashMenu = true
-                            },
-                            onOpenWebParse = onOpenWebParse?.let { cb ->
-                                {
-                                    showAttachMenu = false
-                                    cb(extractFirstHttpUrl(text))
-                                }
-                            },
-                            onStashDraft = if (onStashCurrentDraft != null && text.isNotBlank()) {
-                                {
-                                    showAttachMenu = false
-                                    onStashCurrentDraft()
-                                }
-                            } else {
-                                null
-                            },
-                            onOpenStashSheet = onOpenStashSheet?.let { cb ->
-                                {
-                                    showAttachMenu = false
-                                    cb()
-                                }
-                            },
-                            onDismiss = { showAttachMenu = false },
-                        )
-                    }
-                    if (!showAttachDrawer && showAttachedTop) {
-                        attachedTopContent?.invoke()
-                    }
+                if (showAttachedTop) {
+                    attachedTopContent?.invoke()
                 }
             },
             composerBody = {
@@ -793,7 +870,11 @@ fun ThreeTierComposer(
                                     modifier = Modifier.size(12.dp),
                                 )
                                 Text(
-                                    text = "上传中…",
+                                    text = if (uploadingTotal > 1) {
+                                        "上传中 ${minOf(uploadingDone + 1, uploadingTotal)}/$uploadingTotal…"
+                                    } else {
+                                        "上传中…"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.onAccentSoft,
                                 )
@@ -3162,6 +3243,7 @@ private fun ContextUsageRingPill(
 private fun ComposerAttachmentDrawer(
     hasText: Boolean,
     stashedDraftCount: Int,
+    horizontalInsetDp: Dp = 4.dp,
     onPickImage: () -> Unit,
     onPickPdf: () -> Unit,
     onPickMedia: () -> Unit,
@@ -3213,7 +3295,7 @@ private fun ComposerAttachmentDrawer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp)
+            .padding(horizontal = horizontalInsetDp)
             .clip(shape)
             .background(surfaceColor)
             .border(borderWidthDp, borderColor, shape)
@@ -3228,7 +3310,7 @@ private fun ComposerAttachmentDrawer(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = if (isY2k) "QUICK_ADD · 附件与工具" else "添加附件与快捷动作",
+                text = if (isY2k) "QUICK_ADD · 支持多选" else "添加附件与快捷动作 · 支持多选",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,

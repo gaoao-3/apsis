@@ -34,10 +34,12 @@ import {
   extractClearedQueueTexts,
   filterPiThinkingLevels,
   isPiCompactingPromptRejection,
+  parsePiCompactCommand,
   parsePiSessionStats,
   resolveContextWindow,
   resolveModelRef,
   suggestModels,
+  withPiBuiltinSlashCommands,
 } from "./modelCatalog.ts";
 
 const MAX_IDLE_PI_SESSIONS = (() => {
@@ -91,9 +93,15 @@ export class PiSessionManager {
       flushHeldPrompts: (managed) => {
         void this.flushHeldPrompts(managed);
       },
+      schedulePendingRequestExpiry: (managed, requestId, timeoutMs) => {
+        this.schedulePendingRequestExpiry(managed, requestId, timeoutMs);
+      },
+      clearPendingRequestTimers: (managed, requestId) => {
+        this.clearPendingRequestTimers(managed, requestId);
+      },
       broadcastShellSnapshot: () => this.broadcastShellSnapshot(),
-      emitSnapshotAndSettled: (threadId, kind, body) =>
-        this.emitSnapshotAndSettled(threadId, kind, body),
+      emitSnapshotAndSettled: (threadId, kind, body, meta) =>
+        this.emitSnapshotAndSettled(threadId, kind, body, meta),
     };
 
     // Reap idle Pi child processes after 20 minutes and enforce LRU cap to keep host memory lean.
@@ -379,11 +387,15 @@ export class PiSessionManager {
         timeoutMs,
       )) ?? {};
       if (Array.isArray(cmdRes.commands)) {
-        this.cachedCommands = cmdRes.commands.map((c) => ({
-          name: String(c.name ?? ""),
-          description: String(c.description ?? ""),
-          source: String(c.source ?? "extension"),
-        }));
+        this.cachedCommands = withPiBuiltinSlashCommands(
+          cmdRes.commands.map((c) => ({
+            name: String(c.name ?? ""),
+            description: String(c.description ?? ""),
+            source: String(c.source ?? "extension"),
+          })),
+        );
+      } else {
+        this.cachedCommands = withPiBuiltinSlashCommands([]);
       }
     } catch {
       // ignore command discovery errors
@@ -674,10 +686,53 @@ export class PiSessionManager {
     }
   }
 
+  private schedulePendingRequestExpiry(
+    managed: ManagedSession,
+    requestId: string,
+    timeoutMs: number,
+  ): void {
+    this.clearPendingRequestTimers(managed, requestId);
+    const timers = (managed.pendingRequestTimers ??= new Map());
+    const timer = setTimeout(() => {
+      timers.delete(requestId);
+      const cur = this.db.getThreadSummary(managed.threadId);
+      if (cur?.pendingRequest?.id !== requestId) return;
+      this.db.deletePendingRequest(requestId);
+      if (cur.status === "waiting") {
+        this.db.updateThread(managed.threadId, { status: "running" });
+      }
+      this.bus.broadcastThread(managed.threadId, {
+        type: "ui.request",
+        payload: { threadId: managed.threadId, request: null },
+      });
+      this.broadcastShellSnapshot();
+    }, timeoutMs);
+    timer.unref?.();
+    timers.set(requestId, timer);
+  }
+
+  private clearPendingRequestTimers(managed: ManagedSession, requestId?: string): void {
+    const timers = managed.pendingRequestTimers;
+    if (!timers) return;
+    if (requestId) {
+      const t = timers.get(requestId);
+      if (t) {
+        clearTimeout(t);
+        timers.delete(requestId);
+      }
+      return;
+    }
+    for (const t of timers.values()) {
+      clearTimeout(t);
+    }
+    timers.clear();
+  }
+
   disposeSession(threadId: string, immediate = false): void {
     const managed = this.sessions.get(threadId);
     if (!managed) return;
     managed.heldPrompts.length = 0;
+    this.clearPendingRequestTimers(managed);
     if (managed.streamFlushTimer) clearTimeout(managed.streamFlushTimer);
     this.sessions.delete(threadId);
     managed.proc.stop(immediate);
@@ -730,6 +785,13 @@ export class PiSessionManager {
       payload: { threadId: input.threadId, message: userMsg },
     });
 
+    // 对齐 t3code：支持 `/compact` 及 `/compact 自定义保留说明` 直接映射到 RPC compact
+    const compactCmd = attachments.length === 0 ? parsePiCompactCommand(input.text) : null;
+    if (compactCmd) {
+      await this.compactThread(input.threadId, compactCmd.customInstructions);
+      return { disposition: "compacting", message: userMsg };
+    }
+
     const summary = this.db.getThreadSummary(input.threadId);
     const isLive = summary?.status === "running" || summary?.status === "waiting";
     let command: "prompt" | "steer" | "follow_up" = "prompt";
@@ -773,6 +835,8 @@ export class PiSessionManager {
       return;
     }
     managed.lastActivityAt = Date.now();
+    this.clearPendingRequestTimers(managed);
+    this.db.clearPendingRequestsForThread(threadId);
     // 对齐 t3code：Pi 在 abort 后会把排队的 steer/follow_up 留给下次 prompt（0.86 前甚至会立刻开跑），
     // 因此停止前先尝试 clear_queue；Pi <0.84.4 不支持该指令时静默回退。
     const heldCleared = managed.heldPrompts
@@ -808,14 +872,16 @@ export class PiSessionManager {
     await managed.proc.call("abort", {}, 10_000).catch(() => {});
   }
 
-  async compactThread(threadId: string): Promise<void> {
+  async compactThread(threadId: string, customInstructions?: string): Promise<void> {
     const managed = await this.ensureSession(threadId);
     managed.lastActivityAt = Date.now();
     managed.nativeCompacting = true;
     this.db.updateThread(threadId, { isCompacting: true });
     this.broadcastShellSnapshot();
+    const trimmed = customInstructions?.trim();
+    const params = trimmed ? { customInstructions: trimmed } : {};
     try {
-      await managed.proc.call("compact", {}, 60_000);
+      await managed.proc.call("compact", params, 60_000);
     } catch (err) {
       managed.nativeCompacting = false;
       this.db.updateThread(threadId, { isCompacting: false });
@@ -913,8 +979,13 @@ export class PiSessionManager {
     readonly cancelled?: boolean;
   }): Promise<void> {
     const managed = this.sessions.get(input.threadId);
+    const summary = this.db.getThreadSummary(input.threadId);
+    const isStillPending = summary?.pendingRequest?.id === input.requestId;
+    if (managed) {
+      this.clearPendingRequestTimers(managed, input.requestId);
+    }
     this.db.deletePendingRequest(input.requestId);
-    if (managed && managed.proc.isAlive) {
+    if (managed && managed.proc.isAlive && isStillPending) {
       managed.lastActivityAt = Date.now();
       managed.proc.sendRaw({
         type: "extension_ui_response",
@@ -927,10 +998,12 @@ export class PiSessionManager {
       });
       this.db.updateThread(input.threadId, { status: "running" });
     }
-    this.bus.broadcastThread(input.threadId, {
-      type: "ui.request",
-      payload: { threadId: input.threadId, request: null },
-    });
+    if (isStillPending) {
+      this.bus.broadcastThread(input.threadId, {
+        type: "ui.request",
+        payload: { threadId: input.threadId, request: null },
+      });
+    }
     this.broadcastShellSnapshot();
   }
 

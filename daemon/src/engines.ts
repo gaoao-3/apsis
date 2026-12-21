@@ -361,6 +361,7 @@ export class EngineRouter {
 
   async compactThread(
     threadId: string,
+    customInstructions?: string,
   ): Promise<{ readonly mode?: string; readonly message?: string } | void> {
     const engine = this.engineFor(threadId);
     if (engine === "agy") {
@@ -375,7 +376,7 @@ export class EngineRouter {
     if (isCliHarness(engine)) {
       throw new Error("当前引擎不支持手动压缩上下文，可用「清空上下文」重开会话");
     }
-    await this.pi.compactThread(threadId);
+    await this.pi.compactThread(threadId, customInstructions);
   }
 
   async clearThreadContext(threadId: string): Promise<void> {
@@ -415,6 +416,9 @@ export class EngineRouter {
 
   async updateAgyPermission(threadId: string, permission: "follow" | "auto" | "ask"): Promise<void> {
     const engine = this.engineFor(threadId);
+    if (engine === "pi") {
+      throw new Error("Pi 引擎通过扩展策略控制交互确认，不支持在此切换 ask/auto 权限模式");
+    }
     if (isCliHarness(engine)) {
       await this.harness.updatePermission(threadId, permission);
       return;

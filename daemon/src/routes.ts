@@ -2147,7 +2147,10 @@ export function createApiRouter(ctx: AppContext): Hono {
 
   app.post("/api/threads/:id/compact", async (c) => {
     try {
-      const result = await ctx.engines.compactThread(c.req.param("id"));
+      const body = (await c.req.json().catch(() => ({}))) as {
+        customInstructions?: string;
+      };
+      const result = await ctx.engines.compactThread(c.req.param("id"), body.customInstructions);
       return c.json({
         ok: true,
         ...(result?.mode ? { mode: result.mode } : {}),

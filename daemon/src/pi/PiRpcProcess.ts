@@ -25,6 +25,82 @@ interface PendingRpcCall {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
+/** 单条 Pi RPC stdout JSONL 记录上限（32 MiB，兼容多张高分辨率 base64 图片且防异常输出打爆内存）。 */
+export const MAX_PI_RECORD_BYTES = 32 * 1024 * 1024;
+
+export interface FramedLinesResult {
+  readonly lines: string[];
+  readonly droppedBytes: number[];
+}
+
+/**
+ * 严格按 LF (`0x0a`) 切分原始 UTF-8 字节流的帧解析器（禁用 `readline`，避免 `U+2028`/`U+2029` 误切）。
+ * 单条未换行记录超过 [maxBytes] 时主动丢弃直至下一个 LF，并恢复正常帧同步。
+ */
+export class PiByteLineFramer {
+  private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  private dropping = false;
+  private droppedAccum = 0;
+  private readonly maxBytes: number;
+
+  constructor(maxBytes: number = MAX_PI_RECORD_BYTES) {
+    this.maxBytes = Math.max(1, maxBytes);
+  }
+
+  push(chunk: Buffer): FramedLinesResult {
+    const lines: string[] = [];
+    const droppedBytes: number[] = [];
+    let offset = 0;
+
+    while (offset < chunk.length) {
+      const nl = chunk.indexOf(0x0a, offset);
+      const end = nl === -1 ? chunk.length : nl;
+      const slice = chunk.subarray(offset, end);
+
+      if (this.dropping) {
+        this.droppedAccum += slice.length;
+        if (nl !== -1) {
+          droppedBytes.push(this.droppedAccum);
+          this.dropping = false;
+          this.droppedAccum = 0;
+        }
+      } else {
+        const nextLen = this.buffer.length + slice.length;
+        if (nextLen > this.maxBytes) {
+          this.droppedAccum = nextLen;
+          this.buffer = Buffer.alloc(0);
+          if (nl !== -1) {
+            droppedBytes.push(this.droppedAccum);
+            this.droppedAccum = 0;
+          } else {
+            this.dropping = true;
+          }
+        } else if (nl !== -1) {
+          const fullBuf =
+            this.buffer.length > 0 ? Buffer.concat([this.buffer, slice]) : slice;
+          this.buffer = Buffer.alloc(0);
+          const line = fullBuf.toString("utf8").replace(/\r$/, "").trim();
+          if (line) lines.push(line);
+        } else if (slice.length > 0) {
+          this.buffer =
+            this.buffer.length > 0 ? Buffer.concat([this.buffer, slice]) : Buffer.from(slice);
+        }
+      }
+
+      if (nl === -1) break;
+      offset = nl + 1;
+    }
+
+    return { lines, droppedBytes };
+  }
+
+  reset(): void {
+    this.buffer = Buffer.alloc(0);
+    this.dropping = false;
+    this.droppedAccum = 0;
+  }
+}
+
 /**
  * Low-level JSONL framing over `pi --mode rpc`.
  * Uses strict LF splitting on raw UTF-8 buffers per Pi docs (never `readline`).
@@ -32,12 +108,12 @@ interface PendingRpcCall {
 export class PiRpcProcess extends EventEmitter {
   private child: ChildProcessWithoutNullStreams | null = null;
   private detached = false;
-  private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  private readonly framer = new PiByteLineFramer();
   private seq = 0;
   private pending = new Map<string, PendingRpcCall>();
   private closed = false;
   private treeReaped = false;
-  private stopTimer: NodeJS.Timeout | null = null;
+  private cancelEscalation: (() => void) | null = null;
 
   start(opts: PiRpcStartOptions): void {
     if (this.child) return;
@@ -67,6 +143,9 @@ export class PiRpcProcess extends EventEmitter {
 
     this.detached = process.platform !== "win32";
     this.treeReaped = false;
+    this.closed = false;
+    this.framer.reset();
+    this.cancelEscalation = null;
     const env = { ...process.env, ...(opts.env ?? {}) };
     const prepared = prepareCommandForSpawn(opts.piBin, args, { env });
     const child = spawn(prepared.command, prepared.args, {
@@ -80,8 +159,15 @@ export class PiRpcProcess extends EventEmitter {
     this.child = child;
 
     child.stdout.on("data", (chunk: Buffer) => {
-      this.buffer = Buffer.concat([this.buffer, chunk]);
-      this.drainLines();
+      const { lines, droppedBytes } = this.framer.push(chunk);
+      for (const size of droppedBytes) {
+        console.warn(
+          `[PiRpcProcess] 丢弃超长 stdout JSONL 记录 (${size} bytes > ${MAX_PI_RECORD_BYTES} bytes)`,
+        );
+      }
+      for (const line of lines) {
+        this.handleLine(line);
+      }
     });
 
     child.stderr.on("data", (chunk: Buffer) => {
@@ -96,12 +182,16 @@ export class PiRpcProcess extends EventEmitter {
 
     child.on("exit", (code, signal) => {
       const exitedPid = child.pid;
-      if (this.stopTimer) {
-        clearTimeout(this.stopTimer);
-        this.stopTimer = null;
-      }
+      this.cancelEscalation?.();
+      this.cancelEscalation = null;
       this.closed = true;
       this.child = null;
+      this.framer.reset();
+      try {
+        child.stdin.destroy();
+      } catch {
+        // ignore
+      }
       if (exitedPid && !this.treeReaped) {
         this.treeReaped = true;
         terminateProcessTree(exitedPid, {
@@ -115,39 +205,30 @@ export class PiRpcProcess extends EventEmitter {
     });
   }
 
-  private drainLines(): void {
-    while (true) {
-      const nl = this.buffer.indexOf(0x0a);
-      if (nl === -1) break;
-      const lineBuf = this.buffer.subarray(0, nl);
-      this.buffer = this.buffer.subarray(nl + 1);
-      const line = lineBuf.toString("utf8").replace(/\r$/, "").trim();
-      if (!line) continue;
-
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-
-      if (msg.type === "response" && typeof msg.id === "string") {
-        const call = this.pending.get(msg.id);
-        if (call) {
-          this.pending.delete(msg.id);
-          clearTimeout(call.timer);
-          if (msg.success === false) {
-            const errMsg = typeof msg.error === "string" ? msg.error : "RPC command failed";
-            call.reject(new Error(errMsg));
-          } else {
-            call.resolve(msg.data ?? null);
-          }
-          continue;
-        }
-      }
-
-      this.emit("event", msg);
+  private handleLine(line: string): void {
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return;
     }
+
+    if (msg.type === "response" && typeof msg.id === "string") {
+      const call = this.pending.get(msg.id);
+      if (call) {
+        this.pending.delete(msg.id);
+        clearTimeout(call.timer);
+        if (msg.success === false) {
+          const errMsg = typeof msg.error === "string" ? msg.error : "RPC command failed";
+          call.reject(new Error(errMsg));
+        } else {
+          call.resolve(msg.data ?? null);
+        }
+        return;
+      }
+    }
+
+    this.emit("event", msg);
   }
 
   sendRaw(payload: Record<string, unknown>): void {
@@ -193,29 +274,20 @@ export class PiRpcProcess extends EventEmitter {
     if (!proc || this.closed) return;
     this.closed = true;
     const pid = proc.pid;
-    try {
-      proc.stdin.end();
-    } catch {
-      // ignore
-    }
-    if (immediate) {
-      if (this.stopTimer) {
-        clearTimeout(this.stopTimer);
-        this.stopTimer = null;
-      }
-      if (!this.treeReaped) {
-        this.treeReaped = true;
-        terminateProcessTree(pid, { detached: this.detached, graceMs: 1200 });
-      }
+    // 若进程已被 OS 回收，直接跳过发信号，避免误杀复用了同一 PID 的无关进程
+    if (!pid || proc.exitCode !== null || proc.signalCode !== null) {
+      this.treeReaped = true;
       return;
     }
-    this.stopTimer = setTimeout(() => {
-      this.stopTimer = null;
-      if (this.treeReaped) return;
-      this.treeReaped = true;
-      terminateProcessTree(pid, { detached: this.detached, graceMs: 1500 });
-    }, 1000);
-    this.stopTimer.unref();
+    if (this.treeReaped) return;
+    this.treeReaped = true;
+    // 对齐 t3code：先发 SIGTERM 再等宽限期升级 SIGKILL，不在 SIGTERM 前关闭 stdin
+    // （Pi 收到 stdin EOF 会跳过 SIGTERM 清理直接退出）。
+    const result = terminateProcessTree(pid, {
+      detached: this.detached,
+      graceMs: immediate ? 800 : 1500,
+    });
+    this.cancelEscalation = result.cancelEscalation;
   }
 
   get pid(): number | undefined {

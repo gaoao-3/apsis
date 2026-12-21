@@ -25,6 +25,8 @@ export interface PiEventRuntime {
   ): ThreadMessage["usage"];
   refreshContextFromStats(managed: ManagedSession): void;
   flushHeldPrompts(managed: ManagedSession): void;
+  schedulePendingRequestExpiry(managed: ManagedSession, requestId: string, timeoutMs: number): void;
+  clearPendingRequestTimers(managed: ManagedSession, requestId?: string): void;
   broadcastShellSnapshot(): void;
   emitSnapshotAndSettled(
     threadId: string,

@@ -166,7 +166,11 @@ internal fun analyzePendingRequest(request: PendingUiRequest): ApprovalCardPrese
 }
 
 internal fun resolvePendingRequestDrawerTone(request: PendingUiRequest): ComposerDrawerTone {
-    val isQuestion = (request.method == "form" && request.fields.isNotEmpty()) || request.method == "select"
+    val isQuestion =
+        (request.method == "form" && request.fields.isNotEmpty()) ||
+            request.method == "select" ||
+            request.method == "input" ||
+            request.method == "editor"
     if (isQuestion) return ComposerDrawerTone.DEFAULT
     val presentation = analyzePendingRequest(request)
     return when (presentation.riskLevel) {
@@ -213,12 +217,13 @@ internal fun PendingRequestBanner(
     }
     val isQuestionForm = request.method == "form" && request.fields.isNotEmpty()
     val isQuestionSelect = request.method == "select"
+    val isQuestionInput = request.method == "input" || request.method == "editor"
 
     val containerModifier = if (attached) {
         Modifier.fillMaxWidth()
     } else {
         val accent = when {
-            isQuestionForm || isQuestionSelect -> palette.separator
+            isQuestionForm || isQuestionSelect || isQuestionInput -> palette.separator
             presentation.riskLevel == ApprovalRiskLevel.DANGER -> palette.danger.copy(alpha = 0.4f)
             presentation.riskLevel == ApprovalRiskLevel.CAUTION -> palette.warning.copy(alpha = 0.35f)
             else -> palette.separator

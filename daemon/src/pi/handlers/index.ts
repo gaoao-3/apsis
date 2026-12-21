@@ -5,7 +5,14 @@ import {
   handleAgentStart,
   handleThinkingLevelChanged,
 } from "./agentLifecycle.ts";
-import { handleCompactionEnd, handleCompactionStart, handleExtensionUiRequest } from "./interaction.ts";
+import {
+  handleAutoRetryEnd,
+  handleAutoRetryStart,
+  handleCompactionEnd,
+  handleCompactionStart,
+  handleExtensionError,
+  handleExtensionUiRequest,
+} from "./interaction.ts";
 import { handleMessageEnd } from "./messageEnd.ts";
 import { handleMessageStart, handleMessageUpdate } from "./streaming.ts";
 import { handleToolEnd, handleToolStart, handleToolUpdate } from "./tools.ts";
@@ -29,6 +36,9 @@ export const PI_EVENT_HANDLERS: Readonly<Record<string, PiEventHandler>> = {
   tool_execution_end: handleToolEnd,
 
   extension_ui_request: handleExtensionUiRequest,
+  extension_error: handleExtensionError,
   compaction_start: handleCompactionStart,
   compaction_end: handleCompactionEnd,
+  auto_retry_start: handleAutoRetryStart,
+  auto_retry_end: handleAutoRetryEnd,
 };

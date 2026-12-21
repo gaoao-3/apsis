@@ -1,4 +1,42 @@
-import type { ModelDescriptor, ThinkingLevel } from "../types.ts";
+import type { ModelDescriptor, SlashCommandDescriptor, ThinkingLevel } from "../types.ts";
+
+/** Pi RPC `get_commands` 会漏掉 TUI 内置命令，显式补回 `/compact`（对齐 t3code）。 */
+export const PI_COMPACT_SLASH_COMMAND: SlashCommandDescriptor = {
+  name: "compact",
+  description: "压缩当前上下文（支持在 /compact 后附加保留说明）",
+  source: "builtin",
+};
+
+export interface PiCompactCommand {
+  readonly customInstructions?: string;
+}
+
+/**
+ * 解析 `/compact` 及其可选自定义压缩指令：
+ * - `"/compact"` → `{}`
+ * - `"/compact 保留 API 契约"` → `{ customInstructions: "保留 API 契约" }`
+ * - `"/compactor"` 或普通文本 → `null`
+ */
+export function parsePiCompactCommand(text: string): PiCompactCommand | null {
+  const trimmed = text.trim();
+  if (trimmed === "/compact") return {};
+  if (!trimmed.startsWith("/compact")) return null;
+  const rest = trimmed.slice("/compact".length);
+  if (rest.length === 0) return {};
+  if (!/^\s/.test(rest)) return null;
+  const customInstructions = rest.trim();
+  return customInstructions.length === 0 ? {} : { customInstructions };
+}
+
+/** 将内置 `/compact` 置顶并去重合并进 Pi 发现的斜杠命令列表。 */
+export function withPiBuiltinSlashCommands(
+  commands: readonly SlashCommandDescriptor[],
+): SlashCommandDescriptor[] {
+  return [
+    PI_COMPACT_SLASH_COMMAND,
+    ...commands.filter((cmd) => cmd.name.trim().toLowerCase() !== "compact"),
+  ];
+}
 
 export const PI_THINKING_LEVELS: readonly ThinkingLevel[] = [
   "off",

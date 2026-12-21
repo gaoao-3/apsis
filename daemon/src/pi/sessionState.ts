@@ -6,6 +6,9 @@ export interface ActiveTurnState {
   messageId: string;
   text: string;
   thinking: string;
+  /** 当前 assistant 子消息在 `text` / `thinking` 中的起始偏移，供 `text_end` / `thinking_end` 终值校准。 */
+  currentMessageTextStart: number;
+  currentMessageThinkingStart: number;
   /** 最近一次 assistant 请求开始的毫秒时间戳（用于按请求发出时刻计算缓存 TTL）。 */
   lastRequestStartedAt: number;
   toolCalls: Map<string, ToolCallRecord>;
@@ -42,6 +45,8 @@ export interface ManagedSession {
   heldPrompts: HeldPiPrompt[];
   /** 避免并发重放 heldPrompts。 */
   flushingHeldPrompts?: boolean;
+  /** 按 requestId 记录带超时的 extension_ui_request 自动过期定时器。 */
+  pendingRequestTimers?: Map<string, ReturnType<typeof setTimeout>>;
   lastActivityAt: number;
   streamFlushTimer: ReturnType<typeof setTimeout> | null;
   lastStderr: string | null;
@@ -52,6 +57,8 @@ export function createActiveTurn(): ActiveTurnState {
     messageId: crypto.randomUUID(),
     text: "",
     thinking: "",
+    currentMessageTextStart: 0,
+    currentMessageThinkingStart: 0,
     lastRequestStartedAt: Date.now(),
     toolCalls: new Map(),
     toolArgsRaw: new Map(),

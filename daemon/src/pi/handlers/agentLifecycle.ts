@@ -31,6 +31,15 @@ export function handleAgentSettled(
   const aborted = ev.aborted === true;
   const cur = rt.db.getThreadSummary(managed.threadId);
   const nextStatus = aborted ? "interrupted" : cur?.lastError ? "error" : "idle";
+  // 回合终态时清理可能残留的孤儿交互请求，防止前端出现幽灵审批卡片
+  rt.clearPendingRequestTimers(managed);
+  if (cur?.pendingRequest) {
+    rt.db.clearPendingRequestsForThread(managed.threadId);
+    rt.bus.broadcastThread(managed.threadId, {
+      type: "ui.request",
+      payload: { threadId: managed.threadId, request: null },
+    });
+  }
   rt.db.updateThread(managed.threadId, { status: nextStatus, isCompacting: false });
   const kind = aborted || nextStatus === "error" ? "failed" : "completed";
   const detail =

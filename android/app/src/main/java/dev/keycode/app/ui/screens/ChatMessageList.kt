@@ -1907,6 +1907,10 @@ private val COMPACTION_TOKEN_ARROW_REGEX = Regex(
     """([0-9][0-9,]*)\s*(?:→|->)\s*([0-9][0-9,]*)\s*(?:tokens?)?""",
     RegexOption.IGNORE_CASE,
 )
+private val COMPACTION_TOKEN_SINGLE_REGEX = Regex(
+    """(压缩前|压缩后)\s*([0-9][0-9,]*)\s*(?:tokens?)?""",
+    RegexOption.IGNORE_CASE,
+)
 
 internal fun parseCompactionSystemNotice(rawText: String): CompactionNotice? {
     val text = rawText.trim()
@@ -1938,13 +1942,25 @@ internal fun parseCompactionSystemNotice(rawText: String): CompactionNotice? {
                 savedPercent = (((before - after).toDouble() / before.toDouble()) * 100.0).toInt().coerceIn(1, 99)
             }
         }
+    } else {
+        val singleMatch = COMPACTION_TOKEN_SINGLE_REGEX.find(text)
+        if (singleMatch != null) {
+            val prefix = singleMatch.groupValues[1]
+            val count = singleMatch.groupValues[2].replace(",", "").toIntOrNull()
+            if (count != null && count > 0) {
+                tokenDeltaLabel = "$prefix ${dev.keycode.app.ui.components.formatTelemetryTokens(count)}"
+            }
+        }
     }
 
     val colonNote = text.substringAfter('：', "").trim().ifBlank {
         text.substringAfter(": ", "").trim()
     }
     val parenNote = Regex("""[（(]([^）)]+)[）)]""").find(text)?.groupValues?.getOrNull(1)?.trim()
-        ?.takeIf { !COMPACTION_TOKEN_ARROW_REGEX.containsMatchIn(it) }
+        ?.takeIf {
+            !COMPACTION_TOKEN_ARROW_REGEX.containsMatchIn(it) &&
+                !COMPACTION_TOKEN_SINGLE_REGEX.matches(it)
+        }
     val detailNote = colonNote.ifBlank { parenNote.orEmpty() }.takeIf { it.isNotBlank() }
 
     return CompactionNotice(

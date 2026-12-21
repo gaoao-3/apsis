@@ -4510,99 +4510,122 @@ private fun GeminiWelcomeCanvas(
                             }
                         }
 
-                        // Adaptive Action Orb: Mic (empty) / Voice Controls / Send (with text) / Creating
-                        val heroActionState = when {
-                            heroVoiceState.phase == VoicePhase.TRANSCRIBING -> "voice_transcribing"
-                            heroVoiceState.phase == VoicePhase.LISTENING && heroVoiceState.isLocked -> "voice_locked"
-                            heroVoiceState.phase == VoicePhase.LISTENING -> "mic"
-                            heroVoiceState.phase == VoicePhase.ERROR -> "mic"
-                            creating -> "creating"
-                            heroText.isNotBlank() -> "send"
-                            else -> "mic"
-                        }
-                        AnimatedContent(
-                            targetState = heroActionState,
-                            transitionSpec = {
-                                (fadeIn(tween(150)) + scaleIn(initialScale = 0.82f)) togetherWith
-                                    (fadeOut(tween(110)) + scaleOut(targetScale = 0.82f))
-                            },
-                            label = "hero-action-morph",
-                        ) { mode ->
-                            when (mode) {
-                                "voice_transcribing" -> VoiceTranscribingOrb()
-                                "voice_locked" -> {
-                                    VoiceLockedActionCluster(
-                                        voiceState = heroVoiceState,
-                                        onConfirmInsert = { heroVoiceHandle.finishAndCommit(false) },
-                                        onConfirmSend = { heroVoiceHandle.finishAndCommit(true) },
-                                    )
-                                }
-                                "creating" -> {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.accent),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 2.dp,
-                                            color = palette.onAccent,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                                "send" -> {
-                                    val homeSendShape = when {
-                                        homeDslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB -> CircleShape
-                                        useStructuredHomeComp -> RoundedCornerShape(heroKeyCorner)
-                                        isY2kHome -> RoundedCornerShape(13.dp)
-                                        else -> CircleShape
-                                    }
-                                    val useHeroGrad = homeDslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.GRADIENT_RECT ||
-                                        (homeDslComp == null && !isBentoHome && isY2kHome)
-                                    val useT3HeroSend = !isY2kHome && !useStructuredHomeComp && activeHomePack == null
-                                    Box(
-                                        modifier = Modifier
-                                            .then(
-                                                if (useT3HeroSend) {
-                                                    Modifier.size(32.dp)
-                                                } else if (useStructuredHomeComp) {
-                                                    Modifier.size(width = if (homeDslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) heroKeyHeight else 34.dp, height = heroKeyHeight)
-                                                } else {
-                                                    Modifier.size(if (isY2kHome) 38.dp else 36.dp)
-                                                },
+                        // Fixed Dual-Slot Right Action Cluster: Ghost Mic + Dedicated Send/Creating Orb
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            val showHeroMicSlot =
+                                heroVoiceState.phase != VoicePhase.TRANSCRIBING &&
+                                    !(heroVoiceState.phase == VoicePhase.LISTENING && heroVoiceState.isLocked) &&
+                                    !creating
+                            if (showHeroMicSlot) {
+                                VoiceMicOrb(
+                                    voiceHandle = heroVoiceHandle,
+                                    compactGhost = true,
+                                )
+                            }
+
+                            val heroPrimaryState = when {
+                                heroVoiceState.phase == VoicePhase.TRANSCRIBING -> "voice_transcribing"
+                                heroVoiceState.phase == VoicePhase.LISTENING && heroVoiceState.isLocked -> "voice_locked"
+                                heroVoiceState.phase == VoicePhase.LISTENING -> "voice_holding"
+                                creating -> "creating"
+                                heroText.isNotBlank() -> "send"
+                                else -> "send_disabled"
+                            }
+                            if (heroPrimaryState != "voice_holding") {
+                                AnimatedContent(
+                                    targetState = heroPrimaryState,
+                                    transitionSpec = {
+                                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.86f)) togetherWith
+                                            (fadeOut(tween(110)) + scaleOut(targetScale = 0.86f))
+                                    },
+                                    label = "hero-action-primary",
+                                ) { mode ->
+                                    when (mode) {
+                                        "voice_transcribing" -> VoiceTranscribingOrb()
+                                        "voice_locked" -> {
+                                            VoiceLockedActionCluster(
+                                                voiceState = heroVoiceState,
+                                                onConfirmInsert = { heroVoiceHandle.finishAndCommit(false) },
+                                                onConfirmSend = { heroVoiceHandle.finishAndCommit(true) },
                                             )
-                                            .springPress(0.90f)
-                                            .clip(homeSendShape)
-                                            .background(
-                                                when {
-                                                    useHeroGrad -> Brush.linearGradient(listOf(palette.accent, activeHomePack?.effectiveAccent2Color ?: palette.success))
-                                                    useT3HeroSend -> SolidColor(palette.foreground)
-                                                    else -> SolidColor(palette.accent)
-                                                },
-                                            )
-                                            .then(
-                                                if (useStructuredHomeComp || useT3HeroSend) {
-                                                    Modifier
-                                                } else if (isY2kHome) {
-                                                    Modifier.border(1.5.dp, Color.White.copy(alpha = 0.92f), homeSendShape)
-                                                } else {
-                                                    Modifier
-                                                },
-                                            )
-                                            .clickable { launchWithPrompt(heroText) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        KcIcon(
-                                            resId = R.drawable.ic_kc_send_up,
-                                            size = if (useStructuredHomeComp || useT3HeroSend) 16.dp else 18.dp,
-                                            tint = if (useT3HeroSend) palette.canvas else palette.onAccent,
-                                        )
+                                        }
+                                        "creating" -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.accent),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    strokeWidth = 2.dp,
+                                                    color = palette.onAccent,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                            }
+                                        }
+                                        "send", "send_disabled" -> {
+                                            val canLaunch = mode == "send"
+                                            val homeSendShape = when {
+                                                homeDslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB -> CircleShape
+                                                useStructuredHomeComp -> RoundedCornerShape(heroKeyCorner)
+                                                isY2kHome -> RoundedCornerShape(13.dp)
+                                                else -> CircleShape
+                                            }
+                                            val useHeroGrad = homeDslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.GRADIENT_RECT ||
+                                                (homeDslComp == null && !isBentoHome && isY2kHome)
+                                            val useT3HeroSend = !isY2kHome && !useStructuredHomeComp && activeHomePack == null
+                                            Box(
+                                                modifier = Modifier
+                                                    .then(
+                                                        if (useT3HeroSend) {
+                                                            Modifier.size(32.dp)
+                                                        } else if (useStructuredHomeComp) {
+                                                            Modifier.size(
+                                                                width = if (homeDslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) heroKeyHeight else 34.dp,
+                                                                height = heroKeyHeight,
+                                                            )
+                                                        } else {
+                                                            Modifier.size(if (isY2kHome) 36.dp else 32.dp)
+                                                        },
+                                                    )
+                                                    .then(if (canLaunch) Modifier.springPress(0.90f) else Modifier)
+                                                    .clip(homeSendShape)
+                                                    .background(
+                                                        when {
+                                                            !canLaunch -> SolidColor(palette.foreground.copy(alpha = if (dark) 0.11f else 0.09f))
+                                                            useHeroGrad -> Brush.linearGradient(listOf(palette.accent, activeHomePack?.effectiveAccent2Color ?: palette.success))
+                                                            useT3HeroSend -> SolidColor(palette.foreground)
+                                                            else -> SolidColor(palette.accent)
+                                                        },
+                                                    )
+                                                    .then(
+                                                        if (!canLaunch || useStructuredHomeComp || useT3HeroSend) {
+                                                            Modifier
+                                                        } else if (isY2kHome) {
+                                                            Modifier.border(1.5.dp, Color.White.copy(alpha = 0.92f), homeSendShape)
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    )
+                                                    .clickable(enabled = canLaunch) { launchWithPrompt(heroText) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                KcIcon(
+                                                    resId = R.drawable.ic_kc_send_up,
+                                                    size = if (useStructuredHomeComp || useT3HeroSend) 15.5.dp else 16.5.dp,
+                                                    tint = when {
+                                                        !canLaunch -> palette.mutedText.copy(alpha = 0.50f)
+                                                        useT3HeroSend -> palette.canvas
+                                                        else -> palette.onAccent
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
-                                }
-                                else -> {
-                                    VoiceMicOrb(voiceHandle = heroVoiceHandle)
                                 }
                             }
                         }

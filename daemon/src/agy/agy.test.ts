@@ -2636,6 +2636,16 @@ test("AgySessionManager 消费 ACP compaction_update/compaction_summary_chunk �
     };
     internals.sessions.set(thread.id, session);
 
+    // 预置上下文统计与累计用量，校验 compaction_update 完成后即时复位进度环且保留累计用量
+    db.setContextStats(thread.id, {
+      ...db.getContextStats(thread.id),
+      contextTokens: 412_000,
+      contextWindow: 512_000,
+      contextPercent: 80.5,
+      totalInputTokens: 900_000,
+      totalOutputTokens: 45_000,
+    });
+
     internals.onNotification(session, "session/update", {
       sessionId: "s-compact-1",
       update: { sessionUpdate: "compaction_update", status: "started" },
@@ -2656,11 +2666,40 @@ test("AgySessionManager 消费 ACP compaction_update/compaction_summary_chunk �
       },
     });
     assert.equal(db.getThreadSummary(thread.id)?.isCompacting, false);
+    const statsAfterExplicit = db.getContextStats(thread.id);
+    assert.equal(statsAfterExplicit.contextTokens, 18_000);
+    assert.equal(statsAfterExplicit.contextWindow, 512_000);
+    assert.equal(statsAfterExplicit.totalInputTokens, 900_000);
+    assert.ok(statsAfterExplicit.contextPercent < 4);
     const afterAuto = db.listMessages(thread.id);
     assert.equal(afterAuto.length, 1);
     assert.equal(afterAuto[0]?.role, "system");
     assert.match(afterAuto[0]?.text ?? "", /上下文已自动压缩/);
     assert.match(afterAuto[0]?.text ?? "", /保留了核心重构结论/);
+
+    // 1b. payload 未带 tokensBefore/tokensAfter 时，自动兜底采用当前 contextTokens 并把进度环即时归零
+    db.setContextStats(thread.id, {
+      ...db.getContextStats(thread.id),
+      contextTokens: 428_000,
+      contextWindow: 512_000,
+      contextPercent: 83.6,
+      totalInputTokens: 1_200_000,
+    });
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-compact-1",
+      update: { sessionUpdate: "compaction_update", status: "started" },
+    });
+    internals.onNotification(session, "session/update", {
+      sessionId: "s-compact-1",
+      update: { sessionUpdate: "compaction_update", status: "completed" },
+    });
+    const statsAfterFallback = db.getContextStats(thread.id);
+    assert.equal(statsAfterFallback.contextTokens, 0);
+    assert.equal(statsAfterFallback.contextPercent, 0);
+    assert.equal(statsAfterFallback.contextWindow, 512_000);
+    assert.equal(statsAfterFallback.totalInputTokens, 1_200_000);
+    const msgsAfterFallback = db.listMessages(thread.id);
+    assert.match(msgsAfterFallback[msgsAfterFallback.length - 1]?.text ?? "", /压缩前 428,000 tokens/);
 
     // 2. 托管版手动 compactThread：跳过 CLI，直接浓缩历史消息写入 contextSeed、重置 agySessionId 并落系统提示
     const runtimeDir = path.join(dir, "antigravity", "runtime", "1.4.5");

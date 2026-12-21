@@ -294,7 +294,6 @@ fun ThreeTierComposer(
     val scope = rememberCoroutineScope()
 
     var showModelPicker by remember { mutableStateOf(false) }
-    var showThinkingMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showPermissionMenu by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
@@ -384,8 +383,7 @@ fun ThreeTierComposer(
     }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent(), handleUriPicked)
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent(), handleUriPicked)
-    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent(), handleUriPicked)
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), handleUriPicked)
     val voiceHandle = rememberVoiceInputHandle(
@@ -530,7 +528,13 @@ fun ThreeTierComposer(
                 (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0)
         var composerBoundsInWindow by remember { mutableStateOf(IntRect.Zero) }
         val menuHorizontalEdgeMargin = if (composerHorizontalMargin > 12.dp) composerHorizontalMargin else 12.dp
-        val showAttachedTop = attachedTopContent != null && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete
+        LaunchedEffect(voiceState.isActive, showSlashAutocomplete, showAtAutocomplete) {
+            if (voiceState.isActive || showSlashAutocomplete || showAtAutocomplete) {
+                showAttachMenu = false
+            }
+        }
+        val showAttachDrawer = showAttachMenu && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete
+        val showAttachedTop = (attachedTopContent != null || showAttachDrawer) && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete
         Column(modifier = Modifier.fillMaxWidth()) {
             if (showPeekSticker && !showAttachedTop && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
                 ThemePackComposerPeekSticker(
@@ -538,9 +542,78 @@ fun ThreeTierComposer(
                 )
             }
         ComposerAttachedSurfaceHost(
-            hasAttachedTop = showAttachedTop,
+            hasAttachedTop = true,
             tuckOverlapDp = 14.dp,
-            attachedTop = { attachedTopContent?.invoke() },
+            attachedTop = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AnimatedVisibility(
+                        visible = showAttachDrawer,
+                        enter = expandVertically(
+                            expandFrom = Alignment.Bottom,
+                            animationSpec = MotionTokens.ExpandSpring,
+                        ) + fadeIn(MotionTokens.FadeTween),
+                        exit = shrinkVertically(
+                            shrinkTowards = Alignment.Bottom,
+                            animationSpec = tween(150),
+                        ) + fadeOut(MotionTokens.ExitFadeTween),
+                    ) {
+                        ComposerAttachmentDrawer(
+                            hasText = text.isNotBlank(),
+                            stashedDraftCount = stashedDraftCount,
+                            onPickImage = {
+                                showAttachMenu = false
+                                imagePicker.launch("image/*")
+                            },
+                            onPickPdf = {
+                                showAttachMenu = false
+                                pdfPicker.launch(arrayOf("application/pdf"))
+                            },
+                            onPickMedia = {
+                                showAttachMenu = false
+                                mediaPicker.launch(arrayOf("audio/*", "video/*"))
+                            },
+                            onPickFile = {
+                                showAttachMenu = false
+                                filePicker.launch(arrayOf("*/*"))
+                            },
+                            onInsertAt = {
+                                showAttachMenu = false
+                                onTextChange("$text@")
+                                scope.launch { atSuggestions = onSearchFiles("").take(8) }
+                            },
+                            onInsertSlash = {
+                                showAttachMenu = false
+                                if (!text.startsWith("/")) onTextChange("/$text")
+                                showSlashMenu = true
+                            },
+                            onOpenWebParse = onOpenWebParse?.let { cb ->
+                                {
+                                    showAttachMenu = false
+                                    cb(extractFirstHttpUrl(text))
+                                }
+                            },
+                            onStashDraft = if (onStashCurrentDraft != null && text.isNotBlank()) {
+                                {
+                                    showAttachMenu = false
+                                    onStashCurrentDraft()
+                                }
+                            } else {
+                                null
+                            },
+                            onOpenStashSheet = onOpenStashSheet?.let { cb ->
+                                {
+                                    showAttachMenu = false
+                                    cb()
+                                }
+                            },
+                            onDismiss = { showAttachMenu = false },
+                        )
+                    }
+                    if (!showAttachDrawer && showAttachedTop) {
+                        attachedTopContent?.invoke()
+                    }
+                }
+            },
             composerBody = {
         Box(
             modifier = Modifier
@@ -962,34 +1035,7 @@ fun ThreeTierComposer(
                     }
                 }
 
-                // t3code 移动端静息态：主动作圆钮（停止/语音）与单行输入框并排在第一行，省屏且不挤压下方模型/思考/模式控件
-                if (isT3MobileResting) {
-                    val restingOrbHaptic = LocalHapticFeedback.current
-                    if (isRunning) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .springPress(0.90f)
-                                .clip(CircleShape)
-                                .background(palette.danger.copy(alpha = 0.90f))
-                                .clickable {
-                                    restingOrbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onAbort()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(Color.White),
-                            )
-                        }
-                    } else {
-                        VoiceMicOrb(voiceHandle = voiceHandle)
-                    }
-                }
-                } // end Row 1 (editor + optional resting orb)
+                } // end Row 1 (editor)
             }
             } // end if (!voiceState.isActive)
 
@@ -1006,311 +1052,71 @@ fun ThreeTierComposer(
                         modifier = Modifier.weight(1f),
                     )
                 } else {
-                // Left Horizontally-Scrollable Tool Strip: + Menu / Thinking Level / agy Mode / Perm / Quota
+                // Left Horizontally-Scrollable Tool Strip: + Attached Drawer / Model+Thinking / agy Mode / Perm
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Unified "+" Quick Action Button (t3code ghost icon when minimal)
-                    Box {
-                        Box(
-                            modifier = Modifier
-                                .size(if (isT3MinimalComposer) 30.dp else if (useStructuredComposer) keyHeight else if (isY2kWindow) 34.dp else 32.dp)
-                                .springPress(0.90f)
-                                .clip(if (isT3MinimalComposer) RoundedCornerShape(8.dp) else if (useStructuredComposer) toolChipShape else if (isY2kWindow) RoundedCornerShape(11.dp) else CircleShape)
-                                .background(
-                                    if (showAttachMenu) palette.accent
-                                    else if (isT3MinimalComposer) Color.Transparent
-                                    else if (useStructuredComposer) palette.cardAlt
-                                    else if (isY2kWindow) palette.cardAlt.copy(alpha = if (dark) 0.56f else 0.85f)
-                                    else palette.cardAlt.copy(alpha = 0.72f),
-                                )
-                                .then(
-                                    if (isT3MinimalComposer) {
-                                        Modifier
-                                    } else if (useStructuredComposer) {
-                                        Modifier.border(
-                                            1.dp,
-                                            if (showAttachMenu) palette.accent else palette.border,
-                                            toolChipShape,
-                                        )
-                                    } else if (isY2kWindow) {
-                                        Modifier.border(
-                                            1.1.dp,
-                                            if (showAttachMenu) Color.White.copy(alpha = 0.85f) else palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
-                                            RoundedCornerShape(11.dp),
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .clickable { showAttachMenu = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
+                    // Unified "+" Toggle Button (rotates 45° into × while attached drawer is open)
+                    val plusHaptic = LocalHapticFeedback.current
+                    val plusRotationState = animateFloatAsState(
+                        targetValue = if (showAttachMenu) 45f else 0f,
+                        animationSpec = MotionTokens.MicroSpring,
+                        label = "attach-plus-rotate",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(if (isT3MinimalComposer) 30.dp else if (useStructuredComposer) keyHeight else if (isY2kWindow) 34.dp else 32.dp)
+                            .springPress(0.90f)
+                            .clip(if (isT3MinimalComposer) RoundedCornerShape(8.dp) else if (useStructuredComposer) toolChipShape else if (isY2kWindow) RoundedCornerShape(11.dp) else CircleShape)
+                            .background(
+                                when {
+                                    showAttachMenu && isT3MinimalComposer -> palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
+                                    showAttachMenu -> palette.accent
+                                    isT3MinimalComposer -> Color.Transparent
+                                    useStructuredComposer -> palette.cardAlt
+                                    isY2kWindow -> palette.cardAlt.copy(alpha = if (dark) 0.56f else 0.85f)
+                                    else -> palette.cardAlt.copy(alpha = 0.72f)
+                                },
+                            )
+                            .then(
+                                if (isT3MinimalComposer) {
+                                    Modifier
+                                } else if (useStructuredComposer) {
+                                    Modifier.border(
+                                        1.dp,
+                                        if (showAttachMenu) palette.accent else palette.border,
+                                        toolChipShape,
+                                    )
+                                } else if (isY2kWindow) {
+                                    Modifier.border(
+                                        1.1.dp,
+                                        if (showAttachMenu) Color.White.copy(alpha = 0.85f) else palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
+                                        RoundedCornerShape(11.dp),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable {
+                                plusHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showAttachMenu = !showAttachMenu
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(modifier = Modifier.graphicsLayer { rotationZ = plusRotationState.value }) {
                             KcIcon(
                                 resId = R.drawable.ic_kc_plus,
                                 size = if (isT3MinimalComposer) 15.5.dp else 16.dp,
-                                tint = if (showAttachMenu) palette.onAccent else if (isT3MinimalComposer) palette.mutedText else palette.secondaryText,
-                            )
-                        }
-                        ComposerGlassDropdownMenu(
-                            expanded = showAttachMenu,
-                            onDismissRequest = { showAttachMenu = false },
-                            minWidth = if (isY2kWindow) 308.dp else 212.dp,
-                            maxWidth = if (isY2kWindow) 380.dp else 268.dp,
-                            title = if (isY2kWindow) "QUICK_ADD · 快捷工具" else "添加与快捷工具",
-                            composerBounds = composerBoundsInWindow,
-                            horizontalEdgeMargin = menuHorizontalEdgeMargin,
-                            matchComposerWidth = isY2kWindow,
-                        ) {
-                            if (isY2kWindow) {
-                                val quickTiles = buildList {
-                                    add(
-                                        Triple(R.drawable.ic_kc_img_gallery, "相册图片") {
-                                            showAttachMenu = false
-                                            imagePicker.launch("image/*")
-                                        },
-                                    )
-                                    add(
-                                        Triple(R.drawable.ic_kc_audio_wave, "选择音频") {
-                                            showAttachMenu = false
-                                            audioPicker.launch("audio/*")
-                                        },
-                                    )
-                                    add(
-                                        Triple(R.drawable.ic_kc_video_reel, "选择视频") {
-                                            showAttachMenu = false
-                                            videoPicker.launch("video/*")
-                                        },
-                                    )
-                                    add(
-                                        Triple(R.drawable.ic_kc_doc_pdf, "PDF 文档") {
-                                            showAttachMenu = false
-                                            pdfPicker.launch(arrayOf("application/pdf"))
-                                        },
-                                    )
-                                    add(
-                                        Triple(R.drawable.ic_kc_file_code, "本地文件") {
-                                            showAttachMenu = false
-                                            filePicker.launch(arrayOf("*/*"))
-                                        },
-                                    )
-                                    add(
-                                        Triple(R.drawable.ic_kc_at, "@ 工作区") {
-                                            showAttachMenu = false
-                                            onTextChange("$text@")
-                                            scope.launch { atSuggestions = onSearchFiles("").take(8) }
-                                        },
-                                    )
-                                    add(
-                                        Triple(R.drawable.ic_kc_slash_cmd, "/ 指令") {
-                                            showAttachMenu = false
-                                            if (!text.startsWith("/")) onTextChange("/$text")
-                                            showSlashMenu = true
-                                        },
-                                    )
-                                    if (onOpenWebParse != null) {
-                                        add(
-                                            Triple(R.drawable.ic_kc_globe, "解析网页") {
-                                                showAttachMenu = false
-                                                onOpenWebParse(extractFirstHttpUrl(text))
-                                            },
-                                        )
-                                    }
-                                    add(
-                                        Triple(
-                                            R.drawable.ic_kc_draft_stash,
-                                            if (onStashCurrentDraft != null && text.isNotBlank()) "暂存草稿" else "草稿箱",
-                                        ) {
-                                            showAttachMenu = false
-                                            if (onStashCurrentDraft != null && text.isNotBlank()) {
-                                                onStashCurrentDraft()
-                                            } else {
-                                                onOpenStashSheet?.invoke()
-                                            }
-                                        },
-                                    )
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    quickTiles.chunked(4).forEach { rowTiles ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            rowTiles.forEach { (iconRes, label, onTap) ->
-                                                Column(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .springPress(0.93f)
-                                                        .clip(RoundedCornerShape(13.dp))
-                                                        .background(palette.cardAlt.copy(alpha = if (dark) 0.55f else 0.72f))
-                                                        .border(
-                                                            0.9.dp,
-                                                            palette.accent.copy(alpha = if (dark) 0.30f else 0.22f),
-                                                            RoundedCornerShape(13.dp),
-                                                        )
-                                                        .clickable { onTap() }
-                                                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                                                ) {
-                                                    KcIcon(resId = iconRes, size = 20.dp, tint = palette.accent)
-                                                    Text(
-                                                        text = label,
-                                                        style = MaterialTheme.typography.labelSmall.copy(
-                                                            fontSize = 10.5.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                        ),
-                                                        color = palette.foreground,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                            repeat(4 - rowTiles.size) {
-                                                Spacer(Modifier.weight(1f))
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                            DropdownMenuItem(
-                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_img_gallery, size = 18.dp, tint = palette.accent) },
-                                text = { Text("相册图片 / 截图") },
-                                onClick = {
-                                    showAttachMenu = false
-                                    imagePicker.launch("image/*")
+                                tint = when {
+                                    showAttachMenu && isT3MinimalComposer -> palette.accent
+                                    showAttachMenu -> palette.onAccent
+                                    isT3MinimalComposer -> palette.mutedText
+                                    else -> palette.secondaryText
                                 },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_audio_wave, size = 18.dp, tint = palette.accent) },
-                                text = { Text("选择音频") },
-                                onClick = {
-                                    showAttachMenu = false
-                                    audioPicker.launch("audio/*")
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_video_reel, size = 18.dp, tint = palette.accent) },
-                                text = { Text("选择视频") },
-                                onClick = {
-                                    showAttachMenu = false
-                                    videoPicker.launch("video/*")
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_doc_pdf, size = 18.dp, tint = palette.accent) },
-                                text = { Text("选择 PDF 文档") },
-                                onClick = {
-                                    showAttachMenu = false
-                                    pdfPicker.launch(arrayOf("application/pdf"))
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_file_code, size = 18.dp, tint = palette.secondaryText) },
-                                text = { Text("选择本地文件") },
-                                onClick = {
-                                    showAttachMenu = false
-                                    filePicker.launch(arrayOf("*/*"))
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_at, size = 18.dp, tint = palette.accent) },
-                                text = { Text("引用工作区文件 (@)") },
-                                onClick = {
-                                    showAttachMenu = false
-                                    onTextChange("$text@")
-                                    scope.launch { atSuggestions = onSearchFiles("").take(8) }
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { KcIcon(resId = R.drawable.ic_kc_slash_cmd, size = 18.dp, tint = palette.accent) },
-                                text = { Text("斜杠快捷指令 (/)") },
-                                onClick = {
-                                    showAttachMenu = false
-                                    if (!text.startsWith("/")) onTextChange("/$text")
-                                    showSlashMenu = true
-                                },
-                            )
-                            if (onOpenWebParse != null) {
-                                DropdownMenuItem(
-                                    leadingIcon = { KcIcon(resId = R.drawable.ic_kc_globe, size = 18.dp, tint = palette.accent) },
-                                    text = { Text("解析网页链接") },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        onOpenWebParse(extractFirstHttpUrl(text))
-                                    },
-                                )
-                            }
-                            if (onStashCurrentDraft != null && text.isNotBlank()) {
-                                DropdownMenuItem(
-                                    leadingIcon = { KcIcon(resId = R.drawable.ic_kc_draft_stash, size = 18.dp, tint = palette.accent) },
-                                    text = { Text("暂存当前草稿") },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        onStashCurrentDraft()
-                                    },
-                                )
-                            }
-                            if (onOpenStashSheet != null) {
-                                DropdownMenuItem(
-                                    leadingIcon = { KcIcon(resId = R.drawable.ic_kc_draft_stash, size = 18.dp, tint = palette.secondaryText) },
-                                    text = {
-                                        Text(
-                                            if (stashedDraftCount > 0) {
-                                                "草稿箱与发送历史 ($stashedDraftCount)"
-                                            } else {
-                                                "草稿箱与发送历史"
-                                            },
-                                        )
-                                    },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        onOpenStashSheet()
-                                    },
-                                )
-                            }
-                            }
-                        }
-                    }
-
-                    // 暂存当前草稿 / 草稿箱快捷胶囊（参考 t3code ComposerStashMenu）
-                    if (onStashCurrentDraft != null && text.isNotBlank()) {
-                        val stashHaptic = LocalHapticFeedback.current
-                        Row(
-                            modifier = Modifier
-                                .springPress(0.95f)
-                                .clip(CircleShape)
-                                .background(palette.cardAlt.copy(alpha = 0.78f))
-                                .border(0.6.dp, palette.separator.copy(alpha = 0.45f), CircleShape)
-                                .clickable {
-                                    stashHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onStashCurrentDraft()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.BookmarkAdd,
-                                contentDescription = "暂存草稿",
-                                tint = palette.accent,
-                                modifier = Modifier.size(13.5.dp),
-                            )
-                            Text(
-                                text = "暂存",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = palette.foreground,
-                                maxLines = 1,
                             )
                         }
                     }
@@ -1327,7 +1133,7 @@ fun ThreeTierComposer(
                                     stashSheetHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onOpenStashSheet()
                                 }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -1335,7 +1141,7 @@ fun ThreeTierComposer(
                                 imageVector = Icons.Rounded.Bookmarks,
                                 contentDescription = "草稿箱",
                                 tint = palette.accent,
-                                modifier = Modifier.size(13.5.dp),
+                                modifier = Modifier.size(13.dp),
                             )
                             Text(
                                 text = "草稿·$stashedDraftCount",
@@ -1348,11 +1154,15 @@ fun ThreeTierComposer(
                         }
                     }
 
-                    // Model Switcher Inline Trigger (t3code ComposerModelPicker: direct in composer!)
-                    if (models.isNotEmpty() || !modelId.isNullOrBlank()) {
+                    // Unified Model + Thinking Effort Trigger (t3code ComposerModelEffort: single clean trigger!)
+                    val isSoftTintComposer = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
+                    if (models.isNotEmpty() || !modelId.isNullOrBlank() || availableThinkingLevels.isNotEmpty()) {
                         val modelHaptic = LocalHapticFeedback.current
-                        val compactModelLabel = remember(cleanModelTitle) {
-                            formatCompactComposerModelLabel(cleanModelTitle)
+                        val hasThinking = availableThinkingLevels.isNotEmpty()
+                        val thinkActive = hasThinking && thinkingLevel != "off"
+                        val thinkLabel = THINKING_LABELS[thinkingLevel] ?: thinkingLevel
+                        val compactModelLabel = remember(cleanModelTitle, thinkActive) {
+                            formatCompactComposerModelLabel(cleanModelTitle, maxLen = if (thinkActive) 15 else 18)
                         }
                         Row(
                             modifier = Modifier
@@ -1361,13 +1171,27 @@ fun ThreeTierComposer(
                                 .background(
                                     if (isT3MinimalComposer) Color.Transparent else palette.cardAlt.copy(alpha = 0.72f),
                                 )
+                                .then(
+                                    if (isT3MinimalComposer || isSoftTintComposer) {
+                                        Modifier
+                                    } else if (isY2kWindow) {
+                                        Modifier.border(
+                                            1.0.dp,
+                                            palette.accent.copy(alpha = if (dark) 0.44f else 0.34f),
+                                            toolChipShape,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .clickable {
                                     modelHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showAttachMenu = false
                                     showModelPicker = true
                                 }
                                 .padding(
                                     horizontal = if (isT3MinimalComposer) 5.dp else 9.dp,
-                                    vertical = if (isT3MobileResting) 3.dp else if (isT3MinimalComposer) 5.dp else 6.dp,
+                                    vertical = if (isT3MinimalComposer) 5.dp else 6.dp,
                                 ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1376,123 +1200,40 @@ fun ThreeTierComposer(
                                 provider = provider,
                                 modelId = modelId,
                                 engine = driver,
-                                size = if (isT3MobileResting) 13.dp else 13.5.dp,
+                                size = 13.5.dp,
                             )
                             Text(
                                 text = compactModelLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = if (isT3MobileResting) 11.5.sp else 12.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                 ),
-                                color = if (isT3MobileResting) palette.secondaryText.copy(alpha = 0.86f) else palette.secondaryText,
+                                color = palette.secondaryText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (thinkActive) {
+                                Text(
+                                    text = "·",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    color = palette.mutedText.copy(alpha = 0.58f),
+                                )
+                                Text(
+                                    text = thinkLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = if (isT3MinimalComposer) palette.mutedText else palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "切换模型",
+                                contentDescription = "切换模型与思考深度",
                                 modifier = Modifier.size(12.dp),
                                 tint = palette.mutedText.copy(alpha = 0.72f),
                             )
-                        }
-                    }
-
-                    // Thinking Level Control (t3code ghost inline trigger when minimal)
-                    val isSoftTintComposer = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
-                    if (availableThinkingLevels.isNotEmpty()) {
-                        val thinkHaptic = LocalHapticFeedback.current
-                        val thinkActive = thinkingLevel != "off"
-                        val thinkLabel = THINKING_LABELS[thinkingLevel] ?: thinkingLevel
-                        Box {
-                            Row(
-                                modifier = Modifier
-                                    .springPress(0.95f)
-                                    .clip(if (isT3MinimalComposer) RoundedCornerShape(8.dp) else toolChipShape)
-                                    .background(
-                                        when {
-                                            isT3MinimalComposer -> Color.Transparent
-                                            thinkActive -> palette.accent.copy(alpha = if (dark) 0.20f else 0.14f)
-                                            else -> palette.cardAlt.copy(alpha = 0.72f)
-                                        },
-                                    )
-                                    .then(
-                                        if (isT3MinimalComposer || isSoftTintComposer) {
-                                            Modifier
-                                        } else {
-                                            Modifier.border(
-                                                width = if (thinkActive) (if (isY2kWindow) 1.15.dp else 0.75.dp) else (if (isY2kWindow) 0.9.dp else 0.dp),
-                                                color = if (thinkActive) palette.accent.copy(alpha = if (isY2kWindow) 0.62f else if (dark) 0.34f else 0.28f) else if (isY2kWindow) palette.separator.copy(alpha = 0.55f) else Color.Transparent,
-                                                shape = toolChipShape,
-                                            )
-                                        },
-                                    )
-                                    .clickable {
-                                        thinkHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showThinkingMenu = true
-                                    }
-                                    .padding(
-                                        horizontal = if (isT3MinimalComposer) 5.dp else 10.dp,
-                                        vertical = if (isT3MobileResting) 3.dp else if (isT3MinimalComposer) 5.dp else 6.dp,
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-                            ) {
-                                KcIcon(
-                                    resId = R.drawable.ic_kc_think_prism,
-                                    size = if (isT3MobileResting) 13.dp else 13.5.dp,
-                                    tint = if (isT3MinimalComposer) {
-                                        if (thinkActive) palette.secondaryText else palette.mutedText
-                                    } else {
-                                        if (thinkActive) palette.accent else palette.mutedText
-                                    },
-                                )
-                                Text(
-                                    text = if (isT3MinimalComposer) thinkLabel else "思考·$thinkLabel",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = if (isT3MobileResting) 11.5.sp else 12.sp,
-                                        fontWeight = if (isT3MinimalComposer) FontWeight.Medium else FontWeight.SemiBold,
-                                    ),
-                                    color = if (isT3MinimalComposer) {
-                                        if (thinkActive) {
-                                            if (isT3MobileResting) palette.secondaryText.copy(alpha = 0.86f) else palette.secondaryText
-                                        } else {
-                                            palette.mutedText
-                                        }
-                                    } else {
-                                        if (thinkActive) palette.accent else palette.secondaryText
-                                    },
-                                    maxLines = 1,
-                                )
-                                if (isT3MinimalComposer) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(12.dp),
-                                        tint = palette.mutedText.copy(alpha = 0.72f),
-                                    )
-                                }
-                            }
-                            ComposerGlassDropdownMenu(
-                                expanded = showThinkingMenu,
-                                onDismissRequest = { showThinkingMenu = false },
-                                minWidth = 180.dp,
-                                maxWidth = 228.dp,
-                                title = "思考深度",
-                                composerBounds = composerBoundsInWindow,
-                                horizontalEdgeMargin = menuHorizontalEdgeMargin,
-                            ) {
-                                for (lv in availableThinkingLevels) {
-                                    val selected = lv == thinkingLevel
-                                    ComposerSelectableMenuOption(
-                                        title = "思考 · ${THINKING_LABELS[lv] ?: lv}",
-                                        selected = selected,
-                                        onClick = {
-                                            showThinkingMenu = false
-                                            onSelectThinking(lv)
-                                        },
-                                    )
-                                }
-                            }
                         }
                     }
 
@@ -1713,11 +1454,10 @@ fun ThreeTierComposer(
                 }
                 } // end else (!voiceState.isActive)
 
-                // Right Fixed Cluster: Adaptive Morph Action Button (hidden in Row 2 when shown on Row 1 in t3code mobile resting mode)
-                if (!isT3MobileResting) {
+                // Right Fixed Dual-Slot Cluster: Dedicated Ghost Mic + Primary Action Orb (Send / Stop / Steer)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (!voiceState.isActive) {
                     val hasContent = text.isNotBlank() || pendingAttachments.isNotEmpty() || pendingCitations.isNotEmpty()
@@ -1795,7 +1535,7 @@ fun ThreeTierComposer(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSend("follow_up")
                                 }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 9.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -1810,24 +1550,35 @@ fun ThreeTierComposer(
                     val hasContentForOrb = text.isNotBlank() || pendingAttachments.isNotEmpty() || pendingCitations.isNotEmpty()
                     val orbHaptic = LocalHapticFeedback.current
 
-                    // Primary Morphing Action Orb (Mic / Voice Controls / Send / Stop / Steer)
+                    // Slot 1: Dedicated Ghost Mic (kept mounted across idle & hold-to-talk for zero gesture drop!)
+                    val showMicSlot =
+                        voiceState.phase != VoicePhase.TRANSCRIBING &&
+                            !(voiceState.phase == VoicePhase.LISTENING && voiceState.isLocked)
+                    if (showMicSlot) {
+                        VoiceMicOrb(
+                            voiceHandle = voiceHandle,
+                            compactGhost = true,
+                        )
+                    }
+
+                    // Slot 2: Fixed Rightmost Primary Action Orb (Send / Disabled Send / Stop / Steer / Voice Controls)
                     val actionState = when {
                         voiceState.phase == VoicePhase.TRANSCRIBING -> "voice_transcribing"
                         voiceState.phase == VoicePhase.LISTENING && voiceState.isLocked -> "voice_locked"
-                        voiceState.phase == VoicePhase.LISTENING -> "mic"
-                        voiceState.phase == VoicePhase.ERROR -> "mic"
+                        voiceState.phase == VoicePhase.LISTENING -> "voice_holding"
                         isRunning && !hasContentForOrb -> "stop"
                         isRunning && hasContentForOrb -> "steer"
                         hasContentForOrb -> "send"
-                        else -> "mic"
+                        else -> "send_disabled"
                     }
+                    if (actionState != "voice_holding") {
                     AnimatedContent(
                         targetState = actionState,
                         transitionSpec = {
-                            (fadeIn(tween(150)) + scaleIn(initialScale = 0.80f, animationSpec = MotionTokens.SnappyOrbSpring)) togetherWith
-                                (fadeOut(tween(105)) + scaleOut(targetScale = 0.80f, animationSpec = MotionTokens.SnappyOrbSpring))
+                            (fadeIn(tween(150)) + scaleIn(initialScale = 0.84f, animationSpec = MotionTokens.SnappyOrbSpring)) togetherWith
+                                (fadeOut(tween(105)) + scaleOut(targetScale = 0.84f, animationSpec = MotionTokens.SnappyOrbSpring))
                         },
-                        label = "composer-action-morph",
+                        label = "composer-action-primary",
                     ) { mode ->
                         when (mode) {
                             "voice_transcribing" -> VoiceTranscribingOrb()
@@ -1868,7 +1619,7 @@ fun ThreeTierComposer(
                                 } else {
                                     Box(
                                         modifier = Modifier
-                                            .then(if (useStructuredComposer) Modifier.size(width = if (dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) keyHeight else 34.dp, height = keyHeight) else Modifier.size(38.dp))
+                                            .then(if (useStructuredComposer) Modifier.size(width = if (dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) keyHeight else 34.dp, height = keyHeight) else Modifier.size(36.dp))
                                             .springPress(0.90f)
                                             .clip(actionOrbShape)
                                             .then(
@@ -1923,19 +1674,25 @@ fun ThreeTierComposer(
                                     )
                                 }
                             }
-                            "send" -> {
+                            else -> {
+                                val canSendNow = mode == "send"
                                 val useGradient = dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.GRADIENT_RECT ||
                                     (dslComp == null && !isBentoComposer && isY2kWindow)
                                 val useT3MonochromeOrb = isT3MinimalComposer && activeComposerPack == null
                                 val sendBg =
                                     when {
+                                        !canSendNow -> SolidColor(palette.foreground.copy(alpha = if (dark) 0.11f else 0.09f))
                                         useGradient -> Brush.linearGradient(
                                             listOf(palette.accent, activeComposerPack?.effectiveAccent2Color ?: palette.success),
                                         )
                                         useT3MonochromeOrb -> SolidColor(palette.foreground)
                                         else -> SolidColor(palette.accent)
                                     }
-                                val sendTint = if (useT3MonochromeOrb) palette.canvas else palette.onAccent
+                                val sendTint = when {
+                                    !canSendNow -> palette.mutedText.copy(alpha = 0.50f)
+                                    useT3MonochromeOrb -> palette.canvas
+                                    else -> palette.onAccent
+                                }
                                 Box(
                                     modifier = Modifier
                                         .then(
@@ -1944,14 +1701,14 @@ fun ThreeTierComposer(
                                             } else if (useStructuredComposer) {
                                                 Modifier.size(width = if (dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) keyHeight else 34.dp, height = keyHeight)
                                             } else {
-                                                Modifier.size(38.dp)
+                                                Modifier.size(36.dp)
                                             },
                                         )
-                                        .springPress(0.90f)
+                                        .then(if (canSendNow) Modifier.springPress(0.90f) else Modifier)
                                         .clip(actionOrbShape)
                                         .background(sendBg)
                                         .then(
-                                            if (useStructuredComposer || isT3MinimalComposer) {
+                                            if (!canSendNow || useStructuredComposer || isT3MinimalComposer) {
                                                 Modifier
                                             } else {
                                                 Modifier.border(
@@ -1961,7 +1718,7 @@ fun ThreeTierComposer(
                                                 )
                                             },
                                         )
-                                        .clickable {
+                                        .clickable(enabled = canSendNow) {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSend("auto")
                                         },
@@ -1969,18 +1726,15 @@ fun ThreeTierComposer(
                                 ) {
                                     KcIcon(
                                         resId = R.drawable.ic_kc_send_up,
-                                        size = if (isT3MinimalComposer || useStructuredComposer) 16.dp else 18.dp,
+                                        size = if (isT3MinimalComposer || useStructuredComposer) 15.5.dp else 17.dp,
                                         tint = sendTint,
                                     )
                                 }
                             }
-                            else -> {
-                                VoiceMicOrb(voiceHandle = voiceHandle)
-                            }
                         }
                     }
+                    }
                 }
-                } // end if (!isT3MobileResting)
             }
                 } // end inner input+rail Column
             } // end clipped composer Column
@@ -2963,30 +2717,75 @@ fun ModelPickerSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // 思考档位与模型放在同一层：选完模型顺手就能调档，不再单独占顶部按钮。
+            // 思考档位与模型放在同一层：分段式紧凑滑条，选模型或调档一步到位。
             if (thinkingLevels.isNotEmpty() && onSelectThinking != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "思考档位",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.mutedText,
-                    )
+                val segDark = palette.canvas.luminance() < 0.18f
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "思考深度",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.mutedText,
+                        )
+                        Text(
+                            text = THINKING_LABELS[thinkingLevel] ?: thinkingLevel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.secondaryText,
+                        )
+                    }
+                    val trackShape = RoundedCornerShape(11.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            .clip(trackShape)
+                            .background(palette.cardAlt.copy(alpha = if (segDark) 0.85f else 0.90f))
+                            .border(0.65.dp, palette.separator.copy(alpha = 0.45f), trackShape)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         for (level in thinkingLevels) {
-                            FilterChip(
-                                selected = level == thinkingLevel,
-                                onClick = { onSelectThinking(level) },
-                                label = { Text(THINKING_LABELS[level] ?: level) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = palette.accentSoft,
-                                    selectedLabelColor = palette.accent,
-                                ),
-                            )
+                            val selected = level == thinkingLevel
+                            val itemShape = RoundedCornerShape(8.dp)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .springPress(0.95f)
+                                    .clip(itemShape)
+                                    .background(
+                                        if (selected) palette.card else Color.Transparent,
+                                    )
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(
+                                                0.65.dp,
+                                                palette.separator.copy(alpha = if (segDark) 0.65f else 0.55f),
+                                                itemShape,
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectThinking(level)
+                                    }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = THINKING_LABELS[level] ?: level,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected) palette.foreground else palette.mutedText,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -3316,7 +3115,183 @@ private fun ContextUsageRingPill(
     }
 }
 
-internal fun formatCompactComposerModelLabel(cleanTitle: String): String {
+/**
+ * 贴合输入框顶边的双层附件与快捷动作抽屉（替代偏左浮空长列表）：
+ * 顶部 4 格媒体瓷砖（图片 / PDF / 音视频 / 文件）+ 底部横向快捷胶囊（@ 文件 / 指令 / 网页 / 草稿箱），
+ * 底部预留 14dp 藏入输入框圆角后，与 ComposerAttachedSurfaceHost 无缝咬合。
+ */
+@Composable
+private fun ComposerAttachmentDrawer(
+    hasText: Boolean,
+    stashedDraftCount: Int,
+    onPickImage: () -> Unit,
+    onPickPdf: () -> Unit,
+    onPickMedia: () -> Unit,
+    onPickFile: () -> Unit,
+    onInsertAt: () -> Unit,
+    onInsertSlash: () -> Unit,
+    onOpenWebParse: (() -> Unit)?,
+    onStashDraft: (() -> Unit)?,
+    onOpenStashSheet: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val isY2k = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+    val surfaceColor = if (dark) palette.card.copy(alpha = 0.96f) else palette.card.copy(alpha = 0.98f)
+    val borderColor = if (isY2k) {
+        palette.accent.copy(alpha = if (dark) 0.45f else 0.36f)
+    } else {
+        palette.separator.copy(alpha = if (dark) 0.48f else 0.56f)
+    }
+    val tileShape = RoundedCornerShape(12.dp)
+    val tileBg = palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.72f)
+    val tileBorder = palette.separator.copy(alpha = if (dark) 0.36f else 0.44f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(shape)
+            .background(surfaceColor)
+            .border(0.75.dp, borderColor, shape)
+            .padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = if (isY2k) "QUICK_ADD · 附件与工具" else "添加附件与快捷动作",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = palette.mutedText,
+            )
+            Text(
+                text = "收起",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = palette.mutedText,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDismiss()
+                    }
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+
+        // Row 1: 4 equal-width optical media tiles
+        val mediaTiles = listOf(
+            Triple(R.drawable.ic_kc_img_gallery, "图片", onPickImage),
+            Triple(R.drawable.ic_kc_doc_pdf, "PDF", onPickPdf),
+            Triple(R.drawable.ic_kc_video_reel, "音视频", onPickMedia),
+            Triple(R.drawable.ic_kc_file_code, "文件", onPickFile),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            mediaTiles.forEach { (iconRes, label, onTap) ->
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .springPress(0.94f)
+                        .clip(tileShape)
+                        .background(tileBg)
+                        .border(0.65.dp, tileBorder, tileShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onTap()
+                        }
+                        .padding(vertical = 9.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    KcIcon(
+                        resId = iconRes,
+                        size = 18.dp,
+                        tint = if (isY2k) palette.accent else palette.foreground,
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // Row 2: Compact horizontal quick-action pills
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            @Composable
+            fun QuickActionPill(iconRes: Int, label: String, accentTint: Boolean = false, onClick: () -> Unit) {
+                Row(
+                    modifier = Modifier
+                        .springPress(0.95f)
+                        .clip(CircleShape)
+                        .background(tileBg)
+                        .border(0.65.dp, tileBorder, CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onClick()
+                        }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    KcIcon(
+                        resId = iconRes,
+                        size = 13.dp,
+                        tint = if (accentTint) palette.accent else palette.mutedText,
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            QuickActionPill(R.drawable.ic_kc_at, "@ 文件", onClick = onInsertAt)
+            QuickActionPill(R.drawable.ic_kc_slash_cmd, "/ 指令", onClick = onInsertSlash)
+            if (onOpenWebParse != null) {
+                QuickActionPill(R.drawable.ic_kc_globe, "解析网页", onClick = onOpenWebParse)
+            }
+            if (onStashDraft != null && hasText) {
+                QuickActionPill(R.drawable.ic_kc_draft_stash, "暂存草稿", accentTint = true, onClick = onStashDraft)
+            }
+            if (onOpenStashSheet != null) {
+                val stashLabel = if (stashedDraftCount > 0) "草稿箱 ($stashedDraftCount)" else "草稿箱"
+                QuickActionPill(R.drawable.ic_kc_draft_stash, stashLabel, accentTint = stashedDraftCount > 0, onClick = onOpenStashSheet)
+            }
+        }
+    }
+}
+
+internal fun formatCompactComposerModelLabel(cleanTitle: String, maxLen: Int = 18): String {
     val trimmed = cleanTitle.trim()
     if (trimmed.isEmpty()) return "模型"
     return trimmed
@@ -3324,7 +3299,7 @@ internal fun formatCompactComposerModelLabel(cleanTitle: String): String {
         .removePrefix("anthropic/")
         .removePrefix("openai/")
         .removePrefix("models/")
-        .let { if (it.length > 18) it.take(17).trimEnd() + "…" else it }
+        .let { if (it.length > maxLen) it.take((maxLen - 1).coerceAtLeast(1)).trimEnd() + "…" else it }
 }
 
 fun formatCleanModelName(name: String?, id: String?): String {

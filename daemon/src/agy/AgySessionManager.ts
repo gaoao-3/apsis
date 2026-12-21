@@ -3873,7 +3873,21 @@ export class AgySessionManager {
 
       let sysText: string;
       if (mode === "native") {
-        sysText = "上下文已压缩（Antigravity 原生历史压缩，下轮自动恢复）";
+        const prevStats = this.db.getContextStats(threadId);
+        const resetStats = {
+          ...prevStats,
+          contextTokens: 0,
+          contextPercent: 0,
+        };
+        this.db.setContextStats(threadId, resetStats);
+        this.bus.broadcastThread(threadId, {
+          type: "context.updated",
+          payload: { threadId, contextStats: resetStats },
+        });
+        sysText =
+          prevStats.contextTokens > 0
+            ? `上下文已压缩（压缩前 ${prevStats.contextTokens.toLocaleString()} tokens，Antigravity 原生历史压缩）`
+            : "上下文已压缩（Antigravity 原生历史压缩，下轮自动恢复）";
       } else {
         const seed = options.buildSummarySeed(messages);
         if (!seed) {
@@ -4509,17 +4523,53 @@ export class AgySessionManager {
         return;
       }
       if (rawPhase === "completed" || rawPhase === "done" || rawPhase === "finished" || rawPhase === "succeeded") {
-        const before = typeof update.tokensBefore === "number" ? update.tokensBefore : null;
-        const after = typeof update.tokensAfter === "number" ? update.tokensAfter : null;
+        const prevStats = this.db.getContextStats(managed.threadId);
+        const payloadBefore =
+          typeof update.tokensBefore === "number" && Number.isFinite(update.tokensBefore) && update.tokensBefore > 0
+            ? Math.round(update.tokensBefore)
+            : null;
+        const fallbackBefore =
+          turn && turn.contextUsed > 0
+            ? Math.round(turn.contextUsed)
+            : prevStats.contextTokens > 0
+              ? Math.round(prevStats.contextTokens)
+              : null;
+        const before = payloadBefore ?? fallbackBefore;
+        const after =
+          typeof update.tokensAfter === "number" && Number.isFinite(update.tokensAfter) && update.tokensAfter >= 0
+            ? Math.round(update.tokensAfter)
+            : null;
         const tokenDetail =
           before !== null && after !== null
             ? `（${before.toLocaleString()} → ${after.toLocaleString()} tokens）`
-            : "";
+            : before !== null
+              ? `（压缩前 ${before.toLocaleString()} tokens）`
+              : after !== null
+                ? `（压缩后 ${after.toLocaleString()} tokens）`
+                : "";
         const inlineSummary = Array.isArray(update.summary)
           ? update.summary.map((item) => chunkText(item)).filter(Boolean).join("")
           : chunkText(update.summary);
         const summaryNote = (managed.compactionSummaryBuffer || inlineSummary || "").trim();
         managed.compactionSummaryBuffer = "";
+
+        // 参照 t3code：压缩完成瞬间立刻刷新上下文进度环（有 tokensAfter 用压缩后值，否则归零等待下轮实测），
+        // 同时保留历史累计 Token / 费用与窗口分母。
+        const nextContextTokens = after ?? 0;
+        const nextContextPercent =
+          prevStats.contextWindow > 0
+            ? Math.min(100, Math.round((nextContextTokens / prevStats.contextWindow) * 1000) / 10)
+            : 0;
+        const nextStats = {
+          ...prevStats,
+          contextTokens: nextContextTokens,
+          contextPercent: nextContextPercent,
+        };
+        if (turn) {
+          turn.contextUsed = nextContextTokens;
+        }
+        this.db.setContextStats(managed.threadId, nextStats);
+
         const sysMsg: ThreadMessage = {
           id: crypto.randomUUID(),
           threadId: managed.threadId,
@@ -4535,6 +4585,10 @@ export class AgySessionManager {
         };
         this.db.updateThread(managed.threadId, { isCompacting: false });
         this.db.appendMessage(sysMsg);
+        this.bus.broadcastThread(managed.threadId, {
+          type: "context.updated",
+          payload: { threadId: managed.threadId, contextStats: nextStats },
+        });
         this.bus.broadcastThread(managed.threadId, {
           type: "message.committed",
           payload: { threadId: managed.threadId, message: sysMsg },

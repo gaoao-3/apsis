@@ -683,6 +683,7 @@ fun VoiceTranscribingOrb() {
 fun VoiceMicOrb(
     voiceHandle: VoiceInputHandle,
     modifier: Modifier = Modifier,
+    compactGhost: Boolean = false,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
@@ -705,6 +706,7 @@ fun VoiceMicOrb(
         targetValue = when {
             isCancelling -> palette.danger
             isHoldRecording -> palette.accent
+            compactGhost -> Color.Transparent
             else -> palette.cardAlt.copy(alpha = 0.80f)
         },
         animationSpec = tween(150),
@@ -714,6 +716,7 @@ fun VoiceMicOrb(
         targetValue = when {
             isCancelling -> Color.White
             isHoldRecording -> palette.onAccent
+            compactGhost -> palette.mutedText
             else -> palette.foreground
         },
         animationSpec = tween(150),
@@ -728,6 +731,7 @@ fun VoiceMicOrb(
     val micCorner = if (dslMic != null) dslMic.keyCornerDp.dp else 9.dp
     val micHeight = if (dslMic != null) dslMic.keyHeightDp.dp else 30.dp
     val micShape = when {
+        compactGhost -> CircleShape
         dslMic != null && !isHoldRecording -> RoundedCornerShape(micCorner)
         isBentoMic && !isHoldRecording -> RoundedCornerShape(9.dp)
         isY2kMic && !isHoldRecording -> RoundedCornerShape(13.dp)
@@ -737,7 +741,9 @@ fun VoiceMicOrb(
     Box(
         modifier = modifier
             .then(
-                if (isBentoMic && !isHoldRecording) {
+                if (compactGhost && !isHoldRecording) {
+                    Modifier.size(30.dp)
+                } else if (isBentoMic && !isHoldRecording) {
                     Modifier.size(width = if (dslMic != null && dslMic.keyCornerDp >= 18) micHeight else 34.dp, height = micHeight)
                 } else {
                     Modifier.size(if (isY2kMic) 38.dp else 36.dp)
@@ -749,9 +755,15 @@ fun VoiceMicOrb(
                 scaleY = s
             }
             .clip(micShape)
-            .drawBehind { drawRect(if (isBentoMic && !isHoldRecording && !isCancelling) palette.cardAlt else bgColorState.value) }
+            .drawBehind {
+                drawRect(
+                    if (!compactGhost && isBentoMic && !isHoldRecording && !isCancelling) palette.cardAlt else bgColorState.value,
+                )
+            }
             .then(
-                if (isBentoMic && !isHoldRecording) {
+                if (compactGhost) {
+                    Modifier
+                } else if (isBentoMic && !isHoldRecording) {
                     Modifier.border(1.dp, palette.border, micShape)
                 } else if (isY2kMic) {
                     Modifier.border(

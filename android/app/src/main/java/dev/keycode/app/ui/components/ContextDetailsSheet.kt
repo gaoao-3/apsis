@@ -186,9 +186,9 @@ internal fun evaluatePromptCacheWarmth(
         pillText = pillText,
         headline = if (isWarm) "提示词缓存温热" else "提示词缓存可能已过期",
         detail = if (isWarm) {
-            "${agoText}缓存 · 过期前续聊省约 90% 输入开销"
+            "${agoText}发起请求 · 过期前续聊省约 90% 输入开销"
         } else {
-            "${agoText}回复 · 续聊将重读约 ${fmtTokens(cachedTokens)} tokens"
+            "${agoText}发起请求 · 续聊将重读约 ${fmtTokens(cachedTokens)} tokens"
         },
     )
 }

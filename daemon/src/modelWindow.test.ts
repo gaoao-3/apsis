@@ -6,6 +6,7 @@ import {
   inferKnownModelContextWindow,
   rememberRuntimeContextWindow,
   resolveEffectiveContextWindow,
+  resolvePromptCacheAnchorIso,
 } from "./modelWindow.ts";
 import {
   calibrateContextBreakdown,
@@ -133,4 +134,53 @@ test("normalizeAgyContextBreakdown、calibrateContextBreakdown 与消息估算�
   );
   const sum = estimated.reduce((acc, item) => acc + item.tokens, 0);
   assert.ok(sum >= 19_900 && sum <= 20_100);
+});
+
+test("resolvePromptCacheAnchorIso 优先按请求开始时间或反推最后一步开始时间起算缓存 TTL", () => {
+  const turnStart = Date.parse("2026-12-22T00:00:00.000Z");
+  const finished = Date.parse("2026-12-22T00:03:00.000Z");
+  const reqStart = Date.parse("2026-12-22T00:02:15.000Z");
+
+  // 1. 明确记录了请求发出时刻（如 Pi message_start）时优先使用
+  assert.equal(
+    resolvePromptCacheAnchorIso({
+      requestStartedAtMs: reqStart,
+      turnStartedAtMs: turnStart,
+      finishedAtMs: finished,
+      ttftMs: 5_000,
+      streamingMs: 10_000,
+    }),
+    "2026-12-22T00:02:15.000Z",
+  );
+
+  // 2. 无明确 requestStartedAtMs 时，用 finishedAtMs - ttftMs - streamingMs 反推最后一步请求开始时刻
+  assert.equal(
+    resolvePromptCacheAnchorIso({
+      turnStartedAtMs: turnStart,
+      finishedAtMs: finished,
+      ttftMs: 3_000,
+      streamingMs: 27_000,
+    }),
+    "2026-12-22T00:02:30.000Z",
+  );
+
+  // 3. 反推时刻早于回合开始时钳制到 turnStartedAtMs
+  assert.equal(
+    resolvePromptCacheAnchorIso({
+      turnStartedAtMs: turnStart,
+      finishedAtMs: finished,
+      ttftMs: 120_000,
+      streamingMs: 120_000,
+    }),
+    "2026-12-22T00:00:00.000Z",
+  );
+
+  // 4. 没有任何耗时信息时回落到回合开始时刻，而不是结束时刻
+  assert.equal(
+    resolvePromptCacheAnchorIso({
+      turnStartedAtMs: turnStart,
+      finishedAtMs: finished,
+    }),
+    "2026-12-22T00:00:00.000Z",
+  );
 });

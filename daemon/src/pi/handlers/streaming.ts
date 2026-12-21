@@ -8,7 +8,9 @@ export function handleMessageStart(
 ): void {
   const msg = (ev.message as Record<string, unknown> | undefined) ?? {};
   if (msg.role !== "assistant") return;
-  ensureActiveTurn(managed);
+  const turn = ensureActiveTurn(managed);
+  // 每次新的 LLM 请求发出时刷新缓存 TTL 起算点（对齐 t3code）
+  turn.lastRequestStartedAt = Date.now();
   rt.scheduleStreamFlush(managed);
 }
 

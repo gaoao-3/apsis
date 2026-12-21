@@ -113,6 +113,7 @@ import {
 import {
   defaultPromptCacheTtlMs,
   resolveEffectiveContextWindow,
+  resolvePromptCacheAnchorIso,
 } from "../modelWindow.ts";
 import { inspectProcessTree } from "../processTree.ts";
 import { prepareCommandForSpawn } from "../platform.ts";
@@ -246,6 +247,8 @@ interface ActiveTurn {
   /** 缓存工具首次出现时的原始元数据，供 `session/request_permission` 按 toolCallId 补齐省略字段。 */
   toolRawMeta?: Map<string, AcpToolCall>;
   readonly startedAt: number;
+  /** 最近一次 prompt/steer 请求发出的时间戳（用于按请求开始时刻计算缓存 TTL）。 */
+  lastRequestStartedAt?: number;
   usage: ThreadMessage["usage"];
   /** session/prompt 已返回但后台工具尚未结束时，先保存结果并继续等工具。 */
   promptCompleted: boolean;
@@ -3532,6 +3535,7 @@ export class AgySessionManager {
       promptSessionId,
       managed.profileDir ?? null,
     );
+    const startedAt = Date.now();
     const turn: ActiveTurn = {
       messageId: crypto.randomUUID(),
       text: "",
@@ -3539,7 +3543,8 @@ export class AgySessionManager {
       toolCalls: new Map(),
       toolStartedAt: new Map(),
       editPatches: new Map(),
-      startedAt: Date.now(),
+      startedAt,
+      lastRequestStartedAt: startedAt,
       usage: null,
       promptCompleted: false,
       promptUsage: null,
@@ -3567,6 +3572,7 @@ export class AgySessionManager {
     if (turn.text.length > 0) turn.needsParagraphBreak = true;
     if (turn.thinking.length > 0) turn.needsThinkingBreak = true;
     turn.promptSeq = (turn.promptSeq ?? 1) + 1;
+    turn.lastRequestStartedAt = Date.now();
     managed.lastActivityAt = Date.now();
     if (managed.pendingPermissions.size === 0 && managed.pendingElicitations.size === 0) {
       this.db.updateThread(managed.threadId, { status: "running", lastError: null });
@@ -4922,7 +4928,13 @@ export class AgySessionManager {
         }
       : turn.usage;
 
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const cacheAnchorIso = resolvePromptCacheAnchorIso({
+      requestStartedAtMs: turn.lastRequestStartedAt,
+      turnStartedAtMs: turn.startedAt,
+      finishedAtMs: nowMs,
+    });
     const prevStatsBeforeTurn = this.db.getContextStats(managed.threadId);
     const isUsageReport = isAgyAcpUsageMarkdown(text);
     const calibratedText = isUsageReport
@@ -5017,7 +5029,7 @@ export class AgySessionManager {
             ? Math.round((totalCachedTokens / (totalInputTokens + totalCachedTokens)) * 1000) / 10
             : 0,
         totalCostUsd: prevStatsBeforeTurn.totalCostUsd + (usageRecord?.costUsd ?? 0),
-        lastRequestAt: nowIso,
+        lastRequestAt: cacheAnchorIso,
         cacheTtlMs: defaultPromptCacheTtlMs("agy", managed.modelId),
       };
       this.db.setContextStats(managed.threadId, nextStats);
@@ -5039,6 +5051,8 @@ export class AgySessionManager {
         turn.contextUsed,
         turn.contextWindow,
         nowIso,
+        turn.startedAt,
+        turn.lastRequestStartedAt ?? turn.startedAt,
       );
     }
 
@@ -5065,6 +5079,8 @@ export class AgySessionManager {
     turnContextUsed: number,
     turnContextWindow: number,
     finishedAtIso: string,
+    turnStartedAtMs?: number,
+    lastRequestStartedAtMs?: number,
   ): Promise<void> {
     const sessionId = managed.sessionId;
     if (!sessionId) return;
@@ -5169,6 +5185,17 @@ export class AgySessionManager {
     const turnDenom = inputTokens + cachedTokens;
     const cumDenom = totalInputTokens + totalCachedTokens;
 
+    const finishedAtMs = Date.parse(finishedAtIso);
+    const hasStepTiming =
+      (telemetry.ttftMs !== null && telemetry.ttftMs > 0) ||
+      (telemetry.streamingMs !== null && telemetry.streamingMs > 0);
+    const cacheAnchorIso = resolvePromptCacheAnchorIso({
+      requestStartedAtMs: hasStepTiming ? null : (lastRequestStartedAtMs ?? null),
+      turnStartedAtMs,
+      finishedAtMs: Number.isFinite(finishedAtMs) ? finishedAtMs : Date.now(),
+      ttftMs: telemetry.ttftMs,
+      streamingMs: telemetry.streamingMs,
+    });
     const enrichedStats = {
       ...latest,
       contextTokens,
@@ -5186,7 +5213,7 @@ export class AgySessionManager {
       totalOutputTokens,
       totalThinkingTokens,
       cumulativeCacheHitRate: cumDenom > 0 ? Math.round((totalCachedTokens / cumDenom) * 1000) / 10 : 0,
-      lastRequestAt: finishedAtIso,
+      lastRequestAt: cacheAnchorIso,
       cacheTtlMs: defaultPromptCacheTtlMs("agy", managed.modelId ?? telemetry.model),
       lastTurnSpeedTps: telemetry.speedTps,
       lastTurnTtftMs: telemetry.ttftMs,

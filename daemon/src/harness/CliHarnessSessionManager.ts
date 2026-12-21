@@ -12,7 +12,11 @@ import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { DaemonConfig } from "../config.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import { computeMessageCostBreakdown } from "../modelPricing.ts";
-import { resolveEffectiveContextWindow } from "../modelWindow.ts";
+import {
+  defaultPromptCacheTtlMs,
+  resolveEffectiveContextWindow,
+  resolvePromptCacheAnchorIso,
+} from "../modelWindow.ts";
 import type { DaemonEventBus } from "../pi/runtime.ts";
 import type {
   AttachmentRef,
@@ -1103,6 +1107,10 @@ export class CliHarnessSessionManager {
       const totalOutput = prevStats.totalOutputTokens + u.outputTokens;
       const turnCacheHit = u.inputTokens > 0 ? Math.min(1, u.cachedTokens / u.inputTokens) : 0;
       const cumCacheHit = totalInput > 0 ? Math.min(1, totalCached / totalInput) : 0;
+      const cacheAnchorIso = resolvePromptCacheAnchorIso({
+        turnStartedAtMs: run.acc.startedAt,
+        finishedAtMs: Date.now(),
+      });
       const nextStats: ContextStats = {
         ...prevStats,
         contextTokens: u.inputTokens,
@@ -1121,7 +1129,8 @@ export class CliHarnessSessionManager {
         totalOutputTokens: totalOutput,
         cumulativeCacheHitRate: cumCacheHit,
         totalCostUsd: prevStats.totalCostUsd + msgUsage.costUsd,
-        lastRequestAt: new Date().toISOString(),
+        lastRequestAt: cacheAnchorIso,
+        cacheTtlMs: defaultPromptCacheTtlMs(run.driver, effectiveModel),
         lastTurnSpeedTps: speedTps,
         lastTurnTtftMs: ttftMs,
       };

@@ -1,5 +1,9 @@
 import { estimateContextBreakdownFromMessages } from "../agy/telemetryReader.ts";
-import { defaultPromptCacheTtlMs, resolveEffectiveContextWindow } from "../modelWindow.ts";
+import {
+  defaultPromptCacheTtlMs,
+  resolveEffectiveContextWindow,
+  resolvePromptCacheAnchorIso,
+} from "../modelWindow.ts";
 import type { ContextStats, ThreadMessage } from "../types.ts";
 import type { PiEventRuntime } from "./runtime.ts";
 import type { ManagedSession } from "./sessionState.ts";
@@ -100,7 +104,11 @@ export function ingestUsage(
         )
       : prev.breakdown;
 
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const anchorIso = resolvePromptCacheAnchorIso({
+    requestStartedAtMs: managed.activeTurn?.lastRequestStartedAt ?? null,
+    finishedAtMs: nowMs,
+  });
   const stats: ContextStats = {
     contextTokens,
     contextWindow,
@@ -119,7 +127,7 @@ export function ingestUsage(
     totalOutputTokens: nextTotalOutput,
     cumulativeCacheHitRate,
     totalCostUsd: Math.round(nextTotalCost * 10_000) / 10_000,
-    lastRequestAt: commitToTotals ? nowIso : (prev.lastRequestAt ?? nowIso),
+    lastRequestAt: commitToTotals ? anchorIso : (prev.lastRequestAt ?? anchorIso),
     cacheTtlMs: defaultPromptCacheTtlMs("pi", summary?.modelId),
     breakdownSource: breakdown && breakdown.length > 0 ? "estimated" : (prev.breakdownSource ?? null),
     breakdown: breakdown ?? prev.breakdown,

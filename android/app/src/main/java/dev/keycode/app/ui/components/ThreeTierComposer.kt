@@ -600,10 +600,15 @@ fun ThreeTierComposer(
         )
 
         // THE LIQUID GLASS COMPOSER (V1 Integrated Telemetry Header + Input + Action Rail, skeleton-aware)
+        val hasCacheTelemetry =
+            contextStats.turnCachedTokens > 0 ||
+                contextStats.totalCachedTokens > 0 ||
+                contextStats.turnCacheHitRate > 0.0 ||
+                contextStats.cumulativeCacheHitRate > 0.0
         val showTopTelemetryHeader =
             !voiceState.isActive &&
                 dslComp?.headerStyle != dev.keycode.app.ui.theme.DslComposerHeaderStyle.NONE &&
-                (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0)
+                (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0 || hasCacheTelemetry)
         var composerBoundsInWindow by remember { mutableStateOf(IntRect.Zero) }
         val menuHorizontalEdgeMargin = if (composerHorizontalMargin > 12.dp) composerHorizontalMargin else 12.dp
         LaunchedEffect(voiceState.isActive, showSlashAutocomplete, showAtAutocomplete) {
@@ -1845,6 +1850,23 @@ fun ThreeTierComposer(
                 onOpenContextSheet = onOpenContextSheet,
                 bareStrip = true,
             )
+        } else if (!voiceState.isActive && hasCacheTelemetry) {
+            // 非极简主题（Bento / Y2K / 玻璃）：在输入框底部右侧贴合展示带 TTL 细条的缓存命中率微章
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CacheHitRatePill(
+                    contextStats = contextStats,
+                    isBento = isBentoComposer,
+                    isY2k = isY2kWindow,
+                    showStatusText = true,
+                    onClick = onOpenContextSheet,
+                )
+            }
         }
         } // end peek+composer Column
     }
@@ -2543,14 +2565,28 @@ private fun ComposerTopTelemetryHeader(
                 }
             }
 
-            // Right: Context Ring + Token & Percent Telemetry + optional Y2K Window Controls
-            ContextUsageRingPill(
-                contextStats = contextStats,
-                palette = palette,
-                showTokenCount = onOpenAgyQuota != null && !isY2k,
-                isCompacting = isCompacting,
-                onOpenContextSheet = onOpenContextSheet,
-            )
+            // Right: Cache Hit Rate Pill (bareStrip bottom bar) + Context Ring + optional Y2K Window Controls
+            val hasCachePillInStrip = bareStrip && resolveCacheHitPillSpec(contextStats) != null
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (hasCachePillInStrip) {
+                    CacheHitRatePill(
+                        contextStats = contextStats,
+                        showStatusText = false,
+                        onClick = onOpenContextSheet,
+                    )
+                }
+                ContextUsageRingPill(
+                    contextStats = contextStats,
+                    palette = palette,
+                    showTokenCount = onOpenAgyQuota != null && !isY2k,
+                    showWarmCacheDot = !hasCachePillInStrip,
+                    isCompacting = isCompacting,
+                    onOpenContextSheet = onOpenContextSheet,
+                )
+            }
             if (isY2k) {
                 Y2kWindowControlsStrip(dark = dark)
             }
@@ -3087,6 +3123,7 @@ private fun ContextUsageRingPill(
     contextStats: ContextStats,
     palette: dev.keycode.app.ui.theme.KeyCodePalette,
     showTokenCount: Boolean = false,
+    showWarmCacheDot: Boolean = true,
     isCompacting: Boolean = false,
     onOpenContextSheet: () -> Unit,
 ) {
@@ -3207,7 +3244,7 @@ private fun ContextUsageRingPill(
                         )
                     }
                 }
-                if (hasCacheHit) {
+                if (hasCacheHit && showWarmCacheDot) {
                     // 带 1dp 画布隔离环的温热缓存绿点，绝不和圆弧糊在一起
                     Box(
                         modifier = Modifier

@@ -217,3 +217,64 @@ export function defaultPromptCacheTtlMs(
   }
   return 5 * 60_000;
 }
+
+/**
+ * 推导提示词缓存 TTL 的起算时间（ISO）：
+ * 对齐 t3code ClaudeAdapterV2：缓存有效期从「请求发出时刻」开始计算，而非回复结束时刻，
+ * 避免长回合（如 2~3 分钟）后倒计时偏乐观。
+ *
+ * 优先级：
+ * 1. 明确记录的最后一次 LLM 请求开始时刻 `requestStartedAtMs`（如 Pi `message_start`）；
+ * 2. 若有回合结束时刻 `finishedAtMs` 与最后一步耗时 `ttftMs + streamingMs`（如 Agy 本地遥测），
+ *    反推最后一次请求发出时刻，并钳制在 `[turnStartedAtMs, finishedAtMs]` 内；
+ * 3. 回落到 `turnStartedAtMs` 或 `finishedAtMs`。
+ */
+export function resolvePromptCacheAnchorIso(input: {
+  readonly requestStartedAtMs?: number | null;
+  readonly turnStartedAtMs?: number | null;
+  readonly finishedAtMs?: number | null;
+  readonly ttftMs?: number | null;
+  readonly streamingMs?: number | null;
+}): string {
+  const finishedMs =
+    typeof input.finishedAtMs === "number" &&
+    Number.isFinite(input.finishedAtMs) &&
+    input.finishedAtMs > 0
+      ? input.finishedAtMs
+      : Date.now();
+  const turnStartMs =
+    typeof input.turnStartedAtMs === "number" &&
+    Number.isFinite(input.turnStartedAtMs) &&
+    input.turnStartedAtMs > 0
+      ? Math.min(input.turnStartedAtMs, finishedMs)
+      : null;
+
+  if (
+    typeof input.requestStartedAtMs === "number" &&
+    Number.isFinite(input.requestStartedAtMs) &&
+    input.requestStartedAtMs > 0
+  ) {
+    return new Date(Math.min(input.requestStartedAtMs, finishedMs)).toISOString();
+  }
+
+  const ttft =
+    typeof input.ttftMs === "number" && Number.isFinite(input.ttftMs) && input.ttftMs > 0
+      ? input.ttftMs
+      : 0;
+  const streaming =
+    typeof input.streamingMs === "number" &&
+    Number.isFinite(input.streamingMs) &&
+    input.streamingMs > 0
+      ? input.streamingMs
+      : 0;
+  if (ttft + streaming > 0) {
+    const inferred = finishedMs - (ttft + streaming);
+    const clamped =
+      turnStartMs !== null
+        ? Math.max(turnStartMs, Math.min(finishedMs, inferred))
+        : Math.min(finishedMs, inferred);
+    return new Date(clamped).toISOString();
+  }
+
+  return new Date(turnStartMs ?? finishedMs).toISOString();
+}

@@ -6,6 +6,8 @@ export interface ActiveTurnState {
   messageId: string;
   text: string;
   thinking: string;
+  /** 最近一次 assistant 请求开始的毫秒时间戳（用于按请求发出时刻计算缓存 TTL）。 */
+  lastRequestStartedAt: number;
   toolCalls: Map<string, ToolCallRecord>;
   toolArgsRaw: Map<string, Record<string, unknown>>;
   lastUsage: {
@@ -38,6 +40,7 @@ export function createActiveTurn(): ActiveTurnState {
     messageId: crypto.randomUUID(),
     text: "",
     thinking: "",
+    lastRequestStartedAt: Date.now(),
     toolCalls: new Map(),
     toolArgsRaw: new Map(),
     lastUsage: null,

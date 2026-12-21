@@ -21,6 +21,9 @@ export interface HostThemePackEntry {
   readonly isDualMode: boolean;
   readonly isPolyglotPng: boolean;
   readonly hasBubbleCrest: boolean;
+  readonly hasLayoutDsl: boolean;
+  readonly hasWatermark: boolean;
+  readonly schemaVersion: number;
   readonly iconCount: number;
   readonly atmosphere: string;
   readonly paletteSwatches: readonly string[];
@@ -256,6 +259,19 @@ export function inspectThemeArchiveBuffer(
     Object.keys(darkIcons).length > 0;
 
   const relNames = new Set(entries.map((e) => normalizeEntryRelPath(e.name, rootPrefix)));
+  const hasLayoutDsl = relNames.has("layout.json");
+  const hasWatermark =
+    typeof assets.chatFg === "string" ||
+    typeof darkAssets.chatFg === "string" ||
+    relNames.has("chat_fg.png") ||
+    relNames.has("chat_fg.webp") ||
+    relNames.has("dark/chat_fg.png") ||
+    relNames.has("dark/chat_fg.webp");
+  const rawSchemaVersion =
+    typeof raw.schemaVersion === "number" && Number.isFinite(raw.schemaVersion)
+      ? Math.round(raw.schemaVersion)
+      : 3;
+  const schemaVersion = hasLayoutDsl ? Math.max(4, rawSchemaVersion) : rawSchemaVersion;
   const hasBubbleCrest =
     typeof assets.bubbleCrest === "string" ||
     typeof darkAssets.bubbleCrest === "string" ||
@@ -303,6 +319,9 @@ export function inspectThemeArchiveBuffer(
       isDualMode,
       isPolyglotPng: zipOffset > 0,
       hasBubbleCrest,
+      hasLayoutDsl,
+      hasWatermark,
+      schemaVersion,
       iconCount,
       atmosphere,
       paletteSwatches,

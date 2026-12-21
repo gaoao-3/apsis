@@ -56,8 +56,14 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -288,18 +294,37 @@ internal fun ChangedFilesTreeCard(
         flattenTreeRows(treeNodes, dirOverrides, allDirsExpanded)
     }
 
-    val cardBg = if (dark) {
-        palette.cardAlt.copy(alpha = 0.42f)
-    } else {
-        palette.cardAlt.copy(alpha = 0.62f)
+    val activePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val dslAi = activePack?.layoutDsl?.chat?.aiBlock
+    val isBento = activePack?.layoutTokens?.useBentoStudio == true
+    val isHardBezel = isBento ||
+        dslAi?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.HARD_BEZEL ||
+        dslAi?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.DOUBLE_BEZEL
+    val hasThemedSurface = activePack != null
+    val cardCorner = (dslAi?.cornerDp ?: if (isBento) 12 else 12).dp
+    val cardShape = RoundedCornerShape(cardCorner)
+    val cardBg = when {
+        isHardBezel -> palette.card
+        hasThemedSurface -> palette.card.copy(alpha = if (dark) 0.86f else 0.94f)
+        dark -> palette.cardAlt.copy(alpha = 0.42f)
+        else -> palette.cardAlt.copy(alpha = 0.62f)
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(top = 4.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(cardShape)
             .background(cardBg)
+            .then(
+                if (isHardBezel) {
+                    Modifier.border(1.dp, palette.border, cardShape)
+                } else if (hasThemedSurface && dslAi?.surface != dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT) {
+                    Modifier.border(0.65.dp, palette.separator.copy(alpha = 0.45f), cardShape)
+                } else {
+                    Modifier
+                },
+            )
             .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -339,12 +364,15 @@ internal fun ChangedFilesTreeCard(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (hasDirs) {
+                    val treeScheduler = LocalMotionScheduler.current
                     Box(
                         modifier = Modifier
                             .size(26.dp)
+                            .springPress(0.92f)
                             .clip(RoundedCornerShape(7.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                treeScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 260_000_000L)
                                 allDirsExpanded = !allDirsExpanded
                                 dirOverrides.clear()
                             },
@@ -361,6 +389,7 @@ internal fun ChangedFilesTreeCard(
                 if (onOpenCheckpoints != null) {
                     Row(
                         modifier = Modifier
+                            .springPress(0.95f)
                             .clip(RoundedCornerShape(7.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -386,6 +415,7 @@ internal fun ChangedFilesTreeCard(
                 if (onOpenGitDiff != null) {
                     Row(
                         modifier = Modifier
+                            .springPress(0.95f)
                             .clip(RoundedCornerShape(7.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -422,7 +452,8 @@ internal fun ChangedFilesTreeCard(
             when (node) {
                 is TurnFileTreeNode.Directory -> {
                     val isOpen = dirOverrides[node.path] ?: allDirsExpanded
-                    val rot by animateFloatAsState(
+                    val dirScheduler = LocalMotionScheduler.current
+                    val rotState = animateFloatAsState(
                         targetValue = if (isOpen) 90f else 0f,
                         animationSpec = MotionTokens.MicroSpring,
                         label = "dir-chev-${node.path}",
@@ -433,6 +464,7 @@ internal fun ChangedFilesTreeCard(
                             .clip(RoundedCornerShape(7.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                dirScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 240_000_000L)
                                 dirOverrides[node.path] = !isOpen
                             }
                             .padding(start = indentStart, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -445,7 +477,7 @@ internal fun ChangedFilesTreeCard(
                             tint = palette.mutedText.copy(alpha = 0.72f),
                             modifier = Modifier
                                 .size(13.dp)
-                                .graphicsLayer { rotationZ = rot },
+                                .graphicsLayer { rotationZ = rotState.value },
                         )
                         KcIcon(
                             resId = if (isOpen) R.drawable.ic_t3_folder_open else R.drawable.ic_t3_folder,
@@ -707,12 +739,26 @@ internal fun ProposedPlanCard(
     val previewMarkdown = remember(plan.planMarkdown) {
         buildCollapsedPlanPreview(plan.planMarkdown, maxLines = 10)
     }
-    val cardBg = if (dark) {
-        palette.card.copy(alpha = 0.78f)
-    } else {
-        palette.card.copy(alpha = 0.94f)
+    val activePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val dslAi = activePack?.layoutDsl?.chat?.aiBlock
+    val isBento = activePack?.layoutTokens?.useBentoStudio == true
+    val isHardBezel = isBento ||
+        dslAi?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.HARD_BEZEL ||
+        dslAi?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.DOUBLE_BEZEL
+    val isSoftTint = dslAi?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
+    val cardCorner = (dslAi?.cornerDp ?: if (isBento) 12 else 16).dp
+    val cardShape = RoundedCornerShape(cardCorner)
+    val cardBg = when {
+        isHardBezel -> palette.card
+        activePack != null -> palette.card.copy(alpha = if (dark) 0.90f else 0.96f)
+        dark -> palette.card.copy(alpha = 0.78f)
+        else -> palette.card.copy(alpha = 0.94f)
     }
-    val cardBorder = palette.separator.copy(alpha = if (dark) 0.50f else 0.62f)
+    val cardBorder = when {
+        isHardBezel -> palette.border
+        isSoftTint -> Color.Transparent
+        else -> palette.separator.copy(alpha = if (dark) 0.50f else 0.62f)
+    }
     val isCollapsed = plan.canCollapse && !expanded
 
     Column(
@@ -731,9 +777,15 @@ internal fun ProposedPlanCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(cardShape)
                 .background(cardBg)
-                .border(0.75.dp, cardBorder, RoundedCornerShape(16.dp))
+                .then(
+                    if (cardBorder != Color.Transparent) {
+                        Modifier.border(if (isHardBezel) 1.dp else 0.75.dp, cardBorder, cardShape)
+                    } else {
+                        Modifier
+                    },
+                )
                 .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -847,7 +899,13 @@ internal fun ProposedPlanCard(
                 }
             }
 
-            // 内容预览区（折叠时底部柔和渐隐）
+            // 内容预览区（折叠时底部柔和渐隐，展开/收起绘制期渐隐过渡）
+            val planScheduler = LocalMotionScheduler.current
+            val veilAlphaState = animateFloatAsState(
+                targetValue = if (isCollapsed) 1f else 0f,
+                animationSpec = MotionTokens.FadeTween,
+                label = "plan-collapse-veil",
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -859,12 +917,13 @@ internal fun ProposedPlanCard(
                     fontSize = (fontSize.value - 0.5f).coerceAtLeast(13f).sp,
                     onRunCode = onRunCode,
                 )
-                if (isCollapsed) {
+                if (plan.canCollapse) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .height(52.dp)
+                            .graphicsLayer { alpha = veilAlphaState.value }
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(Color.Transparent, cardBg.copy(alpha = 0.96f)),
@@ -887,18 +946,27 @@ internal fun ProposedPlanCard(
                             .border(0.75.dp, cardBorder, CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                planScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 280_000_000L)
                                 expanded = !expanded
                             }
                             .padding(horizontal = 14.dp, vertical = 5.dp),
                     ) {
-                        Text(
-                            text = if (expanded) "收起方案" else "展开完整方案",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = palette.secondaryText,
-                        )
+                        AnimatedContent(
+                            targetState = expanded,
+                            transitionSpec = {
+                                fadeIn(MotionTokens.FadeTween) togetherWith fadeOut(MotionTokens.ExitFadeTween)
+                            },
+                            label = "plan-toggle-label",
+                        ) { isExp ->
+                            Text(
+                                text = if (isExp) "收起方案" else "展开完整方案",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = palette.secondaryText,
+                            )
+                        }
                     }
                 }
             }

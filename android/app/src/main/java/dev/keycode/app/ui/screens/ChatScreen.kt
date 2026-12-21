@@ -124,6 +124,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -342,9 +343,13 @@ fun ChatScreen(
     LaunchedEffect(threadId) {
         store.markThreadVisited(threadId)
     }
-    val hasComposerDraftText = inputText.value.isNotBlank()
-    LaunchedEffect(threadId, hasComposerDraftText) {
-        store.setThreadHasDraft(threadId, hasComposerDraftText)
+    // 严格在 snapshotFlow 中观测草稿非空态，绝不在 ChatScreen 组合期直接读取 inputText.value（避免每敲一字重组全页）
+    LaunchedEffect(threadId) {
+        snapshotFlow { inputText.value.isNotBlank() }
+            .distinctUntilChanged()
+            .collect { hasDraft ->
+                store.setThreadHasDraft(threadId, hasDraft)
+            }
     }
     val pendingCitations = remember(threadId) { mutableStateListOf<PendingCitation>() }
     val addCitationChip: (String) -> Unit = { rawExcerpt ->
@@ -752,12 +757,16 @@ fun ChatScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
-    val imeBottom = WindowInsets.ime.getBottom(density)
+    // 仅订阅布尔态 imeVisible，避免软键盘 120Hz 弹起/收起动画的 30+ 帧里每帧触发整个 ChatScreen 全量重组
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember(imeInsets, density) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
 
     // When keyboard finishes animating up, align the bottom of the conversation above the composer
     // The weighted message viewport physically shrinks with the IME; only re-anchor if already following.
-    LaunchedEffect(imeBottom) {
-        if (imeBottom > 0 && stickToBottom) {
+    LaunchedEffect(imeVisible) {
+        if (imeVisible && stickToBottom) {
             withFrameNanos { }
             alignConversationToBottom()
         }
@@ -931,7 +940,7 @@ fun ChatScreen(
     val animatedFolioTopSafeState = animateDpAsState(
         targetValue = if (!isFolioStage) {
             0.dp
-        } else if (imeBottom > 0) {
+        } else if (imeVisible) {
             10.dp
         } else {
             activeThemePack.effectiveScaledTopSafeDp.dp
@@ -961,12 +970,15 @@ fun ChatScreen(
                 .themePackEnvironmentTouchPassThrough(chatEnvController)
                 .background(palette.canvas),
     ) {
-        // 底层内容区：被 chatBackdrop 捕获，供顶栏与底部输入框实时模糊折射。
+        // 底层内容区：仅在开启实时玻璃模糊时被 chatBackdrop 捕获，半透明模式跳过额外全屏离屏拷贝。
+        val captureChatBackdrop =
+            dev.keycode.app.ui.components.LocalGlassMaterialMode.current !=
+                dev.keycode.app.data.GlassMaterialMode.TRANSLUCENT
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .layerBackdrop(chatBackdrop)
+                    .then(if (captureChatBackdrop) Modifier.layerBackdrop(chatBackdrop) else Modifier)
                     .then(
                         when {
                             chatDslBackdrop != null -> Modifier.dslBackdropCanvas(
@@ -1088,7 +1100,7 @@ fun ChatScreen(
                 dev.keycode.app.ui.components.ThemePackChatWatermarkLayer(
                     spec = chatDslWatermark,
                     activePack = activeThemePack,
-                    imeVisible = imeBottom > 0,
+                    imeVisible = imeVisible,
                     modifier = Modifier.padding(
                         top = if (isInsetChatStage || isFolioStage) 0.dp else topBarHeightDp,
                         bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 0.dp else bottomBarHeightDp,
@@ -1249,6 +1261,33 @@ fun ChatScreen(
                     }
                 }
 
+                // 标准无壁纸模式上方已由 TopChromeEdgeMask 做柔和遮罩，无需为整屏 LazyColumn 开启昂贵的
+                // CompositingStrategy.Offscreen + BlendMode.DstIn 离屏 FBO，显著降低 120Hz 滚动 GPU 带宽。
+                val needsOffscreenTopFade = hasChatPackWallpaper || isFolioStage || isInsetChatStage
+                val stableOnRetryMessage = remember(threadId) {
+                    { messageId: String ->
+                        store.retryLocalMessage(threadId, messageId) { err ->
+                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                val stableOnOpenArtifact = remember { { id: String -> openArtifactId = id } }
+                val stableOnPreviewAttachment = remember { { att: AttachmentRef -> previewingAttachment = att } }
+                val stableOnQuoteText = remember { { md: String -> quoteSourceMarkdown = md } }
+                val stableOnDirectQuote = remember(threadId) { { excerpt: String -> addCitationChip(excerpt) } }
+                val stableOnInsertToInput = remember(threadId) {
+                    { text: String ->
+                        inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
+                    }
+                }
+                val stableOnOpenFilePreview = remember { { target: HostFileLinkTarget -> quickPreviewFile = target } }
+                val stableOnOpenGitDiff = remember(threadId, onOpenGit) { { onOpenGit(threadId) } }
+                val stableOnOpenCheckpoints = remember { { showCheckpointsSheet = true } }
+                val stableOnForkFromMessage = remember { { msgId: String?, preview: String -> forkTarget = msgId to preview } }
+
+                CompositionLocalProvider(
+                    dev.keycode.app.ui.components.LocalLiveSubagentsById provides liveSubagentsById,
+                ) {
                 LazyColumn(
                     state = listState,
                     modifier =
@@ -1258,39 +1297,53 @@ fun ChatScreen(
                                 val r = contentRevealState.value
                                 alpha = r
                                 translationY = (1f - r) * 6.dp.toPx()
-                                compositingStrategy = CompositingStrategy.Offscreen
-                            }
-                            .drawWithContent {
-                                drawContent()
-                                // 顶部渐隐遮罩：画卷承托与圆角内舱在卡顶淡出，可折叠顶篷从底沿平滑淡入防止圆角缝隙漏字
-                                val fadeEndPx = when {
-                                    isFolioStage || isInsetChatStage -> 20.dp.toPx()
-                                    hasCollapsibleCanopy -> (topBarHeightDp + 12.dp).toPx().coerceAtMost(size.height * 0.42f)
-                                    else -> (topBarHeightDp + 14.dp).toPx().coerceAtMost(size.height * 0.34f)
-                                }
-                                val fadeStartPx = when {
-                                    isFolioStage || isInsetChatStage -> 4.dp.toPx()
-                                    hasCollapsibleCanopy -> (topBarHeightDp - 1.dp).coerceAtLeast(0.dp).toPx()
-                                    else -> (topBarHeightDp * 0.56f).toPx().coerceAtMost(fadeEndPx * 0.72f)
-                                }
-                                if (fadeEndPx > 1f) {
-                                    val maxStop = if (hasCollapsibleCanopy) 0.97f else 0.85f
-                                    val stop = (fadeStartPx / fadeEndPx).coerceIn(0f, maxStop)
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            colorStops = arrayOf(
-                                                0f to Color.Transparent,
-                                                stop to Color.Transparent,
-                                                1f to Color.Black,
-                                            ),
-                                            startY = 0f,
-                                            endY = fadeEndPx,
-                                        ),
-                                        size = Size(size.width, fadeEndPx),
-                                        blendMode = BlendMode.DstIn,
-                                    )
+                                if (needsOffscreenTopFade) {
+                                    compositingStrategy = CompositingStrategy.Offscreen
                                 }
                             }
+                            .then(
+                                if (needsOffscreenTopFade) {
+                                    Modifier.drawWithCache {
+                                        val fadeEndPx = when {
+                                            isFolioStage || isInsetChatStage -> 20.dp.toPx()
+                                            hasCollapsibleCanopy -> (topBarHeightDp + 12.dp).toPx().coerceAtMost(size.height * 0.42f)
+                                            else -> (topBarHeightDp + 14.dp).toPx().coerceAtMost(size.height * 0.34f)
+                                        }
+                                        val fadeStartPx = when {
+                                            isFolioStage || isInsetChatStage -> 4.dp.toPx()
+                                            hasCollapsibleCanopy -> (topBarHeightDp - 1.dp).coerceAtLeast(0.dp).toPx()
+                                            else -> (topBarHeightDp * 0.56f).toPx().coerceAtMost(fadeEndPx * 0.72f)
+                                        }
+                                        val maxStop = if (hasCollapsibleCanopy) 0.97f else 0.85f
+                                        val stop = if (fadeEndPx > 1f) (fadeStartPx / fadeEndPx).coerceIn(0f, maxStop) else 0f
+                                        val topFadeBrush = if (fadeEndPx > 1f) {
+                                            Brush.verticalGradient(
+                                                colorStops = arrayOf(
+                                                    0f to Color.Transparent,
+                                                    stop to Color.Transparent,
+                                                    1f to Color.Black,
+                                                ),
+                                                startY = 0f,
+                                                endY = fadeEndPx,
+                                            )
+                                        } else {
+                                            null
+                                        }
+                                        onDrawWithContent {
+                                            drawContent()
+                                            if (topFadeBrush != null) {
+                                                drawRect(
+                                                    brush = topFadeBrush,
+                                                    size = Size(size.width, fadeEndPx),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .then(if (hasCollapsibleCanopy) Modifier.nestedScroll(canopyNestedScroll) else Modifier)
                             .overscroll(rememberOverscrollEffect())
                             .pointerInput(Unit) {
@@ -1396,9 +1449,6 @@ fun ChatScreen(
                             }
                         },
                     ) { item ->
-                        androidx.compose.runtime.CompositionLocalProvider(
-                            dev.keycode.app.ui.components.LocalLiveSubagentsById provides liveSubagentsById,
-                        ) {
                         when (item) {
                             is ChatTimelineItem.UserMessage -> {
                                 MessageItem(
@@ -1410,19 +1460,13 @@ fun ChatScreen(
                                     modelName = thread?.modelId,
                                     driver = currentDriver,
                                     onRunCode = runCodeOnHost,
-                                    onRetryMessage = { messageId ->
-                                        store.retryLocalMessage(threadId, messageId) { err ->
-                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
+                                    onRetryMessage = stableOnRetryMessage,
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
-                                    onOpenArtifact = { id -> openArtifactId = id },
-                                    onPreviewAttachment = { att -> previewingAttachment = att },
-                                    onQuoteText = { md -> quoteSourceMarkdown = md },
-                                    onDirectQuote = { excerpt -> addCitationChip(excerpt) },
-                                    onInsertToInput = { text ->
-                                        inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
-                                    },
+                                    onOpenArtifact = stableOnOpenArtifact,
+                                    onPreviewAttachment = stableOnPreviewAttachment,
+                                    onQuoteText = stableOnQuoteText,
+                                    onDirectQuote = stableOnDirectQuote,
+                                    onInsertToInput = stableOnInsertToInput,
                                 )
                             }
 
@@ -1437,13 +1481,11 @@ fun ChatScreen(
                                     driver = currentDriver,
                                     onRunCode = runCodeOnHost,
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
-                                    onOpenArtifact = { id -> openArtifactId = id },
-                                    onPreviewAttachment = { att -> previewingAttachment = att },
-                                    onQuoteText = { md -> quoteSourceMarkdown = md },
-                                    onDirectQuote = { excerpt -> addCitationChip(excerpt) },
-                                    onInsertToInput = { text ->
-                                        inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
-                                    },
+                                    onOpenArtifact = stableOnOpenArtifact,
+                                    onPreviewAttachment = stableOnPreviewAttachment,
+                                    onQuoteText = stableOnQuoteText,
+                                    onDirectQuote = stableOnDirectQuote,
+                                    onInsertToInput = stableOnInsertToInput,
                                 )
                             }
 
@@ -1458,20 +1500,17 @@ fun ChatScreen(
                                     driver = currentDriver,
                                     onRunCode = runCodeOnHost,
                                     onOpenSubagent = if (isAgyThread) openSubagentSheet else null,
-                                    onOpenArtifact = { id -> openArtifactId = id },
+                                    onOpenArtifact = stableOnOpenArtifact,
                                     workspaceRoot = workspaceCwd,
-                                    onOpenFilePreview = { target -> quickPreviewFile = target },
-                                    onOpenGitDiff = { onOpenGit(threadId) },
-                                    onOpenCheckpoints = { showCheckpointsSheet = true },
-                                    onQuoteText = { md -> quoteSourceMarkdown = md },
-                                    onDirectQuote = { excerpt -> addCitationChip(excerpt) },
-                                    onInsertToInput = { text ->
-                                        inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
-                                    },
-                                    onForkFromMessage = { msgId, preview -> forkTarget = msgId to preview },
+                                    onOpenFilePreview = stableOnOpenFilePreview,
+                                    onOpenGitDiff = stableOnOpenGitDiff,
+                                    onOpenCheckpoints = stableOnOpenCheckpoints,
+                                    onQuoteText = stableOnQuoteText,
+                                    onDirectQuote = stableOnDirectQuote,
+                                    onInsertToInput = stableOnInsertToInput,
+                                    onForkFromMessage = stableOnForkFromMessage,
                                 )
                             }
-                        }
                         }
                     }
 
@@ -1506,6 +1545,7 @@ fun ChatScreen(
                         }
                     }
                 }
+                } // end CompositionLocalProvider(LocalLiveSubagentsById)
             }
             if (isFolioStage) {
                 Box(
@@ -1541,10 +1581,10 @@ fun ChatScreen(
         }
 
         // 上层玻璃悬浮层：消费 chatBackdrop，实现顶栏、回到底部按钮与输入框的实时模糊折射。
-        CompositionLocalProvider(LocalLiquidBackdrop provides chatBackdrop) {
+        CompositionLocalProvider(LocalLiquidBackdrop provides if (captureChatBackdrop) chatBackdrop else null) {
             val chromeDark = palette.canvas.luminance() < 0.18f
             val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
-            val dockMaskBottomInset = if (imeBottom > 0) 0.dp else navBarBottomDp
+            val dockMaskBottomInset = if (imeVisible) 0.dp else navBarBottomDp
 
             // 顶部状态栏 + 单行悬浮顶栏柔和遮罩（主题包壁纸或圆角内舱激活时跳过，防止遮挡圆角边沿）
             if (!hasChatPackWallpaper && !isInsetChatStage) {

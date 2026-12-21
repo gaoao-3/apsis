@@ -158,8 +158,8 @@ fun Modifier.liquidGlass(
                 // 在绘制期读取 GlassMotion.isReduced（零重组）：活跃滚动/转场时降轻模糊并跳过色散 lens
                 val inMotion = GlassMotion.isReduced || fidelity != MotionFidelity.FULL
                 val activeBlurPx = if (inMotion) resolvedBlur.toPx() * 0.72f else resolvedBlur.toPx()
-                // Y2K 亚克力高不透明度下跳过多余 vibrancy 饱和度采样，显著降低 120Hz 滚动帧耗
-                if (!isY2k) {
+                // Y2K 亚克力高不透明度或活跃滚动/转场期间跳过多余 vibrancy 饱和度采样，显著降低 120Hz 滚动帧耗
+                if (!isY2k && !inMotion) {
                     vibrancy()
                 }
                 blur(activeBlurPx)

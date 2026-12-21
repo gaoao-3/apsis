@@ -100,6 +100,7 @@ fun prefetchThemePackAssets(
         pack.modelFor(ThemePackSlot.HOME_BG, isDark = isDark),
         pack.modelFor(ThemePackSlot.CHAT_BG, isDark = isDark),
         pack.modelFor(ThemePackSlot.CHAT_FG, isDark = isDark),
+        pack.modelFor(ThemePackSlot.DRAWER_BG, isDark = isDark),
         pack.modelFor(ThemePackSlot.AI_AVATAR, isDark = isDark),
     ).distinct()
     models.forEach { model ->
@@ -262,7 +263,8 @@ fun ThemePackChatWatermarkLayer(
     val model = activePack.effectiveChatFgModel ?: return
     val request = rememberThemePackImageRequest(model = model, crossfadeMs = 200) ?: return
     val targetAlpha = (if (activePack.isDark) spec.darkAlpha else spec.alpha) * if (imeVisible) 0.42f else 1f
-    val animatedAlpha by androidx.compose.animation.core.animateFloatAsState(
+    // 在绘制阶段读取动画透明度，键盘弹出/收起淡化水印全程 0 重组
+    val animatedAlphaState = androidx.compose.animation.core.animateFloatAsState(
         targetValue = targetAlpha.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 220),
         label = "chat-watermark-alpha",
@@ -284,7 +286,7 @@ fun ThemePackChatWatermarkLayer(
             modifier = Modifier
                 .fillMaxWidth(spec.widthFraction)
                 .graphicsLayer {
-                    alpha = animatedAlpha
+                    alpha = animatedAlphaState.value
                     if (env != null && parallaxPx > 0f) {
                         translationX = -env.gyroX * parallaxPx
                         translationY = -env.gyroY * parallaxPx * 0.65f

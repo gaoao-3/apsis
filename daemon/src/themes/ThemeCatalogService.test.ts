@@ -86,8 +86,10 @@ test("ThemeCatalogService lists, extracts covers, uploads and rejects traversal"
     const darkCover = Buffer.from("RIFF0000WEBPDARK");
     const zipBytes = buildStoredZip({
       "manifest.json": Buffer.from(JSON.stringify(manifest), "utf8"),
+      "layout.json": Buffer.from(JSON.stringify({ schemaVersion: 4, chat: { watermark: { enabled: true } } }), "utf8"),
       "home_bg.webp": lightCover,
       "dark/home_bg.webp": darkCover,
+      "chat_fg.png": Buffer.from("PNGWATERMARK"),
       "bubble_crest.svg": Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"),
     });
 
@@ -97,6 +99,9 @@ test("ThemeCatalogService lists, extracts covers, uploads and rejects traversal"
     assert.equal(uploaded.layoutArchetype, "ORBIT_FLOAT");
     assert.equal(uploaded.isDualMode, true);
     assert.equal(uploaded.hasBubbleCrest, true);
+    assert.equal(uploaded.hasLayoutDsl, true);
+    assert.equal(uploaded.hasWatermark, true);
+    assert.equal(uploaded.schemaVersion, 4);
     assert.equal(uploaded.iconCount, 2);
     assert.equal(uploaded.isPolyglotPng, false);
     assert.deepEqual(uploaded.paletteSwatches, ["#F7F5FC", "#7C6DF2", "#6B7AF2"]);

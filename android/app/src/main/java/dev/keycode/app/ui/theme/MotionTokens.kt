@@ -7,6 +7,7 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 
@@ -133,6 +134,12 @@ object MotionTokens {
     )
 
     val FadeTween = tween<Float>(
+        durationMillis = 160,
+        easing = ColorOsLuminousEasing,
+    )
+
+    /** 颜色柔和过渡曲线（分段滑块文本、色板圆点与激活态描边专用）。 */
+    val ColorFadeTween = tween<Color>(
         durationMillis = 160,
         easing = ColorOsLuminousEasing,
     )

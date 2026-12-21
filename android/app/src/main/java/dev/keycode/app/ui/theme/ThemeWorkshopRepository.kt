@@ -40,6 +40,9 @@ data class WorkshopThemeItem(
     val isDualMode: Boolean = false,
     val isPolyglotPng: Boolean = false,
     val hasBubbleCrest: Boolean = false,
+    val hasLayoutDsl: Boolean = false,
+    val hasWatermark: Boolean = false,
+    val schemaVersion: Int = 3,
     val iconCount: Int = 0,
     val paletteSwatches: List<Long> = emptyList(),
     val darkPaletteSwatches: List<Long> = emptyList(),
@@ -298,6 +301,9 @@ object ThemeWorkshopRepository {
             isDualMode = (obj["isDualMode"] as? JsonPrimitive)?.booleanOrNull ?: false,
             isPolyglotPng = (obj["isPolyglotPng"] as? JsonPrimitive)?.booleanOrNull ?: false,
             hasBubbleCrest = (obj["hasBubbleCrest"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            hasLayoutDsl = (obj["hasLayoutDsl"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            hasWatermark = (obj["hasWatermark"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            schemaVersion = (obj["schemaVersion"] as? JsonPrimitive)?.intOrNull ?: 3,
             iconCount = (obj["iconCount"] as? JsonPrimitive)?.intOrNull ?: 0,
             paletteSwatches = parseSwatches(obj["paletteSwatches"] ?: obj["colors"]),
             darkPaletteSwatches = parseSwatches(obj["darkPaletteSwatches"]),
@@ -311,5 +317,13 @@ object ThemeWorkshopRepository {
             sourceLabel = sourceLabel,
             requiresHostAuth = requiresHostAuth,
         )
+    }
+
+    /** 判断远端主题包更新时间是否显著新于手机端本地已安装副本（>3s 视为有新版可一键更新）。 */
+    fun isRemoteThemeNewer(remoteUpdatedAtIso: String, localInstalledAtMillis: Long): Boolean {
+        if (remoteUpdatedAtIso.isBlank() || localInstalledAtMillis <= 0L) return false
+        val remoteMillis = runCatching { java.time.Instant.parse(remoteUpdatedAtIso.trim()).toEpochMilli() }.getOrNull()
+            ?: return false
+        return remoteMillis > localInstalledAtMillis + 3_000L
     }
 }

@@ -93,6 +93,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -101,6 +102,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,7 +120,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -193,7 +197,26 @@ import dev.keycode.app.ui.components.ThemePackIconOrFallback
 import dev.keycode.app.ui.components.themePackEnvironmentTouchPassThrough
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import dev.keycode.app.ui.theme.ThemePackIconSlot
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+@Immutable
+private data class MainShellUiSlice(
+    val projects: List<ProjectRecord>,
+    val threads: List<ThreadSummary>,
+    val archivedThreads: List<ThreadSummary>,
+    val collapsedProjects: Set<String>,
+    val connectionState: ConnectionState,
+    val connectionError: String?,
+    val hostname: String,
+    val homeDir: String,
+    val latencyMs: Long?,
+    val pendingShellThreadId: String?,
+    val pendingOpenNewSession: Boolean,
+    val unseenCompletedThreadIds: Set<String>,
+    val unsentDraftThreadIds: Set<String>,
+)
 
 @Composable
 fun MainShellScreen(
@@ -209,11 +232,59 @@ fun MainShellScreen(
     onNavigateToWorktrees: () -> Unit,
     onOpenGitWorktrees: ((String) -> Unit)? = null,
 ) {
-    val state by store.state.collectAsState()
+    // 仅订阅主壳层与侧边栏需要的最小切片，彻底隔离流式输出（activeThreadDetail）对侧边栏与外框的高频重组
+    val shellSliceFlow = remember(store) {
+        store.state
+            .map { s ->
+                MainShellUiSlice(
+                    projects = s.projects,
+                    threads = s.threads,
+                    archivedThreads = s.archivedThreads,
+                    collapsedProjects = s.preferences.collapsedProjects,
+                    connectionState = s.connectionState,
+                    connectionError = s.connectionError,
+                    hostname = s.hostname.ifBlank { s.preferences.credentials?.hostname ?: "开发主机" },
+                    homeDir = s.homeDir,
+                    latencyMs = s.latencyMs,
+                    pendingShellThreadId = s.pendingShellThreadId,
+                    pendingOpenNewSession = s.pendingOpenNewSession,
+                    unseenCompletedThreadIds = s.unseenCompletedThreadIds,
+                    unsentDraftThreadIds = s.unsentDraftThreadIds,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialShellSlice = remember(store) {
+        val s = store.state.value
+        MainShellUiSlice(
+            projects = s.projects,
+            threads = s.threads,
+            archivedThreads = s.archivedThreads,
+            collapsedProjects = s.preferences.collapsedProjects,
+            connectionState = s.connectionState,
+            connectionError = s.connectionError,
+            hostname = s.hostname.ifBlank { s.preferences.credentials?.hostname ?: "开发主机" },
+            homeDir = s.homeDir,
+            latencyMs = s.latencyMs,
+            pendingShellThreadId = s.pendingShellThreadId,
+            pendingOpenNewSession = s.pendingOpenNewSession,
+            unseenCompletedThreadIds = s.unseenCompletedThreadIds,
+            unsentDraftThreadIds = s.unsentDraftThreadIds,
+        )
+    }
+    val state by shellSliceFlow.collectAsState(initial = initialShellSlice)
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val dismissKeyboard: () -> Unit = remember(focusManager, keyboardController) {
+        {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var activeThreadId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -263,6 +334,36 @@ fun MainShellScreen(
         }
     }
 
+    // 抽屉打开（无论是点菜单按钮还是左边缘手势滑出）或关闭切换瞬间，立刻清除焦点并收起软键盘；
+    // 仅在状态跃迁边沿触发，保证侧边栏完全打开后仍可正常点击搜索框输入。
+    LaunchedEffect(drawerState, dismissKeyboard) {
+        var closedBaselineOffset = Float.NaN
+        var wasDrawerEngaged = drawerState.currentValue == DrawerValue.Open
+        snapshotFlow {
+            val offset = drawerState.currentOffset
+            val cur = drawerState.currentValue
+            val target = drawerState.targetValue
+            if (cur == DrawerValue.Closed && !drawerState.isAnimationRunning && !offset.isNaN()) {
+                if (closedBaselineOffset.isNaN() || offset < closedBaselineOffset) {
+                    closedBaselineOffset = offset
+                }
+            }
+            val draggedRightFromClosed =
+                cur == DrawerValue.Closed &&
+                    !offset.isNaN() &&
+                    !closedBaselineOffset.isNaN() &&
+                    offset > closedBaselineOffset + 12f
+            cur == DrawerValue.Open || target == DrawerValue.Open || draggedRightFromClosed
+        }
+            .distinctUntilChanged()
+            .collect { engaged ->
+                if (engaged != wasDrawerEngaged) {
+                    wasDrawerEngaged = engaged
+                    dismissKeyboard()
+                }
+            }
+    }
+
     // 抽屉滑动动画期间拉高 120Hz 帧率预算并暂停 lens 折射，保持锁帧跟手
     val motionScheduler = LocalMotionScheduler.current
     DisposableEffect(drawerState.isAnimationRunning) {
@@ -300,9 +401,11 @@ fun MainShellScreen(
 
     // 分层返回处理（抽屉打开 -> 关闭抽屉；会话中 -> 返回主页；主页 -> 2 秒内再滑一次退出）
     BackHandler(enabled = drawerState.isOpen) {
+        dismissKeyboard()
         scope.launch { drawerState.close() }
     }
     BackHandler(enabled = !drawerState.isOpen && activeThreadId != null) {
+        dismissKeyboard()
         lastVisitedThreadId = activeThreadId
         activeThreadId = null
         allowHomeExit = false
@@ -350,21 +453,25 @@ fun MainShellScreen(
                 projects = state.projects,
                 threads = state.threads,
                 archivedThreads = state.archivedThreads,
-                collapsedProjects = state.preferences.collapsedProjects,
+                collapsedProjects = state.collapsedProjects,
+                unseenCompletedThreadIds = state.unseenCompletedThreadIds,
+                unsentDraftThreadIds = state.unsentDraftThreadIds,
                 activeThreadId = activeThreadId,
                 searchQuery = searchQuery,
                 onSearchChange = { searchQuery = it },
                 connectionState = state.connectionState,
-                hostname = state.hostname.ifBlank { state.preferences.credentials?.hostname ?: "开发主机" },
+                hostname = state.hostname,
                 latencyMs = state.latencyMs,
                 attentionCount = attentionCount,
                 onSelectThread = { tid ->
+                    dismissKeyboard()
                     activeThreadId = tid
                     lastVisitedThreadId = tid
                     allowHomeExit = false
                     scope.launch { drawerState.close() }
                 },
                 onStartNewChat = {
+                    dismissKeyboard()
                     if (activeThreadId != null) {
                         lastVisitedThreadId = activeThreadId
                     }
@@ -485,8 +592,12 @@ fun MainShellScreen(
                                 scope.launch { store.openThread(newId) }
                             },
                             isDrawerRoot = true,
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenDrawer = {
+                                dismissKeyboard()
+                                scope.launch { drawerState.open() }
+                            },
                             onReturnHome = {
+                                dismissKeyboard()
                                 lastVisitedThreadId = activeThreadId
                                 activeThreadId = null
                                 allowHomeExit = false
@@ -504,7 +615,10 @@ fun MainShellScreen(
                         connectionError = state.connectionError,
                         latencyMs = state.latencyMs,
                         attentionCount = attentionCount + runningCount,
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenDrawer = {
+                            dismissKeyboard()
+                            scope.launch { drawerState.open() }
+                        },
                         onOpenHost = onOpenHost,
                         onOpenUsage = onOpenUsage,
                         onOpenNewThreadSheet = { pid ->
@@ -688,6 +802,8 @@ private fun GeminiFloatingDrawerContent(
     threads: List<ThreadSummary>,
     archivedThreads: List<ThreadSummary>,
     collapsedProjects: Set<String>,
+    unseenCompletedThreadIds: Set<String>,
+    unsentDraftThreadIds: Set<String>,
     activeThreadId: String?,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
@@ -876,7 +992,6 @@ private fun GeminiFloatingDrawerContent(
             } else if (isRailDrawer && hasDrawerPackWallpaper) {
                 Spacer(Modifier.height(48.dp))
             }
-            val drawerStoreState by store.state.collectAsState()
             var lastArchivedUndo by remember { mutableStateOf<Pair<String, String>?>(null) }
             LaunchedEffect(lastArchivedUndo) {
                 if (lastArchivedUndo != null) {
@@ -1304,8 +1419,8 @@ private fun GeminiFloatingDrawerContent(
                                             DrawerThreadRow(
                                                 thread = thread,
                                                 selected = thread.id == activeThreadId,
-                                                hasUnseenCompletion = thread.id in drawerStoreState.unseenCompletedThreadIds,
-                                                hasUnsentDraft = thread.id in drawerStoreState.unsentDraftThreadIds,
+                                                hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
+                                                hasUnsentDraft = thread.id in unsentDraftThreadIds,
                                                 isBentoStyle = useCardedDrawerThreads,
                                                 onClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1359,8 +1474,8 @@ private fun GeminiFloatingDrawerContent(
                                 DrawerThreadRow(
                                     thread = thread,
                                     selected = thread.id == activeThreadId,
-                                    hasUnseenCompletion = thread.id in drawerStoreState.unseenCompletedThreadIds,
-                                    hasUnsentDraft = thread.id in drawerStoreState.unsentDraftThreadIds,
+                                    hasUnseenCompletion = thread.id in unseenCompletedThreadIds,
+                                    hasUnsentDraft = thread.id in unsentDraftThreadIds,
                                     isBentoStyle = useCardedDrawerThreads,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1535,8 +1650,8 @@ private fun GeminiFloatingDrawerContent(
                 // 原地无弹窗撤销归档灰字条（对齐 t3code SidebarThreadUndoNotice）
                 AnimatedVisibility(
                     visible = lastArchivedUndo != null,
-                    enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
-                    exit = shrinkVertically(animationSpec = tween(140)) + fadeOut(tween(110)),
+                    enter = expandVertically(animationSpec = MotionTokens.TreeNodeSpring) + fadeIn(MotionTokens.FadeTween),
+                    exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
                 ) {
                     val undoPair = lastArchivedUndo
                     if (undoPair != null) {

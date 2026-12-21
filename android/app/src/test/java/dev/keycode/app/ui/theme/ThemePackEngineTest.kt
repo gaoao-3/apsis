@@ -1156,4 +1156,49 @@ class ThemePackEngineTest {
         assertEquals("BENTO_STUDIO", roundTripped.layoutArchetype)
         assertEquals(ThemePackLayoutArchetype.BENTO_STUDIO, roundTripped.resolvedLayout)
     }
+
+    @Test
+    fun workshopShelfParsesV4FieldsAndDetectsRemoteUpdates() {
+        val raw = """
+            {
+              "dir": "/home/hina/.keycode/themes",
+              "themes": [
+                {
+                  "id": "demo-v4-pack",
+                  "fileName": "demo-v4-pack.apsis-theme.zip",
+                  "name": "千夏 · v4 骨架",
+                  "author": "Hina",
+                  "layoutArchetype": "BENTO_STUDIO",
+                  "isDualMode": true,
+                  "hasLayoutDsl": true,
+                  "hasWatermark": true,
+                  "schemaVersion": 4,
+                  "iconCount": 12,
+                  "updatedAt": "2026-12-21T10:00:10.000Z",
+                  "coverUrl": "/api/themes/demo-v4-pack.apsis-theme.zip/cover",
+                  "darkCoverUrl": "/api/themes/demo-v4-pack.apsis-theme.zip/cover?mode=dark",
+                  "downloadUrl": "/api/themes/demo-v4-pack.apsis-theme.zip/download"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val shelf = ThemeWorkshopRepository.parseHostThemeShelfJson(raw, baseUrl = "http://127.0.0.1:3888")
+        assertEquals(1, shelf.themes.size)
+        val item = shelf.themes.first()
+        assertEquals("demo-v4-pack", item.id)
+        assertTrue(item.isDualMode)
+        assertTrue(item.hasLayoutDsl)
+        assertTrue(item.hasWatermark)
+        assertEquals(4, item.schemaVersion)
+        assertEquals(12, item.iconCount)
+        assertEquals("http://127.0.0.1:3888/api/themes/demo-v4-pack.apsis-theme.zip/cover?mode=dark", item.darkCoverUrl)
+
+        val remoteMs = java.time.Instant.parse("2026-12-21T10:00:10.000Z").toEpochMilli()
+        assertTrue(ThemeWorkshopRepository.isRemoteThemeNewer(item.updatedAt, remoteMs - 10_000L))
+        assertFalse(ThemeWorkshopRepository.isRemoteThemeNewer(item.updatedAt, remoteMs - 1_000L))
+        assertFalse(ThemeWorkshopRepository.isRemoteThemeNewer(item.updatedAt, remoteMs + 5_000L))
+        assertFalse(ThemeWorkshopRepository.isRemoteThemeNewer("", remoteMs - 10_000L))
+        assertFalse(ThemeWorkshopRepository.isRemoteThemeNewer(item.updatedAt, 0L))
+    }
 }

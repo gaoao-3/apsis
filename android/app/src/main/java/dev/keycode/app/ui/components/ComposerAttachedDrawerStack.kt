@@ -64,6 +64,8 @@ import dev.keycode.app.data.OfflineOutboxItem
 import dev.keycode.app.data.QueuedMessageItem
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
 import dev.keycode.app.ui.theme.MotionTokens
 
 /**
@@ -169,23 +171,46 @@ fun ComposerAttachedDrawerStack(
 
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
+    val activePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val dslComp = activePack?.layoutDsl?.chat?.composer
+    val isBento = activePack?.layoutTokens?.useBentoStudio == true
+    val isY2k = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
+    val isSoftTint = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
     val tone = remember(ordered) { resolveComposerDrawerStackTone(ordered) }
-    val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+    val topCornerDp = when {
+        dslComp != null -> dslComp.cornerDp.coerceIn(10, 22).dp
+        isBento -> 12.dp
+        isY2k -> 16.dp
+        else -> 16.dp
+    }
+    val shape = RoundedCornerShape(topStart = topCornerDp, topEnd = topCornerDp, bottomStart = 0.dp, bottomEnd = 0.dp)
 
-    val baseSurface = if (dark) {
-        palette.card.copy(alpha = 0.94f)
-    } else {
-        palette.card.copy(alpha = 0.96f)
+    val baseSurface = when {
+        isSoftTint && !dark -> palette.cardAlt.copy(alpha = 0.96f)
+        isBento -> palette.card
+        dark -> palette.card.copy(alpha = 0.94f)
+        else -> palette.card.copy(alpha = 0.96f)
     }
     val tintColor = when (tone) {
         ComposerDrawerTone.DANGER -> palette.danger.copy(alpha = if (dark) 0.09f else 0.06f)
         ComposerDrawerTone.WARNING -> palette.warning.copy(alpha = if (dark) 0.08f else 0.06f)
         ComposerDrawerTone.DEFAULT -> Color.Transparent
     }
+    val borderWidthDp = when {
+        isBento || dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.HARD_BEZEL ||
+            dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.DOUBLE_BEZEL -> 1.15.dp
+        isSoftTint -> 0.5.dp
+        else -> 0.75.dp
+    }
     val outlineColor = when (tone) {
         ComposerDrawerTone.DANGER -> palette.danger.copy(alpha = if (dark) 0.34f else 0.28f)
         ComposerDrawerTone.WARNING -> palette.warning.copy(alpha = if (dark) 0.30f else 0.26f)
-        ComposerDrawerTone.DEFAULT -> palette.separator.copy(alpha = if (dark) 0.42f else 0.52f)
+        ComposerDrawerTone.DEFAULT -> when {
+            isBento -> bentoPrimaryBezelColor(dark, palette.border)
+            isY2k -> palette.accent.copy(alpha = if (dark) 0.44f else 0.36f)
+            isSoftTint -> palette.separator.copy(alpha = if (dark) 0.28f else 0.24f)
+            else -> palette.separator.copy(alpha = if (dark) 0.42f else 0.52f)
+        }
     }
     val dividerColor = palette.separator.copy(alpha = if (dark) 0.38f else 0.46f)
 
@@ -204,7 +229,7 @@ fun ComposerAttachedDrawerStack(
                     Modifier
                 },
             )
-            .border(0.75.dp, outlineColor, shape)
+            .border(borderWidthDp, outlineColor, shape)
             .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
     ) {
         Column(
@@ -315,8 +340,9 @@ fun OfflineOutboxDrawerRow(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val scheduler = LocalMotionScheduler.current
     var expanded by remember { mutableStateOf(false) }
-    val chevronRot by animateFloatAsState(
+    val chevronRotState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "outbox-drawer-chev",
@@ -333,6 +359,7 @@ fun OfflineOutboxDrawerRow(
                 .fillMaxWidth()
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 240_000_000L)
                     expanded = !expanded
                 },
             verticalAlignment = Alignment.CenterVertically,
@@ -387,14 +414,14 @@ fun OfflineOutboxDrawerRow(
                 tint = palette.mutedText,
                 modifier = Modifier
                     .size(15.dp)
-                    .graphicsLayer { rotationZ = chevronRot },
+                    .graphicsLayer { rotationZ = chevronRotState.value },
             )
         }
 
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
-            exit = shrinkVertically(animationSpec = tween(130)) + fadeOut(tween(100)),
+            enter = expandVertically(animationSpec = MotionTokens.TreeNodeSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
         ) {
             Column(
                 modifier = Modifier.padding(start = 21.dp, top = 2.dp),
@@ -442,9 +469,10 @@ fun QueuedMessagesDrawerRow(
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
+    val scheduler = LocalMotionScheduler.current
     val mono = LocalCodeFontFamily.current
     var expanded by remember { mutableStateOf(true) }
-    val chevronRot by animateFloatAsState(
+    val chevronRotState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = MotionTokens.MicroSpring,
         label = "queue-drawer-chev",
@@ -461,6 +489,7 @@ fun QueuedMessagesDrawerRow(
                 .fillMaxWidth()
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 240_000_000L)
                     expanded = !expanded
                 },
             verticalAlignment = Alignment.CenterVertically,
@@ -510,14 +539,14 @@ fun QueuedMessagesDrawerRow(
                 tint = palette.mutedText,
                 modifier = Modifier
                     .size(15.dp)
-                    .graphicsLayer { rotationZ = chevronRot },
+                    .graphicsLayer { rotationZ = chevronRotState.value },
             )
         }
 
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
-            exit = shrinkVertically(animationSpec = tween(130)) + fadeOut(tween(100)),
+            enter = expandVertically(animationSpec = MotionTokens.TreeNodeSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
         ) {
             Column(
                 modifier = Modifier.padding(start = 20.dp, top = 1.dp),

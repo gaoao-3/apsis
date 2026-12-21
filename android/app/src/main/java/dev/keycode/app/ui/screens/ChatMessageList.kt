@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.ui.components.liquidGlass
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import dev.keycode.app.ui.components.liquidGlassPill
 import dev.keycode.app.ui.components.springPress
 import androidx.compose.animation.core.LinearEasing
@@ -338,7 +338,7 @@ internal fun MessageItem(
             }
             var menuAnchor by remember { mutableStateOf<Offset?>(null) }
             var segmentText by remember { mutableStateOf<String?>(null) }
-            var msgWidthPx by remember { mutableStateOf(0f) }
+            val msgWidthPx = remember { FloatArray(1) }
             var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
             val activeBubblePack = LocalActiveThemePack.current
             val envController = LocalThemePackEnvironment.current
@@ -393,7 +393,7 @@ internal fun MessageItem(
                 modifier =
                     modifier
                         .fillMaxWidth()
-                        .onGloballyPositioned { msgWidthPx = it.size.width.toFloat() },
+                        .onSizeChanged { msgWidthPx[0] = it.width.toFloat() },
                 contentAlignment = if (isZenBubble) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
                 Surface(
@@ -428,7 +428,7 @@ internal fun MessageItem(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 envController?.triggerBurst(effect = "POKE", origin = bubbleCenter)
                             },
-                            onLongClick = { menuAnchor = Offset(msgWidthPx * 0.55f, 0f) },
+                            onLongClick = { menuAnchor = Offset(msgWidthPx[0] * 0.55f, 0f) },
                         ),
                 ) {
                     Box {

@@ -757,6 +757,7 @@ data class ResolvedThemePack(
     val appIconModel: Any? = null,
     val darkAppIconModel: Any? = null,
     val installedDir: File? = null,
+    val installedAtMillis: Long = 0L,
     val layoutDsl: ThemePackLayoutDsl? = null,
 ) {
     val id: String get() = manifest.id
@@ -2090,15 +2091,22 @@ object ThemePackRepository {
                 ?: resolveFile(manifest.icons.appIcon, "app_icon.png", "assets/app_icon.png", "app_icon.webp")
             val localDarkAppIcon = resolveIconFile(manifest.darkIcons.appIcon, "app_icon", darkVariant = true)
                 ?: resolveFile(manifest.darkIcons.appIcon, "dark/app_icon.png", "assets/dark/app_icon.png", "dark/app_icon.webp")
-            val localLayoutDsl = File(dir, "layout.json").takeIf { it.isFile && it.length() in 1..MAX_LAYOUT_DSL_BYTES.toLong() }?.let { lf ->
+            val localLayoutFile = File(dir, "layout.json").takeIf { it.isFile && it.length() in 1..MAX_LAYOUT_DSL_BYTES.toLong() }
+            val localLayoutDsl = localLayoutFile?.let { lf ->
                 runCatching {
                     val bytes = readBoundedBytes(lf.inputStream(), MAX_LAYOUT_DSL_BYTES.toLong(), "layout.json 体积超限")
                     parseThemePackLayoutDslJson(bytes.toString(Charsets.UTF_8))
                 }.getOrNull()
             }
+            val installedTimestamp = maxOf(
+                dir.lastModified(),
+                File(dir, "manifest.json").lastModified(),
+                localLayoutFile?.lastModified() ?: 0L,
+            )
             ResolvedThemePack(
                 manifest = manifest,
                 isBuiltIn = false,
+                installedAtMillis = installedTimestamp,
                 layoutDsl = localLayoutDsl,
                 homeBgModel = resolveFile(manifest.assets.homeBg, "home_bg.webp", "assets/home_bg.webp", "home_bg.png", "home_bg.jpg"),
                 chatBgModel = resolveFile(manifest.assets.chatBg, "chat_bg.webp", "assets/chat_bg.webp", "chat_bg.png", "chat_bg.jpg"),

@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -50,6 +51,10 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
@@ -479,8 +484,8 @@ fun ThreeTierComposer(
         // Independent Floating 22dp Liquid Glass Autocomplete Popover (8dp gap above Composer)
         AnimatedVisibility(
             visible = showSlashAutocomplete || showAtAutocomplete,
-            enter = expandVertically(animationSpec = MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
-            exit = shrinkVertically(animationSpec = tween(140)) + fadeOut(MotionTokens.ExitFadeTween),
+            enter = expandVertically(animationSpec = MotionTokens.SheetExpandSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
         ) {
             if (showSlashAutocomplete) {
                 AutocompleteCard(
@@ -546,15 +551,19 @@ fun ThreeTierComposer(
             tuckOverlapDp = 14.dp,
             attachedTop = {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    val drawerMotionScheduler = LocalMotionScheduler.current
+                    LaunchedEffect(showAttachDrawer) {
+                        drawerMotionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 280_000_000L)
+                    }
                     AnimatedVisibility(
                         visible = showAttachDrawer,
                         enter = expandVertically(
                             expandFrom = Alignment.Bottom,
-                            animationSpec = MotionTokens.ExpandSpring,
+                            animationSpec = MotionTokens.SheetExpandSpring,
                         ) + fadeIn(MotionTokens.FadeTween),
                         exit = shrinkVertically(
                             shrinkTowards = Alignment.Bottom,
-                            animationSpec = tween(150),
+                            animationSpec = MotionTokens.SheetCollapseSpring,
                         ) + fadeOut(MotionTokens.ExitFadeTween),
                     ) {
                         ComposerAttachmentDrawer(
@@ -2738,53 +2747,82 @@ fun ModelPickerSheet(
                         )
                     }
                     val trackShape = RoundedCornerShape(11.dp)
-                    Row(
+                    val itemShape = RoundedCornerShape(8.dp)
+                    val segScheduler = LocalMotionScheduler.current
+                    val selectedIndex = thinkingLevels.indexOf(thinkingLevel).coerceAtLeast(0)
+                    val thumbIndexState = animateFloatAsState(
+                        targetValue = selectedIndex.toFloat(),
+                        animationSpec = MotionTokens.ColorOsPopoverRevealSpring,
+                        label = "thinking-seg-thumb",
+                    )
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(trackShape)
                             .background(palette.cardAlt.copy(alpha = if (segDark) 0.85f else 0.90f))
                             .border(0.65.dp, palette.separator.copy(alpha = 0.45f), trackShape)
                             .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        for (level in thinkingLevels) {
-                            val selected = level == thinkingLevel
-                            val itemShape = RoundedCornerShape(8.dp)
+                        val count = thinkingLevels.size.coerceAtLeast(1)
+                        val gap = 3.dp
+                        val totalGap = gap * (count - 1)
+                        val slotWidth = ((maxWidth - totalGap) / count).coerceAtLeast(1.dp)
+                        val stepPx = with(LocalDensity.current) { (slotWidth + gap).toPx() }
+                        // 绘制期 GPU 流体滑动胶囊（零布局重组）
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize(),
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .springPress(0.95f)
-                                    .clip(itemShape)
-                                    .background(
-                                        if (selected) palette.card else Color.Transparent,
-                                    )
-                                    .then(
-                                        if (selected) {
-                                            Modifier.border(
-                                                0.65.dp,
-                                                palette.separator.copy(alpha = if (segDark) 0.65f else 0.55f),
-                                                itemShape,
-                                            )
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectThinking(level)
+                                    .width(slotWidth)
+                                    .fillMaxHeight()
+                                    .graphicsLayer {
+                                        translationX = thumbIndexState.value * stepPx
                                     }
-                                    .padding(vertical = 7.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = THINKING_LABELS[level] ?: level,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    .clip(itemShape)
+                                    .background(palette.card)
+                                    .border(
+                                        0.65.dp,
+                                        palette.separator.copy(alpha = if (segDark) 0.65f else 0.55f),
+                                        itemShape,
                                     ),
-                                    color = if (selected) palette.foreground else palette.mutedText,
-                                    maxLines = 1,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
+                        ) {
+                            for (level in thinkingLevels) {
+                                val selected = level == thinkingLevel
+                                val labelColor by animateColorAsState(
+                                    targetValue = if (selected) palette.foreground else palette.mutedText,
+                                    animationSpec = MotionTokens.ColorFadeTween,
+                                    label = "thinking-seg-color-$level",
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .springPress(0.95f)
+                                        .clip(itemShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            segScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 240_000_000L)
+                                            onSelectThinking(level)
+                                        }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = THINKING_LABELS[level] ?: level,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                        color = labelColor,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
@@ -3137,18 +3175,40 @@ private fun ComposerAttachmentDrawer(
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
+    val activePack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
+    val dslComp = activePack?.layoutDsl?.chat?.composer
+    val isBento = activePack?.layoutTokens?.useBentoStudio == true
     val isY2k = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
+    val isSoftTint = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
-    val surfaceColor = if (dark) palette.card.copy(alpha = 0.96f) else palette.card.copy(alpha = 0.98f)
-    val borderColor = if (isY2k) {
-        palette.accent.copy(alpha = if (dark) 0.45f else 0.36f)
-    } else {
-        palette.separator.copy(alpha = if (dark) 0.48f else 0.56f)
+    val topCornerDp = when {
+        dslComp != null -> dslComp.cornerDp.coerceIn(10, 22).dp
+        isBento -> 12.dp
+        isY2k -> 18.dp
+        else -> 18.dp
     }
-    val tileShape = RoundedCornerShape(12.dp)
-    val tileBg = palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.72f)
-    val tileBorder = palette.separator.copy(alpha = if (dark) 0.36f else 0.44f)
+    val shape = RoundedCornerShape(topStart = topCornerDp, topEnd = topCornerDp, bottomStart = 0.dp, bottomEnd = 0.dp)
+    val surfaceColor = when {
+        isSoftTint && !dark -> palette.cardAlt.copy(alpha = 0.96f)
+        isBento -> palette.card
+        dark -> palette.card.copy(alpha = 0.96f)
+        else -> palette.card.copy(alpha = 0.98f)
+    }
+    val borderWidthDp = when {
+        isBento || dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.HARD_BEZEL ||
+            dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.DOUBLE_BEZEL -> 1.15.dp
+        isSoftTint -> 0.5.dp
+        else -> 0.75.dp
+    }
+    val borderColor = when {
+        isBento -> bentoPrimaryBezelColor(dark, palette.border)
+        isY2k -> palette.accent.copy(alpha = if (dark) 0.45f else 0.36f)
+        isSoftTint -> palette.separator.copy(alpha = if (dark) 0.28f else 0.24f)
+        else -> palette.separator.copy(alpha = if (dark) 0.48f else 0.56f)
+    }
+    val tileShape = RoundedCornerShape(if (dslComp != null) dslComp.keyCornerDp.coerceIn(8, 14).dp else 12.dp)
+    val tileBg = if (isSoftTint) palette.card.copy(alpha = if (dark) 0.72f else 0.92f) else palette.cardAlt.copy(alpha = if (dark) 0.65f else 0.72f)
+    val tileBorder = if (isBento) palette.border else palette.separator.copy(alpha = if (dark) 0.36f else 0.44f)
 
     Column(
         modifier = Modifier
@@ -3156,7 +3216,7 @@ private fun ComposerAttachmentDrawer(
             .padding(horizontal = 4.dp)
             .clip(shape)
             .background(surfaceColor)
-            .border(0.75.dp, borderColor, shape)
+            .border(borderWidthDp, borderColor, shape)
             .padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -3189,21 +3249,35 @@ private fun ComposerAttachmentDrawer(
             )
         }
 
-        // Row 1: 4 equal-width optical media tiles
+        // Row 1: 4 equal-width optical media tiles with GPU-only staggered spring rise
         val mediaTiles = listOf(
             Triple(R.drawable.ic_kc_img_gallery, "图片", onPickImage),
             Triple(R.drawable.ic_kc_doc_pdf, "PDF", onPickPdf),
             Triple(R.drawable.ic_kc_video_reel, "音视频", onPickMedia),
             Triple(R.drawable.ic_kc_file_code, "文件", onPickFile),
         )
+        val tileLiftPx = with(LocalDensity.current) { 12.dp.toPx() }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            mediaTiles.forEach { (iconRes, label, onTap) ->
+            mediaTiles.forEachIndexed { idx, (iconRes, label, onTap) ->
+                val reveal = remember { Animatable(0f) }
+                LaunchedEffect(Unit) {
+                    if (idx > 0) delay(idx * 22L)
+                    reveal.animateTo(1f, animationSpec = MotionTokens.ColorOsPopoverRevealSpring)
+                }
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .graphicsLayer {
+                            val p = reveal.value
+                            alpha = p.coerceIn(0f, 1f)
+                            translationY = (1f - p) * tileLiftPx
+                            val s = 0.93f + 0.07f * p
+                            scaleX = s
+                            scaleY = s
+                        }
                         .springPress(0.94f)
                         .clip(tileShape)
                         .background(tileBg)

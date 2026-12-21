@@ -4,19 +4,37 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import dev.keycode.app.ui.components.springPress
+import dev.keycode.app.ui.theme.LocalMotionScheduler
+import dev.keycode.app.ui.theme.MotionPriority
+import dev.keycode.app.ui.theme.MotionTokens
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -102,6 +120,7 @@ import java.io.File
 
 private enum class WorkshopFilter(val label: String) {
     ALL("全部"),
+    DSL_V4("v4 骨架"),
     DUAL("昼夜双模"),
     FOLIO("画卷承托"),
     ORBIT("沉浸浮岛"),
@@ -158,7 +177,7 @@ fun ThemeWorkshopScreen(
         scope.launch {
             store.prefs.activateThemePack(
                 packId = pack.id,
-                suggestedMode = pack.manifest.suggestedMode,
+                suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
                 topSafeDp = pack.manifest.stage.topSafeDp,
                 cardAlpha = pack.manifest.stage.cardAlpha,
                 scrimAlpha = pack.manifest.stage.scrimAlpha,
@@ -328,6 +347,7 @@ fun ThemeWorkshopScreen(
         allRemoteThemes.filter { item ->
             val matchFilter = when (selectedFilter) {
                 WorkshopFilter.ALL -> true
+                WorkshopFilter.DSL_V4 -> item.hasLayoutDsl
                 WorkshopFilter.DUAL -> item.isDualMode
                 WorkshopFilter.FOLIO -> item.resolvedLayout == ThemePackLayoutArchetype.FOLIO_STAGE
                 WorkshopFilter.ORBIT -> item.resolvedLayout == ThemePackLayoutArchetype.ORBIT_FLOAT
@@ -382,8 +402,19 @@ fun ThemeWorkshopScreen(
             },
         )
 
-        // 顶部 3 段导航栏
-        Row(
+        // 顶部 3 段导航栏（绘制期流体弹簧滑块）
+        val tabScheduler = LocalMotionScheduler.current
+        val tabThumbIndexState = animateFloatAsState(
+            targetValue = activeTab.toFloat(),
+            animationSpec = MotionTokens.ColorOsPopoverRevealSpring,
+            label = "workshop-tab-thumb",
+        )
+        val tabItems = listOf(
+            0 to "工坊广场 (${allRemoteThemes.size})",
+            1 to "一键导入",
+            2 to "我的主题 (${installedPacks.size})",
+        )
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -391,42 +422,55 @@ fun ThemeWorkshopScreen(
                 .background(palette.cardAlt)
                 .border(0.75.dp, palette.border.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                 .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            listOf(
-                0 to "工坊广场 (${allRemoteThemes.size})",
-                1 to "一键导入",
-                2 to "我的主题 (${installedPacks.size})",
-            ).forEach { (idx, label) ->
-                val active = activeTab == idx
+            val gap = 3.dp
+            val slotWidth = ((maxWidth - gap * 2) / 3f).coerceAtLeast(1.dp)
+            val stepPx = with(LocalDensity.current) { (slotWidth + gap).toPx() }
+            Box(modifier = Modifier.matchParentSize()) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .width(slotWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer { translationX = tabThumbIndexState.value * stepPx }
                         .clip(RoundedCornerShape(9.dp))
-                        .background(if (active) palette.card else Color.Transparent)
-                        .then(
-                            if (active) {
-                                Modifier.border(0.75.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            activeTab = idx
-                        }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (active) palette.foreground else palette.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        .background(palette.card)
+                        .border(0.75.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(9.dp)),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                tabItems.forEach { (idx, label) ->
+                    val active = activeTab == idx
+                    val labelColor by animateColorAsState(
+                        targetValue = if (active) palette.foreground else palette.mutedText,
+                        animationSpec = MotionTokens.ColorFadeTween,
+                        label = "workshop-tab-color-$idx",
                     )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .springPress(0.96f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                tabScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 260_000_000L)
+                                activeTab = idx
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = labelColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -484,7 +528,23 @@ fun ThemeWorkshopScreen(
             )
         }
 
-        when (activeTab) {
+        AnimatedContent(
+            targetState = activeTab,
+            transitionSpec = {
+                val forward = targetState > initialState
+                val slideIn = slideInHorizontally(animationSpec = MotionTokens.PlacementSpring) { w ->
+                    if (forward) w / 10 else -w / 10
+                }
+                val slideOut = slideOutHorizontally(animationSpec = MotionTokens.PlacementSpring) { w ->
+                    if (forward) -w / 10 else w / 10
+                }
+                (slideIn + fadeIn(MotionTokens.ContentEnterFadeTween)) togetherWith
+                    (slideOut + fadeOut(MotionTokens.ContentExitFadeTween))
+            },
+            modifier = Modifier.weight(1f),
+            label = "workshop-tab-content",
+        ) { tab ->
+        when (tab) {
             0 -> {
                 // 工坊广场：宿主机主题库 + 在线订阅源
                 LazyColumn(
@@ -618,6 +678,9 @@ fun ThemeWorkshopScreen(
                                 rowItems.forEach { item ->
                                     val installedPack = installedById[item.id]
                                     val isCurrent = prefs.activeThemePackId == item.id
+                                    val hasUpdate = installedPack != null &&
+                                        !installedPack.isBuiltIn &&
+                                        ThemeWorkshopRepository.isRemoteThemeNewer(item.updatedAt, installedPack.installedAtMillis)
                                     val key = "${item.sourceKind}:${item.fileName}:${item.id}"
                                     WorkshopThemeGridCard(
                                         item = item,
@@ -625,9 +688,12 @@ fun ThemeWorkshopScreen(
                                         authToken = if (item.requiresHostAuth) creds?.accessToken else null,
                                         isInstalled = installedPack != null,
                                         isActive = isCurrent,
+                                        hasUpdate = hasUpdate,
                                         isInstalling = installingKey == key,
                                         onPrimaryClick = {
-                                            if (installedPack != null && !isCurrent) {
+                                            if (hasUpdate) {
+                                                installRemoteItem(item)
+                                            } else if (installedPack != null && !isCurrent) {
                                                 activatePack(installedPack)
                                                 Toast.makeText(context, "已切换：${installedPack.manifest.name}", Toast.LENGTH_SHORT).show()
                                             } else {
@@ -800,6 +866,7 @@ fun ThemeWorkshopScreen(
                 }
             }
         }
+        }
     }
 
     // 订阅源管理对话框
@@ -937,6 +1004,7 @@ private fun WorkshopThemeGridCard(
     authToken: String?,
     isInstalled: Boolean,
     isActive: Boolean,
+    hasUpdate: Boolean = false,
     isInstalling: Boolean,
     onPrimaryClick: () -> Unit,
     onReinstallClick: () -> Unit,
@@ -944,8 +1012,11 @@ private fun WorkshopThemeGridCard(
 ) {
     val palette = LocalKeyCodePalette.current
     val context = LocalContext.current
-    val coverUrl = if (isDark) item.darkCoverUrl ?: item.coverUrl else item.coverUrl ?: item.darkCoverUrl
-    val swatches = (if (isDark && item.darkPaletteSwatches.isNotEmpty()) item.darkPaletteSwatches else item.paletteSwatches)
+    val haptic = LocalHapticFeedback.current
+    var previewDark by remember(item.id, isDark) { mutableStateOf(isDark) }
+    val effectiveDark = if (item.isDualMode) previewDark else isDark
+    val coverUrl = if (effectiveDark) item.darkCoverUrl ?: item.coverUrl else item.coverUrl ?: item.darkCoverUrl
+    val swatches = (if (effectiveDark && item.darkPaletteSwatches.isNotEmpty()) item.darkPaletteSwatches else item.paletteSwatches)
         .map(::Color)
     val fallbackBrush = remember(swatches, palette.cardAlt, palette.accent) {
         val c1 = swatches.getOrNull(0) ?: palette.cardAlt
@@ -971,13 +1042,23 @@ private fun WorkshopThemeGridCard(
         }
     }
 
+    val cardBorderColor by animateColorAsState(
+        targetValue = when {
+            hasUpdate -> palette.warning
+            isActive -> palette.accent
+            else -> palette.border.copy(alpha = 0.65f)
+        },
+        animationSpec = MotionTokens.ColorFadeTween,
+        label = "workshop-card-border-${item.id}",
+    )
+
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(palette.card)
             .border(
-                width = if (isActive) 1.3.dp else 0.75.dp,
-                color = if (isActive) palette.accent else palette.border.copy(alpha = 0.65f),
+                width = if (isActive || hasUpdate) 1.3.dp else 0.75.dp,
+                color = cardBorderColor,
                 shape = RoundedCornerShape(16.dp),
             ),
     ) {
@@ -995,22 +1076,59 @@ private fun WorkshopThemeGridCard(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            // 顶部角标：昼夜双模 / 图种 / 气泡角标
+            // 顶部左角标：有更新 / v4 骨架 / 角标
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (item.isDualMode) {
+                if (hasUpdate) {
+                    BadgePill("有更新", Color(0xD9D97706), Color.White)
+                } else if (item.hasLayoutDsl) {
+                    BadgePill("v4", Color(0xCC3B6EF6), Color.White)
+                } else if (item.isDualMode) {
                     BadgePill("昼夜", Color(0xBB10171A), Color(0xFFEAF7F3))
                 }
-                if (item.hasBubbleCrest) {
+                if (item.hasBubbleCrest && !hasUpdate) {
                     BadgePill("角标", Color(0xBB1F3A32), Color(0xFF9DF0D2))
                 }
             }
+            // 顶部右角标：双模主题支持安装前一键切换预览昼/夜封面与色板
+            if (item.isDualMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .springPress(0.88f)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(Color(0xBB0F1418))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(99.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            previewDark = !previewDark
+                        }
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    AnimatedContent(
+                        targetState = previewDark,
+                        transitionSpec = {
+                            (fadeIn(MotionTokens.FadeTween) + scaleIn(initialScale = 0.78f, animationSpec = MotionTokens.MicroSpring)) togetherWith
+                                (fadeOut(MotionTokens.ExitFadeTween) + scaleOut(targetScale = 0.78f))
+                        },
+                        label = "workshop-daynight-pill-${item.id}",
+                    ) { darkPreview ->
+                        Text(
+                            text = if (darkPreview) "夜" else "昼",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (darkPreview) Color(0xFF93C5FD) else Color(0xFFFDE68A),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             BadgePill(
-                text = item.resolvedLayout.label,
+                text = if (item.hasLayoutDsl) "热插骨架" else item.resolvedLayout.label,
                 bg = Color(0xB30F1418),
                 fg = Color(0xFFE8EEF2),
                 modifier = Modifier
@@ -1051,12 +1169,17 @@ private fun WorkshopThemeGridCard(
                 )
                 if (swatches.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        swatches.take(3).forEach { c ->
+                        swatches.take(3).forEachIndexed { idx, c ->
+                            val animSwatch by animateColorAsState(
+                                targetValue = c,
+                                animationSpec = MotionTokens.ColorFadeTween,
+                                label = "workshop-swatch-${item.id}-$idx",
+                            )
                             Box(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(c)
+                                    .background(animSwatch)
                                     .border(0.5.dp, Color.White.copy(alpha = 0.4f), CircleShape),
                             )
                         }
@@ -1078,12 +1201,13 @@ private fun WorkshopThemeGridCard(
                     if (isInstalling) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.onAccent)
                     } else {
-                        if (isActive) {
+                        if (isActive && !hasUpdate) {
                             Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(3.dp))
                         }
                         Text(
                             text = when {
+                                hasUpdate -> "更新"
                                 isActive -> "使用中"
                                 isInstalled -> "启用"
                                 else -> "一键安装"
@@ -1093,7 +1217,7 @@ private fun WorkshopThemeGridCard(
                         )
                     }
                 }
-                if (isInstalled && !isInstalling) {
+                if (isInstalled && !hasUpdate && !isInstalling) {
                     IconButton(
                         onClick = onReinstallClick,
                         modifier = Modifier
@@ -1175,8 +1299,10 @@ private fun MyWorkshopPackRow(
                     text = buildString {
                         append(if (pack.isBuiltIn) "内置官方" else "本地主题")
                         append(" · ")
-                        append(pack.manifest.resolvedLayout.label)
+                        append(if (pack.layoutDsl != null) "v4 热插骨架" else pack.manifest.resolvedLayout.label)
                         if (pack.isDualMode) append(" · 昼夜双模")
+                        val iconCnt = pack.customIconCountFor(isDark)
+                        if (iconCnt > 0) append(" · ${iconCnt}图标")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.mutedText,

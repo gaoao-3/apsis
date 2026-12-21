@@ -804,6 +804,7 @@ fun ThemePackWorkshopSection(
                                             val shortLabel = when (slot) {
                                                 ThemePackSlot.HOME_BG -> "主界面"
                                                 ThemePackSlot.CHAT_BG -> "聊天"
+                                                ThemePackSlot.CHAT_FG -> "水印"
                                                 ThemePackSlot.DRAWER_BG -> "侧栏"
                                                 ThemePackSlot.TOPBAR_BG -> "顶栏"
                                                 ThemePackSlot.USER_BUBBLE_BG -> "气泡"

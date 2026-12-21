@@ -191,71 +191,107 @@ internal fun ToolCallList(
     )
 
     val totalDuration = toolCalls.mapNotNull { it.durationMs }.sum()
+    val syntheticStep = remember(toolCalls) {
+        listOf(
+            ExecutionStepNode(
+                id = toolCalls.firstOrNull()?.toolCallId ?: "flat-step",
+                stepIndex = 0,
+                thinking = null,
+                commentaryText = null,
+                toolCalls = toolCalls,
+                isLive = isStreaming || hasRunning,
+            ),
+        )
+    }
+    val semanticSummary = remember(syntheticStep, hasRunning, hasError) {
+        buildSemanticActivitySummary(
+            steps = syntheticStep,
+            thinkingCount = 0,
+            failedCount = toolCalls.count { it.status == "error" },
+            isActive = hasRunning,
+            activeTool = toolCalls.lastOrNull { it.status == "running" },
+        )
+    }
+    val changedFiles = remember(syntheticStep, hasRunning) {
+        if (hasRunning) emptyList() else extractChangedFilesFromSteps(syntheticStep)
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .heightIn(min = 28.dp)
+                .clip(RoundedCornerShape(6.dp))
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     groupExpanded = !groupExpanded
                 }
-                .padding(horizontal = 4.dp, vertical = 5.dp),
+                .padding(horizontal = 2.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier.weight(1f),
+            Box(
+                modifier = Modifier.size(22.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 when {
-                    hasRunning -> TreeSemanticIconBadge(
-                        spec = toolCalls.lastOrNull { it.status == "running" }?.let { resolveToolIconSpec(it) } ?: TreeIcons.Generic,
-                        size = 20.dp,
-                        iconSize = 12.dp,
-                        isRunning = true,
+                    hasRunning -> WorkingDotGrid(
+                        color = palette.mutedText,
+                        dotSize = 2.4.dp,
+                        gap = 1.6.dp,
                     )
-                    hasError -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(15.dp))
-                    else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
+                    hasError -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(14.5.dp))
+                    else -> KcIcon(
+                        resId = resolveToolIconRes(toolCalls.first()),
+                        size = 15.dp,
+                        tint = palette.mutedText,
+                    )
                 }
+            }
 
+            Text(
+                text = semanticSummary,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Normal,
+                ),
+                color = if (hasError) palette.danger else palette.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+
+            if (totalDuration > 0L) {
                 Text(
-                    text = buildString {
-                        append("工具调用 (${toolCalls.size})")
-                        if (allCompleted) append(" · 已完成")
-                        else if (hasRunning) append(" · 执行中…")
-                        else if (hasError) append(" · 出错")
-                        if (totalDuration > 0) append(" · ${totalDuration}ms")
-                    },
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                    color = palette.secondaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = formatTreeDuration(totalDuration),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                    ),
+                    color = palette.mutedText.copy(alpha = 0.72f),
                 )
             }
 
             Icon(
                 imageVector = Icons.Rounded.ExpandMore,
                 contentDescription = if (groupExpanded) "收起工具调用" else "展开工具调用",
-                tint = palette.mutedText,
+                tint = palette.mutedText.copy(alpha = 0.65f),
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(14.dp)
                     .graphicsLayer { rotationZ = chevronRotationState.value },
             )
         }
 
         AnimatedVisibility(
             visible = groupExpanded,
-            enter = expandVertically(animationSpec = MotionTokens.AnimeCardSpring) + fadeIn(MotionTokens.FadeTween),
-            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
+            enter = expandVertically(animationSpec = tween(170, easing = FastOutSlowInEasing)) + fadeIn(tween(130)),
+            exit = shrinkVertically(animationSpec = tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(100)),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, top = 2.dp, bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(top = 2.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 for (tc in toolCalls) {
                     SingleToolItem(tc, onOpenSubagent, onOpenArtifact)
@@ -283,6 +319,7 @@ internal fun SingleToolItem(
     val toolIconRes = resolveToolIconRes(tc)
     val toolIconSpec = resolveToolIconSpec(tc)
     val toolTitle = resolveToolTitle(tc)
+    val compactArgs = remember(tc.toolName, tc.argsSummary) { shortenToolTargetPath(formatCompactArgsSummary(tc)) }
     val actionLabel = resolveTaskActionLabel(tc.taskAction)
     val chevronRotState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -293,102 +330,66 @@ internal fun SingleToolItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .springPress(0.985f)
-            .clip(shape)
-            .background(palette.card)
+            .clip(RoundedCornerShape(6.dp))
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 expanded = !expanded
             }
-            .padding(horizontal = 11.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 2.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 26.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                when (tc.status) {
-                    "running" -> TreeSemanticIconBadge(
-                        spec = toolIconSpec,
-                        size = 20.dp,
-                        iconSize = 12.dp,
-                        isRunning = true,
-                    )
-                    "error" -> Icon(Icons.Rounded.Error, contentDescription = null, tint = palette.danger, modifier = Modifier.size(15.dp))
-                    else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
-                }
-                if (tc.status != "running") {
-                    KcIcon(
-                        resId = toolIconRes,
-                        size = 14.dp,
-                        tint = palette.secondaryText,
-                    )
-                }
+            TreeSemanticIconBadge(
+                spec = toolIconSpec,
+                size = 22.dp,
+                iconSize = 15.dp,
+                isError = tc.status == "error",
+                isRunning = tc.status == "running",
+            )
+            Text(
+                text = toolTitle,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = if (tc.status == "error") palette.danger else palette.secondaryText,
+            )
+            if (compactArgs.isNotBlank()) {
                 Text(
-                    text = toolTitle,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
+                    text = compactArgs,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
                         fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                     ),
-                    color = palette.foreground,
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                if (tc.argsSummary.isNotBlank()) {
-                    Text(
-                        text = tc.argsSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            } else {
+                Spacer(Modifier.weight(1f))
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (tc.bypassedSandbox) {
-                    Text(
-                        text = "宿主机执行",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                        color = palette.warning,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.warning.copy(alpha = 0.16f))
-                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                    )
-                }
-                if (tc.status == "running") {
-                    ToolActivityEqualizer(
-                        color = toolIconSpec.resolveTint(palette.canvas.luminance() < 0.5f),
-                    )
-                }
-                if (tc.durationMs != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.chrome)
-                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "${tc.durationMs}ms",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = palette.mutedText,
-                        )
-                    }
-                }
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = palette.mutedText,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .graphicsLayer { rotationZ = chevronRotState.value },
+            if (tc.bypassedSandbox) {
+                Text(
+                    text = "宿主机",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                    color = palette.warning,
+                )
+            }
+            if (tc.durationMs != null) {
+                Text(
+                    text = formatTreeDuration(tc.durationMs),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                    ),
+                    color = palette.mutedText.copy(alpha = 0.72f),
                 )
             }
         }

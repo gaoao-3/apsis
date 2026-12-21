@@ -160,4 +160,20 @@ class P4NotificationAndWidgetTest {
         assertEquals(1, parsed.topSessions.size)
         assertNull(parsed.topSessions.first().pendingRequestId)
     }
+
+    @Test
+    fun resolvesResponsiveWidgetRowBudgetsFor4x2And4x3Sizes() {
+        // 4x2 compact (< 210dp): quota uses 2 roomy rows; sessions drops to 2 rows only when approval bar is shown
+        assertEquals(2, WidgetFormatter.resolveQuotaRowCount(0))
+        assertEquals(2, WidgetFormatter.resolveQuotaRowCount(176))
+        assertEquals(2, WidgetFormatter.resolveQuotaRowCount(209))
+        assertEquals(3, WidgetFormatter.resolveSessionRowCount(176, hasApprovalBar = false))
+        assertEquals(2, WidgetFormatter.resolveSessionRowCount(176, hasApprovalBar = true))
+
+        // 4x3 expanded (>= 210dp): both quota and sessions render all 3 rows cleanly
+        assertEquals(3, WidgetFormatter.resolveQuotaRowCount(210))
+        assertEquals(3, WidgetFormatter.resolveQuotaRowCount(268))
+        assertEquals(3, WidgetFormatter.resolveSessionRowCount(210, hasApprovalBar = true))
+        assertEquals(3, WidgetFormatter.resolveSessionRowCount(268, hasApprovalBar = false))
+    }
 }

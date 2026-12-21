@@ -1,10 +1,31 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <!-- Precision hex module + inner spark -->
-    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.16" android:pathData="M12,3.2L19.4,7.5V16.5L12,20.8L4.6,16.5V7.5L12,3.2Z" />
-    <path android:pathData="M12,3.2L19.4,7.5V16.5L12,20.8L4.6,16.5V7.5L12,3.2Z" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.75" android:strokeLineJoin="round" />
-    <path android:pathData="M12,8.5L15.2,10.4V13.6L12,15.5L8.8,13.6V10.4L12,8.5Z" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.55" android:strokeLineJoin="round" />
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <!-- 16px optical precision duotone: 2x2 modular MCP / plugin blocks -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.20"
+        android:pathData="M3.9,2.7H5.9A1.2,1.2 0 0,1 7.1,3.9V5.9A1.2,1.2 0 0,1 5.9,7.1H3.9A1.2,1.2 0 0,1 2.7,5.9V3.9A1.2,1.2 0 0,1 3.9,2.7Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.20"
+        android:pathData="M10.1,8.9H12.1A1.2,1.2 0 0,1 13.3,10.1V12.1A1.2,1.2 0 0,1 12.1,13.3H10.1A1.2,1.2 0 0,1 8.9,12.1V10.1A1.2,1.2 0 0,1 10.1,8.9Z" />
+    <path
+        android:pathData="M3.9,2.7H5.9A1.2,1.2 0 0,1 7.1,3.9V5.9A1.2,1.2 0 0,1 5.9,7.1H3.9A1.2,1.2 0 0,1 2.7,5.9V3.9A1.2,1.2 0 0,1 3.9,2.7Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M10.1,2.7H12.1A1.2,1.2 0 0,1 13.3,3.9V5.9A1.2,1.2 0 0,1 12.1,7.1H10.1A1.2,1.2 0 0,1 8.9,5.9V3.9A1.2,1.2 0 0,1 10.1,2.7Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M3.9,8.9H5.9A1.2,1.2 0 0,1 7.1,10.1V12.1A1.2,1.2 0 0,1 5.9,13.3H3.9A1.2,1.2 0 0,1 2.7,12.1V10.1A1.2,1.2 0 0,1 3.9,8.9Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4" />
+    <path
+        android:pathData="M10.1,8.9H12.1A1.2,1.2 0 0,1 13.3,10.1V12.1A1.2,1.2 0 0,1 12.1,13.3H10.1A1.2,1.2 0 0,1 8.9,12.1V10.1A1.2,1.2 0 0,1 10.1,8.9Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4" />
 </vector>

@@ -36,6 +36,7 @@ enum class DslSurfaceKind(val key: String) {
     HARD_BEZEL("HARD_BEZEL"),
     DOUBLE_BEZEL("DOUBLE_BEZEL"),
     SOLID_CARD("SOLID_CARD"),
+    SOFT_TINT("SOFT_TINT"),
     FRAMELESS_RAIL("FRAMELESS_RAIL"),
     FROSTED("FROSTED"),
     ;
@@ -61,6 +62,7 @@ enum class DslBezelTone(val key: String) {
 
 enum class DslBackdropKind(val key: String) {
     FULL_WALLPAPER("FULL_WALLPAPER"),
+    CLEAN_WALLPAPER("CLEAN_WALLPAPER"),
     MICRO_DOT("MICRO_DOT"),
     BLUEPRINT_GRID("BLUEPRINT_GRID"),
     SOLID_CANVAS("SOLID_CANVAS"),
@@ -87,12 +89,24 @@ enum class DslHeroStyle(val key: String) {
 
 enum class DslRecentStyle(val key: String) {
     SPLIT_RAIL_CARDS("SPLIT_RAIL_CARDS"),
+    SOFT_PILL_CARDS("SOFT_PILL_CARDS"),
     SINGLE_CARD("SINGLE_CARD"),
     INDEX_LIST("INDEX_LIST"),
     ;
 
     companion object {
         fun fromKey(raw: String?, default: DslRecentStyle): DslRecentStyle =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: default
+    }
+}
+
+enum class DslChatStageKind(val key: String) {
+    NONE("NONE"),
+    INSET_CARD("INSET_CARD"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?, default: DslChatStageKind): DslChatStageKind =
             entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: default
     }
 }
@@ -181,6 +195,8 @@ data class DslTopBarSpec(
     val surface: DslSurfaceKind = DslSurfaceKind.HARD_BEZEL,
     val bezelTone: DslBezelTone = DslBezelTone.WHITE_DARK,
     val accentRightIcon: Boolean = true,
+    val bareTitle: Boolean = false,
+    val bareButtons: Boolean = false,
 )
 
 @Immutable
@@ -224,10 +240,33 @@ data class DslComposerSpec(
 )
 
 @Immutable
+data class DslChatStageSpec(
+    val kind: DslChatStageKind = DslChatStageKind.NONE,
+    val insetHorizontalDp: Int = 12,
+    val cornerDp: Int = 24,
+    val wrapComposer: Boolean = true,
+    val fillArgb: Long? = null,
+    val darkFillArgb: Long? = null,
+    val fillAlpha: Float = 1.0f,
+    val borderAlpha: Float = 0.0f,
+)
+
+@Immutable
+data class DslChatWatermarkSpec(
+    val enabled: Boolean = false,
+    val alpha: Float = 0.88f,
+    val darkAlpha: Float = 0.36f,
+    val widthFraction: Float = 0.62f,
+    val verticalBias: Float = -0.04f,
+)
+
+@Immutable
 data class DslChatSpec(
     val backdrop: DslBackdropSpec? = null,
     val darkBackdrop: DslBackdropSpec? = null,
     val itemSpacingDp: Int = 12,
+    val stage: DslChatStageSpec = DslChatStageSpec(),
+    val watermark: DslChatWatermarkSpec = DslChatWatermarkSpec(),
     val headerStage: DslChatHeaderStageSpec = DslChatHeaderStageSpec(),
     val userBubble: DslUserBubbleSpec = DslUserBubbleSpec(),
     val aiBlock: DslAiBlockSpec = DslAiBlockSpec(),
@@ -346,15 +385,21 @@ data class ThemePackLayoutDsl(
     fun toLayoutTokens(fallbackArchetype: ThemePackLayoutArchetype): ThemePackLayoutTokens {
         val aiChrome = when (chat.aiBlock.surface) {
             DslSurfaceKind.FRAMELESS_RAIL -> ThemePackAiCardChrome.ZEN_FRAMELESS
+            DslSurfaceKind.SOFT_TINT -> ThemePackAiCardChrome.SOFT_TINT
             DslSurfaceKind.HARD_BEZEL, DslSurfaceKind.DOUBLE_BEZEL -> ThemePackAiCardChrome.BENTO_MODULE
             DslSurfaceKind.LIQUID_GLASS, DslSurfaceKind.FROSTED -> ThemePackAiCardChrome.FLOATING_ISLAND
             DslSurfaceKind.SOLID_CARD ->
                 if (chat.aiBlock.showLeftRail) ThemePackAiCardChrome.BENTO_MODULE else ThemePackAiCardChrome.FOLIO_CARD
         }
+        val insetStageHorizontalPad = if (chat.stage.kind == DslChatStageKind.INSET_CARD) {
+            (chat.stage.insetHorizontalDp + 10).coerceIn(14, 32)
+        } else {
+            railDp
+        }
         return ThemePackLayoutTokens(
             archetype = fallbackArchetype,
             shortTrait = name.ifBlank { "v4 热插骨架" },
-            chatHorizontalPaddingDp = railDp,
+            chatHorizontalPaddingDp = insetStageHorizontalPad,
             chatItemSpacingDp = chat.itemSpacingDp,
             topSafeMultiplier = 0.0f,
             topBarHorizontalPaddingDp = railDp,
@@ -370,8 +415,12 @@ data class ThemePackLayoutDsl(
             userBubbleCornerOffsetDp = 0,
             userBubbleCornerOverrideDp = chat.userBubble.cornerDp,
             userBubbleSymmetrical = !chat.userBubble.asymmetricTail,
-            userBubbleBorderWidthDp = if (chat.userBubble.surface == DslSurfaceKind.SOLID_CARD) 1.0f else 1.5f,
-            userBubbleAccentBorder = true,
+            userBubbleBorderWidthDp = when (chat.userBubble.surface) {
+                DslSurfaceKind.SOFT_TINT -> 0.5f
+                DslSurfaceKind.SOLID_CARD -> 1.0f
+                else -> 1.5f
+            },
+            userBubbleAccentBorder = chat.userBubble.surface != DslSurfaceKind.SOFT_TINT,
             userBubbleAlphaMultiplier = 1.0f,
             composerCornerDp = chat.composer.cornerDp,
             composerHorizontalMarginDp = railDp,
@@ -441,6 +490,8 @@ fun parseThemePackLayoutDslJson(raw: String): ThemePackLayoutDsl? {
         surface = DslSurfaceKind.fromKey(topObj?.dslStr("surface"), DslSurfaceKind.HARD_BEZEL),
         bezelTone = DslBezelTone.fromKey(topObj?.dslStr("bezelTone"), DslBezelTone.WHITE_DARK),
         accentRightIcon = topObj?.dslBool("accentRightIcon") ?: true,
+        bareTitle = topObj?.dslBool("bareTitle") ?: false,
+        bareButtons = topObj?.dslBool("bareButtons") ?: false,
     )
 
     val drawerObj = root.dslObj("drawer")
@@ -458,6 +509,27 @@ fun parseThemePackLayoutDslJson(raw: String): ThemePackLayoutDsl? {
     )
 
     val chatObj = root.dslObj("chat")
+    val stageObj = chatObj?.dslObj("stage")
+    val chatStage = DslChatStageSpec(
+        kind = DslChatStageKind.fromKey(stageObj?.dslStr("kind"), DslChatStageKind.NONE),
+        insetHorizontalDp = (stageObj?.dslInt("insetHorizontalDp") ?: 12).coerceIn(6, 24),
+        cornerDp = (stageObj?.dslInt("cornerDp") ?: 24).coerceIn(8, 36),
+        wrapComposer = stageObj?.dslBool("wrapComposer") ?: true,
+        fillArgb = (stageObj?.dslStr("fill") ?: stageObj?.dslStr("fillHex"))?.let(::parseHexColor),
+        darkFillArgb = (stageObj?.dslStr("darkFill") ?: stageObj?.dslStr("darkFillHex"))?.let(::parseHexColor),
+        fillAlpha = (stageObj?.dslFloat("fillAlpha") ?: 1.0f).coerceIn(0.45f, 1.0f),
+        borderAlpha = (stageObj?.dslFloat("borderAlpha") ?: 0.0f).coerceIn(0.0f, 0.85f),
+    )
+
+    val wmObj = chatObj?.dslObj("watermark")
+    val chatWatermark = DslChatWatermarkSpec(
+        enabled = wmObj?.dslBool("enabled") ?: false,
+        alpha = (wmObj?.dslFloat("alpha") ?: 0.88f).coerceIn(0.08f, 1.0f),
+        darkAlpha = (wmObj?.dslFloat("darkAlpha") ?: 0.36f).coerceIn(0.06f, 0.90f),
+        widthFraction = (wmObj?.dslFloat("widthFraction") ?: 0.62f).coerceIn(0.24f, 0.92f),
+        verticalBias = (wmObj?.dslFloat("verticalBias") ?: -0.04f).coerceIn(-0.65f, 0.65f),
+    )
+
     val hsObj = chatObj?.dslObj("headerStage")
     val expandedH = (hsObj?.dslInt("expandedHeightDp") ?: 156).coerceIn(104, 220)
     val collapsedH = (hsObj?.dslInt("collapsedHeightDp") ?: 48).coerceIn(42, 64).coerceAtMost(expandedH)
@@ -504,6 +576,8 @@ fun parseThemePackLayoutDslJson(raw: String): ThemePackLayoutDsl? {
         backdrop = chatObj?.dslObj("backdrop")?.let { parseBackdropSpec(it, backdrop) },
         darkBackdrop = chatObj?.dslObj("darkBackdrop")?.let { parseBackdropSpec(it, darkBackdrop ?: backdrop) },
         itemSpacingDp = (chatObj?.dslInt("itemSpacingDp") ?: 12).coerceIn(6, 22),
+        stage = chatStage,
+        watermark = chatWatermark,
         headerStage = headerStage,
         userBubble = userBubble,
         aiBlock = aiBlock,

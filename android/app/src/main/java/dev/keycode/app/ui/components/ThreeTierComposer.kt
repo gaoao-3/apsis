@@ -271,6 +271,8 @@ fun ThreeTierComposer(
     onOpenStashSheet: (() -> Unit)? = null,
     onOpenWebParse: ((prefillUrl: String?) -> Unit)? = null,
     showPeekSticker: Boolean = true,
+    horizontalMarginOverrideDp: Dp? = null,
+    bottomMarginOverrideDp: Dp? = null,
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
     val text by textState
@@ -436,8 +438,8 @@ fun ThreeTierComposer(
     } else {
         CircleShape
     }
-    val composerHorizontalMargin = (composerTokens?.composerHorizontalMarginDp ?: 10).dp
-    val composerBottomMargin = (composerTokens?.composerBottomMarginDp ?: 10).dp
+    val composerHorizontalMargin = horizontalMarginOverrideDp ?: (composerTokens?.composerHorizontalMarginDp ?: 10).dp
+    val composerBottomMargin = bottomMarginOverrideDp ?: (composerTokens?.composerBottomMarginDp ?: 10).dp
     val showSlashAutocomplete = matchedCommands.isNotEmpty() && (slashQuery != null || showSlashMenu)
     val showAtAutocomplete = !showSlashAutocomplete && atSuggestions.isNotEmpty()
 
@@ -527,7 +529,11 @@ fun ThreeTierComposer(
                         dslComp != null -> Modifier.dslSurface(
                             kind = dslComp.surface,
                             cornerDp = composerCornerDp,
-                            bgColor = palette.card,
+                            bgColor = if (dslComp.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT && !dark) {
+                                palette.canvas
+                            } else {
+                                palette.card
+                            },
                             borderColor = resolveDslToneColor(dslComp.bezelTone, palette, activeComposerPack, dark),
                             innerBezelColor = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
                             dark = dark,
@@ -1268,6 +1274,7 @@ fun ThreeTierComposer(
                     }
 
                     // Thinking Level Pill (Direct Inline Popover)
+                    val isSoftTintComposer = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
                     if (availableThinkingLevels.isNotEmpty()) {
                         val thinkHaptic = LocalHapticFeedback.current
                         val thinkActive = thinkingLevel != "off"
@@ -1284,10 +1291,16 @@ fun ThreeTierComposer(
                                             palette.cardAlt.copy(alpha = 0.72f)
                                         },
                                     )
-                                    .border(
-                                        width = if (thinkActive) (if (isY2kWindow) 1.15.dp else 0.75.dp) else (if (isY2kWindow) 0.9.dp else 0.dp),
-                                        color = if (thinkActive) palette.accent.copy(alpha = if (isY2kWindow) 0.62f else if (dark) 0.34f else 0.28f) else if (isY2kWindow) palette.separator.copy(alpha = 0.55f) else Color.Transparent,
-                                        shape = toolChipShape,
+                                    .then(
+                                        if (isSoftTintComposer) {
+                                            Modifier
+                                        } else {
+                                            Modifier.border(
+                                                width = if (thinkActive) (if (isY2kWindow) 1.15.dp else 0.75.dp) else (if (isY2kWindow) 0.9.dp else 0.dp),
+                                                color = if (thinkActive) palette.accent.copy(alpha = if (isY2kWindow) 0.62f else if (dark) 0.34f else 0.28f) else if (isY2kWindow) palette.separator.copy(alpha = 0.55f) else Color.Transparent,
+                                                shape = toolChipShape,
+                                            )
+                                        },
                                     )
                                     .clickable {
                                         thinkHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1369,7 +1382,9 @@ fun ThreeTierComposer(
                                 else -> palette.cardAlt.copy(alpha = 0.72f)
                             }
                         val modeBorderColor =
-                            when {
+                            if (isSoftTintComposer) {
+                                Color.Transparent
+                            } else when {
                                 isModePending -> palette.warning.copy(alpha = 0.35f)
                                 resolvedModeId == "auto" && !agySandboxAvailable -> palette.warning.copy(alpha = 0.32f)
                                 resolvedModeId == "yolo" -> palette.success.copy(alpha = 0.34f)
@@ -1471,7 +1486,9 @@ fun ThreeTierComposer(
                                 else -> palette.cardAlt.copy(alpha = 0.72f)
                             }
                         val permissionBorderColor =
-                            when {
+                            if (isSoftTintComposer) {
+                                Color.Transparent
+                            } else when {
                                 isPermPending -> palette.warning.copy(alpha = 0.35f)
                                 effectivePerm == "auto" -> palette.success.copy(alpha = 0.32f)
                                 effectivePerm == "ask" -> palette.warning.copy(alpha = 0.32f)
@@ -1610,13 +1627,21 @@ fun ThreeTierComposer(
                                 )
                             }
                             "stop" -> {
+                                val softStop = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
                                 Box(
                                     modifier = Modifier
                                         .then(if (useStructuredComposer) Modifier.size(width = if (dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) keyHeight else 34.dp, height = keyHeight) else Modifier.size(38.dp))
                                         .springPress(0.90f)
                                         .clip(actionOrbShape)
-                                        .background(palette.dangerSoft)
-                                        .border(if (useStructuredComposer) 1.dp else if (isY2kWindow) 1.4.dp else 0.9.dp, palette.danger.copy(alpha = if (isY2kWindow) 0.62f else 0.42f), actionOrbShape)
+                                        .then(
+                                            if (softStop) {
+                                                Modifier
+                                            } else {
+                                                Modifier
+                                                    .background(palette.dangerSoft)
+                                                    .border(if (useStructuredComposer) 1.dp else if (isY2kWindow) 1.4.dp else 0.9.dp, palette.danger.copy(alpha = if (isY2kWindow) 0.62f else 0.42f), actionOrbShape)
+                                            },
+                                        )
                                         .clickable {
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onAbort()
@@ -1625,7 +1650,7 @@ fun ThreeTierComposer(
                                 ) {
                                     KcIcon(
                                         resId = R.drawable.ic_kc_stop,
-                                        size = if (useStructuredComposer) 15.dp else 17.dp,
+                                        size = if (softStop) 28.dp else if (useStructuredComposer) 15.dp else 17.dp,
                                         tint = palette.danger,
                                     )
                                 }

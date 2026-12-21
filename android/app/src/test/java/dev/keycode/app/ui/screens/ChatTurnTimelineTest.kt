@@ -174,4 +174,72 @@ class ChatTurnTimelineTest {
         assertEquals(TreeIcons.Terminal, resolveToolIconSpec(buildCmd))
         assertEquals("运行命令", resolveToolTitle(buildCmd))
     }
+
+    @Test
+    fun `builds Alma semantic phase summary and extracts changed files`() {
+        val readTc = ToolCallRecord(
+            toolCallId = "tc-1",
+            toolName = "read_file",
+            argsSummary = "/home/hina/projects/keycode/android/app/src/main/java/dev/keycode/app/ui/screens/ChatExecutionTree.kt",
+            status = "completed",
+        )
+        val editTc1 = ToolCallRecord(
+            toolCallId = "tc-2",
+            toolName = "edit_file",
+            argsJson = """{"Path":"/home/hina/projects/keycode/android/app/src/main/java/dev/keycode/app/ui/screens/ChatExecutionTree.kt"}""",
+            argsSummary = "/home/hina/projects/keycode/android/app/src/main/java/dev/keycode/app/ui/screens/ChatExecutionTree.kt",
+            status = "completed",
+        )
+        val editTc2 = ToolCallRecord(
+            toolCallId = "tc-3",
+            toolName = "write_file",
+            argsJson = """{"Path":"/home/hina/projects/keycode/android/app/src/main/res/drawable/ic_tree_thinking.xml"}""",
+            argsSummary = "ic_tree_thinking.xml",
+            status = "completed",
+        )
+        val bashTc = ToolCallRecord(
+            toolCallId = "tc-4",
+            toolName = "run_command",
+            argsSummary = "./gradlew :app:testDebugUnitTest",
+            status = "completed",
+        )
+        val step = ExecutionStepNode(
+            id = "step-1",
+            stepIndex = 0,
+            thinking = "先检查现有结构",
+            commentaryText = null,
+            toolCalls = listOf(readTc, editTc1, editTc2, bashTc),
+            isLive = false,
+        )
+
+        val doneSummary = buildSemanticActivitySummary(
+            steps = listOf(step),
+            thinkingCount = 1,
+            failedCount = 0,
+            isActive = false,
+            activeTool = null,
+        )
+        assertEquals("已思考 · 探索 1 项 · 修改 2 处 · 执行 1 条命令", doneSummary)
+
+        val liveSummary = buildSemanticActivitySummary(
+            steps = listOf(step),
+            thinkingCount = 1,
+            failedCount = 0,
+            isActive = true,
+            activeTool = editTc1.copy(status = "running"),
+        )
+        assertEquals("正在修改 screens/ChatExecutionTree.kt", liveSummary)
+
+        val changedFiles = extractChangedFilesFromSteps(listOf(step))
+        assertEquals(2, changedFiles.size)
+        assertEquals("screens/ChatExecutionTree.kt", changedFiles[0].displayPath)
+        assertEquals("drawable/ic_tree_thinking.xml", changedFiles[1].displayPath)
+
+        assertEquals("screens/ChatExecutionTree.kt", shortenToolTargetPath(readTc.argsSummary))
+        assertEquals("./gradlew :app:testDebugUnitTest", shortenToolTargetPath(bashTc.argsSummary))
+        assertEquals("… 前面 1.5 KB 输出未显示", formatOmittedOutputHint(1536))
+        assertTrue(isUnifiedDiffContent("@@ -1,2 +1,2 @@\n-old\n+new"))
+        assertEquals(TreeIcons.Graph, resolveToolIconSpec(ToolCallRecord("cg", "codegraph_explore", status = "completed")))
+        assertEquals(TreeIcons.Todo, resolveToolIconSpec(ToolCallRecord("td", "update_steps", status = "completed")))
+    }
 }

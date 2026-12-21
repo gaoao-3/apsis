@@ -861,8 +861,12 @@ fun ChatScreen(
     val isBentoStudio = chatLayoutTokens?.useBentoStudio == true
     val chatDsl = activeThemePack?.layoutDsl
     val chatDslBackdrop = activeThemePack?.effectiveBackdropFor("chat")
+    val chatDslStage = chatDsl?.chat?.stage
+    val isInsetChatStage = chatDslStage?.kind == dev.keycode.app.ui.theme.DslChatStageKind.INSET_CARD
+    val chatDslWatermark = chatDsl?.chat?.watermark
     val showChatWallpaperLayer = hasChatPackWallpaper && when {
         chatDslBackdrop != null -> chatDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.FULL_WALLPAPER ||
+            chatDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER ||
             chatDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP
         else -> !isBentoStudio
     }
@@ -946,6 +950,7 @@ fun ChatScreen(
             if (showChatWallpaperLayer) {
                 dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                     slot = dev.keycode.app.ui.theme.ThemePackSlot.CHAT_BG,
+                    applyScrim = chatDslBackdrop?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
                 )
             }
             if (chatDslBackdrop?.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP && hasChatPackWallpaper) {
@@ -980,9 +985,44 @@ fun ChatScreen(
             }
             val folioStageShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
             val folioStageAlpha = ((activeThemePack?.effectiveCardAlpha ?: 0.90f) * 0.94f).coerceIn(0.76f, 0.96f)
+            val insetStageShape = RoundedCornerShape((chatDslStage?.cornerDp ?: 24).dp)
+            val isDarkChatCanvas = palette.canvas.luminance() < 0.18f
+            val insetStageFill = (
+                if (isDarkChatCanvas) chatDslStage?.darkFillArgb ?: chatDslStage?.fillArgb
+                else chatDslStage?.fillArgb ?: chatDslStage?.darkFillArgb
+                )?.let(::Color) ?: palette.cardAlt
             Box(
-                modifier = if (isFolioStage) {
-                    Modifier
+                modifier = when {
+                    isInsetChatStage && chatDslStage != null -> Modifier
+                        .fillMaxSize()
+                        .layout { measurable, constraints ->
+                            val topPx = (topBarHeightDp + 2.dp).roundToPx().coerceAtLeast(0)
+                            val sidePx = chatDslStage.insetHorizontalDp.dp.roundToPx()
+                            val bottomPx = (if (chatDslStage.wrapComposer) 8.dp else bottomBarHeightDp + 4.dp).roundToPx().coerceAtLeast(0)
+                            val innerMaxW = (constraints.maxWidth - sidePx * 2).coerceAtLeast(0)
+                            val innerMaxH = (constraints.maxHeight - topPx - bottomPx).coerceAtLeast(0)
+                            val placeable = measurable.measure(
+                                constraints.copy(
+                                    minWidth = constraints.minWidth.coerceAtMost(innerMaxW),
+                                    maxWidth = innerMaxW,
+                                    minHeight = constraints.minHeight.coerceAtMost(innerMaxH),
+                                    maxHeight = innerMaxH,
+                                ),
+                            )
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                placeable.placeRelative(sidePx, topPx)
+                            }
+                        }
+                        .clip(insetStageShape)
+                        .background(insetStageFill.copy(alpha = chatDslStage.fillAlpha))
+                        .then(
+                            if (chatDslStage.borderAlpha > 0.005f) {
+                                Modifier.border(0.75.dp, palette.border.copy(alpha = chatDslStage.borderAlpha), insetStageShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                    isFolioStage -> Modifier
                         .fillMaxSize()
                         .layout { measurable, constraints ->
                             val topPx = (topBarHeightDp + animatedFolioTopSafeState.value).roundToPx().coerceAtLeast(0)
@@ -1004,10 +1044,20 @@ fun ChatScreen(
                         .clip(folioStageShape)
                         .background(palette.card.copy(alpha = folioStageAlpha))
                         .border(0.9.dp, palette.border.copy(alpha = 0.72f), folioStageShape)
-                } else {
-                    Modifier.fillMaxSize()
+                    else -> Modifier.fillMaxSize()
                 },
             ) {
+            if (chatDslWatermark?.enabled == true && activeThemePack != null) {
+                dev.keycode.app.ui.components.ThemePackChatWatermarkLayer(
+                    spec = chatDslWatermark,
+                    activePack = activeThemePack,
+                    imeVisible = imeBottom > 0,
+                    modifier = Modifier.padding(
+                        top = if (isInsetChatStage || isFolioStage) 0.dp else topBarHeightDp,
+                        bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 0.dp else bottomBarHeightDp,
+                    ),
+                )
+            }
             if (isPreloading) {
                 // 预加载占位由下方覆盖层绘制，这里保持空白，避免闪出「开始新的对话」。
             } else if (loadingError != null && detail == null) {
@@ -1015,7 +1065,10 @@ fun ChatScreen(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .padding(top = if (isFolioStage) 18.dp else topBarHeightDp, bottom = bottomBarHeightDp)
+                            .padding(
+                                top = if (isFolioStage || isInsetChatStage) 18.dp else topBarHeightDp,
+                                bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 18.dp else bottomBarHeightDp,
+                            )
                             .graphicsLayer { alpha = contentRevealState.value }
                             .padding(horizontal = 28.dp),
                     contentAlignment = Alignment.Center,
@@ -1047,7 +1100,10 @@ fun ChatScreen(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .padding(top = if (isFolioStage) 18.dp else topBarHeightDp, bottom = bottomBarHeightDp)
+                            .padding(
+                                top = if (isFolioStage || isInsetChatStage) 18.dp else topBarHeightDp,
+                                bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 18.dp else bottomBarHeightDp,
+                            )
                             .graphicsLayer { alpha = contentRevealState.value }
                             .padding(32.dp),
                     contentAlignment = Alignment.Center,
@@ -1169,19 +1225,20 @@ fun ChatScreen(
                             }
                             .drawWithContent {
                                 drawContent()
-                                // 顶部渐隐遮罩：画卷承托在卡顶淡出，其余骨架在悬浮顶栏下方淡出
+                                // 顶部渐隐遮罩：画卷承托与圆角内舱在卡顶淡出，可折叠顶篷从底沿平滑淡入防止圆角缝隙漏字
                                 val fadeEndPx = when {
-                                    isFolioStage -> 20.dp.toPx()
-                                    hasCollapsibleCanopy -> (topBarHeightDp + 10.dp).toPx().coerceAtMost(size.height * 0.42f)
+                                    isFolioStage || isInsetChatStage -> 20.dp.toPx()
+                                    hasCollapsibleCanopy -> (topBarHeightDp + 12.dp).toPx().coerceAtMost(size.height * 0.42f)
                                     else -> (topBarHeightDp + 14.dp).toPx().coerceAtMost(size.height * 0.34f)
                                 }
                                 val fadeStartPx = when {
-                                    isFolioStage -> 4.dp.toPx()
-                                    hasCollapsibleCanopy -> (topBarHeightDp - 4.dp).coerceAtLeast(0.dp).toPx()
+                                    isFolioStage || isInsetChatStage -> 4.dp.toPx()
+                                    hasCollapsibleCanopy -> (topBarHeightDp - 1.dp).coerceAtLeast(0.dp).toPx()
                                     else -> (topBarHeightDp * 0.56f).toPx().coerceAtMost(fadeEndPx * 0.72f)
                                 }
                                 if (fadeEndPx > 1f) {
-                                    val stop = (fadeStartPx / fadeEndPx).coerceIn(0f, 0.85f)
+                                    val maxStop = if (hasCollapsibleCanopy) 0.97f else 0.85f
+                                    val stop = (fadeStartPx / fadeEndPx).coerceIn(0f, maxStop)
                                     drawRect(
                                         brush = Brush.verticalGradient(
                                             colorStops = arrayOf(
@@ -1215,13 +1272,13 @@ fun ChatScreen(
                             },
                     contentPadding =
                         PaddingValues(
-                            start = (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14).dp,
-                            top = if (isFolioStage) 18.dp else topBarHeightDp + 10.dp,
+                            start = if (isInsetChatStage) 12.dp else (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14).dp,
+                            top = if (isFolioStage || isInsetChatStage) 16.dp else topBarHeightDp + 10.dp,
                             end = (
-                                (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14) +
-                                    if (isRightThumbRail && !rightRailCollapsed && !isFolioStage) 52 else 0
+                                (if (isInsetChatStage) 12 else (chatLayoutTokens?.chatHorizontalPaddingDp ?: 14)) +
+                                    if (isRightThumbRail && !rightRailCollapsed && !isFolioStage && !isInsetChatStage) 52 else 0
                                 ).dp,
-                            bottom = bottomBarHeightDp + 10.dp,
+                            bottom = if (isInsetChatStage && chatDslStage?.wrapComposer == false) 14.dp else bottomBarHeightDp + 10.dp,
                         ),
                     verticalArrangement = Arrangement.spacedBy(
                         (chatLayoutTokens?.chatItemSpacingDp ?: 12).dp,
@@ -1439,8 +1496,8 @@ fun ChatScreen(
             val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
             val dockMaskBottomInset = if (imeBottom > 0) 0.dp else navBarBottomDp
 
-            // 顶部状态栏 + 单行悬浮顶栏柔和遮罩（主题包壁纸激活时让顶部立绘完整高清露出，由列表 DstIn 渐隐防透字）
-            if (!hasChatPackWallpaper) {
+            // 顶部状态栏 + 单行悬浮顶栏柔和遮罩（主题包壁纸或圆角内舱激活时跳过，防止遮挡圆角边沿）
+            if (!hasChatPackWallpaper && !isInsetChatStage) {
                 TopChromeEdgeMask(
                     height = topBarHeightDp + 16.dp,
                     color = palette.canvas,
@@ -1576,12 +1633,14 @@ fun ChatScreen(
                         val topBarBezel = dslTop?.let { resolveDslToneColor(it.bezelTone, palette, activeThemePack, dark) }
                             ?: bentoPrimaryBezelColor(dark, palette.border)
                         // Left Menu / Back Button
+                        val bareTopBtn = dslTop?.bareButtons == true
                         Box(
                             modifier = Modifier
                                 .size(topBarControlSize)
                                 .springPress(0.90f)
                                 .then(
                                     when {
+                                        bareTopBtn -> Modifier.clip(CircleShape)
                                         dslTop != null -> Modifier.dslSurface(
                                             kind = dslTop.surface,
                                             cornerDp = dslTop.cornerDp.dp,
@@ -1606,7 +1665,7 @@ fun ChatScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (isDrawerRoot && onOpenDrawer != null) {
-                                KcIcon(resId = R.drawable.ic_kc_menu, size = 19.dp, tint = palette.foreground)
+                                KcIcon(resId = R.drawable.ic_kc_menu, size = if (bareTopBtn) 28.dp else 19.dp, tint = palette.foreground)
                                 if (attentionCount > 0) {
                                     Box(
                                         modifier = Modifier
@@ -1628,6 +1687,7 @@ fun ChatScreen(
                         }
 
                         // Center Floating Model & Context Capsule
+                        val bareTopTitle = dslTop?.bareTitle == true
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -1635,6 +1695,7 @@ fun ChatScreen(
                                 .springPress(0.97f)
                                 .then(
                                     when {
+                                        bareTopTitle -> Modifier.clip(RoundedCornerShape(12.dp))
                                         dslTop != null -> Modifier.dslSurface(
                                             kind = dslTop.surface,
                                             cornerDp = dslTop.cornerDp.dp,
@@ -1870,7 +1931,7 @@ fun ChatScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = chatDsl.railDp.dp, vertical = 2.dp),
+                                .padding(start = chatDsl.railDp.dp, end = chatDsl.railDp.dp, top = 4.dp, bottom = 6.dp),
                         ) {
                             DslChatHeaderStage(
                                 spec = chatDsl.chat.headerStage,
@@ -2358,6 +2419,16 @@ fun ChatScreen(
 
                     ThreeTierComposer(
                     showPeekSticker = false,
+                    horizontalMarginOverrideDp = if (isInsetChatStage && chatDslStage?.wrapComposer == true) {
+                        (chatDslStage.insetHorizontalDp + 10).dp
+                    } else {
+                        null
+                    },
+                    bottomMarginOverrideDp = if (isInsetChatStage && chatDslStage?.wrapComposer == true) {
+                        16.dp
+                    } else {
+                        null
+                    },
                     textState = inputText,
                     onTextChange = { inputText.value = it },
                     isRunning = thread?.status == "running" || thread?.status == "waiting",

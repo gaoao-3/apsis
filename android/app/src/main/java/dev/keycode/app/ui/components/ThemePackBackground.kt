@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -98,6 +99,7 @@ fun prefetchThemePackAssets(
     val models = listOfNotNull(
         pack.modelFor(ThemePackSlot.HOME_BG, isDark = isDark),
         pack.modelFor(ThemePackSlot.CHAT_BG, isDark = isDark),
+        pack.modelFor(ThemePackSlot.CHAT_FG, isDark = isDark),
         pack.modelFor(ThemePackSlot.AI_AVATAR, isDark = isDark),
     ).distinct()
     models.forEach { model ->
@@ -149,6 +151,7 @@ internal fun rememberThemePackImageRequest(
 fun ThemePackWallpaperLayer(
     slot: ThemePackSlot,
     modifier: Modifier = Modifier,
+    applyScrim: Boolean = true,
 ) {
     val active = LocalActiveThemePack.current ?: return
     val model = active.pack.modelFor(slot, isDark = active.isDark) ?: return
@@ -218,6 +221,7 @@ fun ThemePackWallpaperLayer(
                     ),
                 )
                 ThemePackSlot.AI_AVATAR,
+                ThemePackSlot.CHAT_FG,
                 ThemePackSlot.TOPBAR_BG,
                 ThemePackSlot.USER_BUBBLE_BG,
                 ThemePackSlot.BUBBLE_CREST,
@@ -227,16 +231,66 @@ fun ThemePackWallpaperLayer(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scrimBrush),
-        )
+        if (applyScrim) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrimBrush),
+            )
+        }
 
         // 120Hz 原生 Canvas 昼夜互动氛围层（仅在主页与聊天页背景启用，置于文字卡片底层保证 100% 可读性）
         if (slot == ThemePackSlot.HOME_BG || slot == ThemePackSlot.CHAT_BG) {
             ThemePackEnvironmentOverlay(modifier = Modifier.fillMaxSize())
         }
+    }
+}
+
+/**
+ * 聊天页居中透明前景水印层（类似 Cmoera `chat_main_fg_1.png`）：
+ * 仅在主题包提供 `chatFg` 且 `layout.json` 启用 `chat.watermark` 时渲染于消息列表下方，
+ * 零模糊、零事件拦截；键盘弹出时柔和淡降保持输入区清爽。
+ */
+@Composable
+fun ThemePackChatWatermarkLayer(
+    spec: dev.keycode.app.ui.theme.DslChatWatermarkSpec,
+    activePack: ActiveThemePackState,
+    imeVisible: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    if (!spec.enabled) return
+    val model = activePack.effectiveChatFgModel ?: return
+    val request = rememberThemePackImageRequest(model = model, crossfadeMs = 200) ?: return
+    val targetAlpha = (if (activePack.isDark) spec.darkAlpha else spec.alpha) * if (imeVisible) 0.42f else 1f
+    val animatedAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = targetAlpha.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 220),
+        label = "chat-watermark-alpha",
+    )
+    val env = LocalThemePackEnvironment.current
+    val parallaxPx = with(LocalDensity.current) { (activePack.effectiveParallaxDp * 0.45f).dp.toPx() }
+    val alignment = remember(spec.verticalBias) {
+        androidx.compose.ui.BiasAlignment(0f, spec.verticalBias)
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = alignment,
+    ) {
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxWidth(spec.widthFraction)
+                .graphicsLayer {
+                    alpha = animatedAlpha
+                    if (env != null && parallaxPx > 0f) {
+                        translationX = -env.gyroX * parallaxPx
+                        translationY = -env.gyroY * parallaxPx * 0.65f
+                    }
+                },
+        )
     }
 }
 

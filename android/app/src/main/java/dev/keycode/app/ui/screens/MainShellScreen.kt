@@ -792,6 +792,7 @@ private fun GeminiFloatingDrawerContent(
     val useGridDrawerDock = isBentoDrawer || drawerDsl?.dockStyle == dev.keycode.app.ui.theme.DslDrawerDockStyle.GRID_3X2
     val showDrawerWallpaper = hasDrawerPackWallpaper && when {
         drawerDslBackdrop != null -> drawerDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.FULL_WALLPAPER ||
+            drawerDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER ||
             drawerDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP
         else -> !isBentoDrawer
     }
@@ -831,6 +832,7 @@ private fun GeminiFloatingDrawerContent(
             if (showDrawerWallpaper) {
                 dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                     slot = dev.keycode.app.ui.theme.ThemePackSlot.DRAWER_BG,
+                    applyScrim = drawerDslBackdrop?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
                 )
             }
             if (isZenDrawer && hasDrawerPackWallpaper) {
@@ -1620,6 +1622,23 @@ private fun GeminiFloatingDrawerContent(
                     }
 
                     if (useGridDrawerDock) {
+                        val isSoftDock = activeDrawerPack?.layoutDsl?.topBar?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
+                        @Composable
+                        fun DockBadge(bgHex: Long, content: @Composable () -> Unit) {
+                            if (isSoftDock) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(bgHex)),
+                                    contentAlignment = Alignment.Center,
+                                ) { content() }
+                            } else {
+                                content()
+                            }
+                        }
+                        val dockGlyphTint = if (isSoftDock) Color.White else palette.accent
+                        val dockGlyphSize = if (isSoftDock) 12.dp else 14.dp
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1631,13 +1650,16 @@ private fun GeminiFloatingDrawerContent(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 BentoDrawerDockKey(
+                                    softTint = isSoftDock,
                                     icon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.MoveToInbox,
-                                            contentDescription = "电脑接力",
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(14.dp),
-                                        )
+                                        DockBadge(if (dark) 0xFFD978A0 else 0xFFF49FC0) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MoveToInbox,
+                                                contentDescription = "电脑接力",
+                                                tint = dockGlyphTint,
+                                                modifier = Modifier.size(dockGlyphSize),
+                                            )
+                                        }
                                     },
                                     label = "接力",
                                     modifier = Modifier.weight(1f),
@@ -1647,13 +1669,16 @@ private fun GeminiFloatingDrawerContent(
                                     },
                                 )
                                 BentoDrawerDockKey(
+                                    softTint = isSoftDock,
                                     icon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Schedule,
-                                            contentDescription = "定时巡检",
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(14.dp),
-                                        )
+                                        DockBadge(if (dark) 0xFFDC996C else 0xFFF5B98C) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Schedule,
+                                                contentDescription = "定时巡检",
+                                                tint = dockGlyphTint,
+                                                modifier = Modifier.size(dockGlyphSize),
+                                            )
+                                        }
                                     },
                                     label = "巡检",
                                     modifier = Modifier.weight(1f),
@@ -1663,13 +1688,16 @@ private fun GeminiFloatingDrawerContent(
                                     },
                                 )
                                 BentoDrawerDockKey(
+                                    softTint = isSoftDock,
                                     icon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AutoAwesome,
-                                            contentDescription = "能力中心",
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(14.dp),
-                                        )
+                                        DockBadge(if (dark) 0xFF9885DF else 0xFFB7A5F6) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                contentDescription = "能力中心",
+                                                tint = dockGlyphTint,
+                                                modifier = Modifier.size(dockGlyphSize),
+                                            )
+                                        }
                                     },
                                     label = "能力",
                                     modifier = Modifier.weight(1f),
@@ -1684,7 +1712,12 @@ private fun GeminiFloatingDrawerContent(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 BentoDrawerDockKey(
-                                    icon = { KcIcon(resId = R.drawable.ic_kc_usage, size = 14.dp, tint = palette.accent) },
+                                    softTint = isSoftDock,
+                                    icon = {
+                                        DockBadge(if (dark) 0xFF66BEA2 else 0xFF86D8BE) {
+                                            KcIcon(resId = R.drawable.ic_kc_usage, size = dockGlyphSize, tint = dockGlyphTint)
+                                        }
+                                    },
                                     label = "用量",
                                     modifier = Modifier.weight(1f),
                                     onClick = {
@@ -1693,7 +1726,12 @@ private fun GeminiFloatingDrawerContent(
                                     },
                                 )
                                 BentoDrawerDockKey(
-                                    icon = { KcIcon(resId = R.drawable.ic_kc_globe, size = 14.dp, tint = palette.accent) },
+                                    softTint = isSoftDock,
+                                    icon = {
+                                        DockBadge(if (dark) 0xFF6BADE6 else 0xFF8CC8F8) {
+                                            KcIcon(resId = R.drawable.ic_kc_globe, size = dockGlyphSize, tint = dockGlyphTint)
+                                        }
+                                    },
                                     label = "浏览",
                                     modifier = Modifier.weight(1f),
                                     onClick = {
@@ -1702,19 +1740,22 @@ private fun GeminiFloatingDrawerContent(
                                     },
                                 )
                                 BentoDrawerDockKey(
+                                    softTint = isSoftDock,
                                     icon = {
                                         ThemePackIconOrFallback(
                                             slot = ThemePackIconSlot.SETTINGS,
-                                            size = 14.dp,
+                                            size = if (isSoftDock) 20.dp else 14.dp,
                                             tint = palette.accent,
                                             contentDescription = "设置",
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Tune,
-                                                contentDescription = "设置",
-                                                tint = palette.accent,
-                                                modifier = Modifier.size(14.dp),
-                                            )
+                                            DockBadge(if (dark) 0xFF7C98E4 else 0xFF9BB4F8) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Tune,
+                                                    contentDescription = "设置",
+                                                    tint = dockGlyphTint,
+                                                    modifier = Modifier.size(dockGlyphSize),
+                                                )
+                                            }
                                         }
                                     },
                                     label = "设置",
@@ -2325,6 +2366,7 @@ private fun GeminiWelcomeCanvas(
         val homeDslBackdrop = activeHomePack?.effectiveBackdropFor("home")
         val showHomeWallpaperLayer = hasHomePackWallpaper && when {
             homeDslBackdrop != null -> homeDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.FULL_WALLPAPER ||
+                homeDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER ||
                 homeDslBackdrop.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP
             else -> !isBentoHome
         }
@@ -2400,6 +2442,7 @@ private fun GeminiWelcomeCanvas(
         if (showHomeWallpaperLayer) {
             dev.keycode.app.ui.components.ThemePackWallpaperLayer(
                 slot = dev.keycode.app.ui.theme.ThemePackSlot.HOME_BG,
+                applyScrim = homeDslBackdrop?.kind != dev.keycode.app.ui.theme.DslBackdropKind.CLEAN_WALLPAPER,
             )
         }
         if (homeDslBackdrop?.kind == dev.keycode.app.ui.theme.DslBackdropKind.FEATHERED_TOP && hasHomePackWallpaper) {
@@ -2463,7 +2506,16 @@ private fun GeminiWelcomeCanvas(
                     latencyMs?.let { append("${it}ms · ") }
                     append("${projects.size} 项目 · ${threads.size} 会话")
                 }
-                val dslRecentItems = recentThreads.map { thread ->
+                val dslCandidateThreads = remember(threads) {
+                    threads
+                        .sortedWith(
+                            compareByDescending<ThreadSummary> { it.status == "waiting" }
+                                .thenByDescending { it.status == "running" }
+                                .thenByDescending { it.updatedAt },
+                        )
+                        .take(6)
+                }
+                val dslRecentItems = dslCandidateThreads.map { thread ->
                     val relTime = remember(thread.updatedAt) { formatDrawerRelativeTime(thread.updatedAt) }
                     val sub = listOfNotNull(
                         thread.projectName?.takeIf { it.isNotBlank() },
@@ -3446,12 +3498,15 @@ private fun GeminiWelcomeCanvas(
                     val homeTopBezel = homeDslTop?.let { resolveDslToneColor(it.bezelTone, palette, activeHomePack, dark) }
                         ?: bentoPrimaryBezelColor(dark, palette.border)
                     // Left Menu Button
+                    val homeBareBtn = homeDslTop?.bareButtons == true
+                    val homeBareTitle = homeDslTop?.bareTitle == true
                     Box(
                         modifier = Modifier
                             .size(homeTopSize)
                             .springPress(0.90f)
                             .then(
                                 when {
+                                    homeBareBtn -> Modifier.clip(CircleShape)
                                     homeDslTop != null -> Modifier.dslSurface(
                                         kind = homeDslTop.surface,
                                         cornerDp = homeDslTop.cornerDp.dp,
@@ -3472,7 +3527,7 @@ private fun GeminiWelcomeCanvas(
                             .clickable(onClick = onOpenDrawer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        KcIcon(resId = R.drawable.ic_kc_menu, size = 19.dp, tint = palette.foreground)
+                        KcIcon(resId = R.drawable.ic_kc_menu, size = if (homeBareBtn) 28.dp else 19.dp, tint = palette.foreground)
                         if (attentionCount > 0) {
                             Box(
                                 modifier = Modifier
@@ -3504,6 +3559,7 @@ private fun GeminiWelcomeCanvas(
                             .springPress(0.97f)
                             .then(
                                 when {
+                                    homeBareTitle -> Modifier.clip(RoundedCornerShape(12.dp))
                                     homeDslTop != null -> Modifier.dslSurface(
                                         kind = homeDslTop.surface,
                                         cornerDp = homeDslTop.cornerDp.dp,
@@ -3701,6 +3757,7 @@ private fun GeminiWelcomeCanvas(
                                 .springPress(0.90f)
                                 .then(
                                     when {
+                                        homeBareBtn -> Modifier.clip(CircleShape)
                                         homeDslTop != null -> Modifier.dslSurface(
                                             kind = homeDslTop.surface,
                                             cornerDp = homeDslTop.cornerDp.dp,
@@ -3723,7 +3780,7 @@ private fun GeminiWelcomeCanvas(
                         ) {
                             KcIcon(
                                 resId = R.drawable.ic_kc_host,
-                                size = 18.dp,
+                                size = if (homeBareBtn) 28.dp else 18.dp,
                                 tint = if (homeDslTop?.accentRightIcon ?: isBentoHome) palette.accent else palette.foreground,
                             )
                             Box(
@@ -3910,7 +3967,11 @@ private fun GeminiWelcomeCanvas(
                                 homeDslComp != null -> Modifier.dslSurface(
                                     kind = homeDslComp.surface,
                                     cornerDp = heroComposerCornerDp,
-                                    bgColor = palette.card,
+                                    bgColor = if (homeDslComp.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT) {
+                                        if (dark) palette.card.copy(alpha = 0.88f) else palette.card.copy(alpha = 0.92f)
+                                    } else {
+                                        palette.card
+                                    },
                                     borderColor = resolveDslToneColor(homeDslComp.bezelTone, palette, activeHomePack, dark),
                                     innerBezelColor = palette.accent.copy(alpha = if (dark) 0.44f else 0.36f),
                                     dark = dark,
@@ -3987,7 +4048,9 @@ private fun GeminiWelcomeCanvas(
                         .fillMaxWidth()
                         .clip(heroComposerShape),
                 ) {
+                val isSoftHomeComposer = homeDslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
                 val showHeroWindowBar = when {
+                    isSoftHomeComposer -> false
                     homeDslComp != null -> homeDslComp.headerStyle == dev.keycode.app.ui.theme.DslComposerHeaderStyle.Y2K_WINDOW_BAR ||
                         homeDslComp.headerStyle == dev.keycode.app.ui.theme.DslComposerHeaderStyle.COMPACT_TELEMETRY
                     else -> isY2kHome || isBentoHome
@@ -4115,9 +4178,9 @@ private fun GeminiWelcomeCanvas(
                                             else palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f),
                                         )
                                         .then(
-                                            if (useStructuredHomeComp) {
+                                            if (useStructuredHomeComp && !isSoftHomeComposer) {
                                                 Modifier.border(1.dp, palette.border, homeChipShape)
-                                            } else if (isY2kHome) {
+                                            } else if (isY2kHome && !isSoftHomeComposer) {
                                                 Modifier.border(1.1.dp, palette.accent.copy(alpha = if (dark) 0.44f else 0.36f), homeChipShape)
                                             } else {
                                                 Modifier
@@ -4140,10 +4203,16 @@ private fun GeminiWelcomeCanvas(
                                                 if (useStructuredHomeComp) palette.cardAlt
                                                 else palette.accent.copy(alpha = if (dark) 0.18f else 0.13f),
                                             )
-                                            .border(
-                                                if (useStructuredHomeComp) 1.dp else if (isY2kHome) 1.15.dp else 0.75.dp,
-                                                if (useStructuredHomeComp) palette.accent.copy(alpha = 0.50f) else palette.accent.copy(alpha = if (isY2kHome) 0.56f else if (dark) 0.34f else 0.28f),
-                                                homeChipShape,
+                                            .then(
+                                                if (isSoftHomeComposer) {
+                                                    Modifier
+                                                } else {
+                                                    Modifier.border(
+                                                        if (useStructuredHomeComp) 1.dp else if (isY2kHome) 1.15.dp else 0.75.dp,
+                                                        if (useStructuredHomeComp) palette.accent.copy(alpha = 0.50f) else palette.accent.copy(alpha = if (isY2kHome) 0.56f else if (dark) 0.34f else 0.28f),
+                                                        homeChipShape,
+                                                    )
+                                                },
                                             )
                                             .clickable { projectMenuOpen = true }
                                             .padding(horizontal = 10.dp, vertical = if (useStructuredHomeComp) 0.dp else 6.dp),

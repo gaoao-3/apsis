@@ -236,6 +236,7 @@ internal fun ChatScrollOverlay(
             modifier = Modifier.align(Alignment.CenterEnd),
         )
 
+        val activePillRailDp = (LocalActiveThemePack.current?.layoutTokens?.chatHorizontalPaddingDp ?: 14).dp
         androidx.compose.animation.AnimatedVisibility(
             visible = scrolledAway,
             enter = fadeIn(MotionTokens.FadeTween) +
@@ -246,13 +247,13 @@ internal fun ChatScrollOverlay(
                 slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(160, easing = MotionTokens.ColorOsExitEasing)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 12.dp),
+                .padding(end = activePillRailDp, bottom = 12.dp),
         ) {
             val dark = palette.canvas.luminance() < 0.18f
             Box(
                 modifier = Modifier
                     .animateContentSize(animationSpec = MotionTokens.ExpandSpring)
-                    .then(if (isStreaming) Modifier.height(38.dp) else Modifier.size(40.dp))
+                    .then(if (isStreaming) Modifier.height(34.dp) else Modifier.size(38.dp))
                     .springPress(targetScale = 0.90f)
                     .liquidGlassPill(shape = CircleShape, dark = dark, baseColor = palette.card)
                     .clickable {
@@ -413,6 +414,7 @@ internal fun MessageItem(
                             accent2Color = activeBubblePack?.effectiveAccent2Color,
                             accent3Color = activeBubblePack?.effectiveAccent3Color,
                             hasCustomCrest = hasCustomBubbleCrest,
+                            isSoftTint = dslUserBubble?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT,
                             onCenterChanged = { bubbleCenter = it },
                         )
                         .combinedClickable(

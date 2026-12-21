@@ -48,11 +48,12 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * 子主题包渲染槽位：覆盖主界面、聊天页、侧滑栏、顶栏、用户气泡、气泡角标、底栏、扒栏挂件与 AI 头像共 9 大槽位。
+ * 子主题包渲染槽位：覆盖主界面、聊天页、聊天水印、侧滑栏、顶栏、用户气泡、气泡角标、底栏、扒栏挂件与 AI 头像共 10 大槽位。
  */
 enum class ThemePackSlot(val key: String, val label: String, val fileName: String, val optional: Boolean = false) {
     HOME_BG("homeBg", "主界面壁纸", "home_bg.webp"),
     CHAT_BG("chatBg", "聊天页壁纸", "chat_bg.webp"),
+    CHAT_FG("chatFg", "聊天水印", "chat_fg.png", optional = true),
     DRAWER_BG("drawerBg", "侧滑栏壁纸", "drawer_bg.webp"),
     TOPBAR_BG("topbarBg", "顶栏胶囊", "topbar_bg.webp", optional = true),
     USER_BUBBLE_BG("userBubbleBg", "用户气泡", "user_bubble_bg.webp", optional = true),
@@ -238,6 +239,8 @@ enum class ThemePackAiCardChrome {
     ZEN_FRAMELESS,
     /** 潮玩模块舱：14dp 齐边 Bento 模块 + 1.25dp 硬质描边 + 左侧 3dp 强调轨 */
     BENTO_MODULE,
+    /** 茶系柔色卡：无硬描边纯色差承托，通透护眼（Cmoera 风格） */
+    SOFT_TINT,
 }
 
 enum class ThemePackHomeHeroAlignment {
@@ -639,6 +642,7 @@ data class ThemePackTypographySpec(
 data class ThemePackAssetsSpec(
     val homeBg: String? = null,
     val chatBg: String? = null,
+    val chatFg: String? = null,
     val drawerBg: String? = null,
     val topbarBg: String? = null,
     val userBubbleBg: String? = null,
@@ -651,12 +655,12 @@ data class ThemePackAssetsSpec(
     val codeFont: String? = null,
 ) {
     val hasAnyAsset: Boolean
-        get() = homeBg != null || chatBg != null || drawerBg != null ||
+        get() = homeBg != null || chatBg != null || chatFg != null || drawerBg != null ||
             topbarBg != null || userBubbleBg != null || bubbleCrest != null ||
             composerBg != null || composerPeek != null || aiAvatar != null || aiAvatarAlt != null
 
     fun allPaths(): List<String> = listOfNotNull(
-        homeBg, chatBg, drawerBg, topbarBg, userBubbleBg, bubbleCrest,
+        homeBg, chatBg, chatFg, drawerBg, topbarBg, userBubbleBg, bubbleCrest,
         composerBg, composerPeek, aiAvatar, aiAvatarAlt, uiFont, codeFont,
     )
 }
@@ -726,6 +730,7 @@ data class ResolvedThemePack(
     val isBuiltIn: Boolean,
     val homeBgModel: Any? = null,
     val chatBgModel: Any? = null,
+    val chatFgModel: Any? = null,
     val drawerBgModel: Any? = null,
     val topbarBgModel: Any? = null,
     val userBubbleBgModel: Any? = null,
@@ -736,6 +741,7 @@ data class ResolvedThemePack(
     val aiAvatarAltModel: Any? = null,
     val darkHomeBgModel: Any? = null,
     val darkChatBgModel: Any? = null,
+    val darkChatFgModel: Any? = null,
     val darkDrawerBgModel: Any? = null,
     val darkTopbarBgModel: Any? = null,
     val darkUserBubbleBgModel: Any? = null,
@@ -795,6 +801,7 @@ data class ResolvedThemePack(
         get() = manifest.isDualMode ||
             darkHomeBgModel != null ||
             darkChatBgModel != null ||
+            darkChatFgModel != null ||
             darkDrawerBgModel != null ||
             darkIconModels.isNotEmpty()
 
@@ -819,6 +826,7 @@ data class ResolvedThemePack(
             val darkPick = when (slot) {
                 ThemePackSlot.HOME_BG -> darkHomeBgModel ?: darkChatBgModel
                 ThemePackSlot.CHAT_BG -> darkChatBgModel ?: darkHomeBgModel
+                ThemePackSlot.CHAT_FG -> darkChatFgModel
                 ThemePackSlot.DRAWER_BG -> darkDrawerBgModel ?: darkChatBgModel ?: darkHomeBgModel
                 ThemePackSlot.TOPBAR_BG -> darkTopbarBgModel
                 ThemePackSlot.USER_BUBBLE_BG -> darkUserBubbleBgModel
@@ -833,6 +841,7 @@ data class ResolvedThemePack(
         return when (slot) {
             ThemePackSlot.HOME_BG -> homeBgModel ?: chatBgModel ?: darkHomeBgModel
             ThemePackSlot.CHAT_BG -> chatBgModel ?: homeBgModel ?: darkChatBgModel
+            ThemePackSlot.CHAT_FG -> chatFgModel ?: darkChatFgModel
             ThemePackSlot.DRAWER_BG -> drawerBgModel ?: chatBgModel ?: homeBgModel ?: darkDrawerBgModel
             ThemePackSlot.TOPBAR_BG -> topbarBgModel ?: darkTopbarBgModel
             ThemePackSlot.USER_BUBBLE_BG -> userBubbleBgModel ?: darkUserBubbleBgModel
@@ -894,6 +903,10 @@ data class ActiveThemePackState(
 
     val effectiveComposerPeekModel: Any?
         get() = if (overrides.showComposerPeek) pack.modelFor(ThemePackSlot.COMPOSER_PEEK, isDark = isDark) else null
+
+    /** 聊天页透明前景水印贴图（居中 Q 版/徽纹，支持昼夜双模独立配置）。 */
+    val effectiveChatFgModel: Any?
+        get() = pack.modelFor(ThemePackSlot.CHAT_FG, isDark = isDark)
 
     fun effectiveIconModel(slot: ThemePackIconSlot): Any? =
         pack.iconModelFor(slot, isDark = isDark)
@@ -1160,6 +1173,7 @@ fun parseThemePackManifestJson(rawJson: String, fallbackId: String): ThemePackMa
         ThemePackAssetsSpec(
             homeBg = safeAssetPath(assetsObj.str("homeBg", "homeBackground")),
             chatBg = safeAssetPath(assetsObj.str("chatBg", "chatBackground")),
+            chatFg = safeAssetPath(assetsObj.str("chatFg", "chatForeground", "chatWatermark")),
             drawerBg = safeAssetPath(assetsObj.str("drawerBg", "drawerBackground")),
             topbarBg = safeAssetPath(assetsObj.str("topbarBg", "topbarBackground")),
             userBubbleBg = safeAssetPath(assetsObj.str("userBubbleBg", "bubbleBg")),
@@ -1281,6 +1295,7 @@ fun serializeThemePackManifestJson(manifest: ThemePackManifest): String {
     fun buildAssetsJson(a: ThemePackAssetsSpec): JsonObject = buildJsonObject {
         a.homeBg?.let { put("homeBg", it) }
         a.chatBg?.let { put("chatBg", it) }
+        a.chatFg?.let { put("chatFg", it) }
         a.drawerBg?.let { put("drawerBg", it) }
         a.topbarBg?.let { put("topbarBg", it) }
         a.userBubbleBg?.let { put("userBubbleBg", it) }
@@ -1594,6 +1609,7 @@ fun themePackModelCacheKey(model: Any?): String? = when (model) {
  */
 fun optionalSlotCandidateRelativePaths(slot: ThemePackSlot): List<String> {
     val base = when (slot) {
+        ThemePackSlot.CHAT_FG -> "chat_fg"
         ThemePackSlot.TOPBAR_BG -> "topbar_bg"
         ThemePackSlot.USER_BUBBLE_BG -> "user_bubble_bg"
         ThemePackSlot.BUBBLE_CREST -> "bubble_crest"
@@ -1975,6 +1991,9 @@ object ThemePackRepository {
                     layoutDsl = builtInLayoutDsl,
                     homeBgModel = assetUri(manifest.assets.homeBg, "home_bg.webp"),
                     chatBgModel = assetUri(manifest.assets.chatBg, "chat_bg.webp"),
+                    chatFgModel = manifest.assets.chatFg?.let { assetUri(it, "chat_fg.png") }
+                        ?: assetUri(null, "chat_fg.png")
+                        ?: assetUri(null, "chat_fg.webp"),
                     drawerBgModel = assetUri(manifest.assets.drawerBg, "drawer_bg.webp"),
                     topbarBgModel = manifest.assets.topbarBg?.let { assetUri(it, "topbar_bg.webp") }
                         ?: assetUri(null, "topbar_bg.webp"),
@@ -1992,6 +2011,8 @@ object ThemePackRepository {
                     aiAvatarAltModel = manifest.assets.aiAvatarAlt?.let { assetUri(it, "ai_avatar_alt.webp") },
                     darkHomeBgModel = darkAssetUri(manifest.darkAssets.homeBg, "home_bg.webp"),
                     darkChatBgModel = darkAssetUri(manifest.darkAssets.chatBg, "chat_bg.webp"),
+                    darkChatFgModel = darkAssetUri(manifest.darkAssets.chatFg, "chat_fg.png")
+                        ?: darkAssetUri(null, "chat_fg.webp"),
                     darkDrawerBgModel = darkAssetUri(manifest.darkAssets.drawerBg, "drawer_bg.webp"),
                     darkTopbarBgModel = darkAssetUri(manifest.darkAssets.topbarBg, "topbar_bg.webp"),
                     darkUserBubbleBgModel = darkAssetUri(manifest.darkAssets.userBubbleBg, "user_bubble_bg.webp"),
@@ -2081,6 +2102,7 @@ object ThemePackRepository {
                 layoutDsl = localLayoutDsl,
                 homeBgModel = resolveFile(manifest.assets.homeBg, "home_bg.webp", "assets/home_bg.webp", "home_bg.png", "home_bg.jpg"),
                 chatBgModel = resolveFile(manifest.assets.chatBg, "chat_bg.webp", "assets/chat_bg.webp", "chat_bg.png", "chat_bg.jpg"),
+                chatFgModel = resolveFile(manifest.assets.chatFg, "chat_fg.png", "assets/chat_fg.png", "chat_fg.webp", "assets/chat_fg.webp"),
                 drawerBgModel = resolveFile(manifest.assets.drawerBg, "drawer_bg.webp", "assets/drawer_bg.webp", "drawer_bg.png", "drawer_bg.jpg"),
                 topbarBgModel = resolveFile(manifest.assets.topbarBg, "topbar_bg.webp", "assets/topbar_bg.webp", "topbar_bg.png", "topbar_bg.jpg"),
                 userBubbleBgModel = resolveFile(manifest.assets.userBubbleBg, "user_bubble_bg.webp", "assets/user_bubble_bg.webp", "user_bubble_bg.png", "user_bubble_bg.jpg"),
@@ -2091,6 +2113,7 @@ object ThemePackRepository {
                 aiAvatarAltModel = resolveFile(manifest.assets.aiAvatarAlt, "ai_avatar_alt.webp", "ai_avatar_chibi.webp", "assets/ai_avatar_alt.webp"),
                 darkHomeBgModel = resolveFile(manifest.darkAssets.homeBg, "dark/home_bg.webp", "assets/dark/home_bg.webp", "dark/home_bg.png", "dark/home_bg.jpg"),
                 darkChatBgModel = resolveFile(manifest.darkAssets.chatBg, "dark/chat_bg.webp", "assets/dark/chat_bg.webp", "dark/chat_bg.png", "dark/chat_bg.jpg"),
+                darkChatFgModel = resolveFile(manifest.darkAssets.chatFg, "dark/chat_fg.png", "assets/dark/chat_fg.png", "dark/chat_fg.webp", "assets/dark/chat_fg.webp"),
                 darkDrawerBgModel = resolveFile(manifest.darkAssets.drawerBg, "dark/drawer_bg.webp", "assets/dark/drawer_bg.webp", "dark/drawer_bg.png", "dark/drawer_bg.jpg"),
                 darkTopbarBgModel = resolveFile(manifest.darkAssets.topbarBg, "dark/topbar_bg.webp", "assets/dark/topbar_bg.webp", "dark/topbar_bg.png", "dark/topbar_bg.jpg"),
                 darkUserBubbleBgModel = resolveFile(manifest.darkAssets.userBubbleBg, "dark/user_bubble_bg.webp", "assets/dark/user_bubble_bg.webp", "dark/user_bubble_bg.png", "dark/user_bubble_bg.jpg"),
@@ -2462,6 +2485,7 @@ object ThemePackRepository {
                     ThemePackSlot.BUBBLE_CREST -> 256
                     ThemePackSlot.AI_AVATAR -> 512
                     ThemePackSlot.COMPOSER_PEEK -> 768
+                    ThemePackSlot.CHAT_FG -> 1440
                     ThemePackSlot.TOPBAR_BG, ThemePackSlot.USER_BUBBLE_BG, ThemePackSlot.COMPOSER_BG -> 1280
                     else -> 2160
                 }
@@ -2480,8 +2504,8 @@ object ThemePackRepository {
                                 crop.recycle()
                             }
                         }
-                        ThemePackSlot.COMPOSER_PEEK, ThemePackSlot.BUBBLE_CREST -> {
-                            // 扒栏挂件与气泡角标保留完整透明 Alpha 通道（PNG 无损保存）
+                        ThemePackSlot.COMPOSER_PEEK, ThemePackSlot.BUBBLE_CREST, ThemePackSlot.CHAT_FG -> {
+                            // 扒栏挂件、气泡角标与聊天前景水印保留完整透明 Alpha 通道（PNG 无损保存）
                             FileOutputStream(outFile).use { fos ->
                                 bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
                             }
@@ -2499,6 +2523,7 @@ object ThemePackRepository {
             val newAssets = when (slot) {
                 ThemePackSlot.HOME_BG -> targetAssets.copy(homeBg = relPath)
                 ThemePackSlot.CHAT_BG -> targetAssets.copy(chatBg = relPath)
+                ThemePackSlot.CHAT_FG -> targetAssets.copy(chatFg = relPath)
                 ThemePackSlot.DRAWER_BG -> targetAssets.copy(drawerBg = relPath)
                 ThemePackSlot.TOPBAR_BG -> targetAssets.copy(topbarBg = relPath)
                 ThemePackSlot.USER_BUBBLE_BG -> targetAssets.copy(userBubbleBg = relPath)
@@ -2536,6 +2561,7 @@ object ThemePackRepository {
             val dir = editablePack.installedDir ?: error("主题包目录无效")
             val editDarkVariant = forDark && editablePack.isDualMode
             fun pathForSlot(spec: ThemePackAssetsSpec): String? = when (slot) {
+                ThemePackSlot.CHAT_FG -> spec.chatFg
                 ThemePackSlot.TOPBAR_BG -> spec.topbarBg
                 ThemePackSlot.USER_BUBBLE_BG -> spec.userBubbleBg
                 ThemePackSlot.BUBBLE_CREST -> spec.bubbleCrest
@@ -2544,6 +2570,7 @@ object ThemePackRepository {
                 else -> null
             }
             fun clearPathInSpec(spec: ThemePackAssetsSpec): ThemePackAssetsSpec = when (slot) {
+                ThemePackSlot.CHAT_FG -> spec.copy(chatFg = null)
                 ThemePackSlot.TOPBAR_BG -> spec.copy(topbarBg = null)
                 ThemePackSlot.USER_BUBBLE_BG -> spec.copy(userBubbleBg = null)
                 ThemePackSlot.BUBBLE_CREST -> spec.copy(bubbleCrest = null)

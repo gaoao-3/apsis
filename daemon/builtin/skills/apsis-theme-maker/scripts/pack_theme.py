@@ -28,11 +28,12 @@ VALID_MATERIAL_STYLES = {"", "LIQUID_GLASS", "Y2K_ACRYLIC", "Y2K_WINDOW", "FROST
 VALID_COMPOSER_STYLES = {"", "DEFAULT", "Y2K_WINDOW"}
 VALID_BUBBLE_STYLES = {"", "DEFAULT", "Y2K_ACRYLIC", "WASHI_FOLIO", "ORBIT_PRISM", "ATELIER_BLUEPRINT", "ZEN_MANUSCRIPT", "IMAGE_CROP"}
 VALID_ATMOSPHERES = {"", "NONE", "SAKURA", "GOLD_DUST", "RAIN", "FIREFLIES", "STARFIELD", "SPIRIT_ORBS"}
-VALID_DSL_SURFACES = {"LIQUID_GLASS", "HARD_BEZEL", "DOUBLE_BEZEL", "SOLID_CARD", "FRAMELESS_RAIL", "FROSTED"}
-VALID_DSL_BACKDROPS = {"FULL_WALLPAPER", "MICRO_DOT", "BLUEPRINT_GRID", "SOLID_CANVAS", "FEATHERED_TOP"}
+VALID_DSL_SURFACES = {"LIQUID_GLASS", "HARD_BEZEL", "DOUBLE_BEZEL", "SOLID_CARD", "SOFT_TINT", "FRAMELESS_RAIL", "FROSTED"}
+VALID_DSL_BACKDROPS = {"FULL_WALLPAPER", "CLEAN_WALLPAPER", "MICRO_DOT", "BLUEPRINT_GRID", "SOLID_CANVAS", "FEATHERED_TOP"}
 VALID_DSL_TONES = {"BORDER", "WHITE_DARK", "ACCENT", "ACCENT2"}
 VALID_DSL_HERO_STYLES = {"PORTRAIT", "CANOPY", "CINEMA"}
-VALID_DSL_RECENT_STYLES = {"SPLIT_RAIL_CARDS", "SINGLE_CARD", "INDEX_LIST"}
+VALID_DSL_RECENT_STYLES = {"SPLIT_RAIL_CARDS", "SOFT_PILL_CARDS", "SINGLE_CARD", "INDEX_LIST"}
+VALID_DSL_CHAT_STAGE_KINDS = {"NONE", "INSET_CARD"}
 VALID_DSL_CHAT_STAGES = {"NONE", "SCROLL_AWAY_HERO", "COLLAPSIBLE_CANOPY"}
 VALID_DSL_AI_FOOTERS = {"ICON_ROW", "HARDWARE_CHIPS"}
 VALID_DSL_COMP_HEADERS = {"DEFAULT", "Y2K_WINDOW_BAR", "COMPACT_TELEMETRY", "NONE"}
@@ -89,6 +90,13 @@ def validate_layout_json(layout_path: Path, errors: list, warnings: list):
     if isinstance(chat, dict):
         check_enum(chat.get("backdrop"), "kind", VALID_DSL_BACKDROPS, "chat.backdrop")
         check_enum(chat.get("darkBackdrop"), "kind", VALID_DSL_BACKDROPS, "chat.darkBackdrop")
+        stage = chat.get("stage")
+        check_enum(stage, "kind", VALID_DSL_CHAT_STAGE_KINDS, "chat.stage")
+        if isinstance(stage, dict):
+            for ck in ("fill", "fillHex", "darkFill", "darkFillHex"):
+                cv = stage.get(ck)
+                if cv is not None and not HEX_RE.match(str(cv).strip()):
+                    errors.append(f"layout.json invalid chat.stage.{ck}: {cv!r}")
         hs = chat.get("headerStage")
         check_enum(hs, "kind", VALID_DSL_CHAT_STAGES, "chat.headerStage")
         check_enum(hs, "surface", VALID_DSL_SURFACES, "chat.headerStage")
@@ -219,10 +227,10 @@ def optimize_image_if_needed(src: Path, dst: Path, slot_hint: str):
         shutil.copy2(src, dst)
         return
     name_low = dst.name.lower()
-    if name_low.endswith(".png") and ("peek" in name_low or "crest" in name_low or "app_icon" in name_low):
+    if name_low.endswith(".png") and ("peek" in name_low or "crest" in name_low or "app_icon" in name_low or "chat_fg" in name_low or "chatfg" in slot_hint):
         # Preserve lossless alpha PNG
         im = Image.open(src).convert("RGBA")
-        max_side = 512 if "app_icon" in name_low else (256 if "crest" in name_low else 768)
+        max_side = 1440 if ("chat_fg" in name_low or "chatfg" in slot_hint) else (512 if "app_icon" in name_low else (256 if "crest" in name_low else 768))
         im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
         im.save(dst, format="PNG", optimize=True)
         return

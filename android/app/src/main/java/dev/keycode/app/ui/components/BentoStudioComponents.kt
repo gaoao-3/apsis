@@ -442,23 +442,32 @@ fun BentoDrawerDockKey(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    softTint: Boolean = false,
 ) {
     val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(if (softTint) 12.dp else 8.dp)
     Row(
         modifier = modifier
             .height(34.dp)
             .springPress(0.94f)
-            .bentoHardSurface(
-                shape = shape,
-                bgColor = palette.cardAlt,
-                borderColor = palette.border,
-                borderWidthDp = 1.dp,
+            .then(
+                if (softTint) {
+                    Modifier
+                        .clip(shape)
+                        .background(palette.cardAlt.copy(alpha = 0.86f))
+                } else {
+                    Modifier.bentoHardSurface(
+                        shape = shape,
+                        bgColor = palette.cardAlt,
+                        borderColor = palette.border,
+                        borderWidthDp = 1.dp,
+                    )
+                },
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
     ) {
         icon()
         Text(
@@ -491,12 +500,14 @@ fun BentoDrawerBannerCard(
         ?: activePack?.pack?.modelFor(ThemePackSlot.HOME_BG, isDark = activePack.isDark)
     val request = rememberThemePackImageRequest(model = model, crossfadeMs = 200)
     val brandText = (activePack?.effectiveDrawerBrand ?: activePack?.pack?.manifest?.name ?: "APSIS").ifBlank { "APSIS" }
-    val shape = RoundedCornerShape(14.dp)
+    val drawerDsl = activePack?.layoutDsl?.drawer
+    val bannerHeight = (drawerDsl?.bannerHeightDp ?: 96).dp
+    val shape = RoundedCornerShape((drawerDsl?.bannerCornerDp ?: 14).dp)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(96.dp)
+            .height(bannerHeight)
             .bentoHardSurface(
                 shape = shape,
                 bgColor = palette.card,
@@ -548,7 +559,7 @@ fun BentoDrawerBannerCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "BENTO STUDIO",
+                        text = activePack?.layoutDsl?.name?.takeIf { it.isNotBlank() } ?: "BENTO STUDIO",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 9.sp,
                             fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
@@ -556,6 +567,7 @@ fun BentoDrawerBannerCard(
                         ),
                         color = palette.accent,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Box(

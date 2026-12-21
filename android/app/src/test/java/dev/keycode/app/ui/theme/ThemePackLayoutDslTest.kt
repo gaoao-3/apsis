@@ -169,4 +169,81 @@ class ThemePackLayoutDslTest {
         assertEquals(16, hotPlugState.layoutTokens.chatHorizontalPaddingDp)
         assertEquals(ThemePackAiCardChrome.ZEN_FRAMELESS, hotPlugState.layoutTokens.aiCardChrome)
     }
+
+    @Test
+    fun parsesCmoeraInsetChatStageWatermarkSoftTintAndChatFgManifest() {
+        val raw = """
+            {
+              "schemaVersion": 4,
+              "name": "清茶柔舱",
+              "railDp": 14,
+              "backdrop": { "kind": "CLEAN_WALLPAPER" },
+              "topBar": { "heightDp": 38, "cornerDp": 20, "surface": "SOFT_TINT", "bareTitle": true, "bareButtons": true },
+              "home": [
+                { "type": "recent_threads", "limit": 3, "style": "SOFT_PILL_CARDS", "cornerDp": 18 }
+              ],
+              "chat": {
+                "backdrop": { "kind": "SOLID_CANVAS" },
+                "stage": {
+                  "kind": "INSET_CARD",
+                  "insetHorizontalDp": 12,
+                  "cornerDp": 24,
+                  "wrapComposer": true,
+                  "fillHex": "#F3F0FF",
+                  "darkFillHex": "#1B192B",
+                  "fillAlpha": 1.0,
+                  "borderAlpha": 0.0
+                },
+                "watermark": {
+                  "enabled": true,
+                  "alpha": 0.90,
+                  "darkAlpha": 0.36,
+                  "widthFraction": 0.62,
+                  "verticalBias": -0.05
+                },
+                "userBubble": { "surface": "SOFT_TINT", "cornerDp": 18, "asymmetricTail": false },
+                "aiBlock": { "surface": "SOFT_TINT", "cornerDp": 18, "showLeftRail": false },
+                "composer": { "surface": "SOFT_TINT", "cornerDp": 22, "headerStyle": "COMPACT_TELEMETRY", "sendStyle": "CIRCLE_ORB" }
+              }
+            }
+        """.trimIndent()
+
+        val dsl = parseThemePackLayoutDslJson(raw)!!
+        assertEquals(DslBackdropKind.CLEAN_WALLPAPER, dsl.backdrop.kind)
+        assertEquals(DslSurfaceKind.SOFT_TINT, dsl.topBar.surface)
+        assertEquals(true, dsl.topBar.bareTitle)
+        assertEquals(true, dsl.topBar.bareButtons)
+        assertEquals(DslRecentStyle.SOFT_PILL_CARDS, (dsl.home[0] as DslHomeNode.RecentThreads).style)
+        assertEquals(DslChatStageKind.INSET_CARD, dsl.chat.stage.kind)
+        assertEquals(12, dsl.chat.stage.insetHorizontalDp)
+        assertEquals(24, dsl.chat.stage.cornerDp)
+        assertEquals(true, dsl.chat.stage.wrapComposer)
+        assertEquals(0xFFF3F0FFL, dsl.chat.stage.fillArgb)
+        assertEquals(0xFF1B192BL, dsl.chat.stage.darkFillArgb)
+        assertEquals(true, dsl.chat.watermark.enabled)
+        assertEquals(0.90f, dsl.chat.watermark.alpha, 0.001f)
+        assertEquals(0.36f, dsl.chat.watermark.darkAlpha, 0.001f)
+        assertEquals(0.62f, dsl.chat.watermark.widthFraction, 0.001f)
+        assertEquals(-0.05f, dsl.chat.watermark.verticalBias, 0.001f)
+
+        val tokens = dsl.toLayoutTokens(ThemePackLayoutArchetype.FOLIO_STAGE)
+        assertEquals(ThemePackAiCardChrome.SOFT_TINT, tokens.aiCardChrome)
+        assertEquals(22, tokens.chatHorizontalPaddingDp)
+
+        val manifestJson = """
+            {
+              "schemaVersion": 4,
+              "id": "demo-tea-stage",
+              "name": "清茶内舱",
+              "assets": { "homeBg": "home_bg.webp", "chatFg": "chat_fg.png" },
+              "darkAssets": { "chatFg": "dark/chat_fg.png" }
+            }
+        """.trimIndent()
+        val manifest = parseThemePackManifestJson(manifestJson, "fallback")
+        assertEquals("chat_fg.png", manifest.assets.chatFg)
+        assertEquals("dark/chat_fg.png", manifest.darkAssets.chatFg)
+        val roundTrip = parseThemePackManifestJson(serializeThemePackManifestJson(manifest), "fallback")
+        assertEquals("chat_fg.png", roundTrip.assets.chatFg)
+        assertEquals("dark/chat_fg.png", roundTrip.darkAssets.chatFg)
+    }
 }

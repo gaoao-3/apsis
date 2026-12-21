@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -117,18 +118,117 @@ internal data class TreeIconSpec(
 }
 
 internal object TreeIcons {
-    val Graph = TreeIconSpec(R.drawable.ic_tree_graph, Color(0xFF8AB4F8), Color(0xFF1A73E8))
-    val Thinking = TreeIconSpec(R.drawable.ic_tree_thinking, Color(0xFFB794F4), Color(0xFF7C3AED))
-    val Terminal = TreeIconSpec(R.drawable.ic_tree_terminal, Color(0xFF4ADE80), Color(0xFF0F9D58))
-    val Git = TreeIconSpec(R.drawable.ic_tree_git, Color(0xFFFB7185), Color(0xFFE11D48))
-    val FileRead = TreeIconSpec(R.drawable.ic_tree_file_read, Color(0xFF60A5FA), Color(0xFF2563EB))
-    val FileEdit = TreeIconSpec(R.drawable.ic_tree_file_edit, Color(0xFFFBBF24), Color(0xFFD97706))
-    val Search = TreeIconSpec(R.drawable.ic_tree_search, Color(0xFFC084FC), Color(0xFF9333EA))
-    val Web = TreeIconSpec(R.drawable.ic_tree_web, Color(0xFF38BDF8), Color(0xFF0284C7))
-    val Subagent = TreeIconSpec(R.drawable.ic_tree_subagent, Color(0xFF818CF8), Color(0xFF4F46E5))
-    val Background = TreeIconSpec(R.drawable.ic_tree_task, Color(0xFFF59E0B), Color(0xFFB45309))
-    val Todo = TreeIconSpec(R.drawable.ic_tree_todo, Color(0xFF2DD4BF), Color(0xFF0D9488))
-    val Generic = TreeIconSpec(R.drawable.ic_tree_tool, Color(0xFF94A3B8), Color(0xFF475569))
+    val Graph = TreeIconSpec(R.drawable.ic_tree_graph, Color(0xFF8EB5FF), Color(0xFF3C6DD1))
+    val Thinking = TreeIconSpec(R.drawable.ic_tree_thinking, Color(0xFFC5A3FF), Color(0xFF845EC2))
+    val Terminal = TreeIconSpec(R.drawable.ic_tree_terminal, Color(0xFF67D8A6), Color(0xFF218F62))
+    val Git = TreeIconSpec(R.drawable.ic_tree_git, Color(0xFFF68AA6), Color(0xFFD14C6E))
+    val FileRead = TreeIconSpec(R.drawable.ic_tree_file_read, Color(0xFF7CB3FF), Color(0xFF3B76D6))
+    val FileEdit = TreeIconSpec(R.drawable.ic_tree_file_edit, Color(0xFFF5B969), Color(0xFFD4822A))
+    val Search = TreeIconSpec(R.drawable.ic_tree_search, Color(0xFFD79BF8), Color(0xFF9B51C9))
+    val Web = TreeIconSpec(R.drawable.ic_tree_web, Color(0xFF6BC8F0), Color(0xFF1D8AB8))
+    val Subagent = TreeIconSpec(R.drawable.ic_tree_subagent, Color(0xFF9EA6FF), Color(0xFF5C63D8))
+    val Background = TreeIconSpec(R.drawable.ic_tree_task, Color(0xFFF0B85B), Color(0xFFB87A1C))
+    val Todo = TreeIconSpec(R.drawable.ic_tree_todo, Color(0xFF5FD6CC), Color(0xFF198D85))
+    val Approval = TreeIconSpec(R.drawable.ic_tree_approval, Color(0xFFF4B759), Color(0xFFC97A16))
+    val Generic = TreeIconSpec(R.drawable.ic_tree_tool, Color(0xFFA5A1BA), Color(0xFF6C6A80))
+}
+
+private val EXPLORE_TOOL_NAMES = setOf(
+    "read", "read_file", "view", "view_file", "view_file_outline", "view_code_item",
+    "list_dir", "ls", "grep", "grep_search", "search", "find", "find_by_name",
+    "glob", "codebase_search", "semantic_search", "codegraph_explore",
+)
+
+private val MODIFY_TOOL_NAMES = setOf(
+    "write", "write_file", "write_to_file", "create_file", "edit", "edit_file",
+    "replace", "replace_file_content", "multi_replace", "multi_replace_file_content",
+    "insert", "apply_patch", "delete_file",
+)
+
+private val WEB_TOOL_NAMES = setOf(
+    "read_url", "read_url_content", "fetch", "web_fetch", "browse", "search_web", "web_search",
+)
+
+private val JSON_PATH_REGEX = Regex(
+    """(?i)"(?:path|file_path|filepath|targetfile|target_file|absolute_path)"\s*:\s*"([^"]+)"""",
+)
+
+@Immutable
+internal data class ChangedFileEntry(
+    val fullPath: String,
+    val displayPath: String,
+    val editCount: Int,
+)
+
+/**
+ * 精简长路径（类似 Alma `msgShortenPath`）：保留末两级 `dir/File.kt`，命令或非路径原文保持不变。
+ */
+internal fun shortenToolTargetPath(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    // 若含空格且看起来像命令（不是单纯文件路径），不按路径截断
+    if (' ' in trimmed && !trimmed.startsWith("/") && !trimmed.startsWith("~/")) {
+        return trimmed
+    }
+    val normalized = trimmed.replace('\\', '/').trimEnd('/')
+    if ('/' !in normalized) return trimmed
+    val segments = normalized.split('/').filter { it.isNotEmpty() }
+    if (segments.size <= 2) return normalized.removePrefix("/")
+    return "${segments[segments.size - 2]}/${segments.last()}"
+}
+
+/**
+ * 格式化被截断的前置输出字节量（Alma 风格「… 前面 1.4 KB 输出未显示」）。
+ */
+internal fun formatOmittedOutputHint(omittedChars: Int): String {
+    val label =
+        if (omittedChars >= 1024) {
+            String.format(Locale.US, "%.1f KB", omittedChars / 1024.0)
+        } else {
+            "$omittedChars 字符"
+        }
+    return "… 前面 $label 输出未显示"
+}
+
+/**
+ * 从当前轮次的工具调用中汇总本轮修改/新建的文件列表（用于 t3code 风格的底部 ChangedFilesSummaryCard）。
+ */
+internal fun extractChangedFilesFromSteps(steps: List<ExecutionStepNode>): List<ChangedFileEntry> {
+    val counts = LinkedHashMap<String, Int>()
+    for (step in steps) {
+        for (tc in step.toolCalls) {
+            val lower = tc.toolName.lowercase(Locale.ROOT)
+            if (lower !in MODIFY_TOOL_NAMES) continue
+            val candidate =
+                JSON_PATH_REGEX.find(tc.argsJson)?.groupValues?.getOrNull(1)?.trim()
+                    ?: tc.argsSummary.trim().takeIf { it.isNotEmpty() && ('/' in it || '.' in it) }
+            if (!candidate.isNullOrBlank()) {
+                counts[candidate] = (counts[candidate] ?: 0) + 1
+            }
+        }
+    }
+    return counts.entries.map { (path, count) ->
+        ChangedFileEntry(
+            fullPath = path,
+            displayPath = shortenToolTargetPath(path),
+            editCount = count,
+        )
+    }
+}
+
+internal fun isUnifiedDiffContent(text: String): Boolean {
+    var diffSignal = 0
+    val lines = text.lineSequence().take(40)
+    for (line in lines) {
+        if (line.startsWith("@@ ") || line.startsWith("+++ ") || line.startsWith("--- ")) {
+            return true
+        }
+        if ((line.startsWith("+") && !line.startsWith("+++")) || (line.startsWith("-") && !line.startsWith("---"))) {
+            diffSignal++
+            if (diffSignal >= 2) return true
+        }
+    }
+    return false
 }
 
 /**
@@ -159,33 +259,25 @@ internal fun resolveToolIconSpec(tc: ToolCallRecord): TreeIconSpec =
         "subagent" -> TreeIcons.Subagent
         "background" -> TreeIcons.Background
         else -> {
-            val lower = tc.toolName.lowercase()
+            val lower = tc.toolName.lowercase(Locale.ROOT)
             when {
                 lower == "git" || isGitShellCommand(tc) -> TreeIcons.Git
                 lower in SHELL_TOOL_NAMES -> TreeIcons.Terminal
-                lower in setOf("read", "read_file", "view", "list_dir", "ls") -> TreeIcons.FileRead
-                lower in setOf(
-                    "write",
-                    "write_file",
-                    "create_file",
-                    "edit",
-                    "replace",
-                    "multi_replace",
-                    "insert",
-                    "apply_patch",
-                    "delete_file",
-                ) -> TreeIcons.FileEdit
+                lower.contains("codegraph") -> TreeIcons.Graph
+                lower in setOf("read", "read_file", "view", "view_file", "view_file_outline", "view_code_item", "list_dir", "ls") -> TreeIcons.FileRead
+                lower in MODIFY_TOOL_NAMES -> TreeIcons.FileEdit
                 lower in setOf(
                     "grep",
                     "grep_search",
                     "search",
                     "find",
+                    "find_by_name",
                     "glob",
                     "codebase_search",
                     "semantic_search",
                 ) -> TreeIcons.Search
-                lower in setOf("read_url", "fetch", "web_fetch", "browse", "search_web", "web_search") -> TreeIcons.Web
-                lower in setOf("todo", "write_todo") -> TreeIcons.Todo
+                lower in WEB_TOOL_NAMES -> TreeIcons.Web
+                lower in setOf("todo", "write_todo", "update_steps") -> TreeIcons.Todo
                 else -> TreeIcons.Generic
             }
         }
@@ -277,115 +369,95 @@ internal fun ToolActivityEqualizer(
 }
 
 /**
- * 22dp 双色语义 SVG 节点徽章（精密遥测动效，0 帧重组）：
- * 双段精密雷达扫描光弧 + 柔和语义色呼吸光晕（严格遵循工具自身语义色）。
+ * Alma 同款 2×2 呼吸像素点阵（`.working-dot-grid`，100% Draw 阶段直绘，0 重组）：
+ * 4 颗圆角微点按交错相位轻柔明暗呼吸，比喧闹旋转圈更克制、辨识度更高。
+ */
+@Composable
+internal fun WorkingDotGrid(
+    color: Color,
+    modifier: Modifier = Modifier,
+    dotSize: Dp = 2.6.dp,
+    gap: Dp = 1.8.dp,
+) {
+    val infinite = rememberInfiniteTransition(label = "alma-working-dot-grid")
+    val phaseState = infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "working-dot-phase",
+    )
+    val totalSize = dotSize * 2 + gap
+    Spacer(
+        modifier = modifier
+            .size(totalSize)
+            .drawBehind {
+                val p = phaseState.value
+                val dPx = dotSize.toPx()
+                val gPx = gap.toPx()
+                val cr = CornerRadius(dPx * 0.28f, dPx * 0.28f)
+                val offsets = floatArrayOf(0f, 0.22f, 0.44f, 0.66f)
+                for (i in 0 until 4) {
+                    val col = i % 2
+                    val row = i / 2
+                    val local = (p - offsets[i] + 1f) % 1f
+                    // 对应 Alma @keyframes workingDotBlink：6% 时瞬暗至 0.14，其余柔和常亮 0.90
+                    val alpha =
+                        when {
+                            local < 0.08f -> 0.90f - (local / 0.08f) * 0.76f
+                            local < 0.22f -> 0.14f + ((local - 0.08f) / 0.14f) * 0.76f
+                            else -> 0.90f
+                        }
+                    drawRoundRect(
+                        color = color.copy(alpha = alpha.coerceIn(0.12f, 0.95f)),
+                        topLeft = Offset(col * (dPx + gPx), row * (dPx + gPx)),
+                        size = Size(dPx, dPx),
+                        cornerRadius = cr,
+                    )
+                }
+            },
+    )
+}
+
+/**
+ * 16px 光学极简图标槽位（t3code WorkLog 风格）：
+ * - 零背景盒、零描边，固定 22dp 光学居中槽位，使用克制的单色 `mutedText`（仅报错转 `danger`）；
+ * - 运行态使用轻盈的 2×2 呼吸微点阵，零视觉噪音。
  */
 @Composable
 internal fun TreeSemanticIconBadge(
     spec: TreeIconSpec,
     modifier: Modifier = Modifier,
-    size: Dp = 22.dp,
-    iconSize: Dp = 13.5.dp,
+    size: Dp = 20.dp,
+    iconSize: Dp = 15.dp,
     isError: Boolean = false,
     isRunning: Boolean = false,
+    bare: Boolean = true,
 ) {
     val palette = LocalKeyCodePalette.current
-    val isDark = palette.canvas.luminance() < 0.5f
-    val baseTint = spec.resolveTint(isDark)
-    val tint = if (isError) palette.danger else baseTint
-    val bgAlpha = if (isDark) 0.17f else 0.12f
+    val tint =
+        when {
+            isError -> palette.danger
+            isRunning -> palette.secondaryText
+            else -> palette.mutedText
+        }
 
-    if (!isRunning) {
-        Box(
-            modifier =
-                modifier
-                    .size(size)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(tint.copy(alpha = bgAlpha)),
-            contentAlignment = Alignment.Center,
-        ) {
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isRunning) {
+            WorkingDotGrid(
+                color = tint,
+                dotSize = 2.4.dp,
+                gap = 1.6.dp,
+            )
+        } else {
             KcIcon(
                 resId = spec.iconRes,
                 size = iconSize,
-                tint = tint,
-            )
-        }
-        return
-    }
-
-    val infinite = rememberInfiniteTransition(label = "precision-badge-telemetry")
-    val phaseState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1280, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "badge-telemetry-phase",
-    )
-    val breathState = infinite.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.04f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "badge-breath",
-    )
-
-    Box(
-        modifier =
-            modifier
-                .size(size)
-                .drawBehind {
-                    val t = phaseState.value
-                    val deg = t * 360f
-                    val strokePx = 1.4.dp.toPx()
-                    val inset = strokePx * 0.65f
-                    val arcSize = Size(this.size.width - inset * 2f, this.size.height - inset * 2f)
-                    val topLeft = Offset(inset, inset)
-                    // 底层淡色轨环
-                    drawCircle(
-                        color = tint.copy(alpha = 0.14f),
-                        radius = (this.size.minDimension * 0.5f) - inset,
-                        style = Stroke(width = strokePx * 0.85f),
-                    )
-                    // 主雷达扫描弧（工具语义色）
-                    drawArc(
-                        color = tint.copy(alpha = 0.90f),
-                        startAngle = deg,
-                        sweepAngle = 108f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                    )
-                    // 对侧微弱平衡弧
-                    drawArc(
-                        color = tint.copy(alpha = 0.32f),
-                        startAngle = deg + 180f,
-                        sweepAngle = 44f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokePx * 0.8f, cap = StrokeCap.Round),
-                    )
-                }
-                .padding(2.2.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(tint.copy(alpha = if (isDark) 0.20f else 0.13f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier.graphicsLayer {
-                val s = breathState.value
-                scaleX = s
-                scaleY = s
-            },
-        ) {
-            KcIcon(
-                resId = spec.iconRes,
-                size = iconSize - 1.dp,
                 tint = tint,
             )
         }
@@ -657,220 +729,97 @@ internal fun AssistantExecutionTree(
         }
 
     val rootTitle =
-        remember(visibleSteps.size, totalThinking, totalTools, failedCount, isActive, activeTool) {
-            buildTreeRootTitle(
-                stepCount = visibleSteps.size,
+        remember(visibleSteps, totalThinking, failedCount, isActive, activeTool) {
+            buildSemanticActivitySummary(
+                steps = visibleSteps,
                 thinkingCount = totalThinking,
-                toolCount = totalTools,
                 failedCount = failedCount,
                 isActive = isActive,
                 activeTool = activeTool,
             )
         }
 
-    val targetRootBg =
-        when {
-            failedCount > 0 -> palette.danger.copy(alpha = if (isDark) 0.11f else 0.08f)
-            expanded -> palette.cardAlt.copy(alpha = if (isDark) 0.42f else 0.55f)
-            isActive -> palette.accent.copy(alpha = if (isDark) 0.10f else 0.07f)
-            else -> palette.cardAlt.copy(alpha = if (isDark) 0.34f else 0.48f)
-        }
-    val rootBgState = animateColorAsState(
-        targetValue = targetRootBg,
-        animationSpec = tween(200, easing = FastOutSlowInEasing),
-        label = "tree-root-bg",
-    )
-    val motionScheduler = LocalMotionScheduler.current
-    val trunkColor =
-        when {
-            failedCount > 0 -> palette.danger.copy(alpha = 0.42f)
-            isActive -> palette.accent.copy(alpha = 0.45f)
-            else -> palette.secondaryText.copy(alpha = if (isDark) 0.24f else 0.26f)
-        }
-    val defaultSubTrunkColor =
-        when {
-            failedCount > 0 -> palette.danger.copy(alpha = 0.34f)
-            isActive -> palette.accent.copy(alpha = 0.36f)
-            else -> palette.secondaryText.copy(alpha = if (isDark) 0.18f else 0.20f)
-        }
+    // t3code WorkLog 极简主图标：单枚单色 15dp 图标（避免彩色叠标与底色胶囊）
+    val leadIconSpec = remember(stackedSpecs, activeTool) {
+        activeTool?.let { resolveToolIconSpec(it) } ?: stackedSpecs.firstOrNull() ?: TreeIcons.Graph
+    }
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        // 精密遥测根节点摘要行：运行期语义色底轨光束 + 完成瞬间翡翠确认扫光 + 出错微颤
-        val activeSemanticColor = activeTool?.let { resolveToolIconSpec(it).resolveTint(isDark) } ?: palette.accent
-        val clearSweepColor = palette.success
+    val motionScheduler = LocalMotionScheduler.current
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 2.dp),
+    ) {
+        // t3code WorkLog 极简裸单行触发头：零背景胶囊、零边框、零彩色进度条，单枚 muted 图标 + 语义摘要 + 轻耗时
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 38.dp)
+                    .heightIn(min = 28.dp)
                     .graphicsLayer {
-                        val b = clearBurstState.value
-                        if (b > 0.001f) {
-                            val settle = 1f + 0.015f * sin(b * PI).toFloat()
-                            scaleX = settle
-                            scaleY = settle
-                        }
                         val sh = errorShakeState.value
                         if (sh > 0.001f) {
                             val damp = (1f - sh)
-                            translationX = sin(sh * 5f * PI).toFloat() * 3.5.dp.toPx() * damp
+                            translationX = sin(sh * 5f * PI).toFloat() * 3.dp.toPx() * damp
                         }
                     }
-                    .springPress(0.985f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .drawBehind { drawRect(rootBgState.value) }
-                    .drawWithCache {
-                        val sheenAlpha = if (isDark) 0.11f else 0.08f
-                        onDrawWithContent {
-                            drawContent()
-                            // 运行态精密遥测底轨
-                            val flow = activeFlowState?.value
-                            if (flow != null) {
-                                // 轻质单色语义扫光
-                                val bandW = size.width * 0.36f
-                                val startX = -bandW + flow * (size.width + bandW * 2f)
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            activeSemanticColor.copy(alpha = sheenAlpha),
-                                            Color.Transparent,
-                                        ),
-                                        startX = startX,
-                                        endX = startX + bandW,
-                                    ),
-                                )
-                                // 底部 2dp 精密流光进度线
-                                val railH = 2.dp.toPx()
-                                val railY = size.height - railH
-                                drawRect(
-                                    color = activeSemanticColor.copy(alpha = 0.12f),
-                                    topLeft = Offset(0f, railY),
-                                    size = Size(size.width, railH),
-                                )
-                                val cometW = size.width * 0.32f
-                                val cometX = -cometW + flow * (size.width + cometW * 1.4f)
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            activeSemanticColor.copy(alpha = 0.85f),
-                                            activeSemanticColor.copy(alpha = 0.35f),
-                                            Color.Transparent,
-                                        ),
-                                        startX = cometX,
-                                        endX = cometX + cometW,
-                                    ),
-                                    topLeft = Offset(0f, railY),
-                                    size = Size(size.width, railH),
-                                )
-                            }
-                            // 完成瞬间：利落的翡翠确认横扫（替代四芒星散射）
-                            val sweep = clearBurstState.value
-                            if (sweep > 0.005f && sweep < 0.995f) {
-                                val fade = (1f - sweep).coerceIn(0f, 1f)
-                                val sweepW = size.width * 0.42f
-                                val sx = -sweepW * 0.5f + sweep * (size.width + sweepW)
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            clearSweepColor.copy(alpha = 0.24f * fade),
-                                            Color.Transparent,
-                                        ),
-                                        startX = sx,
-                                        endX = sx + sweepW,
-                                    ),
-                                )
-                                val railH = 2.dp.toPx()
-                                drawRect(
-                                    color = clearSweepColor.copy(alpha = 0.72f * fade),
-                                    topLeft = Offset(0f, size.height - railH),
-                                    size = Size(size.width * sweep.coerceIn(0f, 1f), railH),
-                                )
-                            }
-                        }
-                    }
+                    .clip(RoundedCornerShape(6.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 320_000_000L)
+                        motionScheduler.pulseAutoAnimation(MotionPriority.INTERACTIVE, 240_000_000L)
                         manualExpanded = !expanded
                     }
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = 2.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = if (expanded) "收起执行树" else "展开执行树",
-                tint = if (expanded || isActive) palette.secondaryText else palette.mutedText,
-                modifier =
-                    Modifier
-                        .size(16.dp)
-                        .graphicsLayer { rotationZ = chevronRotationState.value },
-            )
-
-            val badgeMode = when {
-                isActive -> "running"
-                failedCount > 0 -> "error"
-                else -> "done"
-            }
-            AnimatedContent(
-                targetState = badgeMode,
-                transitionSpec = {
-                    (scaleIn(initialScale = 0.86f, animationSpec = MotionTokens.ScaleRevealSpring) + fadeIn(MotionTokens.FadeTween)) togetherWith
-                        (scaleOut(targetScale = 0.92f, animationSpec = tween(110)) + fadeOut(MotionTokens.ExitFadeTween))
-                },
-                label = "tree-root-badge-transition",
-            ) { mode ->
-                when (mode) {
-                    "running" -> {
-                        TreeSemanticIconBadge(
-                            spec = activeTool?.let { resolveToolIconSpec(it) } ?: TreeIcons.Graph,
-                            size = 22.dp,
-                            iconSize = 13.dp,
-                            isRunning = true,
-                        )
-                    }
-
-                    "error" -> {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(22.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(palette.danger.copy(alpha = 0.15f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Error,
-                                contentDescription = null,
-                                tint = palette.danger,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-
-                    else -> {
-                        StackedSemanticIconBadges(specs = stackedSpecs, palette = palette, expanded = expanded)
-                    }
+            Box(
+                modifier = Modifier.size(22.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    isActive -> WorkingDotGrid(
+                        color = palette.mutedText,
+                        dotSize = 2.4.dp,
+                        gap = 1.6.dp,
+                    )
+                    failedCount > 0 -> Icon(
+                        imageVector = Icons.Rounded.Error,
+                        contentDescription = null,
+                        tint = palette.danger,
+                        modifier = Modifier.size(14.5.dp),
+                    )
+                    else -> KcIcon(
+                        resId = leadIconSpec.iconRes,
+                        size = 15.dp,
+                        tint = palette.mutedText,
+                    )
                 }
             }
 
             Text(
                 text = rootTitle,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Normal,
                 ),
                 color =
                     when {
                         failedCount > 0 -> palette.danger
-                        isActive -> palette.accent
-                        else -> palette.foreground.copy(alpha = 0.90f)
+                        isActive -> palette.secondaryText
+                        else -> palette.secondaryText
                     },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer {
+                        val flow = activeFlowState?.value
+                        if (flow != null) {
+                            alpha = 0.52f + 0.48f * (0.5f + 0.5f * sin(flow * 2f * PI).toFloat())
+                        }
+                    },
             )
 
             if (totalDurationMs > 0L) {
@@ -881,171 +830,52 @@ internal fun AssistantExecutionTree(
                             fontSize = 11.sp,
                             fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
-                    color = palette.mutedText,
+                    color = palette.mutedText.copy(alpha = 0.72f),
                 )
             }
 
-            if (visibleSteps.size > 1) {
-                Text(
-                    text = "${visibleSteps.size} 步",
-                    style =
-                        MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                    color = if (isActive) palette.accent else palette.secondaryText,
-                    modifier =
-                        Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                if (isActive) {
-                                    palette.accent.copy(alpha = 0.14f)
-                                } else {
-                                    palette.canvas.copy(alpha = if (isDark) 0.45f else 0.70f)
-                                },
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-        }
-
-        // 折叠且运行时的单行「连招预告」：工具接力切换时 Q 弹翻入，左侧能量光点沿树枝流淌
-        AnimatedVisibility(
-            visible = !expanded && isActive && activeTool != null,
-            enter = expandVertically(expandFrom = Alignment.Top, animationSpec = MotionTokens.AnimeCardSpring) + fadeIn(MotionTokens.FadeTween),
-            exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
-        ) {
-            val currentTool = activeTool ?: return@AnimatedVisibility
-            Box(
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = if (expanded) "收起执行日志" else "展开执行日志",
+                tint = palette.mutedText.copy(alpha = 0.65f),
                 modifier =
                     Modifier
-                        .fillMaxWidth()
-                        .treeBranchConnector(
-                            trunkX = 18.dp,
-                            branchEndX = 30.dp,
-                            anchorY = 17.dp,
-                            isLast = true,
-                            lineColor = palette.accent.copy(alpha = 0.44f),
-                            pulseProgressState = activeFlowState,
-                            pulseColor = palette.accent,
-                        )
-                        .padding(start = 34.dp, top = 5.dp, end = 8.dp, bottom = 2.dp),
-            ) {
-                AnimatedContent(
-                    targetState = currentTool,
-                    contentKey = { "${it.toolCallId}:${it.toolName}:${it.status}" },
-                    transitionSpec = {
-                        (
-                            slideInVertically(
-                                initialOffsetY = { it / 2 },
-                                animationSpec = MotionTokens.PlacementSpring,
-                            ) + scaleIn(
-                                initialScale = 0.94f,
-                                animationSpec = MotionTokens.AnimePopSpring,
-                            ) + fadeIn(MotionTokens.FadeTween)
-                        ) togetherWith (
-                            slideOutVertically(
-                                targetOffsetY = { -it / 2 },
-                                animationSpec = tween(140, easing = FastOutSlowInEasing),
-                            ) + fadeOut(MotionTokens.ExitFadeTween)
-                        )
-                    },
-                    label = "anime-live-tool-ticker",
-                ) { liveTool ->
-                    val activeSpec = remember(liveTool) { resolveToolIconSpec(liveTool) }
-                    val activeSummary = remember(liveTool) { formatCompactArgsSummary(liveTool) }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        TreeSemanticIconBadge(
-                            spec = activeSpec,
-                            size = 20.dp,
-                            iconSize = 12.5.dp,
-                            isRunning = liveTool.status == "running",
-                        )
-                        Text(
-                            text = resolveToolTitle(liveTool),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.secondaryText,
-                        )
-                        if (activeSummary.isNotBlank()) {
-                            Text(
-                                text = activeSummary,
-                                style =
-                                    MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                    ),
-                                color = palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                        }
-                        if (liveTool.status == "running") {
-                            ToolActivityEqualizer(
-                                color = activeSpec.resolveTint(isDark),
-                            )
-                        }
-                    }
-                }
-            }
+                        .size(14.dp)
+                        .graphicsLayer { rotationZ = chevronRotationState.value },
+            )
         }
 
-        // 展开后的无框通透层级树体（二次元卡牌波浪错峰弹入）
+        // t3code WorkLog 展开态：扁平左对齐裸行流（零树枝连线、零多余缩进、每行共享 22dp 左侧单色图标列）
         AnimatedVisibility(
             visible = expanded,
-            enter =
-                expandVertically(
-                    expandFrom = Alignment.Top,
-                    animationSpec = MotionTokens.AnimeCardSpring,
-                ) + fadeIn(MotionTokens.FadeTween),
-            exit =
-                shrinkVertically(
-                    shrinkTowards = Alignment.Top,
-                    animationSpec = MotionTokens.SheetCollapseSpring,
-                ) + fadeOut(MotionTokens.ExitFadeTween),
+            enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(180, easing = FastOutSlowInEasing)) +
+                fadeIn(tween(140)),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(150, easing = FastOutSlowInEasing)) +
+                fadeOut(tween(110)),
         ) {
             Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 3.dp),
+                        .padding(top = 2.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                visibleSteps.forEachIndexed { index, step ->
-                    val isLastStep = index == visibleSteps.lastIndex
-                    val branchColor =
-                        when {
-                            step.hasError -> palette.danger.copy(alpha = 0.44f)
-                            step.hasRunning -> palette.accent.copy(alpha = 0.46f)
-                            else -> trunkColor
-                        }
-                    val subBranchColor =
-                        when {
-                            step.hasError -> palette.danger.copy(alpha = 0.36f)
-                            step.hasRunning -> palette.accent.copy(alpha = 0.38f)
-                            else -> defaultSubTrunkColor
-                        }
-                    val dealState = rememberAnimeDealProgress(key = step.id, index = index)
-                    Box(
-                        modifier = Modifier.graphicsLayer {
-                            val p = dealState.value.coerceIn(0f, 1.15f)
-                            alpha = p.coerceIn(0f, 1f)
-                            translationX = (1f - p.coerceIn(0f, 1f)) * (-10.dp.toPx())
-                            val s = 0.95f + 0.05f * p
-                            scaleX = s
-                            scaleY = s
-                        },
-                    ) {
-                        ExecutionStepBranch(
-                            step = step,
-                            isLastStep = isLastStep,
-                            trunkColor = branchColor,
-                            subTrunkColor = subBranchColor,
-                            isStreamingThinking = step.isLive && turn.isStreamingThinking,
+                visibleSteps.forEach { step ->
+                    if (step.hasThinking) {
+                        TreeThinkingBranchRow(
+                            stepId = step.id,
+                            thinking = step.thinking.orEmpty(),
+                            isLive = step.isLive && turn.isStreamingThinking,
+                            hasChildren = false,
+                            subTrunkColor = Color.Transparent,
+                        )
+                    }
+                    if (step.hasCommentary) {
+                        TreeCommentaryLeaf(text = step.commentaryText.orEmpty())
+                    }
+                    step.toolCalls.forEach { tc ->
+                        TreeToolCallNode(
+                            tc = tc,
                             onOpenSubagent = onOpenSubagent,
                             onOpenArtifact = onOpenArtifact,
                         )
@@ -1056,36 +886,195 @@ internal fun AssistantExecutionTree(
     }
 }
 
-private fun buildTreeRootTitle(
-    stepCount: Int,
+/**
+ * Alma 式语义阶段归并摘要（替代生硬的「6 次工具」）：
+ * - 运行中：展示正在进行的语义动作与精简路径，如「正在编辑 ChatExecutionTree.kt」；
+ * - 已完成：按探索 / 修改 / 执行 / 网页 / 子代理自动聚合，如「已思考 · 已探索 3 项 · 已修改 2 处 · 已执行 1 条命令」。
+ */
+internal fun buildSemanticActivitySummary(
+    steps: List<ExecutionStepNode>,
     thinkingCount: Int,
-    toolCount: Int,
     failedCount: Int,
     isActive: Boolean,
     activeTool: ToolCallRecord?,
 ): String {
     if (isActive) {
-        val currentAction =
-            activeTool?.let { " · ${resolveToolTitle(it)}" }
-                ?: if (thinkingCount > 0) " · 正在思考…" else " · 执行中…"
-        return if (stepCount > 1) {
-            "执行中 · 第 $stepCount 步$currentAction"
-        } else {
-            "执行中$currentAction"
+        if (activeTool != null) {
+            val lower = activeTool.toolName.lowercase(Locale.ROOT)
+            val verb =
+                when {
+                    activeTool.taskKind == "subagent" -> "正在协作子代理"
+                    activeTool.taskKind == "background" -> "后台执行中"
+                    lower == "git" || isGitShellCommand(activeTool) -> "正在执行 Git"
+                    lower in SHELL_TOOL_NAMES -> "正在执行"
+                    lower in MODIFY_TOOL_NAMES -> "正在修改"
+                    lower in EXPLORE_TOOL_NAMES -> "正在探索"
+                    lower in WEB_TOOL_NAMES -> "正在检索网页"
+                    else -> "正在调用 ${resolveToolTitle(activeTool)}"
+                }
+            val target = shortenToolTargetPath(formatCompactArgsSummary(activeTool))
+            return if (target.isNotBlank()) "$verb $target" else "$verb…"
+        }
+        return if (thinkingCount > 0) "正在思考…" else "执行中…"
+    }
+
+    var exploreCount = 0
+    var modifyCount = 0
+    var commandCount = 0
+    var webCount = 0
+    var subagentCount = 0
+    var otherCount = 0
+
+    for (step in steps) {
+        for (tc in step.toolCalls) {
+            val lower = tc.toolName.lowercase(Locale.ROOT)
+            when {
+                tc.taskKind == "subagent" || tc.taskKind == "background" -> subagentCount++
+                lower in MODIFY_TOOL_NAMES -> modifyCount++
+                lower == "git" || isGitShellCommand(tc) || lower in SHELL_TOOL_NAMES -> commandCount++
+                lower in EXPLORE_TOOL_NAMES -> exploreCount++
+                lower in WEB_TOOL_NAMES -> webCount++
+                else -> otherCount++
+            }
         }
     }
 
-    val parts = ArrayList<String>(4)
+    val parts = ArrayList<String>(5)
     if (thinkingCount > 0) {
-        parts.add(if (thinkingCount > 1) "$thinkingCount 次思考" else "已思考")
+        parts.add(if (thinkingCount > 1) "思考 ${thinkingCount} 次" else "已思考")
     }
-    if (toolCount > 0) {
-        parts.add("$toolCount 次工具")
-    }
-    if (failedCount > 0) {
-        parts.add("$failedCount 项出错")
-    }
+    if (exploreCount > 0) parts.add("探索 ${exploreCount} 项")
+    if (modifyCount > 0) parts.add("修改 ${modifyCount} 处")
+    if (commandCount > 0) parts.add("执行 ${commandCount} 条命令")
+    if (webCount > 0) parts.add("查阅 ${webCount} 网页")
+    if (subagentCount > 0) parts.add("${subagentCount} 个子任务")
+    if (otherCount > 0 && parts.size < 3) parts.add("${otherCount} 项工具")
+    if (failedCount > 0) parts.add("${failedCount} 项出错")
+
     return parts.ifEmpty { listOf("执行过程") }.joinToString(" · ")
+}
+
+/**
+ * t3code 风格底部文件变更汇总卡（无硬描边柔色底，支持一键展开查看每个被编辑的文件路径）。
+ */
+@Composable
+internal fun ChangedFilesSummaryCard(
+    files: List<ChangedFileEntry>,
+    modifier: Modifier = Modifier,
+) {
+    if (files.isEmpty()) return
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val isDark = palette.canvas.luminance() < 0.5f
+    val editTint = TreeIcons.FileEdit.resolveTint(isDark)
+    var expanded by rememberSaveable("changed-files:${files.first().fullPath}:${files.size}") {
+        mutableStateOf(false)
+    }
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "changed-files-chevron",
+    )
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.cardAlt.copy(alpha = if (isDark) 0.28f else 0.38f))
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    expanded = !expanded
+                }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            KcIcon(
+                resId = TreeIcons.FileEdit.iconRes,
+                size = 14.dp,
+                tint = editTint,
+            )
+            Text(
+                text = "已变更 ${files.size} 个文件",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = palette.secondaryText,
+                modifier = Modifier.weight(1f),
+            )
+            if (!expanded && files.size == 1) {
+                Text(
+                    text = files[0].displayPath,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        fontSize = 11.sp,
+                    ),
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = if (expanded) "收起变更文件" else "展开变更文件",
+                tint = palette.mutedText,
+                modifier =
+                    Modifier
+                        .size(14.dp)
+                        .graphicsLayer { rotationZ = chevronRot },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = MotionTokens.AnimeCardSpring) + fadeIn(MotionTokens.FadeTween),
+            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                files.forEach { file ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(palette.canvas.copy(alpha = if (isDark) 0.24f else 0.45f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = file.displayPath,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                fontSize = 11.sp,
+                            ),
+                            color = palette.foreground.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (file.editCount > 1) {
+                            Text(
+                                text = "×${file.editCount}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = editTint,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** 展开执行树时的卡牌错峰弹入状态（仅在 graphicsLayer 内读取，0 重组）。 */
@@ -1113,48 +1102,17 @@ private fun StackedSemanticIconBadges(
     expanded: Boolean = false,
 ) {
     val isDark = palette.canvas.luminance() < 0.5f
-    val badgeSize = 21.dp
-    val overlapStep = 14.dp
-    val totalWidth = badgeSize + overlapStep * (specs.size - 1).coerceAtLeast(0) + 4.dp
-    // 展开时像二次元手牌一样微幅扇形散开并轻倾，收起时 Q 弹合拢
-    val fanProgressState = animateFloatAsState(
-        targetValue = if (expanded) 1f else 0f,
-        animationSpec = MotionTokens.AnimePopSpring,
-        label = "stacked-badge-fan",
-    )
-
-    Box(
-        modifier = Modifier.width(totalWidth),
-        contentAlignment = Alignment.CenterStart,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (expanded) 5.dp else 4.dp),
     ) {
-        specs.forEachIndexed { idx, spec ->
+        specs.forEach { spec ->
             val tint = spec.resolveTint(isDark)
-            val centered = idx - (specs.size - 1) * 0.5f
-            Box(
-                modifier =
-                    Modifier
-                        .offset(x = overlapStep * idx)
-                        .graphicsLayer {
-                            val fan = fanProgressState.value
-                            translationX = idx * 2.dp.toPx() * fan
-                            rotationZ = centered * 6f * fan
-                            val s = 1f + 0.05f * fan
-                            scaleX = s
-                            scaleY = s
-                        }
-                        .size(badgeSize)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(palette.canvas)
-                        .border(1.dp, palette.canvas, RoundedCornerShape(7.dp))
-                        .background(tint.copy(alpha = if (isDark) 0.18f else 0.12f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                KcIcon(
-                    resId = spec.iconRes,
-                    size = 12.5.dp,
-                    tint = tint,
-                )
-            }
+            KcIcon(
+                resId = spec.iconRes,
+                size = 14.5.dp,
+                tint = tint,
+            )
         }
     }
 }
@@ -1351,29 +1309,34 @@ private fun TreeThinkingBranchRow(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 32.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .heightIn(min = 26.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         manualExpanded = !expanded
                     }
-                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             TreeSemanticIconBadge(
                 spec = TreeIcons.Thinking,
+                size = 22.dp,
+                iconSize = 15.dp,
                 isRunning = isLive,
             )
             Text(
                 text = if (isLive) "思考中…" else "思考",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (isLive) palette.accent else palette.foreground.copy(alpha = 0.86f),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.secondaryText,
             )
             if (!expanded && previewLine.isNotBlank()) {
                 Text(
                     text = previewLine,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                     color = palette.mutedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1389,16 +1352,7 @@ private fun TreeThinkingBranchRow(
                         fontSize = 10.5.sp,
                         fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                     ),
-                color = palette.mutedText.copy(alpha = 0.85f),
-            )
-            Icon(
-                imageVector = Icons.Rounded.ExpandMore,
-                contentDescription = if (expanded) "收起思考" else "展开思考",
-                tint = palette.mutedText,
-                modifier =
-                    Modifier
-                        .size(15.dp)
-                        .graphicsLayer { rotationZ = chevronRotationState.value },
+                color = palette.mutedText.copy(alpha = 0.72f),
             )
         }
 
@@ -1407,26 +1361,19 @@ private fun TreeThinkingBranchRow(
             enter =
                 expandVertically(
                     expandFrom = Alignment.Top,
-                    animationSpec = MotionTokens.TreeNodeSpring,
-                ) + fadeIn(tween(190, easing = FastOutSlowInEasing)),
+                    animationSpec = tween(160, easing = FastOutSlowInEasing),
+                ) + fadeIn(tween(130)),
             exit =
                 shrinkVertically(
                     shrinkTowards = Alignment.Top,
-                    animationSpec = MotionTokens.SheetCollapseSpring,
-                ) + fadeOut(tween(145, easing = FastOutSlowInEasing)),
+                    animationSpec = tween(140, easing = FastOutSlowInEasing),
+                ) + fadeOut(tween(100)),
         ) {
-            val railModifier =
-                Modifier.treeDetailRail(
-                    railX = 13.dp,
-                    lineColor = subTrunkColor,
-                    connectToBottom = hasChildren,
-                )
             Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .then(railModifier)
-                        .padding(start = 28.dp, top = 3.dp, bottom = 6.dp, end = 2.dp),
+                        .padding(start = 30.dp, top = 3.dp, bottom = 5.dp, end = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(
@@ -1569,7 +1516,7 @@ internal fun TreeToolCallNode(
 
     val toolTitle = remember(tc.toolName, tc.taskKind, tc.taskLabel, tc.taskId, tc.argsSummary) { resolveToolTitle(tc) }
     val iconSpec = remember(tc.toolName, tc.taskKind, tc.argsSummary) { resolveToolIconSpec(tc) }
-    val compactArgs = remember(tc.toolName, tc.argsSummary) { formatCompactArgsSummary(tc) }
+    val compactArgs = remember(tc.toolName, tc.argsSummary) { shortenToolTargetPath(formatCompactArgsSummary(tc)) }
     val actionLabel = remember(tc.taskAction) { resolveTaskActionLabel(tc.taskAction) }
     val hasExpandableDetail = tc.argsJson.isNotBlank() || !tc.resultText.isNullOrBlank() || tc.bypassedSandbox
 
@@ -1589,8 +1536,8 @@ internal fun TreeToolCallNode(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 32.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .heightIn(min = 26.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .drawBehind {
                         val bg = rowHighlightBgState.value
                         if (bg.alpha > 0.004f) drawRect(bg)
@@ -1605,20 +1552,25 @@ internal fun TreeToolCallNode(
                             Modifier
                         },
                     )
-                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             TreeSemanticIconBadge(
                 spec = iconSpec,
+                size = 22.dp,
+                iconSize = 15.dp,
                 isError = effectiveStatus == "error",
                 isRunning = effectiveStatus == "running",
             )
 
             Text(
                 text = toolTitle,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (effectiveStatus == "error") palette.danger else palette.foreground.copy(alpha = 0.90f),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = if (effectiveStatus == "error") palette.danger else palette.secondaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1628,7 +1580,7 @@ internal fun TreeToolCallNode(
                     text = compactArgs,
                     style =
                         MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
                     color = palette.mutedText,
@@ -1644,13 +1596,8 @@ internal fun TreeToolCallNode(
                 val isKilled = effectiveStatus == "killed"
                 Text(
                     text = if (isKilled) "已终止" else "失败",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
                     color = if (isKilled) palette.warning else palette.danger,
-                    modifier =
-                        Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background((if (isKilled) palette.warning else palette.danger).copy(alpha = 0.14f))
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
                 )
             }
 
@@ -1658,29 +1605,18 @@ internal fun TreeToolCallNode(
                 Text(
                     text = "${liveSubagent.stepCount}步",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.5.sp,
+                        fontSize = 10.sp,
                         fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                     ),
-                    color = palette.mutedText,
+                    color = palette.mutedText.copy(alpha = 0.72f),
                 )
             }
 
             if (tc.bypassedSandbox) {
                 Text(
                     text = "宿主机",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
                     color = palette.warning,
-                    modifier =
-                        Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(palette.warning.copy(alpha = 0.16f))
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
-                )
-            }
-
-            if (effectiveStatus == "running") {
-                ToolActivityEqualizer(
-                    color = iconSpec.resolveTint(palette.canvas.luminance() < 0.5f),
                 )
             }
 
@@ -1692,19 +1628,7 @@ internal fun TreeToolCallNode(
                             fontSize = 10.5.sp,
                             fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
-                    color = palette.mutedText.copy(alpha = 0.85f),
-                )
-            }
-
-            if (hasExpandableDetail) {
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "收起详情" else "展开详情",
-                    tint = palette.mutedText,
-                    modifier =
-                        Modifier
-                            .size(15.dp)
-                            .graphicsLayer { rotationZ = chevronRotationState.value },
+                    color = palette.mutedText.copy(alpha = 0.72f),
                 )
             }
         }
@@ -1774,34 +1698,22 @@ internal fun TreeToolCallNode(
             }
         }
 
-        // 三级叶子：展开后的精致色调卡片（带二次元左上角弹性绽放）
+        // 三级叶子：t3code WorkLogDetails 风格（对齐 ms-7 缩进，无多余外层套盒）
         AnimatedVisibility(
             visible = expanded && hasExpandableDetail,
-            enter =
-                expandVertically(
-                    expandFrom = Alignment.Top,
-                    animationSpec = MotionTokens.AnimeCardSpring,
-                ) + scaleIn(
-                    initialScale = 0.95f,
-                    transformOrigin = TransformOrigin(0.15f, 0f),
-                    animationSpec = MotionTokens.AnimePopSpring,
-                ) + fadeIn(MotionTokens.FadeTween),
-            exit =
-                shrinkVertically(
-                    shrinkTowards = Alignment.Top,
-                    animationSpec = MotionTokens.SheetCollapseSpring,
-                ) + fadeOut(MotionTokens.ExitFadeTween),
+            enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(160, easing = FastOutSlowInEasing)) +
+                fadeIn(tween(130)),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(140, easing = FastOutSlowInEasing)) +
+                fadeOut(tween(100)),
         ) {
+            var showFullOutput by remember(tc.toolCallId) { mutableStateOf(false) }
+            val isDarkCard = palette.canvas.luminance() < 0.5f
             Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 30.dp, top = 4.dp, bottom = 6.dp, end = 2.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(palette.card)
-                        .border(0.5.dp, palette.border.copy(alpha = 0.60f), RoundedCornerShape(11.dp))
-                        .padding(9.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+                        .padding(start = 30.dp, top = 3.dp, bottom = 6.dp, end = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (tc.bypassedSandbox) {
                     Row(
@@ -1827,12 +1739,12 @@ internal fun TreeToolCallNode(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(palette.chrome)
+                                .background(palette.canvas.copy(alpha = if (isDarkCard) 0.36f else 0.62f))
                                 .padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
-                            text = "调用参数",
+                            text = "参数",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.mutedText,
                         )
@@ -1848,6 +1760,18 @@ internal fun TreeToolCallNode(
                     }
                 }
                 if (!tc.resultText.isNullOrBlank()) {
+                    val fullResult = tc.resultText
+                    val tailLimit = 1400
+                    val isTruncated = !showFullOutput && fullResult.length > tailLimit
+                    val displayedOutput =
+                        if (isTruncated) {
+                            fullResult.takeLast(tailLimit)
+                        } else {
+                            fullResult.take(6000)
+                        }
+                    val omittedCount = (fullResult.length - tailLimit).coerceAtLeast(0)
+                    val looksLikeDiff = remember(displayedOutput) { isUnifiedDiffContent(displayedOutput) }
+
                     Column(
                         modifier =
                             Modifier
@@ -1863,7 +1787,7 @@ internal fun TreeToolCallNode(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "执行输出",
+                                text = if (looksLikeDiff) "变更 Diff" else "输出",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = palette.mutedText,
                             )
@@ -1873,24 +1797,114 @@ internal fun TreeToolCallNode(
                                 color = palette.accent,
                                 modifier =
                                     Modifier.clickable {
-                                        clipboard.setText(AnnotatedString(tc.resultText))
+                                        clipboard.setText(AnnotatedString(fullResult))
                                         Toast.makeText(context, "输出已复制", Toast.LENGTH_SHORT).show()
                                     },
                             )
                         }
-                        Text(
-                            text = tc.resultText.take(2000),
-                            style =
-                                MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 11.5.sp,
-                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                    lineHeight = 17.sp,
-                                ),
-                            color = palette.codeText,
-                        )
+                        if (isTruncated) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(palette.cardAlt.copy(alpha = if (isDarkCard) 0.55f else 0.75f))
+                                    .clickable { showFullOutput = true }
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = formatOmittedOutputHint(omittedCount),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    color = palette.mutedText,
+                                )
+                                Text(
+                                    text = "展开全部",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = palette.accent,
+                                )
+                            }
+                        }
+                        if (looksLikeDiff) {
+                            ToolDiffCodeLines(
+                                text = displayedOutput,
+                                palette = palette,
+                                isDark = isDarkCard,
+                            )
+                        } else {
+                            Text(
+                                text = displayedOutput,
+                                style =
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                        lineHeight = 17.sp,
+                                    ),
+                                color = palette.codeText,
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ToolDiffCodeLines(
+    text: String,
+    palette: KeyCodePalette,
+    isDark: Boolean,
+) {
+    val codeFont = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
+    val addBg = palette.success.copy(alpha = if (isDark) 0.14f else 0.10f)
+    val delBg = palette.danger.copy(alpha = if (isDark) 0.15f else 0.10f)
+    val lines = remember(text) { text.lines().take(120) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        lines.forEach { line ->
+            val isAdd = line.startsWith("+") && !line.startsWith("+++")
+            val isDel = line.startsWith("-") && !line.startsWith("---")
+            val isHunk = line.startsWith("@@")
+            val bg =
+                when {
+                    isAdd -> addBg
+                    isDel -> delBg
+                    else -> Color.Transparent
+                }
+            val fg =
+                when {
+                    isAdd -> palette.success
+                    isDel -> palette.danger
+                    isHunk -> palette.accent
+                    else -> palette.codeText.copy(alpha = 0.85f)
+                }
+            Text(
+                text = line.ifEmpty { " " },
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 11.sp,
+                    fontFamily = codeFont,
+                    lineHeight = 16.sp,
+                ),
+                color = fg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (bg.alpha > 0f) {
+                            Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(bg)
+                                .padding(horizontal = 4.dp)
+                        } else {
+                            Modifier.padding(horizontal = 4.dp)
+                        },
+                    ),
+            )
         }
     }
 }

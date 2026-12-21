@@ -405,7 +405,7 @@ fun SideTodoPopoutOverlay(
     expandedTab: ExpandedCapsuleDrawer = ExpandedCapsuleDrawer.NONE,
     onSelectTab: (ExpandedCapsuleDrawer) -> Unit = {},
     isScrollingChat: Boolean = false,
-    savedVerticalBias: Float = 0.22f,
+    savedVerticalBias: Float = -0.24f,
     onSaveVerticalBias: (Float) -> Unit = {},
     hideWhenAllDone: Boolean = false,
     onToggleHideWhenAllDone: ((Boolean) -> Unit)? = null,

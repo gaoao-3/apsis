@@ -294,7 +294,7 @@ internal fun PendingRequestBanner(
         .padding(horizontal = 10.dp, vertical = 4.dp)
         .clip(RoundedCornerShape(16.dp))
         .background(containerBg)
-        .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+        .border(0.75.dp, accentColor.copy(alpha = 0.40f), RoundedCornerShape(16.dp))
 
     Box(modifier = cardModifier) {
         Column(
@@ -304,18 +304,26 @@ internal fun PendingRequestBanner(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Icon(
-                    imageVector = when {
-                        isQuestion -> Icons.Rounded.Psychology
-                        presentation.riskLevel == ApprovalRiskLevel.DANGER -> Icons.Rounded.Error
-                        else -> Icons.Rounded.Build
-                    },
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(16.dp),
-                )
+                when {
+                    isQuestion -> dev.keycode.app.ui.components.KcIcon(
+                        resId = TreeIcons.Thinking.iconRes,
+                        size = 16.dp,
+                        tint = accentColor,
+                    )
+                    presentation.riskLevel == ApprovalRiskLevel.DANGER -> Icon(
+                        imageVector = Icons.Rounded.Error,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    else -> dev.keycode.app.ui.components.KcIcon(
+                        resId = TreeIcons.Approval.iconRes,
+                        size = 16.dp,
+                        tint = accentColor,
+                    )
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),

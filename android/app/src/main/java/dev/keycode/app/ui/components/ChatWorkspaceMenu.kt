@@ -89,12 +89,14 @@ fun ChatTopRightExtensionOrb(
         shape
     }
 
+    val bareBtn = dslTopBar?.bareButtons == true
     Box(
         modifier = modifier
             .size(effectiveSize)
             .springPress(0.90f)
             .then(
                 when {
+                    bareBtn -> Modifier.clip(CircleShape)
                     dslTopBar != null -> Modifier.dslSurface(
                         kind = dslTopBar.surface,
                         cornerDp = dslTopBar.cornerDp.dp,
@@ -130,7 +132,7 @@ fun ChatTopRightExtensionOrb(
             val iconTint = if (useAccentTint) palette.accent else palette.foreground
             ThemePackIconOrFallback(
                 slot = ThemePackIconSlot.WORKSPACE,
-                size = 18.dp,
+                size = if (bareBtn) 28.dp else 18.dp,
                 tint = iconTint,
                 contentDescription = "打开工作区拓展",
             ) {

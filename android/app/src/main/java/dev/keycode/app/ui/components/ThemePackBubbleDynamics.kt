@@ -85,6 +85,7 @@ fun Modifier.livingUserBubble(
     accent2Color: Color? = null,
     accent3Color: Color? = null,
     hasCustomCrest: Boolean = false,
+    isSoftTint: Boolean = false,
     onCenterChanged: ((Offset) -> Unit)? = null,
 ): Modifier = composed {
     val env = LocalThemePackEnvironment.current
@@ -242,27 +243,38 @@ fun Modifier.livingUserBubble(
             clipOutlinePath.reset()
             clipOutlinePath.addOutline(outline)
             clipPath(clipOutlinePath) {
-                drawCache.cachedFillBrush?.let { drawRect(brush = it) }
-                if (!isZen) {
-                    drawCache.cachedDepthBrush?.let { drawRect(brush = it) }
-                    drawBubbleInnerCraft(
-                        style = bubbleStyle,
-                        isDark = isDark,
-                        w = w,
-                        bw = bw,
-                        h = h,
-                        accentColor = accentColor,
-                        secondaryAccent = secondaryAccent,
-                        goldAccent = goldAccent,
-                        ornamentPath = ornamentPath,
-                        dashEffect = dashEffect,
-                    )
+                if (isSoftTint) {
+                    fillColor?.let { drawRect(color = it) }
+                } else {
+                    drawCache.cachedFillBrush?.let { drawRect(brush = it) }
+                    if (!isZen) {
+                        drawCache.cachedDepthBrush?.let { drawRect(brush = it) }
+                        drawBubbleInnerCraft(
+                            style = bubbleStyle,
+                            isDark = isDark,
+                            w = w,
+                            bw = bw,
+                            h = h,
+                            accentColor = accentColor,
+                            secondaryAccent = secondaryAccent,
+                            goldAccent = goldAccent,
+                            ornamentPath = ornamentPath,
+                            dashEffect = dashEffect,
+                        )
+                    }
                 }
             }
 
             drawContent()
 
-            if (isZen) {
+            if (isSoftTint) {
+                // 茶系柔色气泡：极轻半透边缘，零厚重描边
+                drawOutline(
+                    outline = outline,
+                    color = accentColor.copy(alpha = if (isDark) 0.22f else 0.12f),
+                    style = Stroke(width = 0.6.dp.toPx()),
+                )
+            } else if (isZen) {
                 // 禅意文档流：左侧圆头渐变墨韵竖线 + 左上角微折角批注引标
                 val barX = 2.dp.toPx()
                 val insetY = 6.dp.toPx()
@@ -940,6 +952,7 @@ fun LivingAiReplySurface(
     val corner = when (tokens.aiCardChrome) {
         ThemePackAiCardChrome.ATELIER_RAIL,
         ThemePackAiCardChrome.BENTO_MODULE,
+        ThemePackAiCardChrome.SOFT_TINT,
         -> tokens.aiCardCornerDp
         ThemePackAiCardChrome.FLOATING_ISLAND ->
             maxOf(tokens.aiCardCornerDp, activePack.effectiveBubbleCornerDp + 4).coerceAtMost(24)
@@ -1026,7 +1039,9 @@ fun LivingAiReplySurface(
                 clipPath.reset()
                 clipPath.addOutline(outline)
                 clipPath(clipPath) {
-                    if (tokens.aiCardChrome != ThemePackAiCardChrome.BENTO_MODULE) {
+                    if (tokens.aiCardChrome != ThemePackAiCardChrome.BENTO_MODULE &&
+                        tokens.aiCardChrome != ThemePackAiCardChrome.SOFT_TINT
+                    ) {
                         aiDrawCache.cachedTopWash?.let { drawRect(brush = it) }
                     }
                     if (tokens.aiCardChrome == ThemePackAiCardChrome.ATELIER_RAIL) {
@@ -1217,6 +1232,40 @@ fun LivingAiReplySurface(
                             },
                             style = Stroke(width = strokeW),
                         )
+                    }
+
+                    ThemePackAiCardChrome.SOFT_TINT -> {
+                        val dslAi = activePack.layoutDsl?.chat?.aiBlock
+                        val showRail = dslAi?.showLeftRail ?: false
+                        val railW = (dslAi?.railWidthDp ?: 2.5f).dp.toPx()
+                        if (showRail) {
+                            val railAlpha = if (isStreaming) (0.55f + streamGlow * 0.45f).coerceAtMost(1f) else 0.72f
+                            clipPath(clipPath) {
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        listOf(
+                                            palette.accent.copy(alpha = railAlpha),
+                                            palette.accent.copy(alpha = railAlpha * 0.30f),
+                                        ),
+                                    ),
+                                    topLeft = Offset.Zero,
+                                    size = Size(railW, h),
+                                )
+                            }
+                        }
+                        if (isStreaming) {
+                            drawOutline(
+                                outline = outline,
+                                color = palette.accent.copy(alpha = (0.14f + streamGlow * 0.14f).coerceAtMost(0.30f)),
+                                style = Stroke(width = 0.5.dp.toPx()),
+                            )
+                        } else {
+                            drawOutline(
+                                outline = outline,
+                                color = palette.border.copy(alpha = if (activePack.isDark) 0.14f else 0.08f),
+                                style = Stroke(width = 0.5.dp.toPx()),
+                            )
+                        }
                     }
 
                     ThemePackAiCardChrome.ZEN_FRAMELESS -> Unit

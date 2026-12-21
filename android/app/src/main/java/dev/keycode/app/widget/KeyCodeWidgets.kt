@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
@@ -103,6 +104,13 @@ internal object WidgetFormatter {
     fun formatClockLabel(nowMs: Long = System.currentTimeMillis()): String {
         return SimpleDateFormat("HH:mm", Locale.US).format(Date(nowMs))
     }
+
+    /** 4×2 紧凑高度 (<210dp) 展示 2 行大字主配额，拉高至 4×3 (>=210dp) 自动展开第 3 行。 */
+    fun resolveQuotaRowCount(minHeightDp: Int): Int = if (minHeightDp >= 210) 3 else 2
+
+    /** 4×2 下出现待审批条时自动收紧至 2 条会话防裁切；4×3 (>=210dp) 或无审批条时完整展示 3 条。 */
+    fun resolveSessionRowCount(minHeightDp: Int, hasApprovalBar: Boolean): Int =
+        if (minHeightDp >= 210 || !hasApprovalBar) 3 else 2
 }
 
 object WidgetSnapshotStore {
@@ -148,7 +156,10 @@ object WidgetSnapshotStore {
             val ids = mgr.getAppWidgetIds(ComponentName(context, SessionsWidgetProvider::class.java))
             if (ids.isEmpty()) return
             val snap = readSessions(context)
-            ids.forEach { id -> mgr.updateAppWidget(id, buildSessionsRemoteViews(context, snap)) }
+            ids.forEach { id ->
+                val minH = mgr.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+                mgr.updateAppWidget(id, buildSessionsRemoteViews(context, snap, minH))
+            }
         }
     }
 
@@ -158,11 +169,18 @@ object WidgetSnapshotStore {
             val ids = mgr.getAppWidgetIds(ComponentName(context, QuotaWidgetProvider::class.java))
             if (ids.isEmpty()) return
             val snap = readQuota(context)
-            ids.forEach { id -> mgr.updateAppWidget(id, buildQuotaRemoteViews(context, snap)) }
+            ids.forEach { id ->
+                val minH = mgr.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+                mgr.updateAppWidget(id, buildQuotaRemoteViews(context, snap, minH))
+            }
         }
     }
 
-    internal fun buildSessionsRemoteViews(context: Context, snap: WidgetSessionsSnapshot): RemoteViews {
+    internal fun buildSessionsRemoteViews(
+        context: Context,
+        snap: WidgetSessionsSnapshot,
+        minHeightDp: Int = 0,
+    ): RemoteViews {
         val rv = RemoteViews(context.packageName, R.layout.widget_sessions)
         val openHomePi = PendingIntent.getActivity(
             context,
@@ -265,8 +283,8 @@ object WidgetSnapshotStore {
             Triple(R.id.widget_session_row_2, R.id.widget_session_title_2, R.id.widget_session_sub_2),
             Triple(R.id.widget_session_row_3, R.id.widget_session_title_3, R.id.widget_session_sub_3),
         )
-        // 有内联审批条时最多展示 2 行，防止小高度 4x2 小组件截断
-        val maxVisibleRows = if (topApproval != null) 2 else 3
+        // 根据小组件当前高度（4×2 vs 4×3）与审批条状态动态分配行数，防底部挤压裁切
+        val maxVisibleRows = WidgetFormatter.resolveSessionRowCount(minHeightDp, hasApprovalBar = topApproval != null)
         if (snap.topSessions.isEmpty()) {
             rv.setViewVisibility(R.id.widget_sessions_empty, View.VISIBLE)
             rowIds.forEach { (rowId, _, _) -> rv.setViewVisibility(rowId, View.GONE) }
@@ -302,7 +320,11 @@ object WidgetSnapshotStore {
         return rv
     }
 
-    internal fun buildQuotaRemoteViews(context: Context, snap: WidgetQuotaSnapshot): RemoteViews {
+    internal fun buildQuotaRemoteViews(
+        context: Context,
+        snap: WidgetQuotaSnapshot,
+        minHeightDp: Int = 0,
+    ): RemoteViews {
         val rv = RemoteViews(context.packageName, R.layout.widget_quota)
         val openHomePi = PendingIntent.getActivity(
             context,
@@ -340,13 +362,14 @@ object WidgetSnapshotStore {
         )
         val detailIds = listOf(R.id.widget_quota_detail_1, R.id.widget_quota_detail_2, R.id.widget_quota_detail_3)
 
+        val maxQuotaRows = WidgetFormatter.resolveQuotaRowCount(minHeightDp)
         if (snap.entries.isEmpty()) {
             rv.setViewVisibility(R.id.widget_quota_empty, View.VISIBLE)
             rows.forEach { (rowId, _, _) -> rv.setViewVisibility(rowId, View.GONE) }
         } else {
             rv.setViewVisibility(R.id.widget_quota_empty, View.GONE)
             rows.forEachIndexed { idx, (rowId, nameId, pctId) ->
-                val item = snap.entries.getOrNull(idx)
+                val item = if (idx < maxQuotaRows) snap.entries.getOrNull(idx) else null
                 if (item == null) {
                     rv.setViewVisibility(rowId, View.GONE)
                 } else {
@@ -365,8 +388,20 @@ class SessionsWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         val snap = WidgetSnapshotStore.readSessions(context)
         appWidgetIds.forEach { id ->
-            appWidgetManager.updateAppWidget(id, WidgetSnapshotStore.buildSessionsRemoteViews(context, snap))
+            val minH = appWidgetManager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+            appWidgetManager.updateAppWidget(id, WidgetSnapshotStore.buildSessionsRemoteViews(context, snap, minH))
         }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        val snap = WidgetSnapshotStore.readSessions(context)
+        val minH = newOptions.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+        appWidgetManager.updateAppWidget(appWidgetId, WidgetSnapshotStore.buildSessionsRemoteViews(context, snap, minH))
     }
 }
 
@@ -374,7 +409,19 @@ class QuotaWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         val snap = WidgetSnapshotStore.readQuota(context)
         appWidgetIds.forEach { id ->
-            appWidgetManager.updateAppWidget(id, WidgetSnapshotStore.buildQuotaRemoteViews(context, snap))
+            val minH = appWidgetManager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+            appWidgetManager.updateAppWidget(id, WidgetSnapshotStore.buildQuotaRemoteViews(context, snap, minH))
         }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        val snap = WidgetSnapshotStore.readQuota(context)
+        val minH = newOptions.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+        appWidgetManager.updateAppWidget(appWidgetId, WidgetSnapshotStore.buildQuotaRemoteViews(context, snap, minH))
     }
 }

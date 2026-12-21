@@ -57,7 +57,7 @@
         <TextView
             android:id="@+id/widget_sessions_refresh"
             android:layout_width="wrap_content"
-            android:layout_height="26dp"
+            android:layout_height="28dp"
             android:layout_marginStart="6dp"
             android:background="@drawable/widget_btn_outline"
             android:gravity="center"
@@ -72,12 +72,12 @@
         <TextView
             android:id="@+id/widget_sessions_new"
             android:layout_width="wrap_content"
-            android:layout_height="26dp"
+            android:layout_height="28dp"
             android:layout_marginStart="5dp"
             android:background="@drawable/widget_btn_yellow"
             android:gravity="center"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
             android:text="+ 新会话"
             android:textColor="@color/widget_btn_yellow_ink"
             android:textSize="10sp"
@@ -92,10 +92,10 @@
         android:layout_weight="1"
         android:background="@drawable/widget_lcd_screen"
         android:orientation="vertical"
-        android:paddingStart="9dp"
-        android:paddingTop="7dp"
-        android:paddingEnd="9dp"
-        android:paddingBottom="7dp">
+        android:paddingStart="10dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="8dp">
 
         <!-- P4-3 Inline Pending Approval Quick Bar -->
         <LinearLayout
@@ -128,12 +128,12 @@
             <TextView
                 android:id="@+id/widget_approval_approve"
                 android:layout_width="wrap_content"
-                android:layout_height="22dp"
+                android:layout_height="24dp"
                 android:layout_marginStart="5dp"
                 android:background="@drawable/widget_btn_approve"
                 android:gravity="center"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
                 android:text="✓ 批准"
                 android:textColor="@color/widget_approve_ink"
                 android:textSize="10sp"
@@ -142,12 +142,12 @@
             <TextView
                 android:id="@+id/widget_approval_deny"
                 android:layout_width="wrap_content"
-                android:layout_height="22dp"
+                android:layout_height="24dp"
                 android:layout_marginStart="4dp"
                 android:background="@drawable/widget_btn_deny"
                 android:gravity="center"
-                android:paddingStart="6dp"
-                android:paddingEnd="6dp"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
                 android:text="✕"
                 android:textColor="@color/widget_deny_ink"
                 android:textSize="10sp"

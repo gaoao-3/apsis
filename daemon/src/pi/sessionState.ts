@@ -20,6 +20,12 @@ export interface ActiveTurnState {
   } | null;
 }
 
+/** 压缩期间暂存的 prompt，待 `compaction_end` 后按 FIFO 顺序补发（对齐 t3code）。 */
+export interface HeldPiPrompt {
+  readonly command: "prompt" | "steer" | "follow_up";
+  readonly params: Record<string, unknown>;
+}
+
 /** 一条线程当前绑定的 pi 子进程及其瞬时状态。 */
 export interface ManagedSession {
   readonly threadId: string;
@@ -30,6 +36,12 @@ export interface ManagedSession {
   contextWindow: number;
   activeTurn: ActiveTurnState | null;
   availableThinkingLevels: ThinkingLevel[];
+  /** Pi 是否正处于原生压缩中（含扩展在 agent_settled 后触发的压缩）。 */
+  nativeCompacting: boolean;
+  /** 压缩期间暂存待补发的 prompt 队列。 */
+  heldPrompts: HeldPiPrompt[];
+  /** 避免并发重放 heldPrompts。 */
+  flushingHeldPrompts?: boolean;
   lastActivityAt: number;
   streamFlushTimer: ReturnType<typeof setTimeout> | null;
   lastStderr: string | null;

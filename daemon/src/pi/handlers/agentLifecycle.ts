@@ -38,6 +38,7 @@ export function handleAgentSettled(
       ? cur?.lastError || "运行已中断"
       : cur?.latestAssistantPreview || "已完成，点击查看结果";
   rt.emitSnapshotAndSettled(managed.threadId, kind, detail);
+  rt.refreshContextFromStats(managed);
 }
 
 export function handleThinkingLevelChanged(

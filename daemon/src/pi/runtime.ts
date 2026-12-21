@@ -23,6 +23,8 @@ export interface PiEventRuntime {
     usage: Record<string, unknown>,
     commitToTotals: boolean,
   ): ThreadMessage["usage"];
+  refreshContextFromStats(managed: ManagedSession): void;
+  flushHeldPrompts(managed: ManagedSession): void;
   broadcastShellSnapshot(): void;
   emitSnapshotAndSettled(
     threadId: string,

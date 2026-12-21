@@ -7,6 +7,7 @@ import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { KeyCodeDatabase } from "../db.ts";
 import type {
   AttachmentRef,
+  ContextStats,
   LiveStreamState,
   ModelDescriptor,
   SlashCommandDescriptor,
@@ -27,7 +28,17 @@ import {
   stalledTurnMessage,
 } from "./turnWatchdog.ts";
 import { ingestUsage } from "./usageTracker.ts";
-import { resolveContextWindow, resolveModelRef, suggestModels } from "./modelCatalog.ts";
+import { resolveEffectiveContextWindow } from "../modelWindow.ts";
+import {
+  clampPiThinkingLevel,
+  extractClearedQueueTexts,
+  filterPiThinkingLevels,
+  isPiCompactingPromptRejection,
+  parsePiSessionStats,
+  resolveContextWindow,
+  resolveModelRef,
+  suggestModels,
+} from "./modelCatalog.ts";
 
 const MAX_IDLE_PI_SESSIONS = (() => {
   const rawStr = process.env.KEYCODE_MAX_IDLE_PI_SESSIONS?.trim();
@@ -46,6 +57,7 @@ export class PiSessionManager {
   private readonly startingThreads = new Set<string>();
   private readonly runtime: PiEventRuntime;
   private cachedModels: ModelDescriptor[] = [];
+  private cachedRawModels = new Map<string, Record<string, unknown>>();
   private cachedCommands: SlashCommandDescriptor[] = [];
   private catalogLoaded = false;
   private catalogRefreshing = false;
@@ -73,6 +85,12 @@ export class PiSessionManager {
         commitActiveAssistantTurn(this.runtime, managed, errorMessage),
       ingestUsage: (managed, usage, commitToTotals) =>
         ingestUsage(this.runtime, managed, usage, commitToTotals),
+      refreshContextFromStats: (managed) => {
+        void this.refreshContextFromStats(managed);
+      },
+      flushHeldPrompts: (managed) => {
+        void this.flushHeldPrompts(managed);
+      },
       broadcastShellSnapshot: () => this.broadcastShellSnapshot(),
       emitSnapshotAndSettled: (threadId, kind, body) =>
         this.emitSnapshotAndSettled(threadId, kind, body),
@@ -333,15 +351,22 @@ export class PiSessionManager {
         timeoutMs,
       )) ?? {};
       if (Array.isArray(modelsRes.models)) {
-        this.cachedModels = modelsRes.models.map((m) => ({
-          provider: String(m.provider ?? ""),
-          id: String(m.id ?? ""),
-          name: String(m.name ?? m.id ?? ""),
-          reasoning: Boolean(m.reasoning),
-          supportsImage: Array.isArray(m.input) ? m.input.includes("image") : false,
-          contextWindow: typeof m.contextWindow === "number" ? m.contextWindow : 128_000,
-          maxTokens: typeof m.maxTokens === "number" ? m.maxTokens : 8192,
-        }));
+        const nextRaw = new Map<string, Record<string, unknown>>();
+        this.cachedModels = modelsRes.models.map((m) => {
+          const provider = String(m.provider ?? "");
+          const id = String(m.id ?? "");
+          if (provider && id) nextRaw.set(`${provider}/${id}`, m);
+          return {
+            provider,
+            id,
+            name: String(m.name ?? m.id ?? ""),
+            reasoning: Boolean(m.reasoning),
+            supportsImage: Array.isArray(m.input) ? m.input.includes("image") : false,
+            contextWindow: typeof m.contextWindow === "number" ? m.contextWindow : 128_000,
+            maxTokens: typeof m.maxTokens === "number" ? m.maxTokens : 8192,
+          };
+        });
+        this.cachedRawModels = nextRaw;
         modelsRead = true;
       }
     } catch {
@@ -378,14 +403,29 @@ export class PiSessionManager {
     };
   }
 
+  private findRawModelMeta(
+    provider: string | null | undefined,
+    modelId: string | null | undefined,
+    fallbackModel?: Record<string, unknown>,
+  ): Record<string, unknown> | undefined {
+    if (fallbackModel && typeof fallbackModel === "object") {
+      return fallbackModel;
+    }
+    if (provider && modelId) {
+      const exact = this.cachedRawModels.get(`${provider}/${modelId}`);
+      if (exact) return exact;
+    }
+    return undefined;
+  }
+
   getAvailableThinkingLevels(threadId: string): ThinkingLevel[] {
-    return this.sessions.get(threadId)?.availableThinkingLevels ?? [
-      "off",
-      "minimal",
-      "low",
-      "medium",
-      "high",
-    ];
+    const active = this.sessions.get(threadId);
+    if (active) return active.availableThinkingLevels;
+    const summary = this.db.getThreadSummary(threadId);
+    return filterPiThinkingLevels(
+      null,
+      this.findRawModelMeta(summary?.provider, summary?.modelId),
+    );
   }
 
   async ensureSession(threadId: string): Promise<ManagedSession> {
@@ -425,6 +465,8 @@ export class PiSessionManager {
       contextWindow: 0,
       activeTurn: null,
       availableThinkingLevels: ["off", "minimal", "low", "medium", "high"],
+      nativeCompacting: false,
+      heldPrompts: [],
       lastActivityAt: Date.now(),
       streamFlushTimer: null,
       lastStderr: null,
@@ -530,14 +572,20 @@ export class PiSessionManager {
         {},
         8_000,
       )) ?? {};
-      if (Array.isArray(levelsRes.levels) && levelsRes.levels.length > 0) {
-        managed.availableThinkingLevels = levelsRes.levels as ThinkingLevel[];
-      }
+      const resolvedProvider = typeof model?.provider === "string" ? model.provider : startProvider;
+      const resolvedModelId = typeof model?.id === "string" ? model.id : startModelId;
+      managed.availableThinkingLevels = filterPiThinkingLevels(
+        levelsRes.levels,
+        this.findRawModelMeta(resolvedProvider, resolvedModelId, model),
+      );
 
       if (!this.catalogLoaded || this.cachedModels.length === 0) {
         void this.refreshCatalogFromProc(proc).then(() => {
           this.catalogLoaded = this.cachedModels.length > 0;
         });
+      }
+      if (piSessionFile) {
+        void this.refreshContextFromStats(managed);
       }
     } catch (err) {
       console.warn(`[PiSessionManager] initial state sync warning for ${threadId}:`, err);
@@ -548,9 +596,88 @@ export class PiSessionManager {
     return managed;
   }
 
+  private async refreshContextFromStats(managed: ManagedSession): Promise<void> {
+    if (!managed.proc.isAlive) return;
+    const raw = await managed.proc
+      .call<Record<string, unknown>>("get_session_stats", {}, 2_000)
+      .catch(() => null);
+    const parsed = parsePiSessionStats(raw);
+    if (!parsed) return;
+    if (this.sessions.get(managed.threadId) !== managed) return;
+
+    const summary = this.db.getThreadSummary(managed.threadId);
+    const prev = this.db.getContextStats(managed.threadId);
+    const resolved = resolveEffectiveContextWindow({
+      modelId: summary?.modelId,
+      engine: "pi",
+      runtimeWindow: parsed.contextWindow,
+      persistedWindow: prev.contextWindow,
+      usedTokens: parsed.contextTokens,
+    });
+    const contextWindow = resolved.contextWindow || parsed.contextWindow;
+    if (contextWindow > 0 && resolved.source !== "unknown") {
+      managed.contextWindow = contextWindow;
+    }
+    const contextPercent =
+      contextWindow > 0
+        ? Math.min(100, Math.round((parsed.contextTokens / contextWindow) * 1000) / 10)
+        : 0;
+    const nextStats: ContextStats = {
+      ...prev,
+      contextTokens: parsed.contextTokens,
+      contextWindow,
+      contextPercent,
+      contextWindowSource: resolved.source,
+    };
+    this.db.setContextStats(managed.threadId, nextStats);
+    this.bus.broadcastThread(managed.threadId, {
+      type: "context.updated",
+      payload: { threadId: managed.threadId, contextStats: nextStats },
+    });
+  }
+
+  private async flushHeldPrompts(managed: ManagedSession): Promise<void> {
+    if (managed.flushingHeldPrompts || managed.nativeCompacting || !managed.proc.isAlive) return;
+    managed.flushingHeldPrompts = true;
+    try {
+      let runActive = managed.activeTurn !== null;
+      while (!managed.nativeCompacting && managed.heldPrompts.length > 0 && managed.proc.isAlive) {
+        if (this.sessions.get(managed.threadId) !== managed) {
+          managed.heldPrompts.length = 0;
+          break;
+        }
+        const next = managed.heldPrompts.shift()!;
+        const rpcCommand: "prompt" | "steer" | "follow_up" = runActive
+          ? next.command === "prompt"
+            ? "follow_up"
+            : next.command
+          : "prompt";
+        try {
+          await managed.proc.call(rpcCommand, next.params, 20_000);
+          runActive = true;
+        } catch (err) {
+          if (isPiCompactingPromptRejection(err)) {
+            managed.heldPrompts.unshift(next);
+            managed.nativeCompacting = true;
+            this.db.updateThread(managed.threadId, { isCompacting: true });
+            this.broadcastShellSnapshot();
+            break;
+          }
+          const detail = err instanceof Error ? err.message : String(err);
+          console.warn(`[PiSessionManager] 补发暂存 prompt 失败 ${managed.threadId}: ${detail}`);
+          this.db.updateThread(managed.threadId, { status: "error", lastError: detail });
+          this.broadcastShellSnapshot();
+        }
+      }
+    } finally {
+      managed.flushingHeldPrompts = false;
+    }
+  }
+
   disposeSession(threadId: string, immediate = false): void {
     const managed = this.sessions.get(threadId);
     if (!managed) return;
+    managed.heldPrompts.length = 0;
     if (managed.streamFlushTimer) clearTimeout(managed.streamFlushTimer);
     this.sessions.delete(threadId);
     managed.proc.stop(immediate);
@@ -616,8 +743,25 @@ export class PiSessionManager {
     const params: Record<string, unknown> = { message: combinedText || "请查看图片" };
     if (piImages.length > 0) params.images = piImages;
 
-    const res = (await managed.proc.call<{ disposition?: string }>(command, params, 20_000)) ?? {};
-    return { disposition: res.disposition ?? "started", message: userMsg };
+    if (managed.nativeCompacting) {
+      managed.heldPrompts.push({ command, params });
+      return { disposition: "queued_compacting", message: userMsg };
+    }
+
+    try {
+      const res = (await managed.proc.call<{ disposition?: string }>(command, params, 20_000)) ?? {};
+      return { disposition: res.disposition ?? "started", message: userMsg };
+    } catch (err) {
+      if (isPiCompactingPromptRejection(err)) {
+        // 竞态兜底：compaction_start 尚未到达前发出的 prompt 被 Pi 拒绝时，插回队首等待压缩结束补发
+        managed.nativeCompacting = true;
+        managed.heldPrompts.unshift({ command, params });
+        this.db.updateThread(input.threadId, { isCompacting: true });
+        this.broadcastShellSnapshot();
+        return { disposition: "queued_compacting", message: userMsg };
+      }
+      throw err;
+    }
   }
 
   async abortThread(threadId: string): Promise<void> {
@@ -629,15 +773,56 @@ export class PiSessionManager {
       return;
     }
     managed.lastActivityAt = Date.now();
+    // 对齐 t3code：Pi 在 abort 后会把排队的 steer/follow_up 留给下次 prompt（0.86 前甚至会立刻开跑），
+    // 因此停止前先尝试 clear_queue；Pi <0.84.4 不支持该指令时静默回退。
+    const heldCleared = managed.heldPrompts
+      .splice(0, managed.heldPrompts.length)
+      .map((item) => (typeof item.params.message === "string" ? item.params.message : ""));
+    const cleared = [...heldCleared, ...await managed.proc
+      .call<Record<string, unknown>>("clear_queue", {}, 2_000)
+      .then((res) => extractClearedQueueTexts(res))
+      .catch(() => [] as string[])];
+    if (cleared.length > 0) {
+      const nonEmpty = cleared.filter((t) => t.trim().length > 0);
+      const noticeText =
+        nonEmpty.length > 0
+          ? `已中止并清空 ${cleared.length} 条未读排队消息：\n\n${nonEmpty.join("\n\n")}`.slice(0, 2_000)
+          : `已中止并清空 ${cleared.length} 条未读排队消息。`;
+      const noticeMsg: ThreadMessage = {
+        id: crypto.randomUUID(),
+        threadId,
+        role: "system",
+        text: noticeText,
+        thinking: null,
+        toolCalls: [],
+        attachments: [],
+        usage: null,
+        createdAt: new Date().toISOString(),
+      };
+      this.db.appendMessage(noticeMsg);
+      this.bus.broadcastThread(threadId, {
+        type: "message.committed",
+        payload: { threadId, message: noticeMsg },
+      });
+    }
     await managed.proc.call("abort", {}, 10_000).catch(() => {});
   }
 
   async compactThread(threadId: string): Promise<void> {
     const managed = await this.ensureSession(threadId);
     managed.lastActivityAt = Date.now();
+    managed.nativeCompacting = true;
     this.db.updateThread(threadId, { isCompacting: true });
     this.broadcastShellSnapshot();
-    await managed.proc.call("compact", {}, 60_000);
+    try {
+      await managed.proc.call("compact", {}, 60_000);
+    } catch (err) {
+      managed.nativeCompacting = false;
+      this.db.updateThread(threadId, { isCompacting: false });
+      this.broadcastShellSnapshot();
+      void this.flushHeldPrompts(managed);
+      throw err;
+    }
   }
 
   async clearThreadContext(threadId: string): Promise<void> {
@@ -694,14 +879,26 @@ export class PiSessionManager {
         {},
         8_000,
       )) ?? {};
-      if (Array.isArray(levelsRes.levels) && levelsRes.levels.length > 0) {
-        managed.availableThinkingLevels = levelsRes.levels as ThinkingLevel[];
+      managed.availableThinkingLevels = filterPiThinkingLevels(
+        levelsRes.levels,
+        this.findRawModelMeta(provider, modelId),
+      );
+      if (!input.thinkingLevel) {
+        const currentLevel = this.db.getThreadSummary(input.threadId)?.thinkingLevel;
+        const clampedCurrent = clampPiThinkingLevel(currentLevel, managed.availableThinkingLevels);
+        if (clampedCurrent && clampedCurrent !== currentLevel) {
+          await managed.proc.call("set_thinking_level", { level: clampedCurrent }).catch(() => {});
+          this.db.updateThread(input.threadId, { thinkingLevel: clampedCurrent });
+        }
       }
     }
 
     if (input.thinkingLevel) {
-      await managed.proc.call("set_thinking_level", { level: input.thinkingLevel });
-      this.db.updateThread(input.threadId, { thinkingLevel: input.thinkingLevel });
+      const targetLevel =
+        clampPiThinkingLevel(input.thinkingLevel, managed.availableThinkingLevels) ??
+        input.thinkingLevel;
+      await managed.proc.call("set_thinking_level", { level: targetLevel });
+      this.db.updateThread(input.threadId, { thinkingLevel: targetLevel });
     }
 
     this.broadcastShellSnapshot();

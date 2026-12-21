@@ -1,4 +1,162 @@
-import type { ModelDescriptor } from "../types.ts";
+import type { ModelDescriptor, ThinkingLevel } from "../types.ts";
+
+export const PI_THINKING_LEVELS: readonly ThinkingLevel[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+/**
+ * 依据 Pi 模型元数据（`reasoning` + `thinkingLevelMap`）计算真实支持的思考档位（对齐 t3code）：
+ * - `reasoning !== true` 返回空数组；
+ * - `thinkingLevelMap[level] === null` 明确禁用该档位；
+ * - `xhigh` / `max` 必须由 `thinkingLevelMap` 显式映射才允许暴露，避免 `set_thinking_level` 报错。
+ */
+export function resolveSupportedPiThinkingLevels(model: unknown): ThinkingLevel[] {
+  if (typeof model !== "object" || model === null || Array.isArray(model)) return [];
+  const rec = model as Record<string, unknown>;
+  if (rec.reasoning !== true) return [];
+  const rawMap = rec.thinkingLevelMap;
+  const map =
+    typeof rawMap === "object" && rawMap !== null && !Array.isArray(rawMap)
+      ? (rawMap as Record<string, unknown>)
+      : undefined;
+  return PI_THINKING_LEVELS.filter((level) => {
+    const mapped = map?.[level];
+    if (mapped === null) return false;
+    if (level === "xhigh" || level === "max") return mapped !== undefined;
+    return true;
+  });
+}
+
+/**
+ * 将请求/历史思考档位就近钳制到目标模型支持的档位列表中：
+ * 精确命中 → 优先向上找最近可用档位 → 否则向下找 → 兜底列表首项。
+ */
+export function clampPiThinkingLevel(
+  requested: string | null | undefined,
+  availableLevels: readonly ThinkingLevel[],
+): ThinkingLevel | null {
+  if (availableLevels.length === 0) return null;
+  if (!requested) return availableLevels[0]!;
+  const reqIdx = PI_THINKING_LEVELS.indexOf(requested as ThinkingLevel);
+  if (reqIdx === -1) return availableLevels[0]!;
+  if (availableLevels.includes(requested as ThinkingLevel)) {
+    return requested as ThinkingLevel;
+  }
+  for (let i = reqIdx + 1; i < PI_THINKING_LEVELS.length; i += 1) {
+    const candidate = PI_THINKING_LEVELS[i]!;
+    if (availableLevels.includes(candidate)) return candidate;
+  }
+  for (let i = reqIdx - 1; i >= 0; i -= 1) {
+    const candidate = PI_THINKING_LEVELS[i]!;
+    if (availableLevels.includes(candidate)) return candidate;
+  }
+  return availableLevels[0]!;
+}
+
+/**
+ * 合并 Pi RPC `get_available_thinking_levels` 与模型级 `thinkingLevelMap` 约束。
+ */
+export function filterPiThinkingLevels(
+  rpcLevels: readonly string[] | null | undefined,
+  modelMeta: unknown,
+): ThinkingLevel[] {
+  const validSet = new Set<string>(PI_THINKING_LEVELS);
+  const normalizedRpc = Array.isArray(rpcLevels)
+    ? rpcLevels.filter((lv): lv is ThinkingLevel => validSet.has(lv))
+    : [];
+
+  if (typeof modelMeta === "object" && modelMeta !== null && !Array.isArray(modelMeta)) {
+    const rec = modelMeta as Record<string, unknown>;
+    if (rec.reasoning === false) {
+      return ["off"];
+    }
+    const supported = resolveSupportedPiThinkingLevels(modelMeta);
+    if (supported.length > 0) {
+      if (normalizedRpc.length === 0) return supported;
+      const intersected = normalizedRpc.filter((lv) => supported.includes(lv));
+      return intersected.length > 0 ? intersected : supported;
+    }
+  }
+
+  if (normalizedRpc.length > 0) return normalizedRpc;
+  return ["off", "minimal", "low", "medium", "high"];
+}
+
+/**
+ * 提取 Pi `clear_queue` 返回的未读排队消息文本（同时覆盖 steering 与 followUp）。
+ */
+export function extractClearedQueueTexts(data: unknown): string[] {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
+  const rec = data as Record<string, unknown>;
+  return ["steering", "followUp"].flatMap((key) => {
+    const items = rec[key];
+    return Array.isArray(items)
+      ? items.filter((item): item is string => typeof item === "string")
+      : [];
+  });
+}
+
+/** Pi 1.4.0+ 在压缩期间拒绝任何 prompt 的固定错误文案（对齐 t3code）。 */
+export function isPiCompactingPromptRejection(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /cannot submit a prompt while compaction is in progress/i.test(msg);
+}
+
+export interface PiSessionStatsSnapshot {
+  readonly contextTokens: number;
+  readonly contextWindow: number;
+  readonly totalInputTokens?: number;
+  readonly totalCachedTokens?: number;
+  readonly totalOutputTokens?: number;
+}
+
+/**
+ * 解析 Pi RPC `get_session_stats` 返回的权威上下文占用与窗口（对齐 t3code）：
+ * - 仅在 `contextUsage.{tokens, contextWindow}` 合法且窗口 > 0 时返回；
+ * - 旧版 Pi 不支持或缺失字段时返回 null，调用方保持现有统计不动。
+ */
+export function parsePiSessionStats(stats: unknown): PiSessionStatsSnapshot | null {
+  if (typeof stats !== "object" || stats === null || Array.isArray(stats)) return null;
+  const rec = stats as Record<string, unknown>;
+  const ctx =
+    typeof rec.contextUsage === "object" && rec.contextUsage !== null && !Array.isArray(rec.contextUsage)
+      ? (rec.contextUsage as Record<string, unknown>)
+      : null;
+  if (!ctx) return null;
+  const contextWindow =
+    typeof ctx.contextWindow === "number" && Number.isFinite(ctx.contextWindow) && ctx.contextWindow > 0
+      ? Math.round(ctx.contextWindow)
+      : 0;
+  const contextTokens =
+    typeof ctx.tokens === "number" && Number.isFinite(ctx.tokens) && ctx.tokens >= 0
+      ? Math.round(ctx.tokens)
+      : -1;
+  if (contextWindow <= 0 || contextTokens < 0) return null;
+
+  const totals =
+    typeof rec.tokens === "object" && rec.tokens !== null && !Array.isArray(rec.tokens)
+      ? (rec.tokens as Record<string, unknown>)
+      : null;
+  const asNonNegInt = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined;
+
+  const totalInputTokens = asNonNegInt(totals?.input);
+  const totalCachedTokens = asNonNegInt(totals?.cacheRead);
+  const totalOutputTokens = asNonNegInt(totals?.output);
+  return {
+    contextTokens,
+    contextWindow,
+    ...(totalInputTokens !== undefined ? { totalInputTokens } : {}),
+    ...(totalCachedTokens !== undefined ? { totalCachedTokens } : {}),
+    ...(totalOutputTokens !== undefined ? { totalOutputTokens } : {}),
+  };
+}
 
 /**
  * 从模型目录里解析上下文窗口。

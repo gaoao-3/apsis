@@ -42,6 +42,7 @@ export function handleExtensionUiRequest(
 }
 
 export function handleCompactionStart(rt: PiEventRuntime, managed: ManagedSession): void {
+  managed.nativeCompacting = true;
   rt.db.updateThread(managed.threadId, { isCompacting: true });
   rt.broadcastShellSnapshot();
 }
@@ -52,6 +53,7 @@ export function handleCompactionEnd(
   ev: Record<string, unknown>,
 ): void {
   const threadId = managed.threadId;
+  managed.nativeCompacting = false;
   rt.db.updateThread(threadId, { isCompacting: false });
 
   const result = ev.result as Record<string, unknown> | undefined;
@@ -78,4 +80,6 @@ export function handleCompactionEnd(
   }
 
   rt.broadcastShellSnapshot();
+  rt.refreshContextFromStats(managed);
+  rt.flushHeldPrompts(managed);
 }

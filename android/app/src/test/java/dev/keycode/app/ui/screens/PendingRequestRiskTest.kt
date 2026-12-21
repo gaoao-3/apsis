@@ -2,6 +2,11 @@ package dev.keycode.app.ui.screens
 
 import dev.keycode.app.data.PendingUiAutoReview
 import dev.keycode.app.data.PendingUiRequest
+import dev.keycode.app.ui.components.ComposerDrawerEntry
+import dev.keycode.app.ui.components.ComposerDrawerGroup
+import dev.keycode.app.ui.components.ComposerDrawerTone
+import dev.keycode.app.ui.components.orderComposerDrawerEntries
+import dev.keycode.app.ui.components.resolveComposerDrawerStackTone
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -69,5 +74,35 @@ class PendingRequestRiskTest {
         assertTrue(shouldStackApprovalButtons(300f, "批准", "拒绝"))
         assertTrue(shouldStackApprovalButtons(400f, "确认放行（高危突破沙箱）", "拒绝并中止"))
         assertFalse(shouldStackApprovalButtons(380f, "批准 / 确认", "拒绝"))
+    }
+
+    @Test
+    fun `orders attached drawer entries with environment above attention and resolves strongest tone`() {
+        val entries = listOf(
+            ComposerDrawerEntry("approval", ComposerDrawerGroup.ATTENTION, ComposerDrawerTone.WARNING) {},
+            ComposerDrawerEntry("conn", ComposerDrawerGroup.ENVIRONMENT, ComposerDrawerTone.DEFAULT) {},
+            ComposerDrawerEntry("queue", ComposerDrawerGroup.ATTENTION, ComposerDrawerTone.DEFAULT) {},
+            ComposerDrawerEntry("outbox", ComposerDrawerGroup.ENVIRONMENT, ComposerDrawerTone.DANGER) {},
+        )
+        val ordered = orderComposerDrawerEntries(entries)
+        assertEquals(listOf("conn", "outbox", "approval", "queue"), ordered.map { it.id })
+        assertEquals(ComposerDrawerTone.DANGER, resolveComposerDrawerStackTone(ordered))
+
+        val dangerConfirm = PendingUiRequest(
+            id = "d1",
+            threadId = "t1",
+            method = "confirm",
+            title = "[高危] run_command",
+            message = "rm -rf /tmp/x",
+        )
+        val selectQuestion = PendingUiRequest(
+            id = "q1",
+            threadId = "t1",
+            method = "select",
+            title = "请选择方案",
+            options = listOf("方案 A", "方案 B"),
+        )
+        assertEquals(ComposerDrawerTone.DANGER, resolvePendingRequestDrawerTone(dangerConfirm))
+        assertEquals(ComposerDrawerTone.DEFAULT, resolvePendingRequestDrawerTone(selectQuestion))
     }
 }

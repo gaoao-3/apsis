@@ -1,162 +1,84 @@
 package dev.keycode.app.ui.screens
 
 import android.widget.Toast
-import android.app.Activity
-import android.view.WindowManager
-import dev.keycode.app.ui.components.ReconnectionBanner
-import dev.keycode.app.ui.components.ChatScrollingBus
-import dev.keycode.app.ui.components.ConversationScrollbar
-import dev.keycode.app.ui.components.isConversationAtBottom
-import dev.keycode.app.ui.components.scrollToConversationBottom
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.sp
-import dev.keycode.app.ui.components.PiBrandBadge
-import dev.keycode.app.ui.components.formatCleanModelName
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlin.math.min
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.graphics.graphicsLayer
-import dev.keycode.app.ui.theme.MotionTokens
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Difference
-import androidx.compose.material.icons.rounded.Error
-import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.keycode.app.data.AttachmentRef
-import dev.keycode.app.data.KeyCodeStore
+import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.PendingUiFormField
 import dev.keycode.app.data.PendingUiRequest
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
+import dev.keycode.app.ui.components.ComposerDrawerTone
+import dev.keycode.app.ui.components.KcIcon
+import dev.keycode.app.ui.components.copyPlainTextToClipboard
+import dev.keycode.app.ui.components.springPress
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import dev.keycode.app.data.ThreadMessage
-import dev.keycode.app.data.ToolCallRecord
-import dev.keycode.app.data.ToolDisplayMode
-import dev.keycode.app.ui.components.ContextDetailsSheet
-import dev.keycode.app.ui.components.MarkdownView
-import dev.keycode.app.ui.components.ThreeTierComposer
-import dev.keycode.app.ui.components.TodoListCard
-import dev.keycode.app.ui.components.KeyCodeHeader
-import dev.keycode.app.ui.theme.LocalKeyCodePalette
-import dev.keycode.app.ui.components.GlassActionButton
-import dev.keycode.app.ui.components.LocalLiquidBackdrop
-import androidx.compose.runtime.CompositionLocalProvider
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import androidx.compose.ui.res.painterResource
-import dev.keycode.app.R
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imeNestedScroll
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
-import kotlinx.coroutines.delay
-import android.os.SystemClock
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.conflate
 import java.util.Locale
 
 internal enum class ApprovalRiskLevel { SAFE, CAUTION, DANGER }
@@ -243,6 +165,17 @@ internal fun analyzePendingRequest(request: PendingUiRequest): ApprovalCardPrese
     )
 }
 
+internal fun resolvePendingRequestDrawerTone(request: PendingUiRequest): ComposerDrawerTone {
+    val isQuestion = (request.method == "form" && request.fields.isNotEmpty()) || request.method == "select"
+    if (isQuestion) return ComposerDrawerTone.DEFAULT
+    val presentation = analyzePendingRequest(request)
+    return when (presentation.riskLevel) {
+        ApprovalRiskLevel.DANGER -> ComposerDrawerTone.DANGER
+        ApprovalRiskLevel.CAUTION -> ComposerDrawerTone.WARNING
+        ApprovalRiskLevel.SAFE -> ComposerDrawerTone.DEFAULT
+    }
+}
+
 internal fun formatApprovalDetail(rawMessage: String): String? {
     val trimmed = rawMessage.trim()
     if (trimmed.isEmpty()) return null
@@ -263,320 +196,441 @@ internal fun shouldStackApprovalButtons(availableWidthDp: Float, primaryLabel: S
     return availableWidthDp < 320f || (primaryLabel.length + secondaryLabel.length) > 16
 }
 
+/**
+ * t3code 风格极简审批 / 问答面板：
+ * 默认以 `attached = true` 嵌在 [dev.keycode.app.ui.components.ComposerAttachedDrawerStack] 中，
+ * 零独立浮卡边框、可折叠单行头部、单选 200ms 自动推进、主操作精简为「拒绝 / 批准 + ···」。
+ */
 @Composable
 internal fun PendingRequestBanner(
     request: PendingUiRequest,
+    attached: Boolean = true,
+    onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val presentation = remember(request.id, request.title, request.message, request.autoReview) {
+        analyzePendingRequest(request)
+    }
+    val isQuestionForm = request.method == "form" && request.fields.isNotEmpty()
+    val isQuestionSelect = request.method == "select"
+
+    val containerModifier = if (attached) {
+        Modifier.fillMaxWidth()
+    } else {
+        val accent = when {
+            isQuestionForm || isQuestionSelect -> palette.separator
+            presentation.riskLevel == ApprovalRiskLevel.DANGER -> palette.danger.copy(alpha = 0.4f)
+            presentation.riskLevel == ApprovalRiskLevel.CAUTION -> palette.warning.copy(alpha = 0.35f)
+            else -> palette.separator
+        }
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.card)
+            .border(0.75.dp, accent, RoundedCornerShape(16.dp))
+    }
+
+    Box(modifier = containerModifier) {
+        when {
+            request.method == "confirm" -> MinimalApprovalDrawerBody(
+                request = request,
+                presentation = presentation,
+                onRespond = onRespond,
+            )
+            isQuestionSelect -> MinimalSelectQuestionDrawerBody(
+                request = request,
+                presentation = presentation,
+                onRespond = onRespond,
+            )
+            isQuestionForm -> MinimalStepFormDrawerBody(
+                request = request,
+                presentation = presentation,
+                onRespond = onRespond,
+            )
+            else -> MinimalInputQuestionDrawerBody(
+                request = request,
+                presentation = presentation,
+                onRespond = onRespond,
+            )
+        }
+    }
+}
+
+/**
+ * 极简权限审批行（对齐 t3code ComposerBanner.Row(layout = "approval") + ComposerPendingApprovalActions）：
+ * 左图标 + 标题/审查灰字说明 + 轻量代码预览 + 右下「拒绝 / 批准 + ···」操作簇。
+ */
+@Composable
+private fun MinimalApprovalDrawerBody(
+    request: PendingUiRequest,
+    presentation: ApprovalCardPresentation,
     onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val dark = palette.canvas.luminance() < 0.18f
-    val codeFont = dev.keycode.app.ui.theme.LocalCodeFontFamily.current
-    val presentation = remember(request.id, request.title, request.message, request.autoReview) { analyzePendingRequest(request) }
-    var inputVal by remember(request.id) { mutableStateOf(request.prefill.orEmpty()) }
-    val isQuestionForm = request.method == "form" && request.fields.isNotEmpty()
-    val isQuestionSelect = request.method == "select"
-    val isQuestion = isQuestionForm || isQuestionSelect
+    val codeFont = LocalCodeFontFamily.current
+    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    var showOverflowMenu by remember(request.id) { mutableStateOf(false) }
 
-    val accentColor = when {
-        isQuestion -> palette.accent
-        presentation.riskLevel == ApprovalRiskLevel.DANGER -> palette.danger
-        presentation.riskLevel == ApprovalRiskLevel.CAUTION -> palette.warning
-        else -> palette.success
+    val isDanger = presentation.riskLevel == ApprovalRiskLevel.DANGER
+    val iconTint = when (presentation.riskLevel) {
+        ApprovalRiskLevel.DANGER -> palette.danger
+        ApprovalRiskLevel.CAUTION -> palette.warning
+        ApprovalRiskLevel.SAFE -> palette.mutedText
     }
-    val containerBg = when {
-        presentation.riskLevel == ApprovalRiskLevel.DANGER && !isQuestion ->
-            palette.dangerSoft.copy(alpha = 0.92f)
-        else -> palette.card
-    }
+    val approveLabel = if (isDanger) "确认放行" else "批准"
+    val approveBg = if (isDanger) palette.danger else palette.foreground
+    val approveFg = if (isDanger) Color.White else palette.canvas
 
-    val cardModifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 10.dp, vertical = 4.dp)
-        .clip(RoundedCornerShape(16.dp))
-        .background(containerBg)
-        .border(0.75.dp, accentColor.copy(alpha = 0.40f), RoundedCornerShape(16.dp))
-
-    Box(modifier = cardModifier) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                when {
-                    isQuestion -> dev.keycode.app.ui.components.KcIcon(
-                        resId = TreeIcons.Thinking.iconRes,
-                        size = 16.dp,
-                        tint = accentColor,
-                    )
-                    presentation.riskLevel == ApprovalRiskLevel.DANGER -> Icon(
-                        imageVector = Icons.Rounded.Error,
+            Box(modifier = Modifier.padding(top = 1.5.dp)) {
+                if (isDanger) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
                         contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(16.dp),
+                        tint = iconTint,
+                        modifier = Modifier.size(15.dp),
                     )
-                    else -> dev.keycode.app.ui.components.KcIcon(
+                } else if (presentation.riskLevel == ApprovalRiskLevel.CAUTION) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(15.dp),
+                    )
+                } else {
+                    KcIcon(
                         resId = TreeIcons.Approval.iconRes,
-                        size = 16.dp,
-                        tint = accentColor,
+                        size = 15.dp,
+                        tint = iconTint,
                     )
                 }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         text = presentation.cleanTitle,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
                         color = palette.foreground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (presentation.isSandboxBypass || isDanger) {
+                        Text(
+                            text = if (presentation.isSandboxBypass) "突破沙箱" else "高危",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = palette.danger,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (!presentation.escalationReason.isNullOrBlank()) {
+                    Text(
+                        text = buildString {
+                            presentation.escalationModeLabel?.let { append("$it · ") }
+                            append(presentation.escalationReason)
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        ),
+                        color = palette.mutedText,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val badgeText = when {
-                    isQuestion -> "提问"
-                    presentation.isSandboxBypass -> "突破沙箱"
-                    presentation.riskLevel == ApprovalRiskLevel.DANGER -> "高危"
-                    presentation.riskLevel == ApprovalRiskLevel.SAFE -> "安全"
-                    else -> "需确认"
-                }
+            }
+        }
+
+        if (!presentation.detailPreview.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 92.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.codeBackground.copy(alpha = if (dark) 0.72f else 0.85f))
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = presentation.detailPreview,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.5.sp,
+                        fontFamily = codeFont,
+                        lineHeight = 16.sp,
+                    ),
+                    color = palette.codeText,
+                )
+            }
+        }
+
+        // t3code ComposerPendingApprovalActions：右侧紧凑双键「拒绝 / 批准」+ 「···」次要菜单
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Box(
+                modifier = Modifier
+                    .springPress(0.95f)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .border(0.75.dp, palette.separator.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRespond(null, false, false)
+                    }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "拒绝",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = palette.secondaryText,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .springPress(0.95f)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(approveBg)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onRespond(null, true, false)
+                    }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = approveLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = approveFg,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Box {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(accentColor.copy(alpha = 0.16f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = accentColor,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-
-            if (!presentation.escalationReason.isNullOrBlank() && !isQuestion) {
-                val reasonCorner = 10.dp
-                val reasonBg = accentColor.copy(alpha = if (dark) 0.14f else 0.09f)
-                val reasonBorder = accentColor.copy(alpha = if (dark) 0.42f else 0.30f)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(reasonCorner))
-                        .background(reasonBg)
-                        .border(1.dp, reasonBorder, RoundedCornerShape(reasonCorner))
-                        .padding(horizontal = 9.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .border(0.75.dp, palette.separator.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showOverflowMenu = true
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier
-                            .padding(top = 1.dp)
-                            .size(15.dp),
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "更多审批选项",
+                        tint = palette.mutedText,
+                        modifier = Modifier.size(16.dp),
                     )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = presentation.escalationModeLabel ?: "自动审查升级",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                ),
-                                color = accentColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!presentation.escalationTriggerCode.isNullOrBlank()) {
-                                Text(
-                                    text = presentation.escalationTriggerCode,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = codeFont,
-                                        fontSize = 10.sp,
-                                    ),
-                                    color = palette.mutedText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
+                }
+                DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { showOverflowMenu = false },
+                ) {
+                    if (!presentation.detailPreview.isNullOrBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("复制请求详情", style = MaterialTheme.typography.bodySmall) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
                                 )
-                            }
-                        }
-                        Text(
-                            text = presentation.escalationReason,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                            ),
-                            color = palette.foreground,
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                copyPlainTextToClipboard(
+                                    context,
+                                    presentation.detailPreview,
+                                    label = "Approval detail",
+                                    toastMessage = "已复制详情",
+                                )
+                            },
                         )
                     }
-                }
-            }
-
-            if (!presentation.detailPreview.isNullOrBlank() && !isQuestionForm) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 120.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.codeBackground)
-                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = presentation.detailPreview,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = codeFont,
-                            lineHeight = 17.sp,
-                        ),
-                        color = palette.codeText,
+                    DropdownMenuItem(
+                        text = { Text("取消此次确认", style = MaterialTheme.typography.bodySmall) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onRespond(null, null, true)
+                        },
                     )
-                }
-            }
-
-            when {
-                isQuestionForm -> {
-                    ElicitationFormContent(
-                        requestId = request.id,
-                        subtitle = request.message,
-                        fields = request.fields,
-                        onSubmitJson = { jsonValue -> onRespond(jsonValue, null, false) },
-                        onCancel = { onRespond(null, null, true) },
-                    )
-                }
-                request.method == "confirm" -> {
-                    val approveText = if (presentation.riskLevel == ApprovalRiskLevel.DANGER) "确认放行（高危）" else "批准 / 确认"
-                    val denyText = "拒绝"
-                    androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                        val stack = shouldStackApprovalButtons(maxWidth.value, approveText, denyText)
-                        if (stack) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Button(
-                                    onClick = { onRespond(null, true, false) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(approveText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                OutlinedButton(
-                                    onClick = { onRespond(null, false, false) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(denyText, maxLines = 1)
-                                }
-                            }
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { onRespond(null, true, false) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(approveText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                OutlinedButton(
-                                    onClick = { onRespond(null, false, false) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(denyText, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-                }
-                request.method == "select" -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (opt in request.options) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.cardAlt)
-                                    .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
-                                    .clickable { onRespond(opt, null, false) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                Text(
-                                    text = opt,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.foreground,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { onRespond(null, null, true) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("取消")
-                        }
-                    }
-                }
-                else -> {
-                    OutlinedTextField(
-                        value = inputVal,
-                        onValueChange = { inputVal = it },
-                        placeholder = { Text(request.placeholder ?: "请输入内容…") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onRespond(inputVal, null, false) }, modifier = Modifier.weight(1f)) {
-                            Text("提交")
-                        }
-                        OutlinedButton(onClick = { onRespond(null, null, true) }, modifier = Modifier.weight(1f)) {
-                            Text("取消")
-                        }
-                    }
                 }
             }
         }
     }
 }
 
+/**
+ * 极简可折叠单选提问（method == "select"，对齐 t3code ComposerPendingUserInputPanel）：
+ * 标题栏支持收起看聊天；点击选项先展示干净的选中圆点，180ms 后丝滑提交。
+ */
 @Composable
-private fun ElicitationFormContent(
-    requestId: String,
-    subtitle: String?,
-    fields: List<PendingUiFormField>,
-    onSubmitJson: (String) -> Unit,
-    onCancel: () -> Unit,
+private fun MinimalSelectQuestionDrawerBody(
+    request: PendingUiRequest,
+    presentation: ApprovalCardPresentation,
+    onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
-    val singleAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
-    val multiAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, List<String>>() }
-    val boolAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
-    val textAnswers = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
-    val otherMode = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
-    val otherTexts = remember(requestId) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var collapsed by remember(request.id) { mutableStateOf(false) }
+    var optimisticPick by remember(request.id) { mutableStateOf<String?>(null) }
+    var submitJob by remember(request.id) { mutableStateOf<Job?>(null) }
 
-    val canSubmit = fields.all { field ->
-        if (!field.required) return@all true
-        when (field.kind) {
-            "single" -> {
-                if (otherMode[field.id] == true) !otherTexts[field.id].isNullOrBlank()
-                else !singleAnswers[field.id].isNullOrBlank()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+    ) {
+        MinimalQuestionHeaderRow(
+            header = presentation.cleanTitle,
+            collapsedSummary = presentation.detailPreview ?: request.options.firstOrNull(),
+            stepCounter = null,
+            collapsed = collapsed,
+            onToggleCollapse = { collapsed = !collapsed },
+            onDismiss = {
+                submitJob?.cancel()
+                onRespond(null, null, true)
+            },
+        )
+
+        AnimatedVisibility(
+            visible = !collapsed,
+            enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
+            exit = shrinkVertically(animationSpec = tween(130)) + fadeOut(tween(100)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 9.dp)
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (!presentation.detailPreview.isNullOrBlank()) {
+                    Text(
+                        text = presentation.detailPreview,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                        ),
+                        color = palette.foreground.copy(alpha = 0.86f),
+                        modifier = Modifier.padding(bottom = 5.dp),
+                    )
+                }
+                request.options.forEachIndexed { idx, opt ->
+                    val selected = optimisticPick == opt
+                    T3OptionRow(
+                        label = opt,
+                        description = null,
+                        indexNumber = idx + 1,
+                        selected = selected,
+                        multi = false,
+                        enabled = optimisticPick == null || selected,
+                        onClick = {
+                            if (optimisticPick != null) return@T3OptionRow
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            optimisticPick = opt
+                            submitJob?.cancel()
+                            submitJob = scope.launch {
+                                delay(180L)
+                                onRespond(opt, null, false)
+                            }
+                        },
+                    )
+                }
             }
+        }
+    }
+}
+
+/**
+ * 极简分步问答抽屉（method == "form"，对齐 t3code ComposerPendingUserInputPanel）：
+ * - 多题时顶部显示 `1/N` 进度并逐题呈现，不再一屏堆砌所有表单；
+ * - 单选 / 是非题点中预设选项后 200ms 自动推进到下一题；
+ * - 头部可随时折叠为单行查看对话，支持 `×` 取消。
+ */
+@Composable
+private fun MinimalStepFormDrawerBody(
+    request: PendingUiRequest,
+    presentation: ApprovalCardPresentation,
+    onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val fields = request.fields
+
+    var collapsed by remember(request.id) { mutableStateOf(false) }
+    var questionIndex by remember(request.id) { mutableIntStateOf(0) }
+    var autoAdvanceJob by remember(request.id) { mutableStateOf<Job?>(null) }
+
+    val singleAnswers = remember(request.id) { mutableStateMapOf<String, String>() }
+    val multiAnswers = remember(request.id) { mutableStateMapOf<String, List<String>>() }
+    val boolAnswers = remember(request.id) { mutableStateMapOf<String, Boolean>() }
+    val textAnswers = remember(request.id) { mutableStateMapOf<String, String>() }
+    val otherMode = remember(request.id) { mutableStateMapOf<String, Boolean>() }
+    val otherTexts = remember(request.id) { mutableStateMapOf<String, String>() }
+
+    val safeIndex = questionIndex.coerceIn(0, (fields.size - 1).coerceAtLeast(0))
+    val activeField = fields.getOrNull(safeIndex) ?: return
+    val isLastQuestion = safeIndex >= fields.lastIndex
+
+    LaunchedEffect(safeIndex) {
+        // 切换题目时取消旧自动推进任务
+        autoAdvanceJob?.cancel()
+    }
+
+    fun isFieldAnswered(field: PendingUiFormField): Boolean {
+        if (!field.required) return true
+        return when (field.kind) {
+            "single" -> if (otherMode[field.id] == true) !otherTexts[field.id].isNullOrBlank()
+            else !singleAnswers[field.id].isNullOrBlank()
             "multi" -> {
                 val list = multiAnswers[field.id].orEmpty()
                 val custom = otherTexts[field.id]?.trim().orEmpty()
@@ -586,6 +640,9 @@ private fun ElicitationFormContent(
             else -> !textAnswers[field.id].isNullOrBlank()
         }
     }
+
+    val canAdvance = isFieldAnswered(activeField)
+    val canSubmitAll = fields.all(::isFieldAnswered)
 
     fun buildPayload(): String {
         val obj = buildJsonObject {
@@ -622,219 +679,569 @@ private fun ElicitationFormContent(
         return obj.toString()
     }
 
-    if (!subtitle.isNullOrBlank()) {
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.secondaryText,
-        )
+    fun scheduleAutoAdvanceIfEligible() {
+        if (isLastQuestion) return
+        autoAdvanceJob?.cancel()
+        autoAdvanceJob = scope.launch {
+            delay(200L)
+            questionIndex = (safeIndex + 1).coerceAtMost(fields.lastIndex)
+        }
     }
+
+    val headerLabel = if (fields.size > 1) presentation.cleanTitle else activeField.label.ifBlank { presentation.cleanTitle }
+    val collapsedPreview = if (fields.size > 1) activeField.label else request.message
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 310.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
     ) {
-        fields.forEachIndexed { idx, field ->
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (fields.size > 1) {
-                    Text(
-                        text = buildString {
-                            append("${idx + 1}. ${field.label}")
-                            if (field.kind == "multi") append("（可多选）")
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = palette.foreground,
-                    )
-                } else if (field.kind == "multi") {
-                    Text(
-                        text = "可多选",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.mutedText,
-                    )
-                }
-                if (!field.description.isNullOrBlank()) {
-                    Text(
-                        text = field.description,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.mutedText,
-                    )
-                }
+        MinimalQuestionHeaderRow(
+            header = headerLabel,
+            collapsedSummary = collapsedPreview,
+            stepCounter = if (fields.size > 1) "${safeIndex + 1}/${fields.size}" else null,
+            collapsed = collapsed,
+            onToggleCollapse = { collapsed = !collapsed },
+            onDismiss = {
+                autoAdvanceJob?.cancel()
+                onRespond(null, null, true)
+            },
+        )
 
-                when (field.kind) {
-                    "single" -> {
-                        field.options.forEach { opt ->
-                            val selected = otherMode[field.id] != true && singleAnswers[field.id] == opt.value
-                            FormOptionRow(
-                                label = opt.label,
-                                selected = selected,
+        AnimatedVisibility(
+            visible = !collapsed,
+            enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
+            exit = shrinkVertically(animationSpec = tween(130)) + fadeOut(tween(100)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (fields.size > 1) {
+                        Text(
+                            text = buildString {
+                                append(activeField.label)
+                                if (activeField.kind == "multi") append("（可多选）")
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                lineHeight = 18.sp,
+                            ),
+                            color = palette.foreground.copy(alpha = 0.90f),
+                            modifier = Modifier.padding(bottom = 2.dp),
+                        )
+                    } else {
+                        val sub = request.message?.takeIf { it.isNotBlank() }
+                        if (sub != null) {
+                            Text(
+                                text = sub,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                ),
+                                color = palette.foreground.copy(alpha = 0.85f),
+                                modifier = Modifier.padding(bottom = 2.dp),
+                            )
+                        }
+                        if (activeField.kind == "multi") {
+                            Text(
+                                text = "可多选",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = palette.mutedText,
+                            )
+                        }
+                    }
+
+                    if (!activeField.description.isNullOrBlank()) {
+                        Text(
+                            text = activeField.description,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                            ),
+                            color = palette.mutedText,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+
+                    when (activeField.kind) {
+                        "single" -> {
+                            activeField.options.forEachIndexed { idx, opt ->
+                                val selected = otherMode[activeField.id] != true && singleAnswers[activeField.id] == opt.value
+                                T3OptionRow(
+                                    label = opt.label,
+                                    description = null,
+                                    indexNumber = idx + 1,
+                                    selected = selected,
+                                    multi = false,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        otherMode[activeField.id] = false
+                                        singleAnswers[activeField.id] = opt.value
+                                        scheduleAutoAdvanceIfEligible()
+                                    },
+                                )
+                            }
+                            val isOther = otherMode[activeField.id] == true
+                            T3OptionRow(
+                                label = "其他（自定义输入）",
+                                description = null,
+                                indexNumber = activeField.options.size + 1,
+                                selected = isOther,
                                 multi = false,
                                 onClick = {
-                                    otherMode[field.id] = false
-                                    singleAnswers[field.id] = opt.value
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    autoAdvanceJob?.cancel()
+                                    otherMode[activeField.id] = !isOther
                                 },
                             )
-                        }
-                        val isOther = otherMode[field.id] == true
-                        FormOptionRow(
-                            label = "其他（自定义输入）",
-                            selected = isOther,
-                            multi = false,
-                            onClick = { otherMode[field.id] = !isOther },
-                        )
-                        if (isOther) {
-                            FormInlineInput(
-                                value = otherTexts[field.id].orEmpty(),
-                                onValueChange = { otherTexts[field.id] = it },
-                                placeholder = "输入你的回答…",
-                            )
-                        }
-                    }
-                    "multi" -> {
-                        val current = multiAnswers[field.id].orEmpty()
-                        field.options.forEach { opt ->
-                            val selected = opt.value in current
-                            FormOptionRow(
-                                label = opt.label,
-                                selected = selected,
-                                multi = true,
-                                onClick = {
-                                    multiAnswers[field.id] =
-                                        if (selected) current - opt.value else current + opt.value
-                                },
-                            )
-                        }
-                        val isOther = otherMode[field.id] == true
-                        FormOptionRow(
-                            label = "其他（自定义补充）",
-                            selected = isOther,
-                            multi = true,
-                            onClick = { otherMode[field.id] = !isOther },
-                        )
-                        if (isOther) {
-                            FormInlineInput(
-                                value = otherTexts[field.id].orEmpty(),
-                                onValueChange = { otherTexts[field.id] = it },
-                                placeholder = "输入补充选项…",
-                            )
-                        }
-                    }
-                    "boolean" -> {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(true to "是", false to "否").forEach { (bVal, label) ->
-                                val selected = boolAnswers[field.id] == bVal
-                                Box(modifier = Modifier.weight(1f)) {
-                                    FormOptionRow(
-                                        label = label,
-                                        selected = selected,
-                                        multi = false,
-                                        onClick = { boolAnswers[field.id] = bVal },
-                                    )
-                                }
+                            if (isOther) {
+                                FormInlineInput(
+                                    value = otherTexts[activeField.id].orEmpty(),
+                                    onValueChange = { otherTexts[activeField.id] = it },
+                                    placeholder = "输入你的回答…",
+                                )
                             }
                         }
+                        "multi" -> {
+                            val current = multiAnswers[activeField.id].orEmpty()
+                            activeField.options.forEachIndexed { idx, opt ->
+                                val selected = opt.value in current
+                                T3OptionRow(
+                                    label = opt.label,
+                                    description = null,
+                                    indexNumber = idx + 1,
+                                    selected = selected,
+                                    multi = true,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        multiAnswers[activeField.id] =
+                                            if (selected) current - opt.value else current + opt.value
+                                    },
+                                )
+                            }
+                            val isOther = otherMode[activeField.id] == true
+                            T3OptionRow(
+                                label = "其他（自定义补充）",
+                                description = null,
+                                indexNumber = activeField.options.size + 1,
+                                selected = isOther,
+                                multi = true,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    otherMode[activeField.id] = !isOther
+                                },
+                            )
+                            if (isOther) {
+                                FormInlineInput(
+                                    value = otherTexts[activeField.id].orEmpty(),
+                                    onValueChange = { otherTexts[activeField.id] = it },
+                                    placeholder = "输入补充选项…",
+                                )
+                            }
+                        }
+                        "boolean" -> {
+                            listOf(true to "是", false to "否").forEachIndexed { idx, (bVal, label) ->
+                                val selected = boolAnswers[activeField.id] == bVal
+                                T3OptionRow(
+                                    label = label,
+                                    description = null,
+                                    indexNumber = idx + 1,
+                                    selected = selected,
+                                    multi = false,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        boolAnswers[activeField.id] = bVal
+                                        scheduleAutoAdvanceIfEligible()
+                                    },
+                                )
+                            }
+                        }
+                        else -> {
+                            FormInlineInput(
+                                value = textAnswers[activeField.id].orEmpty(),
+                                onValueChange = { textAnswers[activeField.id] = it },
+                                placeholder = "请输入回答…",
+                            )
+                        }
                     }
-                    else -> {
-                        FormInlineInput(
-                            value = textAnswers[field.id].orEmpty(),
-                            onValueChange = { textAnswers[field.id] = it },
-                            placeholder = "请输入回答…",
+                }
+
+                // 底部极简步进 / 提交操作栏（对齐 t3code ComposerPrimaryActions pendingAction）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (safeIndex > 0) {
+                        Box(
+                            modifier = Modifier
+                                .springPress(0.95f)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .border(0.75.dp, palette.separator.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    autoAdvanceJob?.cancel()
+                                    questionIndex = (safeIndex - 1).coerceAtLeast(0)
+                                }
+                                .padding(horizontal = 11.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "上一题",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = palette.secondaryText,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    val primaryEnabled = if (isLastQuestion) canSubmitAll else canAdvance
+                    val primaryText = if (isLastQuestion) "提交" else "下一题"
+                    Box(
+                        modifier = Modifier
+                            .springPress(0.95f)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                if (primaryEnabled) palette.foreground else palette.foreground.copy(alpha = 0.12f),
+                            )
+                            .clickable(enabled = primaryEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                autoAdvanceJob?.cancel()
+                                if (isLastQuestion) {
+                                    onRespond(buildPayload(), null, false)
+                                } else {
+                                    questionIndex = (safeIndex + 1).coerceAtMost(fields.lastIndex)
+                                }
+                            }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = primaryText,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = if (primaryEnabled) palette.canvas else palette.mutedText,
                         )
                     }
                 }
             }
         }
     }
+}
+
+/**
+ * 极简文本输入提问（method == "input" 或兜底）。
+ */
+@Composable
+private fun MinimalInputQuestionDrawerBody(
+    request: PendingUiRequest,
+    presentation: ApprovalCardPresentation,
+    onRespond: (value: String?, confirmed: Boolean?, cancelled: Boolean) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    var collapsed by remember(request.id) { mutableStateOf(false) }
+    var inputVal by remember(request.id) { mutableStateOf(request.prefill.orEmpty()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+    ) {
+        MinimalQuestionHeaderRow(
+            header = presentation.cleanTitle,
+            collapsedSummary = presentation.detailPreview,
+            stepCounter = null,
+            collapsed = collapsed,
+            onToggleCollapse = { collapsed = !collapsed },
+            onDismiss = { onRespond(null, null, true) },
+        )
+
+        AnimatedVisibility(
+            visible = !collapsed,
+            enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
+            exit = shrinkVertically(animationSpec = tween(130)) + fadeOut(tween(100)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!presentation.detailPreview.isNullOrBlank()) {
+                    Text(
+                        text = presentation.detailPreview,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                        color = palette.foreground.copy(alpha = 0.85f),
+                    )
+                }
+                FormInlineInput(
+                    value = inputVal,
+                    onValueChange = { inputVal = it },
+                    placeholder = request.placeholder ?: "请输入内容…",
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .springPress(0.95f)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(palette.foreground)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRespond(inputVal, null, false)
+                            }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "提交",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = palette.canvas,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinimalQuestionHeaderRow(
+    header: String,
+    collapsedSummary: String?,
+    stepCounter: String?,
+    collapsed: Boolean,
+    onToggleCollapse: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val mono = LocalCodeFontFamily.current
+    val chevronRot by animateFloatAsState(
+        targetValue = if (collapsed) 180f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "q-header-chev",
+    )
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleCollapse()
+            }
+            .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .weight(0.36f)
-                .clip(RoundedCornerShape(10.dp))
-                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
-                .clickable(onClick = onCancel)
-                .padding(vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
+        Text(
+            text = header,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = palette.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = !collapsed || collapsedSummary.isNullOrBlank()),
+        )
+        if (collapsed && !collapsedSummary.isNullOrBlank()) {
             Text(
-                text = "取消",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                text = "· $collapsedSummary",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                 color = palette.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
+        if (stepCounter != null) {
+            Text(
+                text = stepCounter,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontFamily = mono,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.mutedText,
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ExpandMore,
+            contentDescription = if (collapsed) "展开问题" else "收起问题",
+            tint = palette.mutedText,
+            modifier = Modifier
+                .size(16.dp)
+                .graphicsLayer { rotationZ = chevronRot },
+        )
         Box(
             modifier = Modifier
-                .weight(0.64f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (canSubmit) palette.accent else palette.cardAlt)
-                .clickable(enabled = canSubmit) { onSubmitJson(buildPayload()) }
-                .padding(vertical = 10.dp),
+                .size(22.dp)
+                .clip(CircleShape)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onDismiss()
+                },
             contentAlignment = Alignment.Center,
         ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "关闭提问",
+                tint = palette.mutedText,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 无边框通透选项行（对齐 t3code ComposerPendingUserInputPanel）：
+ * 矢量 Radio / Checkbox + 清晰标签 + 右侧淡灰编号。
+ */
+@Composable
+private fun T3OptionRow(
+    label: String,
+    description: String?,
+    indexNumber: Int,
+    selected: Boolean,
+    multi: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val mono = LocalCodeFontFamily.current
+    val rowBg = if (selected) palette.foreground.copy(alpha = 0.06f) else Color.Transparent
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(rowBg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Box(
+            modifier = Modifier.padding(top = 1.5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (multi) {
+                T3OptionCheckbox(checked = selected)
+            } else {
+                T3OptionRadio(checked = selected)
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.5.dp),
+        ) {
             Text(
-                text = "提交回答",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = if (canSubmit) palette.onAccent else palette.mutedText,
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    lineHeight = 18.sp,
+                ),
+                color = if (selected) palette.foreground else palette.foreground.copy(alpha = 0.78f),
+            )
+            if (!description.isNullOrBlank() && description != label) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = palette.mutedText,
+                )
+            }
+        }
+        if (indexNumber in 1..9) {
+            Text(
+                text = indexNumber.toString(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontFamily = mono,
+                ),
+                color = palette.mutedText.copy(alpha = 0.65f),
+                modifier = Modifier.padding(top = 2.dp, end = 2.dp),
             )
         }
     }
 }
 
 @Composable
-private fun FormOptionRow(
-    label: String,
-    selected: Boolean,
-    multi: Boolean,
-    onClick: () -> Unit,
-) {
+private fun T3OptionRadio(checked: Boolean) {
     val palette = LocalKeyCodePalette.current
-    Row(
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (selected) {
-                    Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.accentSoft)
-                        .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.cardAlt)
-                        .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
-                },
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .size(16.dp)
+            .clip(CircleShape)
+            .background(if (checked) palette.foreground else Color.Transparent)
+            .border(
+                width = 1.25.dp,
+                color = if (checked) palette.foreground else palette.foreground.copy(alpha = 0.45f),
+                shape = CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = when {
-                multi && selected -> "[✓]"
-                multi -> "[ ]"
-                selected -> "●"
-                else -> "○"
-            },
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                fontWeight = FontWeight.Bold,
+        if (checked) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(palette.canvas),
+            )
+        }
+    }
+}
+
+@Composable
+private fun T3OptionCheckbox(checked: Boolean) {
+    val palette = LocalKeyCodePalette.current
+    val shape = RoundedCornerShape(4.5.dp)
+    Box(
+        modifier = Modifier
+            .size(16.dp)
+            .clip(shape)
+            .background(if (checked) palette.foreground else Color.Transparent)
+            .border(
+                width = 1.25.dp,
+                color = if (checked) palette.foreground else palette.foreground.copy(alpha = 0.45f),
+                shape = shape,
             ),
-            color = if (selected) palette.accent else palette.mutedText,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            ),
-            color = palette.foreground,
-            modifier = Modifier.weight(1f),
-        )
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = palette.canvas,
+                modifier = Modifier.size(11.dp),
+            )
+        }
     }
 }
 
@@ -848,18 +1255,26 @@ private fun FormInlineInput(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.cardAlt)
-            .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(top = 4.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(palette.cardAlt.copy(alpha = 0.72f))
+            .border(0.75.dp, palette.separator.copy(alpha = 0.60f), RoundedCornerShape(9.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         if (value.isEmpty()) {
-            Text(text = placeholder, style = MaterialTheme.typography.bodySmall, color = palette.mutedText)
+            Text(
+                text = placeholder,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                color = palette.mutedText,
+            )
         }
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.foreground),
+            textStyle = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 12.5.sp,
+                color = palette.foreground,
+            ),
             cursorBrush = SolidColor(palette.accent),
             modifier = Modifier.fillMaxWidth(),
         )

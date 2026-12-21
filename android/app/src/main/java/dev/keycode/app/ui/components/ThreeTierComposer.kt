@@ -61,10 +61,14 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -101,6 +105,7 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -229,6 +234,7 @@ fun ThreeTierComposer(
     textState: State<String>,
     onTextChange: (String) -> Unit,
     isRunning: Boolean,
+    isCompacting: Boolean = false,
     provider: String?,
     modelId: String?,
     thinkingLevel: String,
@@ -237,6 +243,9 @@ fun ThreeTierComposer(
     commands: List<SlashCommandDescriptor>,
     contextStats: ContextStats,
     pendingAttachments: List<AttachmentRef>,
+    pendingCitations: List<PendingCitation> = emptyList(),
+    onRemoveCitation: ((String) -> Unit)? = null,
+    onUpdateCitation: ((PendingCitation) -> Unit)? = null,
     onUploadAttachment: suspend (name: String, mime: String, base64: String) -> AttachmentRef?,
     onAddAttachment: (AttachmentRef) -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -264,6 +273,8 @@ fun ThreeTierComposer(
     onOpenAgyQuota: (() -> Unit)? = null,
     quotaDrawerExpanded: Boolean = false,
     canCompact: Boolean = true,
+    compactBeforeSendArmed: Boolean = false,
+    onToggleCompactBeforeSend: (() -> Unit)? = null,
     enterBehavior: String = "send",
     voiceConfig: VoiceConfig = VoiceConfig(),
     stashedDraftCount: Int = 0,
@@ -273,6 +284,8 @@ fun ThreeTierComposer(
     showPeekSticker: Boolean = true,
     horizontalMarginOverrideDp: Dp? = null,
     bottomMarginOverrideDp: Dp? = null,
+    /** t3code 风格贴合式顶部抽屉栈（环境通知 / 待发队列 / 极简审批与问答），自然贴合在悬浮输入框顶边。 */
+    attachedTopContent: (@Composable () -> Unit)? = null,
 ) {
     // Reading the editor state here keeps every keystroke inside the composer's own scope.
     val text by textState
@@ -419,11 +432,22 @@ fun ThreeTierComposer(
     val dslComp = activeComposerPack?.layoutDsl?.chat?.composer
     val isBentoComposer = composerTokens?.useBentoStudio == true
     val useStructuredComposer = isBentoComposer || dslComp != null
+    val isT3MinimalComposer = !isBentoComposer && !isY2kWindow &&
+        (dslComp == null || dslComp.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT)
+    val isT3MobileResting = isT3MinimalComposer &&
+        !isInputFocused &&
+        text.isEmpty() &&
+        pendingAttachments.isEmpty() &&
+        pendingCitations.isEmpty() &&
+        !voiceState.isActive &&
+        !showSlashMenu &&
+        !showAttachMenu &&
+        stashedDraftCount == 0
     val composerCornerDp = when {
         dslComp != null -> dslComp.cornerDp.dp
         isBentoComposer -> composerTokens.composerCornerDp.dp
         isY2kWindow -> 20.dp
-        else -> (composerTokens?.composerCornerDp ?: 28).dp
+        else -> (composerTokens?.composerCornerDp ?: 22).dp
     }
     val composerShape = RoundedCornerShape(composerCornerDp)
     val keyCorner = if (dslComp != null) dslComp.keyCornerDp.dp else 9.dp
@@ -506,12 +530,18 @@ fun ThreeTierComposer(
                 (onOpenAgyQuota != null || contextStats.contextTokens > 0 || contextStats.contextPercent > 0.0)
         var composerBoundsInWindow by remember { mutableStateOf(IntRect.Zero) }
         val menuHorizontalEdgeMargin = if (composerHorizontalMargin > 12.dp) composerHorizontalMargin else 12.dp
+        val showAttachedTop = attachedTopContent != null && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (showPeekSticker && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
+            if (showPeekSticker && !showAttachedTop && !voiceState.isActive && !showSlashAutocomplete && !showAtAutocomplete) {
                 ThemePackComposerPeekSticker(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+        ComposerAttachedSurfaceHost(
+            hasAttachedTop = showAttachedTop,
+            tuckOverlapDp = 14.dp,
+            attachedTop = { attachedTopContent?.invoke() },
+            composerBody = {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -611,7 +641,7 @@ fun ThreeTierComposer(
                     .clip(composerShape),
                 verticalArrangement = Arrangement.Top,
             ) {
-                if (showTopTelemetryHeader) {
+                if (showTopTelemetryHeader && !isT3MinimalComposer) {
                     ComposerTopTelemetryHeader(
                         dark = dark,
                         modelId = modelId,
@@ -619,6 +649,7 @@ fun ThreeTierComposer(
                         onOpenAgyQuota = onOpenAgyQuota,
                         quotaDrawerExpanded = quotaDrawerExpanded,
                         contextStats = contextStats,
+                        isCompacting = isCompacting,
                         onOpenContextSheet = onOpenContextSheet,
                     )
                 }
@@ -627,12 +658,12 @@ fun ThreeTierComposer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            start = 15.dp,
-                            end = 12.dp,
-                            top = if (showTopTelemetryHeader) 9.dp else 11.dp,
-                            bottom = 9.dp,
+                            start = if (isT3MinimalComposer) 14.dp else 15.dp,
+                            end = if (isT3MinimalComposer) 10.dp else 12.dp,
+                            top = if (isT3MobileResting) 8.dp else if (showTopTelemetryHeader && !isT3MinimalComposer) 9.dp else 11.dp,
+                            bottom = if (isT3MobileResting) 6.dp else if (isT3MinimalComposer) 8.dp else 9.dp,
                         ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isT3MobileResting) 3.dp else if (isT3MinimalComposer) 6.dp else 8.dp),
                 ) {
             // Row 1: Inline Attachments Strip + Borderless Expanding Input Area
             if (!voiceState.isActive) {
@@ -650,7 +681,7 @@ fun ThreeTierComposer(
                     },
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                if (pendingAttachments.isNotEmpty() || uploading) {
+                if (pendingCitations.isNotEmpty() || pendingAttachments.isNotEmpty() || uploading) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -658,6 +689,13 @@ fun ThreeTierComposer(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        for (cite in pendingCitations) {
+                            ComposerCitationChip(
+                                citation = cite,
+                                onRemove = { onRemoveCitation?.invoke(cite.id) },
+                                onUpdate = onUpdateCitation,
+                            )
+                        }
                         if (uploading) {
                             Row(
                                 modifier = Modifier
@@ -789,9 +827,14 @@ fun ThreeTierComposer(
                     }
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .defaultMinSize(minHeight = 28.dp)
                         .heightIn(max = 122.dp)
                         .clickable(
@@ -803,7 +846,7 @@ fun ThreeTierComposer(
                         },
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    val canSend = text.isNotBlank() || pendingAttachments.isNotEmpty()
+                    val canSend = text.isNotBlank() || pendingAttachments.isNotEmpty() || pendingCitations.isNotEmpty()
                     val isSendOnEnter = enterBehavior == "send"
                     val showQuickClear = text.length >= 24 || text.contains('\n')
                     val haptic = LocalHapticFeedback.current
@@ -826,7 +869,7 @@ fun ThreeTierComposer(
                                 atSuggestions = emptyList()
                             }
                         },
-                        maxLines = 6,
+                        maxLines = if (isT3MobileResting) 1 else 6,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                             color = palette.foreground,
                         ),
@@ -918,6 +961,35 @@ fun ThreeTierComposer(
                         }
                     }
                 }
+
+                // t3code 移动端静息态：主动作圆钮（停止/语音）与单行输入框并排在第一行，省屏且不挤压下方模型/思考/模式控件
+                if (isT3MobileResting) {
+                    val restingOrbHaptic = LocalHapticFeedback.current
+                    if (isRunning) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .springPress(0.90f)
+                                .clip(CircleShape)
+                                .background(palette.danger.copy(alpha = 0.90f))
+                                .clickable {
+                                    restingOrbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onAbort()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White),
+                            )
+                        }
+                    } else {
+                        VoiceMicOrb(voiceHandle = voiceHandle)
+                    }
+                }
+                } // end Row 1 (editor + optional resting orb)
             }
             } // end if (!voiceState.isActive)
 
@@ -942,21 +1014,24 @@ fun ThreeTierComposer(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Unified "+" Quick Action Button
+                    // Unified "+" Quick Action Button (t3code ghost icon when minimal)
                     Box {
                         Box(
                             modifier = Modifier
-                                .size(if (useStructuredComposer) keyHeight else if (isY2kWindow) 34.dp else 32.dp)
+                                .size(if (isT3MinimalComposer) 30.dp else if (useStructuredComposer) keyHeight else if (isY2kWindow) 34.dp else 32.dp)
                                 .springPress(0.90f)
-                                .clip(if (useStructuredComposer) toolChipShape else if (isY2kWindow) RoundedCornerShape(11.dp) else CircleShape)
+                                .clip(if (isT3MinimalComposer) RoundedCornerShape(8.dp) else if (useStructuredComposer) toolChipShape else if (isY2kWindow) RoundedCornerShape(11.dp) else CircleShape)
                                 .background(
                                     if (showAttachMenu) palette.accent
+                                    else if (isT3MinimalComposer) Color.Transparent
                                     else if (useStructuredComposer) palette.cardAlt
                                     else if (isY2kWindow) palette.cardAlt.copy(alpha = if (dark) 0.56f else 0.85f)
                                     else palette.cardAlt.copy(alpha = 0.72f),
                                 )
                                 .then(
-                                    if (useStructuredComposer) {
+                                    if (isT3MinimalComposer) {
+                                        Modifier
+                                    } else if (useStructuredComposer) {
                                         Modifier.border(
                                             1.dp,
                                             if (showAttachMenu) palette.accent else palette.border,
@@ -977,8 +1052,8 @@ fun ThreeTierComposer(
                         ) {
                             KcIcon(
                                 resId = R.drawable.ic_kc_plus,
-                                size = 16.dp,
-                                tint = if (showAttachMenu) palette.onAccent else palette.secondaryText,
+                                size = if (isT3MinimalComposer) 15.5.dp else 16.dp,
+                                tint = if (showAttachMenu) palette.onAccent else if (isT3MinimalComposer) palette.mutedText else palette.secondaryText,
                             )
                         }
                         ComposerGlassDropdownMenu(
@@ -1273,7 +1348,56 @@ fun ThreeTierComposer(
                         }
                     }
 
-                    // Thinking Level Pill (Direct Inline Popover)
+                    // Model Switcher Inline Trigger (t3code ComposerModelPicker: direct in composer!)
+                    if (models.isNotEmpty() || !modelId.isNullOrBlank()) {
+                        val modelHaptic = LocalHapticFeedback.current
+                        val compactModelLabel = remember(cleanModelTitle) {
+                            formatCompactComposerModelLabel(cleanModelTitle)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .springPress(0.95f)
+                                .clip(if (isT3MinimalComposer) RoundedCornerShape(8.dp) else toolChipShape)
+                                .background(
+                                    if (isT3MinimalComposer) Color.Transparent else palette.cardAlt.copy(alpha = 0.72f),
+                                )
+                                .clickable {
+                                    modelHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showModelPicker = true
+                                }
+                                .padding(
+                                    horizontal = if (isT3MinimalComposer) 5.dp else 9.dp,
+                                    vertical = if (isT3MobileResting) 3.dp else if (isT3MinimalComposer) 5.dp else 6.dp,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            ProviderBrandIcon(
+                                provider = provider,
+                                modelId = modelId,
+                                engine = driver,
+                                size = if (isT3MobileResting) 13.dp else 13.5.dp,
+                            )
+                            Text(
+                                text = compactModelLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = if (isT3MobileResting) 11.5.sp else 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = if (isT3MobileResting) palette.secondaryText.copy(alpha = 0.86f) else palette.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "切换模型",
+                                modifier = Modifier.size(12.dp),
+                                tint = palette.mutedText.copy(alpha = 0.72f),
+                            )
+                        }
+                    }
+
+                    // Thinking Level Control (t3code ghost inline trigger when minimal)
                     val isSoftTintComposer = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
                     if (availableThinkingLevels.isNotEmpty()) {
                         val thinkHaptic = LocalHapticFeedback.current
@@ -1283,16 +1407,16 @@ fun ThreeTierComposer(
                             Row(
                                 modifier = Modifier
                                     .springPress(0.95f)
-                                    .clip(toolChipShape)
+                                    .clip(if (isT3MinimalComposer) RoundedCornerShape(8.dp) else toolChipShape)
                                     .background(
-                                        if (thinkActive) {
-                                            palette.accent.copy(alpha = if (dark) 0.20f else 0.14f)
-                                        } else {
-                                            palette.cardAlt.copy(alpha = 0.72f)
+                                        when {
+                                            isT3MinimalComposer -> Color.Transparent
+                                            thinkActive -> palette.accent.copy(alpha = if (dark) 0.20f else 0.14f)
+                                            else -> palette.cardAlt.copy(alpha = 0.72f)
                                         },
                                     )
                                     .then(
-                                        if (isSoftTintComposer) {
+                                        if (isT3MinimalComposer || isSoftTintComposer) {
                                             Modifier
                                         } else {
                                             Modifier.border(
@@ -1306,23 +1430,47 @@ fun ThreeTierComposer(
                                         thinkHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         showThinkingMenu = true
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(
+                                        horizontal = if (isT3MinimalComposer) 5.dp else 10.dp,
+                                        vertical = if (isT3MobileResting) 3.dp else if (isT3MinimalComposer) 5.dp else 6.dp,
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                             ) {
                                 KcIcon(
                                     resId = R.drawable.ic_kc_think_prism,
-                                    size = 14.dp,
-                                    tint = if (thinkActive) palette.accent else palette.mutedText,
+                                    size = if (isT3MobileResting) 13.dp else 13.5.dp,
+                                    tint = if (isT3MinimalComposer) {
+                                        if (thinkActive) palette.secondaryText else palette.mutedText
+                                    } else {
+                                        if (thinkActive) palette.accent else palette.mutedText
+                                    },
                                 )
                                 Text(
-                                    text = "思考·$thinkLabel",
+                                    text = if (isT3MinimalComposer) thinkLabel else "思考·$thinkLabel",
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = if (isT3MobileResting) 11.5.sp else 12.sp,
+                                        fontWeight = if (isT3MinimalComposer) FontWeight.Medium else FontWeight.SemiBold,
                                     ),
-                                    color = if (thinkActive) palette.accent else palette.secondaryText,
+                                    color = if (isT3MinimalComposer) {
+                                        if (thinkActive) {
+                                            if (isT3MobileResting) palette.secondaryText.copy(alpha = 0.86f) else palette.secondaryText
+                                        } else {
+                                            palette.mutedText
+                                        }
+                                    } else {
+                                        if (thinkActive) palette.accent else palette.secondaryText
+                                    },
                                     maxLines = 1,
                                 )
+                                if (isT3MinimalComposer) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(12.dp),
+                                        tint = palette.mutedText.copy(alpha = 0.72f),
+                                    )
+                                }
                             }
                             ComposerGlassDropdownMenu(
                                 expanded = showThinkingMenu,
@@ -1400,12 +1548,22 @@ fun ThreeTierComposer(
                             }
                         Box {
                             ComposerMetaChip(
-                                prefix = if (isModePending) null else "模式",
+                                prefix = if (isModePending || isT3MinimalComposer) null else "模式",
                                 text = modeLabel,
-                                textColor = modeColor,
-                                containerColor = modeContainerColor,
-                                borderColor = modeBorderColor,
+                                textColor = if (isT3MinimalComposer && !isModePending && resolvedModeId != "auto") {
+                                    if (resolvedModeId == "yolo") palette.secondaryText else modeColor
+                                } else {
+                                    modeColor
+                                },
+                                containerColor = if (isT3MinimalComposer) Color.Transparent else modeContainerColor,
+                                borderColor = if (isT3MinimalComposer) Color.Transparent else modeBorderColor,
                                 leadingIconRes = modeIconRes,
+                                leadingIconTintOverride = if (isT3MinimalComposer && !isModePending) {
+                                    if (resolvedModeId == "yolo") palette.success else modeColor
+                                } else {
+                                    null
+                                },
+                                compactGhost = isT3MinimalComposer,
                                 showDropdownArrow = !isModePending,
                                 onClick = { showModeMenu = true },
                             )
@@ -1502,12 +1660,14 @@ fun ThreeTierComposer(
                             }
                         Box {
                             ComposerMetaChip(
-                                prefix = if (isPermPending) null else "权限",
+                                prefix = if (isPermPending || isT3MinimalComposer) null else "权限",
                                 text = permissionLabel,
-                                textColor = permissionColor,
-                                containerColor = permissionContainerColor,
-                                borderColor = permissionBorderColor,
+                                textColor = if (isT3MinimalComposer && !isPermPending) palette.secondaryText else permissionColor,
+                                containerColor = if (isT3MinimalComposer) Color.Transparent else permissionContainerColor,
+                                borderColor = if (isT3MinimalComposer) Color.Transparent else permissionBorderColor,
                                 leadingIconRes = permIconRes,
+                                leadingIconTintOverride = if (isT3MinimalComposer && !isPermPending) permissionColor else null,
+                                compactGhost = isT3MinimalComposer,
                                 showDropdownArrow = !isPermPending,
                                 onClick = { showPermissionMenu = true },
                             )
@@ -1553,14 +1713,70 @@ fun ThreeTierComposer(
                 }
                 } // end else (!voiceState.isActive)
 
-                // Right Fixed Cluster: Adaptive Morph Action Button (Context Ring moved to Top Telemetry Header)
+                // Right Fixed Cluster: Adaptive Morph Action Button (hidden in Row 2 when shown on Row 1 in t3code mobile resting mode)
+                if (!isT3MobileResting) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (!voiceState.isActive) {
-                    val hasContent = text.isNotBlank() || pendingAttachments.isNotEmpty()
+                    val hasContent = text.isNotBlank() || pendingAttachments.isNotEmpty() || pendingCitations.isNotEmpty()
                     val haptic = LocalHapticFeedback.current
+
+                    // High-context pre-send compact toggle (t3code ComposerPrimaryActions compactBeforeSend)
+                    val showPreSendCompact =
+                        canCompact &&
+                            !isRunning &&
+                            !isCompacting &&
+                            hasContent &&
+                            contextStats.contextWindow > 0 &&
+                            contextStats.contextPercent >= 78.0 &&
+                            onToggleCompactBeforeSend != null
+                    AnimatedVisibility(
+                        visible = showPreSendCompact,
+                        enter = fadeIn(MotionTokens.FadeTween) +
+                            scaleIn(initialScale = 0.90f, animationSpec = MotionTokens.SnappyOrbSpring),
+                        exit = fadeOut(MotionTokens.ExitFadeTween) +
+                            scaleOut(targetScale = 0.90f, animationSpec = MotionTokens.SnappyOrbSpring),
+                    ) {
+                        val compactTok = formatTelemetryTokens(contextStats.contextTokens)
+                        Row(
+                            modifier = Modifier
+                                .springPress(0.94f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (compactBeforeSendArmed) palette.foreground.copy(alpha = 0.10f) else Color.Transparent,
+                                )
+                                .border(
+                                    width = 0.65.dp,
+                                    color = if (compactBeforeSendArmed) palette.foreground.copy(alpha = 0.25f) else palette.separator.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(9.dp),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleCompactBeforeSend?.invoke()
+                                }
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            KcIcon(
+                                resId = R.drawable.ic_t3_compact,
+                                size = 12.dp,
+                                tint = if (compactBeforeSendArmed) palette.foreground else palette.mutedText,
+                            )
+                            Text(
+                                text = if (compactBeforeSendArmed) "先压缩 $compactTok" else "压缩 $compactTok",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = if (compactBeforeSendArmed) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                ),
+                                color = if (compactBeforeSendArmed) palette.foreground else palette.mutedText,
+                                maxLines = 1,
+                            )
+                        }
+                    }
 
                     // Running + typing dual queue button ("+ 排队")
                     AnimatedVisibility(
@@ -1591,7 +1807,7 @@ fun ThreeTierComposer(
                     }
                     } // end if (!voiceState.isActive)
 
-                    val hasContentForOrb = text.isNotBlank() || pendingAttachments.isNotEmpty()
+                    val hasContentForOrb = text.isNotBlank() || pendingAttachments.isNotEmpty() || pendingCitations.isNotEmpty()
                     val orbHaptic = LocalHapticFeedback.current
 
                     // Primary Morphing Action Orb (Mic / Voice Controls / Send / Stop / Steer)
@@ -1628,31 +1844,54 @@ fun ThreeTierComposer(
                             }
                             "stop" -> {
                                 val softStop = dslComp?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT
-                                Box(
-                                    modifier = Modifier
-                                        .then(if (useStructuredComposer) Modifier.size(width = if (dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) keyHeight else 34.dp, height = keyHeight) else Modifier.size(38.dp))
-                                        .springPress(0.90f)
-                                        .clip(actionOrbShape)
-                                        .then(
-                                            if (softStop) {
-                                                Modifier
-                                            } else {
-                                                Modifier
-                                                    .background(palette.dangerSoft)
-                                                    .border(if (useStructuredComposer) 1.dp else if (isY2kWindow) 1.4.dp else 0.9.dp, palette.danger.copy(alpha = if (isY2kWindow) 0.62f else 0.42f), actionOrbShape)
+                                if (isT3MinimalComposer) {
+                                    // t3code ComposerPrimaryActions: 32dp solid destructive circle + 9dp white rounded stop square
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .springPress(0.90f)
+                                            .clip(CircleShape)
+                                            .background(palette.danger.copy(alpha = 0.90f))
+                                            .clickable {
+                                                orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onAbort()
                                             },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(Color.White),
                                         )
-                                        .clickable {
-                                            orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onAbort()
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    KcIcon(
-                                        resId = R.drawable.ic_kc_stop,
-                                        size = if (softStop) 28.dp else if (useStructuredComposer) 15.dp else 17.dp,
-                                        tint = palette.danger,
-                                    )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .then(if (useStructuredComposer) Modifier.size(width = if (dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) keyHeight else 34.dp, height = keyHeight) else Modifier.size(38.dp))
+                                            .springPress(0.90f)
+                                            .clip(actionOrbShape)
+                                            .then(
+                                                if (softStop) {
+                                                    Modifier
+                                                } else {
+                                                    Modifier
+                                                        .background(palette.dangerSoft)
+                                                        .border(if (useStructuredComposer) 1.dp else if (isY2kWindow) 1.4.dp else 0.9.dp, palette.danger.copy(alpha = if (isY2kWindow) 0.62f else 0.42f), actionOrbShape)
+                                                },
+                                            )
+                                            .clickable {
+                                                orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onAbort()
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        KcIcon(
+                                            resId = R.drawable.ic_kc_stop,
+                                            size = if (softStop) 28.dp else if (useStructuredComposer) 15.dp else 17.dp,
+                                            tint = palette.danger,
+                                        )
+                                    }
                                 }
                             }
                             "steer" -> {
@@ -1666,7 +1905,7 @@ fun ThreeTierComposer(
                                             orbHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onSend("steer")
                                         }
-                                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                                        .padding(horizontal = if (isT3MinimalComposer) 10.dp else 11.dp, vertical = if (isT3MinimalComposer) 6.dp else 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
@@ -1687,22 +1926,32 @@ fun ThreeTierComposer(
                             "send" -> {
                                 val useGradient = dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.GRADIENT_RECT ||
                                     (dslComp == null && !isBentoComposer && isY2kWindow)
+                                val useT3MonochromeOrb = isT3MinimalComposer && activeComposerPack == null
+                                val sendBg =
+                                    when {
+                                        useGradient -> Brush.linearGradient(
+                                            listOf(palette.accent, activeComposerPack?.effectiveAccent2Color ?: palette.success),
+                                        )
+                                        useT3MonochromeOrb -> SolidColor(palette.foreground)
+                                        else -> SolidColor(palette.accent)
+                                    }
+                                val sendTint = if (useT3MonochromeOrb) palette.canvas else palette.onAccent
                                 Box(
                                     modifier = Modifier
-                                        .then(if (useStructuredComposer) Modifier.size(width = if (dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) keyHeight else 34.dp, height = keyHeight) else Modifier.size(38.dp))
-                                        .springPress(0.90f)
-                                        .clip(actionOrbShape)
-                                        .background(
-                                            if (useGradient) {
-                                                Brush.linearGradient(
-                                                    listOf(palette.accent, activeComposerPack?.effectiveAccent2Color ?: palette.success),
-                                                )
+                                        .then(
+                                            if (isT3MinimalComposer) {
+                                                Modifier.size(32.dp)
+                                            } else if (useStructuredComposer) {
+                                                Modifier.size(width = if (dslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) keyHeight else 34.dp, height = keyHeight)
                                             } else {
-                                                SolidColor(palette.accent)
+                                                Modifier.size(38.dp)
                                             },
                                         )
+                                        .springPress(0.90f)
+                                        .clip(actionOrbShape)
+                                        .background(sendBg)
                                         .then(
-                                            if (useStructuredComposer) {
+                                            if (useStructuredComposer || isT3MinimalComposer) {
                                                 Modifier
                                             } else {
                                                 Modifier.border(
@@ -1720,8 +1969,8 @@ fun ThreeTierComposer(
                                 ) {
                                     KcIcon(
                                         resId = R.drawable.ic_kc_send_up,
-                                        size = if (useStructuredComposer) 16.dp else 18.dp,
-                                        tint = palette.onAccent,
+                                        size = if (isT3MinimalComposer || useStructuredComposer) 16.dp else 18.dp,
+                                        tint = sendTint,
                                     )
                                 }
                             }
@@ -1731,10 +1980,28 @@ fun ThreeTierComposer(
                         }
                     }
                 }
+                } // end if (!isT3MobileResting)
             }
                 } // end inner input+rail Column
             } // end clipped composer Column
         } // end composer Box
+            },
+        ) // end ComposerAttachedSurfaceHost
+
+        // t3code ComposerSurface.ContextStrip: 独立透明微字遥测行置于卡片下方，让输入舱轻薄如悬浮卡
+        if (showTopTelemetryHeader && isT3MinimalComposer) {
+            ComposerTopTelemetryHeader(
+                dark = dark,
+                modelId = modelId,
+                agyQuota = agyQuota,
+                onOpenAgyQuota = onOpenAgyQuota,
+                quotaDrawerExpanded = quotaDrawerExpanded,
+                contextStats = contextStats,
+                isCompacting = isCompacting,
+                onOpenContextSheet = onOpenContextSheet,
+                bareStrip = true,
+            )
+        }
         } // end peek+composer Column
     }
 
@@ -2089,13 +2356,19 @@ private fun ComposerMetaChip(
     borderColor: Color = Color.Transparent,
     leadingDotColor: Color? = null,
     leadingIconRes: Int? = null,
+    leadingIconTintOverride: Color? = null,
+    compactGhost: Boolean = false,
     showDropdownArrow: Boolean = false,
     onClick: () -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val isY2kChip = LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW
-    val chipShape = if (isY2kChip) RoundedCornerShape(10.dp) else CircleShape
+    val chipShape = when {
+        compactGhost -> RoundedCornerShape(8.dp)
+        isY2kChip -> RoundedCornerShape(10.dp)
+        else -> CircleShape
+    }
     Row(
         modifier = Modifier
             .springPress(0.95f)
@@ -2112,7 +2385,10 @@ private fun ComposerMetaChip(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = 9.dp, vertical = 6.dp),
+            .padding(
+                horizontal = if (compactGhost) 6.dp else 9.dp,
+                vertical = if (compactGhost) 5.dp else 6.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -2120,7 +2396,7 @@ private fun ComposerMetaChip(
             KcIcon(
                 resId = leadingIconRes,
                 size = 13.5.dp,
-                tint = textColor,
+                tint = leadingIconTintOverride ?: textColor,
             )
         } else if (leadingDotColor != null) {
             StatusDot(leadingDotColor)
@@ -2139,7 +2415,7 @@ private fun ComposerMetaChip(
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = if (compactGhost) FontWeight.Medium else FontWeight.SemiBold,
             ),
             color = textColor,
             maxLines = 1,
@@ -2148,8 +2424,8 @@ private fun ComposerMetaChip(
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
-                modifier = Modifier.size(13.dp),
-                tint = palette.mutedText,
+                modifier = Modifier.size(if (compactGhost) 12.5.dp else 13.dp),
+                tint = palette.mutedText.copy(alpha = if (compactGhost) 0.75f else 1f),
             )
         }
     }
@@ -2172,20 +2448,24 @@ private fun ComposerTopTelemetryHeader(
     onOpenAgyQuota: (() -> Unit)?,
     quotaDrawerExpanded: Boolean,
     contextStats: ContextStats,
+    isCompacting: Boolean = false,
     onOpenContextSheet: () -> Unit,
+    bareStrip: Boolean = false,
 ) {
     val palette = LocalKeyCodePalette.current
     val haptic = LocalHapticFeedback.current
     val glassMode = LocalGlassMaterialMode.current
     val activeHeaderPack = dev.keycode.app.ui.theme.LocalActiveThemePack.current
     val dslHeaderStyle = activeHeaderPack?.layoutDsl?.chat?.composer?.headerStyle
-    val isBentoHeader = activeHeaderPack?.layoutTokens?.useBentoStudio == true ||
-        dslHeaderStyle == dev.keycode.app.ui.theme.DslComposerHeaderStyle.Y2K_WINDOW_BAR
+    val isBentoHeader = !bareStrip && (activeHeaderPack?.layoutTokens?.useBentoStudio == true ||
+        dslHeaderStyle == dev.keycode.app.ui.theme.DslComposerHeaderStyle.Y2K_WINDOW_BAR)
     val isCompactTelemetry = dslHeaderStyle == dev.keycode.app.ui.theme.DslComposerHeaderStyle.COMPACT_TELEMETRY
-    val isY2k = (dslHeaderStyle == null && LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW) ||
-        dslHeaderStyle == dev.keycode.app.ui.theme.DslComposerHeaderStyle.Y2K_WINDOW_BAR
+    val isY2k = !bareStrip && ((dslHeaderStyle == null && LocalComposerStyle.current == dev.keycode.app.ui.theme.ThemePackComposerStyle.Y2K_WINDOW) ||
+        dslHeaderStyle == dev.keycode.app.ui.theme.DslComposerHeaderStyle.Y2K_WINDOW_BAR)
     val isLiquidGlass = glassMode == dev.keycode.app.data.GlassMaterialMode.LIQUID_GLASS
-    val headerBg = if (quotaDrawerExpanded) {
+    val headerBg = if (bareStrip) {
+        Color.Transparent
+    } else if (quotaDrawerExpanded) {
         palette.accent.copy(alpha = if (dark) 0.16f else 0.11f)
     } else if (isLiquidGlass) {
         palette.cardAlt.copy(alpha = if (dark) 0.14f else 0.10f)
@@ -2210,24 +2490,28 @@ private fun ComposerTopTelemetryHeader(
             )
         }
     }
-    val fgPrimary = palette.foreground
+    val fgPrimary = if (bareStrip) palette.secondaryText else palette.foreground
     val fgMuted = palette.mutedText
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (isY2k || isBentoHeader) Modifier.background(y2kHeaderBrush) else Modifier.background(headerBg),
+                when {
+                    bareStrip -> Modifier
+                    isY2k || isBentoHeader -> Modifier.background(y2kHeaderBrush)
+                    else -> Modifier.background(headerBg)
+                },
             ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = if (isBentoHeader) 12.dp else 15.dp,
-                    end = 12.dp,
-                    top = if (isBentoHeader) 5.dp else 7.dp,
-                    bottom = if (isBentoHeader) 5.dp else 7.dp,
+                    start = if (bareStrip) 8.dp else if (isBentoHeader) 12.dp else 15.dp,
+                    end = if (bareStrip) 6.dp else 12.dp,
+                    top = if (bareStrip) 5.dp else if (isBentoHeader) 5.dp else 7.dp,
+                    bottom = if (bareStrip) 1.dp else if (isBentoHeader) 5.dp else 7.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2385,15 +2669,15 @@ private fun ComposerTopTelemetryHeader(
                 ) {
                     Text(
                         text = if (contextStats.contextWindow > 0) {
-                            "上下文 · ${formatTelemetryTokens(contextStats.contextTokens)} / ${formatTelemetryTokens(contextStats.contextWindow)}"
+                            "上下文 ${formatTelemetryTokens(contextStats.contextTokens)} / ${formatTelemetryTokens(contextStats.contextWindow)}"
                         } else {
                             "上下文窗口"
                         },
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                         ),
-                        color = fgPrimary,
+                        color = if (bareStrip) fgMuted else fgPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -2405,6 +2689,7 @@ private fun ComposerTopTelemetryHeader(
                 contextStats = contextStats,
                 palette = palette,
                 showTokenCount = onOpenAgyQuota != null && !isY2k,
+                isCompacting = isCompacting,
                 onOpenContextSheet = onOpenContextSheet,
             )
             if (isY2k) {
@@ -2412,10 +2697,12 @@ private fun ComposerTopTelemetryHeader(
             }
         }
 
-        HorizontalDivider(
-            thickness = if (isBentoHeader) 1.dp else if (isY2k) 1.1.dp else 0.5.dp,
-            color = if (isBentoHeader) palette.border else if (isY2k) palette.accent.copy(alpha = if (dark) 0.44f else 0.36f) else palette.separator.copy(alpha = 0.45f),
-        )
+        if (!bareStrip) {
+            HorizontalDivider(
+                thickness = if (isBentoHeader) 1.dp else if (isY2k) 1.1.dp else 0.5.dp,
+                color = if (isBentoHeader) palette.border else if (isY2k) palette.accent.copy(alpha = if (dark) 0.44f else 0.36f) else palette.separator.copy(alpha = 0.45f),
+            )
+        }
     }
 }
 
@@ -2867,6 +3154,7 @@ private fun ContextUsageRingPill(
     contextStats: ContextStats,
     palette: dev.keycode.app.ui.theme.KeyCodePalette,
     showTokenCount: Boolean = false,
+    isCompacting: Boolean = false,
     onOpenContextSheet: () -> Unit,
 ) {
     val targetPct = contextStats.contextPercent.toFloat().coerceIn(0f, 100f)
@@ -2877,81 +3165,151 @@ private fun ContextUsageRingPill(
         label = "ctx-ring-pct",
     )
     val hasCacheHit = isPromptCacheWarm(contextStats)
+    val windowKnown = contextStats.contextWindow > 0
+    // 对齐 t3code ThreadDetailsUsage：80% 温和提醒、90% 高位提醒，无彩底胶囊、纯灰字轻提示
+    val isCritical = windowKnown && targetPct >= 90f
+    val isWarn = windowKnown && targetPct >= 80f && !isCritical
     val pctLabel = formatCompactContextPercent(
         contextTokens = contextStats.contextTokens,
         contextPercent = targetPct.toDouble(),
         contextWindow = contextStats.contextWindow,
     )
-    val ringLabel =
-        if (showTokenCount && contextStats.contextTokens > 0 && contextStats.contextWindow > 0) {
-            "${formatTelemetryTokens(contextStats.contextTokens)}·$pctLabel"
-        } else {
-            pctLabel
-        }
-    val labelColor = if (targetPct >= 80f) palette.danger else palette.secondaryText
-    val trackColor = palette.mutedText.copy(alpha = 0.25f)
+    val ringLabel = when {
+        isCompacting -> "压缩中…"
+        showTokenCount && contextStats.contextTokens > 0 && windowKnown ->
+            "${formatTelemetryTokens(contextStats.contextTokens)} · $pctLabel"
+        else -> pctLabel
+    }
+    val ringTint = when {
+        isCritical -> palette.danger.copy(alpha = 0.82f)
+        isWarn -> palette.warning.copy(alpha = 0.85f)
+        else -> palette.mutedText.copy(alpha = 0.72f)
+    }
+    val labelColor = when {
+        isCompacting -> palette.mutedText
+        isCritical -> palette.danger.copy(alpha = 0.88f)
+        isWarn -> palette.warning.copy(alpha = 0.90f)
+        else -> palette.mutedText
+    }
+    val trackColor = palette.mutedText.copy(alpha = 0.22f)
 
     Row(
         modifier = Modifier
-            .springPress(0.94f)
-            .clip(CircleShape)
+            .springPress(0.95f)
+            .clip(RoundedCornerShape(6.dp))
             .clickable { onOpenContextSheet() }
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(contentAlignment = Alignment.BottomEnd) {
-            Canvas(modifier = Modifier.size(14.dp)) {
-                val pct = animatedPctState.value
-                val strokeW = 1.8.dp.toPx()
-                drawArc(
-                    color = trackColor,
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
-                )
-                val sweep =
-                    if (contextStats.contextTokens > 0) {
-                        ((pct / 100f) * 360f).coerceAtLeast(10f)
-                    } else {
-                        (pct / 100f) * 360f
-                    }
-                if (sweep > 0f) {
-                    val ringColor = when {
-                        pct >= 80f -> palette.danger
-                        pct >= 55f -> palette.warning
-                        else -> palette.accent
-                    }
+        if (isCompacting) {
+            val shimmerInf = rememberInfiniteTransition(label = "ctx-strip-compact-shimmer")
+            val shimmerPhase by shimmerInf.animateFloat(
+                initialValue = -0.35f,
+                targetValue = 1.35f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1700, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "ctx-strip-compact-phase",
+            )
+            val compactBrush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    (shimmerPhase - 0.28f).coerceIn(0f, 1f) to palette.mutedText,
+                    shimmerPhase.coerceIn(0f, 1f) to palette.foreground.copy(alpha = 0.85f),
+                    (shimmerPhase + 0.28f).coerceIn(0f, 1f) to palette.mutedText,
+                ),
+                start = androidx.compose.ui.geometry.Offset(0f, 0f),
+                end = androidx.compose.ui.geometry.Offset(180f, 0f),
+            )
+            KcIcon(
+                resId = R.drawable.ic_t3_compact,
+                size = 12.5.dp,
+                tint = palette.mutedText.copy(alpha = 0.85f),
+            )
+            Text(
+                text = ringLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Normal,
+                    brush = compactBrush,
+                ),
+                maxLines = 1,
+            )
+        } else {
+            Box(contentAlignment = Alignment.BottomEnd) {
+                Canvas(modifier = Modifier.size(13.5.dp)) {
+                    val pct = animatedPctState.value
+                    val strokeW = 1.75.dp.toPx()
+                    val inset = strokeW * 0.5f
+                    val arcSize = androidx.compose.ui.geometry.Size(
+                        size.width - strokeW,
+                        size.height - strokeW,
+                    )
+                    val topLeft = androidx.compose.ui.geometry.Offset(inset, inset)
                     drawArc(
-                        color = ringColor,
-                        startAngle = -90f,
-                        sweepAngle = sweep,
+                        color = trackColor,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
                         useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
                         style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                    )
+                    val sweep =
+                        if (contextStats.contextTokens > 0) {
+                            ((pct / 100f) * 360f).coerceAtLeast(12f)
+                        } else {
+                            (pct / 100f) * 360f
+                        }
+                    if (sweep > 0f) {
+                        drawArc(
+                            color = ringTint,
+                            startAngle = -90f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                        )
+                    }
+                }
+                if (hasCacheHit) {
+                    // 带 1dp 画布隔离环的温热缓存绿点，绝不和圆弧糊在一起
+                    Box(
+                        modifier = Modifier
+                            .size(5.5.dp)
+                            .clip(CircleShape)
+                            .background(palette.canvas)
+                            .padding(1.dp)
+                            .clip(CircleShape)
+                            .background(palette.success.copy(alpha = 0.85f)),
                     )
                 }
             }
-            if (hasCacheHit) {
-                Box(
-                    modifier = Modifier
-                        .size(4.5.dp)
-                        .clip(CircleShape)
-                        .background(palette.success),
-                )
-            }
+            Text(
+                text = ringLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                ),
+                color = labelColor,
+                maxLines = 1,
+            )
         }
-        Text(
-            text = ringLabel,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-            ),
-            color = labelColor,
-            maxLines = 1,
-        )
     }
+}
+
+internal fun formatCompactComposerModelLabel(cleanTitle: String): String {
+    val trimmed = cleanTitle.trim()
+    if (trimmed.isEmpty()) return "模型"
+    return trimmed
+        .removePrefix("google/")
+        .removePrefix("anthropic/")
+        .removePrefix("openai/")
+        .removePrefix("models/")
+        .let { if (it.length > 18) it.take(17).trimEnd() + "…" else it }
 }
 
 fun formatCleanModelName(name: String?, id: String?): String {

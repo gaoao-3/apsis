@@ -110,7 +110,30 @@ data class KeyCodeUiState(
     val activityLoading: Boolean = false,
     /** P3-2 本地持久化离线待发箱（断网时自动暂存，重连后按 FIFO 自动补发）。 */
     val offlineOutbox: List<OfflineOutboxItem> = emptyList(),
+    /** 后台运行结束但用户尚未切入查看的会话 ID 集合（对齐 t3code 未读完成态）。 */
+    val unseenCompletedThreadIds: Set<String> = emptySet(),
+    /** 输入框内留有未发送草稿文字的会话 ID 集合（对齐 t3code 草稿笔标）。 */
+    val unsentDraftThreadIds: Set<String> = emptySet(),
 )
+
+internal fun computeUnseenCompletedThreads(
+    prevThreads: List<ThreadSummary>,
+    nextThreads: List<ThreadSummary>,
+    activeThreadId: String?,
+    currentUnseen: Set<String>,
+): Set<String> {
+    val prevStatusById = prevThreads.associate { it.id to it.status }
+    val aliveIds = nextThreads.map { it.id }.toSet()
+    val updated = currentUnseen.filterTo(LinkedHashSet()) { it in aliveIds && it != activeThreadId }
+    for (t in nextThreads) {
+        if (t.id == activeThreadId) continue
+        val prev = prevStatusById[t.id]
+        if ((prev == "running" || prev == "waiting") && t.status == "idle") {
+            updated.add(t.id)
+        }
+    }
+    return updated
+}
 
 class KeyCodeStore(private val appContext: Context) {
     val api = KeyCodeApi()
@@ -638,6 +661,22 @@ class KeyCodeStore(private val appContext: Context) {
         }
     }
 
+    fun markThreadVisited(threadId: String) {
+        if (threadId !in _state.value.unseenCompletedThreadIds) return
+        _state.update { st ->
+            st.copy(unseenCompletedThreadIds = st.unseenCompletedThreadIds - threadId)
+        }
+    }
+
+    fun setThreadHasDraft(threadId: String, hasDraft: Boolean) {
+        val cur = threadId in _state.value.unsentDraftThreadIds
+        if (cur == hasDraft) return
+        _state.update { st ->
+            val next = if (hasDraft) st.unsentDraftThreadIds + threadId else st.unsentDraftThreadIds - threadId
+            st.copy(unsentDraftThreadIds = next)
+        }
+    }
+
     fun sendQueuedNow(
         threadId: String,
         itemId: String,
@@ -794,6 +833,12 @@ class KeyCodeStore(private val appContext: Context) {
                     projects = data.projects,
                     threads = active,
                     archivedThreads = archived,
+                    unseenCompletedThreadIds = computeUnseenCompletedThreads(
+                        prevThreads = it.threads,
+                        nextThreads = active,
+                        activeThreadId = it.activeThreadDetail?.thread?.id,
+                        currentUnseen = it.unseenCompletedThreadIds,
+                    ),
                     models = data.models,
                     commands = data.commands,
                     agyCommands = data.agyCommands,
@@ -1163,7 +1208,16 @@ class KeyCodeStore(private val appContext: Context) {
                             } else {
                                 cur
                             }
-                        st.copy(threads = nextThreads, activeThreadDetail = nextDetail)
+                        st.copy(
+                            threads = nextThreads,
+                            activeThreadDetail = nextDetail,
+                            unseenCompletedThreadIds = computeUnseenCompletedThreads(
+                                prevThreads = st.threads,
+                                nextThreads = nextThreads,
+                                activeThreadId = nextDetail?.thread?.id,
+                                currentUnseen = st.unseenCompletedThreadIds,
+                            ),
+                        )
                     }
                     if (liveChanged || updatedThread != null) {
                         syncKeepAliveService()
@@ -1202,7 +1256,16 @@ class KeyCodeStore(private val appContext: Context) {
                             } else {
                                 cur
                             }
-                        st.copy(threads = nextThreads, activeThreadDetail = nextDetail)
+                        st.copy(
+                            threads = nextThreads,
+                            activeThreadDetail = nextDetail,
+                            unseenCompletedThreadIds = computeUnseenCompletedThreads(
+                                prevThreads = st.threads,
+                                nextThreads = nextThreads,
+                                activeThreadId = nextDetail?.thread?.id,
+                                currentUnseen = st.unseenCompletedThreadIds,
+                            ),
+                        )
                     }
                     syncKeepAliveService()
                 }

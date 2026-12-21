@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <!-- 16px optical precision duotone: proposed plan checklist sheet -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.18"
+        android:pathData="M4.9,2.2H11.1A2.1,2.1 0 0,1 13.2,4.3V11.7A2.1,2.1 0 0,1 11.1,13.8H4.9A2.1,2.1 0 0,1 2.8,11.7V4.3A2.1,2.1 0 0,1 4.9,2.2Z" />
+    <path
+        android:pathData="M4.9,2.2H11.1A2.1,2.1 0 0,1 13.2,4.3V11.7A2.1,2.1 0 0,1 11.1,13.8H4.9A2.1,2.1 0 0,1 2.8,11.7V4.3A2.1,2.1 0 0,1 4.9,2.2Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.45"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M4.8,6.1L5.8,7.1L7.5,5.3M9.0,6.2H11.1M4.9,10.1H11.1"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

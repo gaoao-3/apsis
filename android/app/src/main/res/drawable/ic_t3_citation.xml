@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <!-- 16px optical precision duotone: refined geometric double citation marks -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.20"
+        android:pathData="M3.1,9.1H6.2V11.6C6.2,12.2 5.7,12.6 5.1,12.6H4.1C3.5,12.6 3.1,12.2 3.1,11.6ZM9.5,9.1H12.6V11.6C12.6,12.2 12.1,12.6 11.5,12.6H10.5C9.9,12.6 9.5,12.2 9.5,11.6Z" />
+    <path
+        android:pathData="M3.1,9.1C3.1,6.3 4.4,4.4 6.5,3.6M3.1,9.1H6.2V11.6C6.2,12.2 5.7,12.6 5.1,12.6H4.1C3.5,12.6 3.1,12.2 3.1,11.6ZM9.5,9.1C9.5,6.3 10.8,4.4 12.9,3.6M9.5,9.1H12.6V11.6C12.6,12.2 12.1,12.6 11.5,12.6H10.5C9.9,12.6 9.5,12.2 9.5,11.6Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

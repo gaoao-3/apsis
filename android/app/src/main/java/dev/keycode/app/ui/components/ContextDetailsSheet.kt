@@ -66,6 +66,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.keycode.app.R
 import dev.keycode.app.data.ContextStats
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
@@ -513,6 +515,37 @@ fun ContextDetailsSheet(
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                             color = heroLabelColor,
                         )
+                    }
+
+                    val compactionHintText = when {
+                        isCompacting -> "正在自动压缩早期历史并保留近期脉络…"
+                        canCompact && windowKnown -> {
+                            val thresholdTokens = (safeWindow * 0.85).toInt()
+                            "约在 85%（${fmtTokens(thresholdTokens)}）自动压缩早期上下文"
+                        }
+                        !canCompact && windowKnown && safePercent >= 80.0 ->
+                            "上下文已接近上限，可随时开启新会话"
+                        else -> null
+                    }
+                    if (compactionHintText != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            KcIcon(
+                                resId = R.drawable.ic_t3_compact,
+                                size = 12.5.dp,
+                                tint = palette.mutedText.copy(alpha = 0.82f),
+                            )
+                            Text(
+                                text = compactionHintText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = palette.mutedText,
+                            )
+                        }
                     }
                 }
 

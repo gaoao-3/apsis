@@ -125,4 +125,68 @@ class ChatP0WorkspaceKitTest {
         val cited = formatCitedFollowUp("第一行\n第二行")
         assertTrue(cited.startsWith("> 第一行\n> 第二行\n\n"))
     }
+
+    @Test
+    fun citationChipsRoundTripWithCommentsAndLegacyQuotes() {
+        assertEquals("把首页与聊天的输入框顶部横幅…", formatCitationChipLabel("### 把首页与聊天的输入框顶部横幅统一成贴合抽屉", maxChars = 15))
+        assertEquals("已完成 第 3 项：文件树卡片", formatCitationChipLabel("已完成 **第 3 项**：`文件树卡片`", maxChars = 24))
+
+        val c1 = PendingCitation(id = "c1", excerpt = "第一段要点\n第二行细节", comment = "这里想改紧凑一点")
+        val c2 = PendingCitation(id = "c2", excerpt = "另一段参考")
+        val wire = composeMessageWithCitations("请按这个方案推进", listOf(c1, c2))
+        val parsed = parseLeadingUserCitations(wire)
+
+        assertEquals(2, parsed.citations.size)
+        assertEquals("第一段要点\n第二行细节", parsed.citations[0].excerpt)
+        assertEquals("这里想改紧凑一点", parsed.citations[0].comment)
+        assertEquals("另一段参考", parsed.citations[1].excerpt)
+        assertEquals(null, parsed.citations[1].comment)
+        assertEquals("请按这个方案推进", parsed.body)
+
+        // 普通无引用消息原样透传
+        val plain = parseLeadingUserCitations("普通聊天消息")
+        assertTrue(plain.citations.isEmpty())
+        assertEquals("普通聊天消息", plain.body)
+    }
+
+    @Test
+    fun compactsChangedFileTreeAndAggregatesDiffStats() {
+        val files = listOf(
+            TurnChangedFile("android/app/ui/Composer.kt", "Composer.kt", "EDIT", additions = 28, deletions = 11),
+            TurnChangedFile("android/app/ui/Chips.kt", "Chips.kt", "NEW", additions = 120, deletions = 0),
+            TurnChangedFile("README.md", "README.md", "EDIT", additions = 2, deletions = 1),
+        )
+        val tree = buildTurnChangedFileTree(files)
+        assertEquals(2, tree.size)
+        val dir = tree[0] as TurnFileTreeNode.Directory
+        assertEquals("android/app/ui", dir.name)
+        assertEquals(148, dir.additions)
+        assertEquals(11, dir.deletions)
+        assertEquals(2, dir.children.size)
+
+        assertEquals(28 to 11, extractToolDiffStats("Applied 2 edits in Foo.kt (+28/-11 lines)."))
+    }
+
+    @Test
+    fun detectsProposedPlansWithoutFalsePositives() {
+        val tagged = "先看一下计划：\n\n<proposed_plan>\n# 贴合抽屉栈改造方案\n1. 构建宿主\n2. 改造审批\n</proposed_plan>\n\n确认后开始。"
+        val taggedPlan = detectProposedPlan(tagged)
+        assertEquals("贴合抽屉栈改造方案", taggedPlan?.title)
+        assertEquals("先看一下计划：", taggedPlan?.leadingMarkdown)
+        assertEquals("确认后开始。", taggedPlan?.trailingMarkdown)
+
+        val longStructured = buildString {
+            appendLine("# 聊天页重构实施方案")
+            appendLine("## 一、目标")
+            for (i in 1..20) appendLine("$i. 拆解步骤 $i 并补齐单元测试覆盖")
+        }
+        val detected = detectProposedPlan(longStructured)
+        assertTrue(detected != null && detected.canCollapse)
+        assertEquals("聊天页重构实施方案", detected?.title)
+        val preview = buildCollapsedPlanPreview(longStructured, maxLines = 10)
+        assertEquals(10, preview.lines().size)
+
+        // 普通短回复或无计划结构的长文本不误判
+        assertEquals(null, detectProposedPlan("已修完这个 bug，测试全绿。"))
+    }
 }

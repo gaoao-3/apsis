@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <!-- 16px optical precision duotone: closed directory folder -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.18"
+        android:pathData="M2.2,4.4C2.2,3.6 2.8,3.0 3.6,3.0H6.3L7.6,4.5H12.4C13.2,4.5 13.8,5.1 13.8,5.9V11.6C13.8,12.4 13.2,13.0 12.4,13.0H3.6C2.8,13.0 2.2,12.4 2.2,11.6Z" />
+    <path
+        android:pathData="M2.2,4.4C2.2,3.6 2.8,3.0 3.6,3.0H6.3L7.6,4.5H12.4C13.2,4.5 13.8,5.1 13.8,5.9V11.6C13.8,12.4 13.2,13.0 12.4,13.0H3.6C2.8,13.0 2.2,12.4 2.2,11.6Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.45"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

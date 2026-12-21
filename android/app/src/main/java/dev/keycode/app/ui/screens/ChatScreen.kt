@@ -123,6 +123,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -199,8 +200,16 @@ import dev.keycode.app.data.QueuedMessageItem
 import dev.keycode.app.data.TurnCheckpointItem
 import dev.keycode.app.ui.components.CheckpointsSheet
 import dev.keycode.app.ui.components.ForkThreadDialog
-import dev.keycode.app.ui.components.OfflineOutboxStrip
-import dev.keycode.app.ui.components.QueuedMessagesStrip
+import dev.keycode.app.ui.components.ComposerAttachedDrawerStack
+import dev.keycode.app.ui.components.ComposerDrawerEntry
+import dev.keycode.app.ui.components.ComposerDrawerGroup
+import dev.keycode.app.ui.components.ComposerDrawerTone
+import dev.keycode.app.ui.components.ConnectionStatusDrawerRow
+import dev.keycode.app.ui.components.FreshSessionArmedDrawerRow
+import dev.keycode.app.ui.components.OfflineOutboxDrawerRow
+import dev.keycode.app.ui.components.PendingCitation
+import dev.keycode.app.ui.components.QueuedMessagesDrawerRow
+import dev.keycode.app.ui.components.composeMessageWithCitations
 import dev.keycode.app.ui.components.PreviewBrowserDialog
 import dev.keycode.app.ui.components.PreviewBrowserDisplayMode
 import dev.keycode.app.ui.components.WebPageParserDialog
@@ -328,6 +337,34 @@ fun ChatScreen(
     var artifactsLoading by remember { mutableStateOf(false) }
     var quickPreviewFile by remember { mutableStateOf<HostFileLinkTarget?>(null) }
     var quoteSourceMarkdown by remember { mutableStateOf<String?>(null) }
+    var freshSessionArmed by remember(threadId) { mutableStateOf(false) }
+    var compactBeforeSendArmed by remember(threadId) { mutableStateOf(false) }
+    LaunchedEffect(threadId) {
+        store.markThreadVisited(threadId)
+    }
+    val hasComposerDraftText = inputText.value.isNotBlank()
+    LaunchedEffect(threadId, hasComposerDraftText) {
+        store.setThreadHasDraft(threadId, hasComposerDraftText)
+    }
+    val pendingCitations = remember(threadId) { mutableStateListOf<PendingCitation>() }
+    val addCitationChip: (String) -> Unit = { rawExcerpt ->
+        val clean = rawExcerpt.trim()
+        if (clean.isNotEmpty()) {
+            val duplicate = pendingCitations.any { it.excerpt.trim() == clean }
+            if (!duplicate) {
+                if (pendingCitations.size >= 6) {
+                    pendingCitations.removeAt(0)
+                }
+                pendingCitations.add(
+                    PendingCitation(
+                        id = "cite-${SystemClock.uptimeMillis()}-${pendingCitations.size}",
+                        excerpt = clean,
+                    ),
+                )
+            }
+            Toast.makeText(context, "已添加引用芯片，可直接输入追问", Toast.LENGTH_SHORT).show()
+        }
+    }
     var showWebParseUrlDialog by remember { mutableStateOf(false) }
     var webParseUrlPrefill by remember { mutableStateOf("") }
     var webParseActiveUrl by remember { mutableStateOf<String?>(null) }
@@ -1435,6 +1472,16 @@ fun ChatScreen(
                         }
                     }
 
+                    // 正在自动压缩上下文时，在时间线末尾呈现 t3code 风格极简灰字细线微光行
+                    if (thread?.isCompacting == true) {
+                        item(key = "live-compaction-row", contentType = "compaction_live") {
+                            LiveCompactionTimelineRow(
+                                contextStats = detail?.contextStats,
+                                onClick = { showContextSheet = true },
+                            )
+                        }
+                    }
+
                     // 单手「下一步建议胶囊」：仅在最新一条是已完成的 AI 回合且当前空闲时出现
                     if (lastCompletedTurn != null && nextStepSuggestions.isNotEmpty()) {
                         item(key = "next-step-suggestions:${lastCompletedTurn.id}", contentType = "next_suggestions") {
@@ -1589,21 +1636,7 @@ fun ChatScreen(
                 val topProject = thread?.projectName?.takeIf { it.isNotBlank() }
                 val topBranch = thread?.branch?.takeIf { it.isNotBlank() }
                 val isTopWt = !thread?.worktreePath.isNullOrBlank()
-                val topDriverTag = when (currentDriver) {
-                    "agy" -> {
-                        val acct = agyAccountInfo?.label?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: agyAccountInfo?.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
-                        if (acct != null) "agy · $acct" else "agy"
-                    }
-                    "claude" -> "claude"
-                    "codex" -> "codex"
-                    else -> null
-                }
-                val hasTopSubline =
-                    topProject != null ||
-                        topBranch != null ||
-                        topBarTitleDisplay.secondaryModelTag != null ||
-                        topDriverTag != null
+                val hasTopSubline = topProject != null || topBranch != null
 
                 // 主顶栏（测量给 topBarHeightPx，避免下方轻工具条收起时引发列表跳动）
                 val topBarTokens = activeThemePack?.layoutTokens
@@ -1770,14 +1803,6 @@ fun ChatScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        if (!hasPackAvatar) {
-                                            ProviderBrandIcon(
-                                                provider = thread?.provider,
-                                                modelId = thread?.modelId,
-                                                engine = currentDriver,
-                                                size = 15.dp,
-                                            )
-                                        }
                                         Text(
                                             text = topBarTitleDisplay.primaryTitle,
                                             style = MaterialTheme.typography.labelLarge.copy(
@@ -1789,12 +1814,6 @@ fun ChatScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = "切换模型或提供商",
-                                            tint = palette.mutedText,
-                                            modifier = Modifier.size(15.dp),
                                         )
                                     }
                                     if (hasTopSubline) {
@@ -1867,45 +1886,6 @@ fun ChatScreen(
                                                     )
                                                 }
                                             }
-                                            if (topBarTitleDisplay.secondaryModelTag != null) {
-                                                if (topProject != null || topBranch != null) {
-                                                    Text(
-                                                        text = "·",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        color = palette.mutedText.copy(alpha = 0.7f),
-                                                    )
-                                                }
-                                                Text(
-                                                    text = topBarTitleDisplay.secondaryModelTag!!,
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontSize = 10.sp,
-                                                        lineHeight = 12.5.sp,
-                                                    ),
-                                                    color = palette.mutedText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false),
-                                                )
-                                            }
-                                            if (topDriverTag != null) {
-                                                if (topProject != null || topBranch != null || topBarTitleDisplay.secondaryModelTag != null) {
-                                                    Text(
-                                                        text = "·",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        color = palette.mutedText.copy(alpha = 0.7f),
-                                                    )
-                                                }
-                                                Text(
-                                                    text = topDriverTag,
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontSize = 10.sp,
-                                                        lineHeight = 12.5.sp,
-                                                    ),
-                                                    color = palette.mutedText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -1944,15 +1924,6 @@ fun ChatScreen(
                         }
                     }
 
-                    ReconnectionBanner(
-                        connectionState = state.connectionState,
-                        connectionError = state.connectionError,
-                        onRetry = {
-                            loadingError = null
-                            store.reconnectNow(threadId)
-                            reloadNonce++
-                        },
-                    )
                 }
             }
 
@@ -2295,29 +2266,6 @@ fun ChatScreen(
                         }
                     }
 
-                    thread?.pendingRequest?.let { pending ->
-                        PendingRequestBanner(
-                            request = pending,
-                            onRespond = { value, confirmed, cancelled ->
-                                scope.launch {
-                                    val creds = store.currentCreds() ?: return@launch
-                                    runCatching {
-                                        store.api.respondUiRequest(
-                                            creds = creds,
-                                            threadId = threadId,
-                                            requestId = pending.id,
-                                            value = value,
-                                            confirmed = confirmed,
-                                            cancelled = cancelled,
-                                        )
-                                    }.onFailure {
-                                        Toast.makeText(context, it.message ?: "回复请求失败", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
-                        )
-                    }
-
                     var pendingAgyMode by remember(threadId) { mutableStateOf<String?>(null) }
                     var pendingAgyPermission by remember(threadId) { mutableStateOf<String?>(null) }
                     val composerModes =
@@ -2353,71 +2301,144 @@ fun ChatScreen(
                     val threadOutboxItems = remember(state.offlineOutbox, threadId) {
                         state.offlineOutbox.filter { it.threadId == threadId }
                     }
-                    OfflineOutboxStrip(
-                        items = threadOutboxItems,
-                        isConnected = state.connectionState == ConnectionState.CONNECTED,
-                        onRetryAll = { store.drainOfflineOutbox() },
-                        onRemove = { store.removeOfflineOutboxItem(it) },
-                        onClear = { store.clearOfflineOutbox(threadId) },
-                    )
-
-                    QueuedMessagesStrip(
-                        items = daemonQueueItems,
-                        onSendNow = { itemId ->
-                            scope.launch {
-                                val creds = store.currentCreds() ?: return@launch
-                                runCatching { store.api.sendQueuedMessageNow(creds, threadId, itemId) }
-                                    .onSuccess { updated ->
-                                        daemonQueueItems = updated
-                                        store.openThread(threadId)
-                                    }
-                                    .onFailure { Toast.makeText(context, it.message ?: "插队发送失败", Toast.LENGTH_SHORT).show() }
-                            }
-                        },
-                        onRemove = { itemId ->
-                            scope.launch {
-                                val creds = store.currentCreds() ?: return@launch
-                                runCatching { store.api.removeQueuedMessage(creds, threadId, itemId) }
-                                    .onSuccess { daemonQueueItems = it }
-                                    .onFailure { Toast.makeText(context, it.message ?: "移除失败", Toast.LENGTH_SHORT).show() }
-                            }
-                        },
-                        onClearAll = {
-                            scope.launch {
-                                val creds = store.currentCreds() ?: return@launch
-                                runCatching { store.api.clearQueuedMessages(creds, threadId) }
-                                    .onSuccess { daemonQueueItems = it }
-                                    .onFailure { Toast.makeText(context, it.message ?: "清空失败", Toast.LENGTH_SHORT).show() }
-                            }
-                        },
-                    )
-
-                    if (thread?.isCompacting == true) {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.accentSoft)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = palette.accent,
-                                modifier = Modifier.size(14.dp),
+                    val pendingRequest = thread?.pendingRequest
+                    val attachedDrawerEntries = buildList {
+                        if (state.connectionState != ConnectionState.CONNECTED) {
+                            add(
+                                ComposerDrawerEntry(
+                                    id = "connection",
+                                    group = ComposerDrawerGroup.ENVIRONMENT,
+                                    tone = if (state.connectionState == ConnectionState.CONNECTING) {
+                                        ComposerDrawerTone.DEFAULT
+                                    } else {
+                                        ComposerDrawerTone.DANGER
+                                    },
+                                ) {
+                                    ConnectionStatusDrawerRow(
+                                        connectionState = state.connectionState,
+                                        connectionError = state.connectionError,
+                                        onRetry = {
+                                            loadingError = null
+                                            store.reconnectNow(threadId)
+                                            reloadNonce++
+                                        },
+                                    )
+                                },
                             )
-                            Text(
-                                text = "正在压缩历史上下文，请稍候…",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.accent,
+                        }
+                        if (threadOutboxItems.isNotEmpty()) {
+                            add(
+                                ComposerDrawerEntry(
+                                    id = "offline-outbox",
+                                    group = ComposerDrawerGroup.ENVIRONMENT,
+                                    tone = ComposerDrawerTone.WARNING,
+                                ) {
+                                    OfflineOutboxDrawerRow(
+                                        items = threadOutboxItems,
+                                        isConnected = state.connectionState == ConnectionState.CONNECTED,
+                                        onRetryAll = { store.drainOfflineOutbox() },
+                                        onRemove = { store.removeOfflineOutboxItem(it) },
+                                        onClear = { store.clearOfflineOutbox(threadId) },
+                                    )
+                                },
+                            )
+                        }
+                        if (freshSessionArmed) {
+                            add(
+                                ComposerDrawerEntry(
+                                    id = "fresh-session-armed",
+                                    group = ComposerDrawerGroup.ATTENTION,
+                                    tone = ComposerDrawerTone.DEFAULT,
+                                ) {
+                                    FreshSessionArmedDrawerRow(
+                                        onDismiss = { freshSessionArmed = false },
+                                    )
+                                },
+                            )
+                        }
+                        if (daemonQueueItems.isNotEmpty()) {
+                            add(
+                                ComposerDrawerEntry(
+                                    id = "daemon-queue",
+                                    group = ComposerDrawerGroup.ATTENTION,
+                                    tone = ComposerDrawerTone.DEFAULT,
+                                ) {
+                                    QueuedMessagesDrawerRow(
+                                        items = daemonQueueItems,
+                                        onSendNow = { itemId ->
+                                            scope.launch {
+                                                val creds = store.currentCreds() ?: return@launch
+                                                runCatching { store.api.sendQueuedMessageNow(creds, threadId, itemId) }
+                                                    .onSuccess { updated ->
+                                                        daemonQueueItems = updated
+                                                        store.openThread(threadId)
+                                                    }
+                                                    .onFailure { Toast.makeText(context, it.message ?: "插队发送失败", Toast.LENGTH_SHORT).show() }
+                                            }
+                                        },
+                                        onRemove = { itemId ->
+                                            scope.launch {
+                                                val creds = store.currentCreds() ?: return@launch
+                                                runCatching { store.api.removeQueuedMessage(creds, threadId, itemId) }
+                                                    .onSuccess { daemonQueueItems = it }
+                                                    .onFailure { Toast.makeText(context, it.message ?: "移除失败", Toast.LENGTH_SHORT).show() }
+                                            }
+                                        },
+                                        onClearAll = {
+                                            scope.launch {
+                                                val creds = store.currentCreds() ?: return@launch
+                                                runCatching { store.api.clearQueuedMessages(creds, threadId) }
+                                                    .onSuccess { daemonQueueItems = it }
+                                                    .onFailure { Toast.makeText(context, it.message ?: "清空失败", Toast.LENGTH_SHORT).show() }
+                                            }
+                                        },
+                                    )
+                                },
+                            )
+                        }
+                        if (pendingRequest != null) {
+                            add(
+                                ComposerDrawerEntry(
+                                    id = "pending-request:${pendingRequest.id}",
+                                    group = ComposerDrawerGroup.ATTENTION,
+                                    tone = resolvePendingRequestDrawerTone(pendingRequest),
+                                ) {
+                                    PendingRequestBanner(
+                                        request = pendingRequest,
+                                        attached = true,
+                                        onRespond = { value, confirmed, cancelled ->
+                                            scope.launch {
+                                                val creds = store.currentCreds() ?: return@launch
+                                                runCatching {
+                                                    store.api.respondUiRequest(
+                                                        creds = creds,
+                                                        threadId = threadId,
+                                                        requestId = pendingRequest.id,
+                                                        value = value,
+                                                        confirmed = confirmed,
+                                                        cancelled = cancelled,
+                                                    )
+                                                }.onFailure {
+                                                    Toast.makeText(context, it.message ?: "回复请求失败", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                    )
+                                },
                             )
                         }
                     }
 
                     ThreeTierComposer(
+                    attachedTopContent = if (attachedDrawerEntries.isNotEmpty()) {
+                        {
+                            ComposerAttachedDrawerStack(
+                                entries = attachedDrawerEntries,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     showPeekSticker = false,
                     horizontalMarginOverrideDp = if (isInsetChatStage && chatDslStage?.wrapComposer == true) {
                         (chatDslStage.insetHorizontalDp + 10).dp
@@ -2432,6 +2453,7 @@ fun ChatScreen(
                     textState = inputText,
                     onTextChange = { inputText.value = it },
                     isRunning = thread?.status == "running" || thread?.status == "waiting",
+                    isCompacting = thread?.isCompacting == true,
                     provider = thread?.provider,
                     modelId = thread?.modelId,
                     thinkingLevel = thread?.thinkingLevel ?: "medium",
@@ -2524,10 +2546,18 @@ fun ChatScreen(
                         },
                     quotaDrawerExpanded = expandedCapsuleDrawer == ExpandedCapsuleDrawer.QUOTA,
                     canCompact = canCompact,
+                    compactBeforeSendArmed = compactBeforeSendArmed,
+                    onToggleCompactBeforeSend = { compactBeforeSendArmed = !compactBeforeSendArmed },
                     contextStats =
                         detail?.contextStats ?: dev.keycode.app.data
                             .ContextStats(),
                     pendingAttachments = pendingAttachments.toList(),
+                    pendingCitations = pendingCitations.toList(),
+                    onRemoveCitation = { citeId -> pendingCitations.removeAll { it.id == citeId } },
+                    onUpdateCitation = { updated ->
+                        val idx = pendingCitations.indexOfFirst { it.id == updated.id }
+                        if (idx >= 0) pendingCitations[idx] = updated
+                    },
                     onUploadAttachment = { name, mime, b64 ->
                         val creds = store.currentCreds() ?: return@ThreeTierComposer null
                         runCatching { store.api.uploadAttachment(creds, name, mime, b64) }
@@ -2586,8 +2616,23 @@ fun ChatScreen(
                     },
                     onSend = { mode ->
                         val rawOutgoing = inputText.value.trim()
-                        val outgoing = if (rawOutgoing.startsWith("／")) "/${rawOutgoing.drop(1)}" else rawOutgoing
+                        val baseOutgoing = if (rawOutgoing.startsWith("／")) "/${rawOutgoing.drop(1)}" else rawOutgoing
                         val pendingAttachmentsSnapshot = pendingAttachments.toList()
+                        val pendingCitationsSnapshot = pendingCitations.toList()
+                        val isInstantSlash = pendingCitationsSnapshot.isEmpty() && (
+                            baseOutgoing == "/compact" ||
+                                baseOutgoing == "/git" ||
+                                baseOutgoing == "/search" ||
+                                baseOutgoing == "/clear" ||
+                                baseOutgoing == "/parse" ||
+                                baseOutgoing.startsWith("/parse ") ||
+                                baseOutgoing.startsWith("/parse\n")
+                            )
+                        val outgoing = if (isInstantSlash) {
+                            baseOutgoing
+                        } else {
+                            composeMessageWithCitations(baseOutgoing, pendingCitationsSnapshot)
+                        }
                         if (outgoing == "/compact") {
                             inputText.value = ""
                             if (!canCompact) {
@@ -2622,10 +2667,17 @@ fun ChatScreen(
                         }
                         if (outgoing == "/clear") {
                             inputText.value = ""
-                            scope.launch {
-                                val creds = store.currentCreds() ?: return@launch
-                                runCatching { store.api.clearThreadContext(creds, threadId) }
-                                    .onFailure { Toast.makeText(context, it.message ?: "清空失败", Toast.LENGTH_SHORT).show() }
+                            if (!freshSessionArmed) {
+                                freshSessionArmed = true
+                                Toast.makeText(context, "已武装新上下文：发送下一条消息时清空（再输 /clear 立即清空）", Toast.LENGTH_SHORT).show()
+                            } else {
+                                freshSessionArmed = false
+                                scope.launch {
+                                    val creds = store.currentCreds() ?: return@launch
+                                    runCatching { store.api.clearThreadContext(creds, threadId) }
+                                        .onSuccess { Toast.makeText(context, "已立即清空上下文", Toast.LENGTH_SHORT).show() }
+                                        .onFailure { Toast.makeText(context, it.message ?: "清空失败", Toast.LENGTH_SHORT).show() }
+                                }
                             }
                             return@ThreeTierComposer
                         }
@@ -2646,8 +2698,13 @@ fun ChatScreen(
                             return@ThreeTierComposer
                         }
 
+                        val runClearBeforeSend = freshSessionArmed
+                        val runCompactBeforeSend = !runClearBeforeSend && compactBeforeSendArmed && canCompact
+                        freshSessionArmed = false
+                        compactBeforeSendArmed = false
                         inputText.value = ""
                         pendingAttachments.clear()
+                        pendingCitations.clear()
                         if (outgoing.isNotBlank() && !outgoing.startsWith("/")) {
                             sentHistory = PromptStashStore.recordHistory(context, outgoing)
                             chatEnvController?.onUserMessageSent(outgoing, chatActivePack?.pack?.manifest)
@@ -2679,6 +2736,23 @@ fun ChatScreen(
                             } else {
                                 store.enqueueMessage(threadId, outgoing, pendingAttachmentsSnapshot)
                                 Toast.makeText(context, "已加入待发队列，本轮结束后自动发送", Toast.LENGTH_SHORT).show()
+                            }
+                        } else if (runClearBeforeSend || runCompactBeforeSend) {
+                            scope.launch {
+                                val creds = store.currentCreds()
+                                if (creds != null) {
+                                    if (runClearBeforeSend) {
+                                        runCatching { store.api.clearThreadContext(creds, threadId) }
+                                    } else {
+                                        Toast.makeText(context, "正在先压缩上下文再发送…", Toast.LENGTH_SHORT).show()
+                                        runCatching { store.api.compactThread(creds, threadId) }
+                                    }
+                                }
+                                stickToBottom = true
+                                forceScrollTrigger = SystemClock.uptimeMillis()
+                                store.sendOptimistic(threadId, outgoing, mode, pendingAttachmentsSnapshot) { err ->
+                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                }
                             }
                         } else {
                             stickToBottom = true
@@ -3204,8 +3278,8 @@ fun ChatScreen(
     quoteSourceMarkdown?.let { md ->
         AssistantQuotePickerSheet(
             sourceMarkdown = md,
-            onConfirmQuote = { cited ->
-                inputText.value = if (inputText.value.isBlank()) cited else "$cited${inputText.value}"
+            onConfirmQuote = { excerpt ->
+                addCitationChip(excerpt)
             },
             onDismiss = { quoteSourceMarkdown = null },
         )

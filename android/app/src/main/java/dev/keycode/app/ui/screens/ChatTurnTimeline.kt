@@ -43,6 +43,8 @@ internal sealed interface ChatTimelineItem {
         val isStreaming: Boolean = false,
         val isStreamingText: Boolean = false,
         val isStreamingThinking: Boolean = false,
+        /** 被中途 Steering 插话截断的前置工具/思考尝试（无正文回答且紧随下一条用户消息）。 */
+        val isSupersededBySteer: Boolean = false,
     ) : ChatTimelineItem {
         override val stableKey: String = "turn:$id"
 
@@ -150,6 +152,21 @@ internal fun buildChatTimeline(
         flushAssistantBuffer(attachLive = liveStream)
     } else {
         flushAssistantBuffer(attachLive = null)
+    }
+
+    // 识别被用户中途 Steering 插话截断的前半段尝试（参考 t3code AttemptFoldTimelineRow）：
+    // 非流式、无最终正文回答、包含执行轨迹且紧邻下一条用户消息的回合自动标记为可折叠尝试行。
+    for (i in 0 until result.size - 1) {
+        val cur = result[i]
+        val next = result[i + 1]
+        if (cur is ChatTimelineItem.AssistantTurn &&
+            next is ChatTimelineItem.UserMessage &&
+            !cur.isStreaming &&
+            cur.finalAnswerText.isBlank() &&
+            cur.hasExecutionTrace
+        ) {
+            result[i] = cur.copy(isSupersededBySteer = true)
+        }
     }
 
     return result

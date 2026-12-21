@@ -242,4 +242,62 @@ class ChatTurnTimelineTest {
         assertEquals(TreeIcons.Graph, resolveToolIconSpec(ToolCallRecord("cg", "codegraph_explore", status = "completed")))
         assertEquals(TreeIcons.Todo, resolveToolIconSpec(ToolCallRecord("td", "update_steps", status = "completed")))
     }
+
+    @Test
+    fun `parses auto compaction system notice and formats compact model label`() {
+        val autoNotice = parseCompactionSystemNotice("上下文已自动压缩（432,100 → 58,400 tokens）：已保留核心改动与真机验证记录")
+        assertTrue(autoNotice != null)
+        assertEquals("上下文已自动压缩", autoNotice!!.title)
+        assertTrue(autoNotice.isAuto)
+        assertEquals("432K → 58.4K", autoNotice.tokenDeltaLabel)
+        assertEquals(86, autoNotice.savedPercent)
+        assertEquals("已保留核心改动与真机验证记录", autoNotice.detailNote)
+
+        val manualNotice = parseCompactionSystemNotice("上下文已压缩（已浓缩 42 条历史消息，下一轮自动携带摘要衔接）")
+        assertTrue(manualNotice != null)
+        assertEquals("上下文已压缩", manualNotice!!.title)
+        assertEquals("已浓缩 42 条历史消息，下一轮自动携带摘要衔接", manualNotice.detailNote)
+
+        assertEquals(null, parseCompactionSystemNotice("普通系统提示"))
+        assertEquals("Gemini Neon", dev.keycode.app.ui.components.formatCompactComposerModelLabel("google/Gemini Neon"))
+    }
+
+    @Test
+    fun `marks steer-interrupted tool attempt followed by user message and tracks unseen completions`() {
+        val toolCall = ToolCallRecord(
+            toolCallId = "tc1",
+            toolName = "read_file",
+            argsSummary = "ChatScreen.kt",
+            status = "done",
+            durationMs = 45L,
+        )
+        val timeline = buildChatTimeline(
+            messages = listOf(
+                ThreadMessage(id = "u1", threadId = "t1", role = "user", text = "重构聊天页"),
+                ThreadMessage(id = "a1", threadId = "t1", role = "assistant", text = "", toolCalls = listOf(toolCall)),
+                ThreadMessage(id = "u2", threadId = "t1", role = "user", text = "先别改这个文件，直接改输入框"),
+                ThreadMessage(id = "a2", threadId = "t1", role = "assistant", text = "好的，已切到输入框。"),
+            ),
+        )
+        val firstTurn = timeline[1] as ChatTimelineItem.AssistantTurn
+        val secondTurn = timeline[3] as ChatTimelineItem.AssistantTurn
+        assertEquals(true, firstTurn.isSupersededBySteer)
+        assertEquals(false, secondTurn.isSupersededBySteer)
+
+        val prev = listOf(
+            dev.keycode.app.data.ThreadSummary(id = "t1", title = "A", cwd = "/repo", status = "running", updatedAt = "2026-12-21T00:00:00Z"),
+            dev.keycode.app.data.ThreadSummary(id = "t2", title = "B", cwd = "/repo", status = "running", updatedAt = "2026-12-21T00:00:00Z"),
+        )
+        val next = listOf(
+            dev.keycode.app.data.ThreadSummary(id = "t1", title = "A", cwd = "/repo", status = "idle", updatedAt = "2026-12-21T00:01:00Z"),
+            dev.keycode.app.data.ThreadSummary(id = "t2", title = "B", cwd = "/repo", status = "idle", updatedAt = "2026-12-21T00:01:00Z"),
+        )
+        val unseen = dev.keycode.app.data.computeUnseenCompletedThreads(
+            prevThreads = prev,
+            nextThreads = next,
+            activeThreadId = "t1",
+            currentUnseen = emptySet(),
+        )
+        assertEquals(setOf("t2"), unseen)
+    }
 }

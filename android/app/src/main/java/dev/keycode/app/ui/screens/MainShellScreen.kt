@@ -876,6 +876,24 @@ private fun GeminiFloatingDrawerContent(
             } else if (isRailDrawer && hasDrawerPackWallpaper) {
                 Spacer(Modifier.height(48.dp))
             }
+            val drawerStoreState by store.state.collectAsState()
+            var lastArchivedUndo by remember { mutableStateOf<Pair<String, String>?>(null) }
+            LaunchedEffect(lastArchivedUndo) {
+                if (lastArchivedUndo != null) {
+                    kotlinx.coroutines.delay(4500L)
+                    lastArchivedUndo = null
+                }
+            }
+            val archiveThreadWithUndo: (ThreadSummary) -> Unit = { target ->
+                scope.launch {
+                    val creds = store.currentCreds() ?: return@launch
+                    runCatching { store.api.patchThread(creds, target.id, archived = true) }
+                        .onSuccess {
+                            lastArchivedUndo = target.id to target.title.ifBlank { "未命名会话" }
+                            store.refreshBootstrap()
+                        }
+                }
+            }
             Column(
                 modifier = if (isFolioDrawer) {
                     val stageShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 18.dp, bottomEnd = 22.dp)
@@ -1286,6 +1304,8 @@ private fun GeminiFloatingDrawerContent(
                                             DrawerThreadRow(
                                                 thread = thread,
                                                 selected = thread.id == activeThreadId,
+                                                hasUnseenCompletion = thread.id in drawerStoreState.unseenCompletedThreadIds,
+                                                hasUnsentDraft = thread.id in drawerStoreState.unsentDraftThreadIds,
                                                 isBentoStyle = useCardedDrawerThreads,
                                                 onClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1300,13 +1320,7 @@ private fun GeminiFloatingDrawerContent(
                                                 },
                                                 onRename = { onRenameThread(thread) },
                                                 onAiSummarize = { runAiSummarizeThread(thread) },
-                                                onArchive = {
-                                                    scope.launch {
-                                                        val creds = store.currentCreds() ?: return@launch
-                                                        runCatching { store.api.patchThread(creds, thread.id, archived = true) }
-                                                            .onSuccess { store.refreshBootstrap() }
-                                                    }
-                                                },
+                                                onArchive = { archiveThreadWithUndo(thread) },
                                                 onDelete = {
                                                     if (thread.worktreePath != null) {
                                                         pendingDeleteWorktreeThread = thread
@@ -1345,6 +1359,8 @@ private fun GeminiFloatingDrawerContent(
                                 DrawerThreadRow(
                                     thread = thread,
                                     selected = thread.id == activeThreadId,
+                                    hasUnseenCompletion = thread.id in drawerStoreState.unseenCompletedThreadIds,
+                                    hasUnsentDraft = thread.id in drawerStoreState.unsentDraftThreadIds,
                                     isBentoStyle = useCardedDrawerThreads,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1359,13 +1375,7 @@ private fun GeminiFloatingDrawerContent(
                                     },
                                     onRename = { onRenameThread(thread) },
                                     onAiSummarize = { runAiSummarizeThread(thread) },
-                                    onArchive = {
-                                        scope.launch {
-                                            val creds = store.currentCreds() ?: return@launch
-                                            runCatching { store.api.patchThread(creds, thread.id, archived = true) }
-                                                .onSuccess { store.refreshBootstrap() }
-                                        }
-                                    },
+                                    onArchive = { archiveThreadWithUndo(thread) },
                                     onDelete = {
                                         if (thread.worktreePath != null) {
                                             pendingDeleteWorktreeThread = thread
@@ -1520,6 +1530,57 @@ private fun GeminiFloatingDrawerContent(
                             }
                         },
                     )
+                }
+
+                // 原地无弹窗撤销归档灰字条（对齐 t3code SidebarThreadUndoNotice）
+                AnimatedVisibility(
+                    visible = lastArchivedUndo != null,
+                    enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
+                    exit = shrinkVertically(animationSpec = tween(140)) + fadeOut(tween(110)),
+                ) {
+                    val undoPair = lastArchivedUndo
+                    if (undoPair != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.cardAlt.copy(alpha = if (dark) 0.72f else 0.88f))
+                                .border(0.65.dp, palette.separator.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "已归档「${undoPair.second}」",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "撤销",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = palette.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val restoreId = undoPair.first
+                                        lastArchivedUndo = null
+                                        scope.launch {
+                                            val creds = store.currentCreds() ?: return@launch
+                                            runCatching { store.api.patchThread(creds, restoreId, archived = false) }
+                                                .onSuccess { store.refreshBootstrap() }
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
 
                 // 统一内凹托盘式底部工具坞：主机状态行 + 功能栏（三拼模式下呈独立底岛）
@@ -1913,6 +1974,8 @@ private fun DrawerThreadRow(
     thread: ThreadSummary,
     selected: Boolean,
     isArchived: Boolean = false,
+    hasUnseenCompletion: Boolean = false,
+    hasUnsentDraft: Boolean = false,
     isBentoStyle: Boolean = false,
     onClick: () -> Unit,
     onPinToggle: () -> Unit,
@@ -2038,9 +2101,9 @@ private fun DrawerThreadRow(
                 Text(
                     text = thread.title.ifBlank { "未命名会话" },
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        fontWeight = if (selected || (hasUnseenCompletion && thread.status == "idle")) FontWeight.SemiBold else FontWeight.Medium,
                     ),
-                    color = if (selected) palette.foreground else palette.foreground.copy(alpha = 0.90f),
+                    color = if (selected || (hasUnseenCompletion && thread.status == "idle")) palette.foreground else palette.foreground.copy(alpha = 0.90f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -2049,12 +2112,27 @@ private fun DrawerThreadRow(
                     RunningPulse(color = palette.accent, size = 7.dp)
                 } else if (thread.status == "waiting") {
                     StatusDot(palette.warning)
+                } else if (hasUnseenCompletion && !selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.5.dp)
+                            .clip(CircleShape)
+                            .background(palette.success),
+                    )
                 } else if (thread.pinnedAt != null) {
                     Icon(
                         imageVector = Icons.Rounded.PushPin,
                         contentDescription = null,
                         tint = palette.accent.copy(alpha = 0.85f),
                         modifier = Modifier.size(11.dp),
+                    )
+                }
+                if (hasUnsentDraft && !selected) {
+                    KcIcon(
+                        resId = R.drawable.ic_t3_draft_pen,
+                        contentDescription = "有未发送草稿",
+                        tint = palette.mutedText.copy(alpha = 0.88f),
+                        size = 12.dp,
                     )
                 }
             }
@@ -4162,23 +4240,31 @@ private fun GeminiWelcomeCanvas(
                             )
                         } else {
                             Row(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                // "+" Advanced New Thread Sheet (Worktree / Channel / Account)
-                                val homeChipShape = if (useStructuredHomeComp) RoundedCornerShape(heroKeyCorner) else if (isY2kHome) RoundedCornerShape(10.dp) else CircleShape
+                                // "+" Advanced New Thread Sheet (t3code ghost trigger when native/soft)
+                                val isT3HomeComposer = !isY2kHome && (!useStructuredHomeComp || isSoftHomeComposer)
+                                val homeChipShape = if (isT3HomeComposer) RoundedCornerShape(8.dp) else if (useStructuredHomeComp) RoundedCornerShape(heroKeyCorner) else if (isY2kHome) RoundedCornerShape(10.dp) else CircleShape
                                 Box(
                                     modifier = Modifier
-                                        .size(if (useStructuredHomeComp) heroKeyHeight else if (isY2kHome) 34.dp else 32.dp)
+                                        .size(if (isT3HomeComposer) 28.dp else if (useStructuredHomeComp) heroKeyHeight else if (isY2kHome) 34.dp else 32.dp)
                                         .springPress(0.90f)
                                         .clip(homeChipShape)
                                         .background(
-                                            if (useStructuredHomeComp) palette.cardAlt
-                                            else palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f),
+                                            when {
+                                                isT3HomeComposer -> Color.Transparent
+                                                useStructuredHomeComp -> palette.cardAlt
+                                                else -> palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f)
+                                            },
                                         )
                                         .then(
-                                            if (useStructuredHomeComp && !isSoftHomeComposer) {
+                                            if (isT3HomeComposer) {
+                                                Modifier
+                                            } else if (useStructuredHomeComp && !isSoftHomeComposer) {
                                                 Modifier.border(1.dp, palette.border, homeChipShape)
                                             } else if (isY2kHome && !isSoftHomeComposer) {
                                                 Modifier.border(1.1.dp, palette.accent.copy(alpha = if (dark) 0.44f else 0.36f), homeChipShape)
@@ -4189,22 +4275,66 @@ private fun GeminiWelcomeCanvas(
                                         .clickable { onOpenNewThreadSheet(selectedProject?.id) },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    KcIcon(resId = R.drawable.ic_kc_plus, size = 16.dp, tint = palette.secondaryText)
+                                    KcIcon(resId = R.drawable.ic_kc_plus, size = 15.dp, tint = if (isT3HomeComposer) palette.mutedText else palette.secondaryText)
                                 }
 
-                                // Project Switcher Pill
+                                // Model Switcher Inline Trigger in Home Composer (opens New Thread / Model & Channel Sheet)
+                                Row(
+                                    modifier = Modifier
+                                        .then(if (useStructuredHomeComp && !isT3HomeComposer) Modifier.height(heroKeyHeight) else Modifier)
+                                        .springPress(0.95f)
+                                        .clip(homeChipShape)
+                                        .background(
+                                            if (isT3HomeComposer) Color.Transparent else palette.cardAlt.copy(alpha = 0.72f),
+                                        )
+                                        .clickable { onOpenNewThreadSheet(selectedProject?.id) }
+                                        .padding(
+                                            horizontal = if (isT3HomeComposer) 5.dp else 9.dp,
+                                            vertical = if (isT3HomeComposer) 5.dp else if (useStructuredHomeComp) 0.dp else 6.dp,
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    ProviderBrandIcon(
+                                        provider = defaultProvider,
+                                        modelId = defaultModelId,
+                                        engine = defaultChannel?.driver,
+                                        size = 13.5.dp,
+                                    )
+                                    Text(
+                                        text = dev.keycode.app.ui.components.formatCompactComposerModelLabel(defaultModelLabel),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = palette.secondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "切换模型",
+                                        modifier = Modifier.size(12.dp),
+                                        tint = palette.mutedText.copy(alpha = 0.72f),
+                                    )
+                                }
+
+                                // Project Switcher (t3code ghost inline trigger when native/soft)
                                 Box(modifier = Modifier.weight(1f, fill = false)) {
                                     Row(
                                         modifier = Modifier
-                                            .then(if (useStructuredHomeComp) Modifier.height(heroKeyHeight) else Modifier)
+                                            .then(if (useStructuredHomeComp && !isT3HomeComposer) Modifier.height(heroKeyHeight) else Modifier)
                                             .springPress(0.95f)
                                             .clip(homeChipShape)
                                             .background(
-                                                if (useStructuredHomeComp) palette.cardAlt
-                                                else palette.accent.copy(alpha = if (dark) 0.18f else 0.13f),
+                                                when {
+                                                    isT3HomeComposer -> Color.Transparent
+                                                    useStructuredHomeComp -> palette.cardAlt
+                                                    else -> palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
+                                                },
                                             )
                                             .then(
-                                                if (isSoftHomeComposer) {
+                                                if (isT3HomeComposer || isSoftHomeComposer) {
                                                     Modifier
                                                 } else {
                                                     Modifier.border(
@@ -4215,20 +4345,35 @@ private fun GeminiWelcomeCanvas(
                                                 },
                                             )
                                             .clickable { projectMenuOpen = true }
-                                            .padding(horizontal = 10.dp, vertical = if (useStructuredHomeComp) 0.dp else 6.dp),
+                                            .padding(
+                                                horizontal = if (isT3HomeComposer) 6.dp else 10.dp,
+                                                vertical = if (isT3HomeComposer) 5.dp else if (useStructuredHomeComp) 0.dp else 6.dp,
+                                            ),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        KcIcon(resId = R.drawable.ic_kc_folder, size = 13.dp, tint = palette.accent)
+                                        KcIcon(
+                                            resId = R.drawable.ic_kc_folder,
+                                            size = 13.5.dp,
+                                            tint = if (isT3HomeComposer) palette.mutedText else palette.accent,
+                                        )
                                         Text(
                                             text = selectedProject?.name ?: "选择项目",
                                             style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = FontWeight.SemiBold,
+                                                fontWeight = if (isT3HomeComposer) FontWeight.Medium else FontWeight.SemiBold,
                                             ),
-                                            color = palette.accent,
+                                            color = if (isT3HomeComposer) palette.secondaryText else palette.accent,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (isT3HomeComposer) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(12.5.dp),
+                                                tint = palette.mutedText.copy(alpha = 0.75f),
+                                            )
+                                        }
                                     }
                                     DropdownMenu(
                                         expanded = projectMenuOpen,
@@ -4268,37 +4413,45 @@ private fun GeminiWelcomeCanvas(
                                 Box {
                                     Row(
                                         modifier = Modifier
-                                            .then(if (useStructuredHomeComp) Modifier.height(heroKeyHeight) else Modifier)
+                                            .then(if (useStructuredHomeComp && !isT3HomeComposer) Modifier.height(heroKeyHeight) else Modifier)
                                             .springPress(0.95f)
                                             .clip(homeChipShape)
                                             .background(
-                                                if (isWtMode) {
-                                                    palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
-                                                } else if (useStructuredHomeComp) {
-                                                    palette.cardAlt
-                                                } else {
-                                                    palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f)
+                                                when {
+                                                    isT3HomeComposer -> Color.Transparent
+                                                    isWtMode -> palette.accent.copy(alpha = if (dark) 0.18f else 0.13f)
+                                                    useStructuredHomeComp -> palette.cardAlt
+                                                    else -> palette.cardAlt.copy(alpha = if (isY2kHome) 0.80f else 0.72f)
                                                 },
                                             )
-                                            .border(
-                                                width = if (useStructuredHomeComp) 1.dp else if (isY2kHome || isWtMode) 1.0.dp else 0.75.dp,
-                                                color = if (isWtMode) {
-                                                    palette.accent.copy(alpha = if (dark) 0.50f else 0.40f)
+                                            .then(
+                                                if (isT3HomeComposer) {
+                                                    Modifier
                                                 } else {
-                                                    palette.border
+                                                    Modifier.border(
+                                                        width = if (useStructuredHomeComp) 1.dp else if (isY2kHome || isWtMode) 1.0.dp else 0.75.dp,
+                                                        color = if (isWtMode) {
+                                                            palette.accent.copy(alpha = if (dark) 0.50f else 0.40f)
+                                                        } else {
+                                                            palette.border
+                                                        },
+                                                        shape = homeChipShape,
+                                                    )
                                                 },
-                                                shape = homeChipShape,
                                             )
                                             .clickable { heroWorktreeMenuOpen = true }
-                                            .padding(horizontal = 9.dp, vertical = if (useStructuredHomeComp) 0.dp else 6.dp),
+                                            .padding(
+                                                horizontal = if (isT3HomeComposer) 6.dp else 9.dp,
+                                                vertical = if (isT3HomeComposer) 5.dp else if (useStructuredHomeComp) 0.dp else 6.dp,
+                                            ),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Icon(
                                             imageVector = if (isWtMode) Icons.Rounded.AccountTree else Icons.AutoMirrored.Rounded.AltRoute,
                                             contentDescription = "工作区模式",
-                                            tint = if (isWtMode) palette.accent else palette.secondaryText,
-                                            modifier = Modifier.size(13.dp),
+                                            tint = if (isWtMode) palette.accent else palette.mutedText,
+                                            modifier = Modifier.size(13.5.dp),
                                         )
                                         Text(
                                             text = wtPillLabel,
@@ -4309,6 +4462,14 @@ private fun GeminiWelcomeCanvas(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (isT3HomeComposer) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(12.5.dp),
+                                                tint = palette.mutedText.copy(alpha = 0.75f),
+                                            )
+                                        }
                                     }
                                     DropdownMenu(
                                         expanded = heroWorktreeMenuOpen,
@@ -4482,10 +4643,13 @@ private fun GeminiWelcomeCanvas(
                                     }
                                     val useHeroGrad = homeDslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.GRADIENT_RECT ||
                                         (homeDslComp == null && !isBentoHome && isY2kHome)
+                                    val useT3HeroSend = !isY2kHome && !useStructuredHomeComp && activeHomePack == null
                                     Box(
                                         modifier = Modifier
                                             .then(
-                                                if (useStructuredHomeComp) {
+                                                if (useT3HeroSend) {
+                                                    Modifier.size(32.dp)
+                                                } else if (useStructuredHomeComp) {
                                                     Modifier.size(width = if (homeDslComp?.sendStyle == dev.keycode.app.ui.theme.DslSendButtonStyle.CIRCLE_ORB) heroKeyHeight else 34.dp, height = heroKeyHeight)
                                                 } else {
                                                     Modifier.size(if (isY2kHome) 38.dp else 36.dp)
@@ -4494,14 +4658,14 @@ private fun GeminiWelcomeCanvas(
                                             .springPress(0.90f)
                                             .clip(homeSendShape)
                                             .background(
-                                                if (useHeroGrad) {
-                                                    Brush.linearGradient(listOf(palette.accent, activeHomePack?.effectiveAccent2Color ?: palette.success))
-                                                } else {
-                                                    SolidColor(palette.accent)
+                                                when {
+                                                    useHeroGrad -> Brush.linearGradient(listOf(palette.accent, activeHomePack?.effectiveAccent2Color ?: palette.success))
+                                                    useT3HeroSend -> SolidColor(palette.foreground)
+                                                    else -> SolidColor(palette.accent)
                                                 },
                                             )
                                             .then(
-                                                if (useStructuredHomeComp) {
+                                                if (useStructuredHomeComp || useT3HeroSend) {
                                                     Modifier
                                                 } else if (isY2kHome) {
                                                     Modifier.border(1.5.dp, Color.White.copy(alpha = 0.92f), homeSendShape)
@@ -4514,8 +4678,8 @@ private fun GeminiWelcomeCanvas(
                                     ) {
                                         KcIcon(
                                             resId = R.drawable.ic_kc_send_up,
-                                            size = if (useStructuredHomeComp) 16.dp else 18.dp,
-                                            tint = palette.onAccent,
+                                            size = if (useStructuredHomeComp || useT3HeroSend) 16.dp else 18.dp,
+                                            tint = if (useT3HeroSend) palette.canvas else palette.onAccent,
                                         )
                                     }
                                 }

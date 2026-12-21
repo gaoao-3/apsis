@@ -22,6 +22,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.ui.platform.LocalConfiguration
@@ -507,21 +508,33 @@ internal fun MessageItem(
                             }
                         }
                         if (message.text.isNotBlank()) {
-                            // 自己发的话也允许选段复制，且内嵌链接直接可点；长按文字走系统工具栏，点一下气泡仍是戳一戳。
-                            val userLinkColor = if (isZenBubble) palette.accent else palette.userBubbleText
-                            val userAnnotatedText = remember(message.text, userLinkColor) {
-                                dev.keycode.app.ui.components.buildUserBubbleAnnotatedString(message.text, userLinkColor)
+                            // 自己发的话也允许选段复制，且内嵌链接直接可点；前置引用块收折为紧凑引用芯片。
+                            val parsedUserMsg = remember(message.text) {
+                                dev.keycode.app.ui.components.parseLeadingUserCitations(message.text)
                             }
-                            SelectionContainer {
-                                Text(
-                                    text = userAnnotatedText,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = fontSize,
-                                        lineHeight = (fontSize.value * 1.45f).sp,
-                                        fontWeight = if (isZenBubble) FontWeight.Medium else FontWeight.Normal,
-                                    ),
-                                    color = if (isZenBubble) palette.foreground else palette.userBubbleText,
+                            val userLinkColor = if (isZenBubble) palette.accent else palette.userBubbleText
+                            if (parsedUserMsg.citations.isNotEmpty()) {
+                                dev.keycode.app.ui.components.UserBubbleCitationsRow(
+                                    citations = parsedUserMsg.citations,
+                                    onBubbleTint = if (isZenBubble) palette.foreground else palette.userBubbleText,
+                                    isZenBubble = isZenBubble,
                                 )
+                            }
+                            if (parsedUserMsg.body.isNotBlank()) {
+                                val userAnnotatedText = remember(parsedUserMsg.body, userLinkColor) {
+                                    dev.keycode.app.ui.components.buildUserBubbleAnnotatedString(parsedUserMsg.body, userLinkColor)
+                                }
+                                SelectionContainer {
+                                    Text(
+                                        text = userAnnotatedText,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = fontSize,
+                                            lineHeight = (fontSize.value * 1.45f).sp,
+                                            fontWeight = if (isZenBubble) FontWeight.Medium else FontWeight.Normal,
+                                        ),
+                                        color = if (isZenBubble) palette.foreground else palette.userBubbleText,
+                                    )
+                                }
                             }
                         }
                         if (message.status != null) {
@@ -614,15 +627,16 @@ internal fun MessageItem(
         }
 
         "system" -> {
-            Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
+            val compactionNotice = remember(message.text) { parseCompactionSystemNotice(message.text) }
+            if (compactionNotice != null) {
+                CompactionSystemDivider(
+                    notice = compactionNotice,
+                    modifier = modifier,
+                )
+            } else {
+                SystemNoticeDivider(
                     text = message.text,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = modifier,
                 )
             }
         }
@@ -882,11 +896,11 @@ internal fun MessageItem(
                                     },
                                     modifier = Modifier.size(32.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.FormatQuote,
+                                    KcIcon(
+                                        resId = R.drawable.ic_t3_citation,
                                         contentDescription = "引用追问",
                                         tint = palette.mutedText,
-                                        modifier = Modifier.size(16.dp),
+                                        size = 15.dp,
                                     )
                                 }
                             }
@@ -1131,6 +1145,19 @@ internal fun AssistantTurnItem(
 
     val activeTurnPack = LocalActiveThemePack.current
 
+    // t3code AttemptFoldTimelineRow：被中途 Steering 插话截断的前半段尝试自动折叠成一行灰字
+    if (turn.isSupersededBySteer) {
+        SteerSupersededAttemptRow(
+            turn = turn,
+            toolDisplayMode = toolDisplayMode,
+            showThinking = showThinking,
+            onOpenSubagent = onOpenSubagent,
+            onOpenArtifact = onOpenArtifact,
+            modifier = modifier,
+        )
+        return
+    }
+
     Column(
         // 长按弹悬浮菜单；「部分选中」后才把正文变可选，别的时侯长按不会被选择抢走。
         modifier =
@@ -1214,21 +1241,40 @@ internal fun AssistantTurnItem(
                     }
                 } else {
                     val agyUsageReport = remember(displayAnswerText) { parseAgyUsageReport(displayAnswerText) }
-                    if (agyUsageReport != null) {
-                        AgyUsageMessageCard(
-                            report = agyUsageReport,
-                            rawMarkdown = displayAnswerText,
-                            wrapCode = codeBlockWrap,
-                            fontSize = fontSize,
-                            onRunCode = onRunCode,
-                        )
-                    } else {
-                        MarkdownView(
-                            text = displayAnswerText,
-                            wrapCode = codeBlockWrap,
-                            fontSize = fontSize,
-                            onRunCode = onRunCode,
-                        )
+                    val proposedPlan = remember(displayAnswerText, agyUsageReport) {
+                        if (agyUsageReport == null) {
+                            dev.keycode.app.ui.components.detectProposedPlan(displayAnswerText)
+                        } else {
+                            null
+                        }
+                    }
+                    when {
+                        agyUsageReport != null -> {
+                            AgyUsageMessageCard(
+                                report = agyUsageReport,
+                                rawMarkdown = displayAnswerText,
+                                wrapCode = codeBlockWrap,
+                                fontSize = fontSize,
+                                onRunCode = onRunCode,
+                            )
+                        }
+                        proposedPlan != null -> {
+                            dev.keycode.app.ui.components.ProposedPlanCard(
+                                plan = proposedPlan,
+                                wrapCode = codeBlockWrap,
+                                fontSize = fontSize,
+                                onRunCode = onRunCode,
+                                onInsertToInput = onInsertToInput,
+                            )
+                        }
+                        else -> {
+                            MarkdownView(
+                                text = displayAnswerText,
+                                wrapCode = codeBlockWrap,
+                                fontSize = fontSize,
+                                onRunCode = onRunCode,
+                            )
+                        }
                     }
                 }
             }
@@ -1453,11 +1499,11 @@ internal fun AssistantTurnItem(
                                 },
                                 modifier = Modifier.size(32.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.FormatQuote,
+                                KcIcon(
+                                    resId = R.drawable.ic_t3_citation,
                                     contentDescription = "引用追问",
                                     tint = palette.mutedText,
-                                    modifier = Modifier.size(16.dp),
+                                    size = 15.dp,
                                 )
                             }
                         }
@@ -1751,6 +1797,405 @@ internal fun StreamingCursor() {
             .clip(RoundedCornerShape(1.5.dp))
             .background(palette.accent),
     )
+}
+
+internal data class CompactionNotice(
+    val title: String,
+    val isAuto: Boolean,
+    val isError: Boolean,
+    val tokenDeltaLabel: String?,
+    val savedPercent: Int?,
+    val detailNote: String?,
+)
+
+/**
+ * 被中途 Steering 插话截断的前半段尝试折叠行（对齐 t3code AttemptFoldTimelineRow）：
+ * 默认收折为一行轻量灰字（含新 ic_t3_steer_cut 图标），点开可复盘完整执行轨迹。
+ */
+@Composable
+private fun SteerSupersededAttemptRow(
+    turn: ChatTimelineItem.AssistantTurn,
+    toolDisplayMode: ToolDisplayMode,
+    showThinking: Boolean,
+    onOpenSubagent: ((String) -> Unit)? = null,
+    onOpenArtifact: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val haptic = LocalHapticFeedback.current
+    var expanded by remember(turn.id) { mutableStateOf(false) }
+
+    val summaryLabel = remember(turn.totalToolCalls, turn.totalThinkingSteps) {
+        when {
+            turn.totalToolCalls > 0 -> "${turn.totalToolCalls} 次工具调用"
+            turn.totalThinkingSteps > 0 -> "已思考 ${turn.totalThinkingSteps} 步"
+            else -> "前置尝试"
+        }
+    }
+    val rowShape = RoundedCornerShape(10.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(rowShape)
+                .background(palette.cardAlt.copy(alpha = if (dark) 0.34f else 0.48f))
+                .border(0.65.dp, palette.separator.copy(alpha = 0.45f), rowShape)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    expanded = !expanded
+                }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (expanded) "收起已截断尝试" else "展开已截断尝试",
+                tint = palette.mutedText,
+                modifier = Modifier
+                    .size(14.dp)
+                    .graphicsLayer { rotationZ = if (expanded) 180f else -90f },
+            )
+            KcIcon(
+                resId = R.drawable.ic_t3_steer_cut,
+                size = 13.dp,
+                tint = palette.mutedText.copy(alpha = 0.88f),
+            )
+            Text(
+                text = summaryLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.foreground.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "· 已插话转向",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = palette.mutedText,
+                maxLines = 1,
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
+            exit = shrinkVertically(animationSpec = tween(130)) + fadeOut(tween(100)),
+        ) {
+            AssistantExecutionTree(
+                turn = turn,
+                toolDisplayMode = toolDisplayMode,
+                showThinking = showThinking,
+                onOpenSubagent = onOpenSubagent,
+                onOpenArtifact = onOpenArtifact,
+            )
+        }
+    }
+}
+
+private val COMPACTION_TOKEN_ARROW_REGEX = Regex(
+    """([0-9][0-9,]*)\s*(?:→|->)\s*([0-9][0-9,]*)\s*(?:tokens?)?""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun parseCompactionSystemNotice(rawText: String): CompactionNotice? {
+    val text = rawText.trim()
+    if (text.isEmpty()) return null
+    val isCompaction =
+        text.contains("上下文已自动压缩") ||
+            text.contains("上下文已压缩") ||
+            text.contains("自动压缩失败") ||
+            text.startsWith("Context compacted", ignoreCase = true)
+    if (!isCompaction) return null
+
+    val isError = text.contains("失败")
+    val isAuto = text.contains("自动压缩")
+    val title = when {
+        isError -> "上下文自动压缩失败"
+        isAuto -> "上下文已自动压缩"
+        else -> "上下文已压缩"
+    }
+
+    val arrowMatch = COMPACTION_TOKEN_ARROW_REGEX.find(text)
+    var tokenDeltaLabel: String? = null
+    var savedPercent: Int? = null
+    if (arrowMatch != null) {
+        val before = arrowMatch.groupValues[1].replace(",", "").toIntOrNull()
+        val after = arrowMatch.groupValues[2].replace(",", "").toIntOrNull()
+        if (before != null && after != null && before > 0) {
+            tokenDeltaLabel = "${dev.keycode.app.ui.components.formatTelemetryTokens(before)} → ${dev.keycode.app.ui.components.formatTelemetryTokens(after)}"
+            if (after < before) {
+                savedPercent = (((before - after).toDouble() / before.toDouble()) * 100.0).toInt().coerceIn(1, 99)
+            }
+        }
+    }
+
+    val colonNote = text.substringAfter('：', "").trim().ifBlank {
+        text.substringAfter(": ", "").trim()
+    }
+    val parenNote = Regex("""[（(]([^）)]+)[）)]""").find(text)?.groupValues?.getOrNull(1)?.trim()
+        ?.takeIf { !COMPACTION_TOKEN_ARROW_REGEX.containsMatchIn(it) }
+    val detailNote = colonNote.ifBlank { parenNote.orEmpty() }.takeIf { it.isNotBlank() }
+
+    return CompactionNotice(
+        title = title,
+        isAuto = isAuto,
+        isError = isError,
+        tokenDeltaLabel = tokenDeltaLabel,
+        savedPercent = savedPercent,
+        detailNote = detailNote,
+    )
+}
+
+@Composable
+internal fun LiveCompactionTimelineRow(
+    contextStats: dev.keycode.app.data.ContextStats?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.5f
+    val lineColor = palette.separator.copy(alpha = if (isDark) 0.50f else 0.65f)
+    val shimmerInf = rememberInfiniteTransition(label = "live-compaction-shimmer")
+    val shimmerPhase by shimmerInf.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "live-compaction-phase",
+    )
+    val usageSuffix = remember(contextStats) {
+        if (contextStats != null && contextStats.contextTokens > 0 && contextStats.contextWindow > 0) {
+            " · ${dev.keycode.app.ui.components.formatTelemetryTokens(contextStats.contextTokens)} / ${dev.keycode.app.ui.components.formatTelemetryTokens(contextStats.contextWindow)}"
+        } else {
+            ""
+        }
+    }
+    val textBrush = Brush.linearGradient(
+        colorStops = arrayOf(
+            (shimmerPhase - 0.24f).coerceIn(0f, 1f) to palette.mutedText,
+            shimmerPhase.coerceIn(0f, 1f) to palette.foreground.copy(alpha = 0.88f),
+            (shimmerPhase + 0.24f).coerceIn(0f, 1f) to palette.mutedText,
+        ),
+        start = Offset(0f, 0f),
+        end = Offset(520f, 0f),
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(0.6.dp)
+                .background(lineColor),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            KcIcon(
+                resId = R.drawable.ic_t3_compact,
+                size = 12.5.dp,
+                tint = palette.mutedText.copy(alpha = 0.85f),
+            )
+            Text(
+                text = "正在自动压缩上下文…$usageSuffix",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Normal,
+                    brush = textBrush,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(0.6.dp)
+                .background(lineColor),
+        )
+    }
+}
+
+@Composable
+private fun CompactionSystemDivider(
+    notice: CompactionNotice,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.5f
+    var expanded by remember(notice) { mutableStateOf(false) }
+    val lineColor = if (notice.isError) {
+        palette.danger.copy(alpha = 0.30f)
+    } else {
+        palette.separator.copy(alpha = if (isDark) 0.50f else 0.65f)
+    }
+    val textColor = if (notice.isError) palette.danger else palette.mutedText
+    val hasDetail = !notice.detailNote.isNullOrBlank()
+    val hasExpandableDetail = hasDetail && !notice.isError
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (hasExpandableDetail) Modifier.clickable { expanded = !expanded } else Modifier)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(0.6.dp)
+                    .background(lineColor),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (notice.isError) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = textColor.copy(alpha = 0.85f),
+                        modifier = Modifier.size(12.dp),
+                    )
+                } else {
+                    KcIcon(
+                        resId = R.drawable.ic_t3_compact,
+                        size = 12.5.dp,
+                        tint = textColor.copy(alpha = 0.85f),
+                    )
+                }
+                Text(
+                    text = notice.title,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = textColor,
+                    maxLines = 1,
+                )
+                if (!notice.tokenDeltaLabel.isNullOrBlank()) {
+                    val deltaText = if (notice.savedPercent != null) {
+                        "${notice.tokenDeltaLabel} (-${notice.savedPercent}%)"
+                    } else {
+                        notice.tokenDeltaLabel
+                    }
+                    Text(
+                        text = deltaText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        ),
+                        color = textColor.copy(alpha = 0.82f),
+                        maxLines = 1,
+                    )
+                }
+                if (notice.isError && hasDetail) {
+                    Text(
+                        text = "· ${notice.detailNote}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = textColor.copy(alpha = 0.80f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (hasExpandableDetail) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "收起摘要" else "展开摘要",
+                        tint = palette.mutedText.copy(alpha = 0.70f),
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(0.6.dp)
+                    .background(lineColor),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded && hasExpandableDetail,
+            enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
+            exit = shrinkVertically(animationSpec = tween(130)) + fadeOut(tween(100)),
+        ) {
+            Text(
+                text = notice.detailNote.orEmpty(),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                ),
+                color = palette.mutedText.copy(alpha = 0.85f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth(0.88f)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SystemNoticeDivider(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val isDark = palette.canvas.luminance() < 0.5f
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(0.6.dp)
+                .background(palette.separator.copy(alpha = if (isDark) 0.48f else 0.62f)),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = palette.mutedText,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(0.6.dp)
+                .background(palette.separator.copy(alpha = if (isDark) 0.48f else 0.62f)),
+        )
+    }
 }
 
 internal fun fmtTokenNum(num: Number): String {

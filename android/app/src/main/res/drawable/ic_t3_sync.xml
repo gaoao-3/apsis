@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <!-- 16px optical precision duotone: balanced twin reconnect arcs -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.14"
+        android:pathData="M8,4.8A3.2,3.2 0 1,1 8,11.2A3.2,3.2 0 1,1 8,4.8Z" />
+    <path
+        android:pathData="M12.8,6.8A5.0,5.0 0 0,0 4.3,4.5M4.2,2.6V4.8H6.4M3.2,9.2A5.0,5.0 0 0,0 11.7,11.5M11.8,13.4V11.2H9.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.45"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

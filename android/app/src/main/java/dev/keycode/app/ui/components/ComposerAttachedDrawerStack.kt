@@ -1,0 +1,637 @@
+package dev.keycode.app.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Queue
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import dev.keycode.app.R
+import dev.keycode.app.data.ConnectionState
+import dev.keycode.app.data.OfflineOutboxItem
+import dev.keycode.app.data.QueuedMessageItem
+import dev.keycode.app.ui.theme.LocalCodeFontFamily
+import dev.keycode.app.ui.theme.LocalKeyCodePalette
+import dev.keycode.app.ui.theme.MotionTokens
+
+/**
+ * 贴合抽屉的固定分组顺序（对齐 t3code ComposerBannerStack）：
+ * 环境/连接状态始终在上方，待发队列与交互审批/问答贴近输入框与拇指，动态增删时不互相乱跳。
+ */
+enum class ComposerDrawerGroup {
+    ENVIRONMENT,
+    ATTENTION,
+}
+
+enum class ComposerDrawerTone {
+    DEFAULT,
+    WARNING,
+    DANGER,
+}
+
+data class ComposerDrawerEntry(
+    val id: String,
+    val group: ComposerDrawerGroup,
+    val tone: ComposerDrawerTone = ComposerDrawerTone.DEFAULT,
+    val content: @Composable () -> Unit,
+)
+
+internal fun orderComposerDrawerEntries(
+    entries: List<ComposerDrawerEntry>,
+): List<ComposerDrawerEntry> {
+    if (entries.size <= 1) return entries
+    val env = entries.filter { it.group == ComposerDrawerGroup.ENVIRONMENT }
+    val attn = entries.filter { it.group == ComposerDrawerGroup.ATTENTION }
+    return env + attn
+}
+
+internal fun resolveComposerDrawerStackTone(
+    entries: List<ComposerDrawerEntry>,
+): ComposerDrawerTone {
+    if (entries.any { it.tone == ComposerDrawerTone.DANGER }) return ComposerDrawerTone.DANGER
+    if (entries.any { it.tone == ComposerDrawerTone.WARNING }) return ComposerDrawerTone.WARNING
+    return ComposerDrawerTone.DEFAULT
+}
+
+/**
+ * t3code 风格贴合式顶部抽屉宿主：
+ * 抽屉底缘向下自然延伸 [tuckOverlapDp] 藏进下方悬浮输入框圆角之后，输入框位于上层（zIndex = 1f），
+ * 抽屉内容区预留等高底部内边距，确保交互触控零遮挡且视觉上从输入框顶边一体生长出来。
+ */
+@Composable
+internal fun ComposerAttachedSurfaceHost(
+    hasAttachedTop: Boolean,
+    tuckOverlapDp: Dp = 14.dp,
+    attachedTop: @Composable () -> Unit,
+    composerBody: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!hasAttachedTop) {
+        composerBody()
+        return
+    }
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            Box(modifier = Modifier.zIndex(0f)) {
+                attachedTop()
+            }
+            Box(modifier = Modifier.zIndex(1f)) {
+                composerBody()
+            }
+        },
+    ) { measurables, constraints ->
+        val topMeasurable = measurables[0]
+        val bodyMeasurable = measurables[1]
+        val loose = constraints.copy(minHeight = 0)
+        val topPlaceable = topMeasurable.measure(loose)
+        val bodyPlaceable = bodyMeasurable.measure(loose)
+        val overlapPx = if (topPlaceable.height > 0) {
+            tuckOverlapDp.roundToPx().coerceAtMost(topPlaceable.height)
+        } else {
+            0
+        }
+        val totalHeight = (topPlaceable.height + bodyPlaceable.height - overlapPx).coerceAtLeast(bodyPlaceable.height)
+        val totalWidth = maxOf(topPlaceable.width, bodyPlaceable.width)
+        layout(totalWidth, totalHeight) {
+            topPlaceable.placeRelative(0, 0)
+            bodyPlaceable.placeRelative(0, (topPlaceable.height - overlapPx).coerceAtLeast(0))
+        }
+    }
+}
+
+/**
+ * 统一的贴合式顶部抽屉栈容器：
+ * 相比输入框左右内缩 [horizontalInset]，顶部 16dp 圆角、底部平直藏入输入框圆角后，
+ * 多条通知在同一个表面内由 0.65dp 细线共边分隔，不再各自悬浮。
+ */
+@Composable
+fun ComposerAttachedDrawerStack(
+    entries: List<ComposerDrawerEntry>,
+    horizontalInset: Dp = 10.dp,
+    tuckOverlapDp: Dp = 14.dp,
+    modifier: Modifier = Modifier,
+) {
+    val ordered = remember(entries) { orderComposerDrawerEntries(entries) }
+    if (ordered.isEmpty()) return
+
+    val palette = LocalKeyCodePalette.current
+    val dark = palette.canvas.luminance() < 0.18f
+    val tone = remember(ordered) { resolveComposerDrawerStackTone(ordered) }
+    val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+
+    val baseSurface = if (dark) {
+        palette.card.copy(alpha = 0.94f)
+    } else {
+        palette.card.copy(alpha = 0.96f)
+    }
+    val tintColor = when (tone) {
+        ComposerDrawerTone.DANGER -> palette.danger.copy(alpha = if (dark) 0.09f else 0.06f)
+        ComposerDrawerTone.WARNING -> palette.warning.copy(alpha = if (dark) 0.08f else 0.06f)
+        ComposerDrawerTone.DEFAULT -> Color.Transparent
+    }
+    val outlineColor = when (tone) {
+        ComposerDrawerTone.DANGER -> palette.danger.copy(alpha = if (dark) 0.34f else 0.28f)
+        ComposerDrawerTone.WARNING -> palette.warning.copy(alpha = if (dark) 0.30f else 0.26f)
+        ComposerDrawerTone.DEFAULT -> palette.separator.copy(alpha = if (dark) 0.42f else 0.52f)
+    }
+    val dividerColor = palette.separator.copy(alpha = if (dark) 0.38f else 0.46f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalInset)
+            .clip(shape)
+            .background(baseSurface)
+            .then(
+                if (tintColor.alpha > 0f) {
+                    Modifier.background(
+                        Brush.verticalGradient(listOf(tintColor, tintColor.copy(alpha = tintColor.alpha * 0.4f))),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .border(0.75.dp, outlineColor, shape)
+            .animateContentSize(animationSpec = MotionTokens.ExpandSpring),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = tuckOverlapDp),
+        ) {
+            ordered.forEachIndexed { idx, entry ->
+                if (idx > 0) {
+                    HorizontalDivider(
+                        thickness = 0.65.dp,
+                        color = dividerColor,
+                    )
+                }
+                entry.content()
+            }
+        }
+    }
+}
+
+/**
+ * 贴合抽屉内的精简连接状态行（环境组）：单行轻提示，断线时右侧直接提供「重试」入口。
+ */
+@Composable
+fun ConnectionStatusDrawerRow(
+    connectionState: ConnectionState,
+    connectionError: String?,
+    onRetry: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val isConnecting = connectionState == ConnectionState.CONNECTING
+    val contentColor = if (isConnecting) palette.secondaryText else palette.danger
+    val rotationState = if (isConnecting) {
+        val infiniteTransition = rememberInfiniteTransition(label = "drawer-reconnect-spin")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1100, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "drawer-reconnect-rot",
+        )
+    } else {
+        null
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 32.dp)
+            .clickable(enabled = !isConnecting, onClick = onRetry)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(14.dp)
+                .graphicsLayer { rotationZ = rotationState?.value ?: 0f },
+            contentAlignment = Alignment.Center,
+        ) {
+            KcIcon(
+                resId = if (isConnecting) R.drawable.ic_t3_sync else R.drawable.ic_t3_offline,
+                size = 14.dp,
+                tint = contentColor,
+            )
+        }
+        Text(
+            text = if (isConnecting) {
+                "正在重连宿主机…"
+            } else {
+                connectionError?.takeIf { it.isNotBlank() } ?: "与宿主机连接已断开"
+            },
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (!isConnecting) {
+            Text(
+                text = "重试",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = palette.foreground,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 贴合抽屉内的离线暂存行（环境组）：零外框卡片，可折叠展开查看并逐条清理。
+ */
+@Composable
+fun OfflineOutboxDrawerRow(
+    items: List<OfflineOutboxItem>,
+    isConnected: Boolean,
+    onRetryAll: () -> Unit,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    var expanded by remember { mutableStateOf(false) }
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "outbox-drawer-chev",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    expanded = !expanded
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            KcIcon(
+                resId = R.drawable.ic_t3_offline,
+                size = 14.dp,
+                tint = palette.warning,
+            )
+            Text(
+                text = if (isConnected) "待补发 · ${items.size} 条" else "离线暂存 · ${items.size} 条",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "立即补发",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRetryAll()
+                    }
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+            Text(
+                text = "清空",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = palette.mutedText,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClear()
+                    }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "收起" else "展开",
+                tint = palette.mutedText,
+                modifier = Modifier
+                    .size(15.dp)
+                    .graphicsLayer { rotationZ = chevronRot },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
+            exit = shrinkVertically(animationSpec = tween(130)) + fadeOut(tween(100)),
+        ) {
+            Column(
+                modifier = Modifier.padding(start = 21.dp, top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                items.take(4).forEach { item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = item.text,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            color = palette.secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "移除",
+                            tint = palette.mutedText,
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clip(CircleShape)
+                                .clickable { onRemove(item.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 贴合抽屉内的待发消息队列行（交互组）：极简灰字头 + 单行队列预览，支持一键插队或移除。
+ */
+@Composable
+fun QueuedMessagesDrawerRow(
+    items: List<QueuedMessageItem>,
+    onSendNow: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClearAll: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val mono = LocalCodeFontFamily.current
+    var expanded by remember { mutableStateOf(true) }
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = MotionTokens.MicroSpring,
+        label = "queue-drawer-chev",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    expanded = !expanded
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            KcIcon(
+                resId = R.drawable.ic_t3_queue,
+                size = 14.dp,
+                tint = palette.mutedText,
+            )
+            Text(
+                text = "待发队列 · ${items.size}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = palette.secondaryText,
+                maxLines = 1,
+            )
+            if (!expanded && items.isNotEmpty()) {
+                Text(
+                    text = "· ${summarizeQueuePreview(items.first().text, items.first().attachmentIds.size)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Box(modifier = Modifier.weight(1f))
+            }
+            Text(
+                text = "清空",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = palette.mutedText,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClearAll()
+                    }
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "收起" else "展开",
+                tint = palette.mutedText,
+                modifier = Modifier
+                    .size(15.dp)
+                    .graphicsLayer { rotationZ = chevronRot },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(160)) + fadeIn(tween(130)),
+            exit = shrinkVertically(animationSpec = tween(130)) + fadeOut(tween(100)),
+        ) {
+            Column(
+                modifier = Modifier.padding(start = 20.dp, top = 1.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items.forEachIndexed { idx, item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${idx + 1}.",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontFamily = mono,
+                            ),
+                            color = palette.mutedText,
+                        )
+                        Text(
+                            text = summarizeQueuePreview(item.text, item.attachmentIds.size),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            color = palette.foreground.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = "立即插队发送",
+                            tint = palette.secondaryText,
+                            modifier = Modifier
+                                .springPress(0.88f)
+                                .size(17.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSendNow(item.id)
+                                }
+                                .padding(1.dp),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "移除",
+                            tint = palette.mutedText,
+                            modifier = Modifier
+                                .springPress(0.88f)
+                                .size(17.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRemove(item.id)
+                                }
+                                .padding(1.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 可撤销 `/clear` 新上下文武装行（对齐 t3code ComposerFreshSession）：
+ * 防止手滑直接清空历史，下一条消息发送前自动清理，也可点右侧 `×` 立即撤销。
+ */
+@Composable
+fun FreshSessionArmedDrawerRow(
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 32.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        KcIcon(
+            resId = R.drawable.ic_t3_compact,
+            size = 14.dp,
+            tint = palette.accent,
+        )
+        Text(
+            text = "下一条消息将开启新上下文（不携带历史）",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = palette.foreground.copy(alpha = 0.88f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onDismiss()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "保留当前上下文",
+                tint = palette.mutedText,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}

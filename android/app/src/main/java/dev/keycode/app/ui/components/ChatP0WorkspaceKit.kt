@@ -118,6 +118,8 @@ data class TurnChangedFile(
     val relativePath: String,
     val displayName: String,
     val kind: String, // "EDIT" | "NEW"
+    val additions: Int = 0,
+    val deletions: Int = 0,
 )
 
 private val HASH_LINE_RANGE_RE = Regex("^L?(\\d+)(?:C\\d+)?(?:-L?(\\d+)(?:C\\d+)?)?$", RegexOption.IGNORE_CASE)
@@ -283,10 +285,13 @@ internal fun extractTurnChangedFiles(
         val isNew = toolName in FILE_NEW_TOOL_NAMES && !byPath.containsKey(rel)
         val existing = byPath[rel]
         val kind = if (existing?.kind == "NEW" || isNew) "NEW" else "EDIT"
+        val (addDelta, delDelta) = extractToolDiffStats(tc.resultText)
         byPath[rel] = TurnChangedFile(
             relativePath = rel,
             displayName = rel.substringAfterLast('/'),
             kind = kind,
+            additions = (existing?.additions ?: 0) + addDelta,
+            deletions = (existing?.deletions ?: 0) + delDelta,
         )
     }
     return byPath.values.toList()
@@ -345,213 +350,13 @@ internal fun TurnChangedFilesStrip(
     onOpenCheckpoints: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    if (files.isEmpty()) return
-    val palette = LocalKeyCodePalette.current
-    val haptic = LocalHapticFeedback.current
-    val monoFont = LocalCodeFontFamily.current
-    var expanded by remember(files) { mutableStateOf(files.size <= 3) }
-    val chevronRotationState = animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = MotionTokens.MicroSpring,
-        label = "changed-files-chevron",
+    ChangedFilesTreeCard(
+        files = files,
+        onOpenFile = onOpenFile,
+        onOpenGitDiff = onOpenGitDiff,
+        onOpenCheckpoints = onOpenCheckpoints,
+        modifier = modifier,
     )
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(palette.cardAlt.copy(alpha = 0.72f))
-            .border(0.75.dp, palette.border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    expanded = !expanded
-                },
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                KcIcon(resId = R.drawable.ic_kc_file_code, size = 14.dp, tint = palette.success)
-                Text(
-                    text = "本轮变更 ${files.size} 个文件",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = monoFont,
-                    ),
-                    color = palette.foreground,
-                    maxLines = 1,
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    tint = palette.mutedText,
-                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = chevronRotationState.value },
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (onOpenCheckpoints != null) {
-                    Row(
-                        modifier = Modifier
-                            .springPress(0.94f)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(palette.card)
-                            .border(
-                                0.5.dp,
-                                palette.border,
-                                RoundedCornerShape(99.dp),
-                            )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenCheckpoints()
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "快照",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp,
-                            ),
-                            color = palette.secondaryText,
-                        )
-                    }
-                }
-                if (onOpenGitDiff != null) {
-                    Row(
-                        modifier = Modifier
-                            .springPress(0.94f)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(palette.accentSoft)
-                            .border(
-                                0.5.dp,
-                                palette.accent.copy(alpha = 0.35f),
-                                RoundedCornerShape(99.dp),
-                            )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenGitDiff()
-                            }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Difference,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            text = "审查 Diff ›",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = monoFont,
-                                fontSize = 10.5.sp,
-                            ),
-                            color = palette.accent,
-                        )
-                    }
-            }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(animationSpec = MotionTokens.AnimeCardSpring) + fadeIn(MotionTokens.FadeTween),
-            exit = shrinkVertically(animationSpec = MotionTokens.SheetCollapseSpring) + fadeOut(MotionTokens.ExitFadeTween),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                files.forEach { file ->
-                    val isNew = file.kind == "NEW"
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.card.copy(alpha = 0.72f))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenFile(HostFileLinkTarget(file.relativePath))
-                            }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(
-                                text = file.kind,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = monoFont,
-                                    fontSize = 9.5.sp,
-                                ),
-                                color = if (isNew) palette.success else palette.warning,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background((if (isNew) palette.success else palette.warning).copy(alpha = 0.16f))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                            )
-                            val parentDir = file.relativePath.substringBeforeLast('/', "")
-                            val compactParent = if (parentDir.length > 26) {
-                                "…/" + parentDir.split('/').takeLast(2).joinToString("/")
-                            } else {
-                                parentDir
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(1.dp),
-                            ) {
-                                Text(
-                                    text = file.displayName,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = monoFont,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = palette.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (compactParent.isNotEmpty()) {
-                                    Text(
-                                        text = compactParent,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = monoFont,
-                                            fontSize = 9.5.sp,
-                                        ),
-                                        color = palette.mutedText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            text = "预览 ›",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont, fontSize = 10.sp),
-                            color = palette.mutedText,
-                            modifier = Modifier.padding(start = 6.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -1166,7 +971,7 @@ internal fun AssistantQuotePickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Icon(Icons.Rounded.FormatQuote, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                KcIcon(resId = R.drawable.ic_t3_citation, tint = palette.accent, size = 16.dp)
                 Text(
                     text = "点选要引用的段落并追问",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
@@ -1224,7 +1029,7 @@ internal fun AssistantQuotePickerSheet(
                         .clip(RoundedCornerShape(10.dp))
                         .background(palette.accent)
                         .clickable(enabled = selectedText.isNotBlank()) {
-                            onConfirmQuote(formatCitedFollowUp(selectedText))
+                            onConfirmQuote(selectedText.trim())
                             onDismiss()
                         }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1240,7 +1045,7 @@ internal fun AssistantQuotePickerSheet(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = "插入引用并追问",
+                            text = "添加引用芯片",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = monoFont,

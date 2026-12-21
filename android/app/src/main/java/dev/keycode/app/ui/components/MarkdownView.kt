@@ -85,6 +85,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -2282,45 +2283,53 @@ private fun CodeFenceBox(
             lineHeight = 19.sp,
         )
 
+    val dark = palette.canvas.luminance() < 0.18f
+    val codeCardShape = RoundedCornerShape(11.dp)
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(palette.codeBackground)
-                .border(0.75.dp, palette.border, shape),
+                .clip(codeCardShape)
+                .background(if (dark) palette.codeBackground.copy(alpha = 0.86f) else palette.codeBackground)
+                .then(
+                    if (dark) {
+                        Modifier
+                    } else {
+                        Modifier.border(0.6.dp, palette.separator.copy(alpha = 0.55f), codeCardShape)
+                    },
+                ),
     ) {
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .background(palette.cardAlt.copy(alpha = 0.78f))
-                    .padding(start = 11.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 11.dp, end = 6.dp, top = 5.dp, bottom = 1.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 KcIcon(
                     resId = if (isShellCmd) R.drawable.ic_tree_terminal else R.drawable.ic_tree_file_read,
-                    size = 13.5.dp,
-                    tint = palette.mutedText,
+                    size = 12.5.dp,
+                    tint = palette.mutedText.copy(alpha = 0.80f),
                 )
                 Text(
-                    text = lang.ifEmpty { "代码" }.uppercase(),
+                    text = lang.ifEmpty { "code" }.lowercase(),
                     style =
                         MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
                             fontFamily = LocalCodeFontFamily.current,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                         ),
-                    color = palette.secondaryText,
+                    color = palette.mutedText,
                 )
                 Text(
                     text = "· $lineCount 行",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mutedText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = palette.mutedText.copy(alpha = 0.72f),
                 )
             }
             Row(

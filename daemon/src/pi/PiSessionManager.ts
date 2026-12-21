@@ -38,6 +38,7 @@ import {
   parsePiSessionStats,
   resolveContextWindow,
   resolveModelRef,
+  sanitizePiOneShotError,
   suggestModels,
   withPiBuiltinSlashCommands,
 } from "./modelCatalog.ts";
@@ -896,13 +897,36 @@ export class PiSessionManager {
     managed.lastActivityAt = Date.now();
     await managed.proc.call("new_session", {}, 15_000);
     const state = (await managed.proc.call<Record<string, unknown>>("get_state", {}, 10_000)) ?? {};
+    managed.activeTurn = null;
+    managed.nativeCompacting = false;
+    managed.heldPrompts.length = 0;
+    this.clearPendingRequestTimers(managed);
+    if (managed.streamFlushTimer) {
+      clearTimeout(managed.streamFlushTimer);
+      managed.streamFlushTimer = null;
+    }
     this.db.clearMessages(threadId);
     this.db.clearPendingRequestsForThread(threadId);
+    this.db.clearContextStats(threadId);
+    const resetStats = this.db.getContextStats(threadId);
     this.db.updateThread(threadId, {
       piSessionFile: typeof state.sessionFile === "string" ? state.sessionFile : null,
       status: "idle",
+      isCompacting: false,
       lastError: null,
       latestAssistantPreview: null,
+    });
+    this.bus.broadcastThread(threadId, {
+      type: "stream.delta",
+      payload: { threadId, liveStream: null },
+    });
+    this.bus.broadcastThread(threadId, {
+      type: "ui.request",
+      payload: { threadId, request: null },
+    });
+    this.bus.broadcastThread(threadId, {
+      type: "context.updated",
+      payload: { threadId, contextStats: resetStats },
     });
     this.bus.broadcastThread(threadId, {
       type: "thread.reset",
@@ -1087,8 +1111,11 @@ export class PiSessionManager {
         if (type === "message_end") {
           const msg = (ev.message as Record<string, unknown> | undefined) ?? {};
           if (msg.role === "assistant") {
-            if (msg.stopReason === "error" && typeof msg.errorMessage === "string" && msg.errorMessage) {
-              streamError = msg.errorMessage;
+            // 对齐 t3code：错误原文可能回显凭据，只保留 HTTP 状态码；后续重试成功则清除旧错误
+            if (msg.stopReason === "error") {
+              streamError = sanitizePiOneShotError(msg.errorMessage);
+            } else {
+              streamError = null;
             }
             if (Array.isArray(msg.content)) {
               const parts: string[] = [];
@@ -1105,7 +1132,8 @@ export class PiSessionManager {
           }
           return;
         }
-        if (type === "agent_end" || type === "agent_settled") {
+        // 等到 agent_settled 而非 agent_end，避免自动重试途中提前结束
+        if (type === "agent_settled") {
           finishOk();
         }
       });
@@ -1113,6 +1141,10 @@ export class PiSessionManager {
     settled.catch(() => {});
 
     try {
+      // 后台起标题强制禁用工具，防止误改工作区（保留扩展以兼容 OAuth/扩展模型）
+      const oneShotArgs = runtime.extraArgs.some((a) => a === "--no-tools" || a === "-nt")
+        ? runtime.extraArgs
+        : [...runtime.extraArgs, "--no-tools"];
       proc.start({
         piBin: runtime.binPath,
         cwd: os.tmpdir(),
@@ -1121,7 +1153,7 @@ export class PiSessionManager {
         modelId,
         thinkingLevel: "off",
         systemPromptAppend: input.systemPrompt ?? null,
-        extraArgs: runtime.extraArgs,
+        extraArgs: oneShotArgs,
         env: runtime.env,
       });
       await proc.call("prompt", { message: input.userPrompt }, timeoutMs);

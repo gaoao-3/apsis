@@ -197,6 +197,17 @@ export function parsePiSessionStats(stats: unknown): PiSessionStatsSnapshot | nu
 }
 
 /**
+ * 脱敏一次性后台 Pi 请求的错误信息（对齐 t3code textGeneration.ts）：
+ * Pi 的 `errorMessage` 可能是模型提供商原始响应体，可能回显 API Key / 凭据，
+ * 因此只保留开头的 HTTP 状态码（4xx/5xx），绝不透出原文。
+ */
+export function sanitizePiOneShotError(errorMessage: unknown): string {
+  const raw = typeof errorMessage === "string" ? errorMessage.trim() : "";
+  const status = raw.match(/^([45]\d\d)\b/)?.[1];
+  return status ? `Pi 标题生成失败（HTTP ${status}）` : "Pi 标题生成失败：模型服务返回错误";
+}
+
+/**
  * 从模型目录里解析上下文窗口。
  *
  * 匹配顺序：provider + id 精确 → 仅 id → 后缀（provider 可能给 id 加前缀）→ 名称。

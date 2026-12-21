@@ -3,7 +3,11 @@ import test from "node:test";
 
 import { PiByteLineFramer } from "./PiRpcProcess.ts";
 import { calibrateStreamSnapshot } from "./handlers/streaming.ts";
-import { parsePiCompactCommand, withPiBuiltinSlashCommands } from "./modelCatalog.ts";
+import {
+  parsePiCompactCommand,
+  sanitizePiOneShotError,
+  withPiBuiltinSlashCommands,
+} from "./modelCatalog.ts";
 import {
   formatPiAutoRetryEndNotice,
   formatPiAutoRetryStartNotice,
@@ -164,4 +168,20 @@ test("normalizePiUiOptions and parsePiUiTimeoutMs handle Pi ask payloads safely"
   assert.equal(parsePiUiTimeoutMs(0), null);
   assert.equal(parsePiUiTimeoutMs(-100), 0);
   assert.equal(parsePiUiTimeoutMs(30_000.8), 30_000);
+});
+
+test("sanitizePiOneShotError redacts raw provider error bodies and keeps HTTP status", () => {
+  assert.equal(
+    sanitizePiOneShotError("401 Unauthorized: invalid key sk-secret-123456"),
+    "Pi 标题生成失败（HTTP 401）",
+  );
+  assert.equal(
+    sanitizePiOneShotError("503 Service Unavailable"),
+    "Pi 标题生成失败（HTTP 503）",
+  );
+  assert.equal(
+    sanitizePiOneShotError("Authorization Bearer secret-token failed"),
+    "Pi 标题生成失败：模型服务返回错误",
+  );
+  assert.equal(sanitizePiOneShotError(null), "Pi 标题生成失败：模型服务返回错误");
 });

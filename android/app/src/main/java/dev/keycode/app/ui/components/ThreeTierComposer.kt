@@ -2539,7 +2539,22 @@ private fun ComposerTopTelemetryHeader(
                         val minFrac = listOfNotNull(b5h?.remainingFraction, bWk?.remainingFraction).minOrNull()
                             ?: activeGroup.buckets.minOfOrNull { it.remainingFraction }
                             ?: 1.0
-                        val dotColor = quotaLevelColor(minFrac, palette)
+                        val dotColor = if (bareStrip && minFrac > 0.30) {
+                            palette.mutedText.copy(alpha = 0.65f)
+                        } else {
+                            quotaLevelColor(minFrac, palette)
+                        }
+                        val stripQuotaColor: (Double) -> Color = { frac ->
+                            if (bareStrip) {
+                                when {
+                                    frac <= 0.15 -> palette.danger.copy(alpha = 0.88f)
+                                    frac <= 0.30 -> palette.warning.copy(alpha = 0.90f)
+                                    else -> fgPrimary
+                                }
+                            } else {
+                                quotaLevelColor(frac, palette)
+                            }
+                        }
                         val groupLabel = formatShortQuotaGroupName(activeGroup.displayName)
                         val bottleneckBucket =
                             listOfNotNull(b5h, bWk)
@@ -2552,7 +2567,7 @@ private fun ComposerTopTelemetryHeader(
                             withStyle(
                                 SpanStyle(
                                     color = fgPrimary,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = if (bareStrip) FontWeight.Medium else FontWeight.Bold,
                                 ),
                             ) {
                                 append(groupLabel)
@@ -2563,8 +2578,8 @@ private fun ComposerTopTelemetryHeader(
                                 }
                                 withStyle(
                                     SpanStyle(
-                                        color = quotaLevelColor(b5h.remainingFraction, palette),
-                                        fontWeight = FontWeight.Bold,
+                                        color = stripQuotaColor(b5h.remainingFraction),
+                                        fontWeight = if (bareStrip) FontWeight.Medium else FontWeight.Bold,
                                         fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                     ),
                                 ) {
@@ -2575,8 +2590,8 @@ private fun ComposerTopTelemetryHeader(
                                 }
                                 withStyle(
                                     SpanStyle(
-                                        color = quotaLevelColor(bWk.remainingFraction, palette),
-                                        fontWeight = FontWeight.Bold,
+                                        color = stripQuotaColor(bWk.remainingFraction),
+                                        fontWeight = if (bareStrip) FontWeight.Medium else FontWeight.Bold,
                                         fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                     ),
                                 ) {
@@ -2588,8 +2603,8 @@ private fun ComposerTopTelemetryHeader(
                                     withStyle(SpanStyle(color = fgMuted)) { append(" · ") }
                                     withStyle(
                                         SpanStyle(
-                                            color = quotaLevelColor(single.remainingFraction, palette),
-                                            fontWeight = FontWeight.Bold,
+                                            color = stripQuotaColor(single.remainingFraction),
+                                            fontWeight = if (bareStrip) FontWeight.Medium else FontWeight.Bold,
                                             fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                                         ),
                                     ) {

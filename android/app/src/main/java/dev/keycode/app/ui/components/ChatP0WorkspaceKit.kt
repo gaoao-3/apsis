@@ -285,7 +285,11 @@ internal fun extractTurnChangedFiles(
         val isNew = toolName in FILE_NEW_TOOL_NAMES && !byPath.containsKey(rel)
         val existing = byPath[rel]
         val kind = if (existing?.kind == "NEW" || isNew) "NEW" else "EDIT"
-        val (addDelta, delDelta) = extractToolDiffStats(tc.resultText)
+        val (addDelta, delDelta) = extractToolDiffStats(
+            resultText = tc.resultText,
+            argsJson = tc.argsJson,
+            isNewFile = isNew,
+        )
         byPath[rel] = TurnChangedFile(
             relativePath = rel,
             displayName = rel.substringAfterLast('/'),

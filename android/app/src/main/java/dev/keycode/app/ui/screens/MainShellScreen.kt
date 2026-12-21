@@ -3687,6 +3687,13 @@ private fun GeminiWelcomeCanvas(
                             shape = homeTopBarCapsuleShape,
                             modifier = Modifier.matchParentSize(),
                         )
+                        // 首页顶栏去重（模型与工作区已收归底部输入框）：居中精简为主机/品牌名 + 渠道与延迟
+                        val topHostTitle = hostLabel.ifBlank { activeHomePack?.effectiveDrawerBrand ?: "Apsis" }
+                        val topSubParts = buildList {
+                            if (welcomeChannel != null) add(welcomeChannel)
+                            if (heroWtLabel != null) add("WT:$heroWtLabel")
+                            if (latencyMs != null) add("${latencyMs}ms")
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -3698,14 +3705,8 @@ private fun GeminiWelcomeCanvas(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                ProviderBrandIcon(
-                                    provider = defaultProvider,
-                                    modelId = defaultModelId,
-                                    engine = defaultChannel?.driver,
-                                    size = 15.dp,
-                                )
                                 Text(
-                                    text = defaultModelLabel,
+                                    text = topHostTitle,
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.5.sp,
@@ -3720,104 +3721,21 @@ private fun GeminiWelcomeCanvas(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "配置新会话模型与渠道",
                                     tint = palette.mutedText,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
-                            if (hasWelcomeSubline) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    if (welcomeProject != null) {
-                                        Text(
-                                            text = welcomeProject,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 10.5.sp,
-                                                lineHeight = 12.5.sp,
-                                            ),
-                                            color = palette.mutedText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (heroWtLabel != null) {
-                                        if (welcomeProject != null) {
-                                            Text(
-                                                text = "·",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = palette.mutedText.copy(alpha = 0.7f),
-                                            )
-                                        }
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f, fill = false)
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(palette.accentSoft)
-                                                .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AccountTree,
-                                                contentDescription = null,
-                                                tint = palette.accent,
-                                                modifier = Modifier.size(9.5.dp),
-                                            )
-                                            Text(
-                                                text = heroWtLabel,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                                    fontSize = 9.5.sp,
-                                                    lineHeight = 11.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                ),
-                                                color = palette.accent,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                        }
-                                    }
-                                    if (welcomeChannel != null) {
-                                        if (welcomeProject != null || heroWtLabel != null) {
-                                            Text(
-                                                text = "·",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = palette.mutedText.copy(alpha = 0.7f),
-                                            )
-                                        }
-                                        Text(
-                                            text = welcomeChannel,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 10.sp,
-                                                lineHeight = 12.5.sp,
-                                            ),
-                                            color = palette.mutedText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                    }
-                                    if (latencyMs != null) {
-                                        if (welcomeProject != null || heroWtLabel != null || welcomeChannel != null) {
-                                            Text(
-                                                text = "·",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = palette.mutedText.copy(alpha = 0.7f),
-                                            )
-                                        }
-                                        Text(
-                                            text = "${latencyMs}ms",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                                fontSize = 10.sp,
-                                                lineHeight = 12.5.sp,
-                                            ),
-                                            color = palette.mutedText,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
+                            if (topSubParts.isNotEmpty()) {
+                                Text(
+                                    text = topSubParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.5.sp,
+                                    ),
+                                    color = palette.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }

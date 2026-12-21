@@ -111,6 +111,7 @@ private val ORCHESTRATOR_MODEL_LABELS: Map<String, String> =
         "gemini-4-neon" to "Gemini Neon",
         "gemini-4-carbon" to "Gemini Carbon",
         "gemini-helium" to "Gemini Helium",
+        "gemini-4-helium" to "Gemini Helium",
         "gemini-4-hydrogen" to "Gemini Hydrogen",
         "gemini-4-argon" to "Gemini Argon",
         "claude-opus-5-5" to "Claude Opus 5.5",
@@ -145,6 +146,7 @@ internal fun supportedOrchestratorEfforts(baseModel: String): List<String> {
     return when {
         norm.startsWith("gemini-4-neon") ||
             norm.startsWith("gemini-helium") ||
+            norm.startsWith("gemini-4-helium") ||
             norm.startsWith("gemini-4-hydrogen") -> listOf("low", "medium", "high", "xhigh")
         norm.startsWith("claude-opus-5") ||
             norm.startsWith("claude-sonnet-5") -> listOf("low", "medium", "high", "max")

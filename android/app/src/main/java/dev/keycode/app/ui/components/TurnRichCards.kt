@@ -192,14 +192,71 @@ private fun flattenTreeRows(
 }
 
 private val EDIT_RESULT_DIFF_STAT_RE = Regex("""\(\+(\d+)\s*/\s*-(\d+)\s*lines?\)""", RegexOption.IGNORE_CASE)
+private val JSON_CONTENT_FIELD_RE = Regex(""""(?:Content|content|new_string|Replacement)"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+private val JSON_TARGET_FIELD_RE = Regex(""""(?:Target|old_string)"\s*:\s*"((?:[^"\\]|\\.)*)"""")
 
-/** 从工具执行结果提取 `(+N/-M lines)` 增删行数。 */
-internal fun extractToolDiffStats(resultText: String?): Pair<Int, Int> {
-    if (resultText.isNullOrBlank()) return 0 to 0
-    val m = EDIT_RESULT_DIFF_STAT_RE.find(resultText) ?: return 0 to 0
-    val add = m.groupValues[1].toIntOrNull() ?: 0
-    val del = m.groupValues[2].toIntOrNull() ?: 0
-    return add to del
+private fun countEscapedJsonLines(rawEscaped: String): Int {
+    if (rawEscaped.isEmpty()) return 0
+    var lines = 1
+    var i = 0
+    while (i < rawEscaped.length) {
+        val ch = rawEscaped[i]
+        if (ch == '\\' && i + 1 < rawEscaped.length) {
+            if (rawEscaped[i + 1] == 'n') lines++
+            i += 2
+        } else {
+            if (ch == '\n') lines++
+            i++
+        }
+    }
+    return lines
+}
+
+/**
+ * 从工具结果或参数提取增删行数：
+ * 1) 优先读取标准 `(+N/-M lines)`；
+ * 2) 其次统计 unified diff (`@@ ... @@` 后的 `+`/`-` 行)；
+ * 3) 最后对 `write_file` / `edit_file` 从 `argsJson` 的 `Content` / `Target` / `Replacement` 做保守行数估算。
+ */
+internal fun extractToolDiffStats(
+    resultText: String?,
+    argsJson: String? = null,
+    isNewFile: Boolean = false,
+): Pair<Int, Int> {
+    if (!resultText.isNullOrBlank()) {
+        val m = EDIT_RESULT_DIFF_STAT_RE.find(resultText)
+        if (m != null) {
+            val add = m.groupValues[1].toIntOrNull() ?: 0
+            val del = m.groupValues[2].toIntOrNull() ?: 0
+            if (add > 0 || del > 0) return add to del
+        }
+        if (resultText.contains("@@ ") || resultText.contains("\n+++ ")) {
+            var adds = 0
+            var dels = 0
+            for (line in resultText.lineSequence()) {
+                when {
+                    line.startsWith("+") && !line.startsWith("+++") -> adds++
+                    line.startsWith("-") && !line.startsWith("---") -> dels++
+                }
+            }
+            if (adds > 0 || dels > 0) return adds to dels
+        }
+    }
+    if (!argsJson.isNullOrBlank()) {
+        val contentMatches = JSON_CONTENT_FIELD_RE.findAll(argsJson).toList()
+        if (contentMatches.isNotEmpty()) {
+            val addedLines = contentMatches.sumOf { countEscapedJsonLines(it.groupValues[1]) }
+            val deletedLines = if (isNewFile) {
+                0
+            } else {
+                JSON_TARGET_FIELD_RE.findAll(argsJson).sumOf { countEscapedJsonLines(it.groupValues[1]) }
+            }
+            if (addedLines > 0 || deletedLines > 0) {
+                return addedLines to deletedLines
+            }
+        }
+    }
+    return 0 to 0
 }
 
 /**

@@ -1716,34 +1716,43 @@ export class KeyCodeDatabase {
       let caWriteRate = r.cache_write_per_million ?? 0;
       let outRate = r.output_per_million ?? 0;
 
-      if (!pricingKnown) {
-        const latestPricing = resolveModelPricing(r.model_id);
-        if (latestPricing) {
-          const cb = computeMessageCostBreakdown({
-            modelId: r.model_id,
-            provider: r.provider,
-            engine: r.engine,
-            inputTokens: input,
-            cachedTokens: cached,
-            cacheWriteTokens: cacheWrite,
-            outputTokens: output,
-            reportedCostUsd: reportedCost,
-          });
-          cost = cb.effectiveCostUsd;
-          rowApiPaid = cb.apiPaidCostUsd;
-          rowSubCost = cb.subscriptionCostUsd;
-          rowInCost = cb.inputCostUsd;
-          rowCaReadCost = cb.cacheReadCostUsd;
-          rowCaWriteCost = cb.cacheWriteCostUsd;
-          rowOutCost = cb.outputCostUsd;
-          rowSaved = cb.cacheSavedUsd;
-          isSubscription = cb.isSubscription;
-          pricingKnown = true;
-          inRate = latestPricing.inputPerMillion;
-          caReadRate = latestPricing.cacheReadPerMillion;
-          caWriteRate = latestPricing.cacheWritePerMillion;
-          outRate = latestPricing.outputPerMillion;
-        }
+      // 若当时尚无单价（pricing_known=0），或无上游实付账单（订阅/估算行）且最新官方单价表已修正该模型单价，
+      // 实时按最新官方单价重算，确保单价表修正（如 gemini-4-helium / deepseek-v4.1-flash）立刻生效于历史统计。
+      const latestPricing = resolveModelPricing(r.model_id);
+      const pricingStale =
+        latestPricing !== null &&
+        (!pricingKnown ||
+          ((reportedCost <= 0 || isSubscription) &&
+            (Math.abs(inRate - latestPricing.inputPerMillion) > 1e-9 ||
+              Math.abs(caReadRate - latestPricing.cacheReadPerMillion) > 1e-9 ||
+              Math.abs(caWriteRate - latestPricing.cacheWritePerMillion) > 1e-9 ||
+              Math.abs(outRate - latestPricing.outputPerMillion) > 1e-9)));
+
+      if (pricingStale && latestPricing) {
+        const cb = computeMessageCostBreakdown({
+          modelId: r.model_id,
+          provider: r.provider,
+          engine: r.engine,
+          inputTokens: input,
+          cachedTokens: cached,
+          cacheWriteTokens: cacheWrite,
+          outputTokens: output,
+          reportedCostUsd: reportedCost,
+        });
+        cost = cb.effectiveCostUsd;
+        rowApiPaid = cb.apiPaidCostUsd;
+        rowSubCost = cb.subscriptionCostUsd;
+        rowInCost = cb.inputCostUsd;
+        rowCaReadCost = cb.cacheReadCostUsd;
+        rowCaWriteCost = cb.cacheWriteCostUsd;
+        rowOutCost = cb.outputCostUsd;
+        rowSaved = cb.cacheSavedUsd;
+        isSubscription = cb.isSubscription;
+        pricingKnown = true;
+        inRate = latestPricing.inputPerMillion;
+        caReadRate = latestPricing.cacheReadPerMillion;
+        caWriteRate = latestPricing.cacheWritePerMillion;
+        outRate = latestPricing.outputPerMillion;
       }
 
       totalInput += input;

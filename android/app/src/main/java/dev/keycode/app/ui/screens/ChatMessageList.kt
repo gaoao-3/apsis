@@ -314,6 +314,8 @@ internal fun MessageItem(
     onPreviewAttachment: ((AttachmentRef) -> Unit)? = null,
     /** 「引用追问」打开段落引用选择器。 */
     onQuoteText: ((String) -> Unit)? = null,
+    /** 已在选段面板选好片段后直接挂成输入框顶部引用芯片（免二次弹窗）。 */
+    onDirectQuote: ((String) -> Unit)? = null,
     /** 「重新编辑 / 转发 / 翻译」直接填入输入框；为空时退回到 onQuoteText / 剪贴板。 */
     onInsertToInput: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -610,7 +612,7 @@ internal fun MessageItem(
                         copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
                         segmentText = null
                     },
-                    onQuote = onQuoteText?.let { cb ->
+                    onQuote = (onDirectQuote ?: onQuoteText)?.let { cb ->
                         { joined: String ->
                             cb(joined)
                             segmentText = null
@@ -881,11 +883,11 @@ internal fun MessageItem(
                                 },
                                 modifier = Modifier.size(32.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.TextFields,
+                                KcIcon(
+                                    resId = R.drawable.ic_t3_select_text,
                                     contentDescription = "分段选择",
                                     tint = palette.mutedText,
-                                    modifier = Modifier.size(16.dp),
+                                    size = 15.dp,
                                 )
                             }
                             if (onQuoteText != null) {
@@ -1017,7 +1019,7 @@ internal fun MessageItem(
                         copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
                         segmentText = null
                     },
-                    onQuote = onQuoteText?.let { cb ->
+                    onQuote = (onDirectQuote ?: onQuoteText)?.let { cb ->
                         { joined: String ->
                             cb(joined)
                             segmentText = null
@@ -1117,6 +1119,7 @@ internal fun AssistantTurnItem(
     onOpenGitDiff: (() -> Unit)? = null,
     onOpenCheckpoints: (() -> Unit)? = null,
     onQuoteText: ((String) -> Unit)? = null,
+    onDirectQuote: ((String) -> Unit)? = null,
     onInsertToInput: ((String) -> Unit)? = null,
     onForkFromMessage: ((messageId: String?, preview: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -1484,11 +1487,11 @@ internal fun AssistantTurnItem(
                             },
                             modifier = Modifier.size(32.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.TextFields,
+                            KcIcon(
+                                resId = R.drawable.ic_t3_select_text,
                                 contentDescription = "分段选择",
                                 tint = palette.mutedText,
-                                modifier = Modifier.size(16.dp),
+                                size = 15.dp,
                             )
                         }
                         if (onQuoteText != null) {

@@ -525,7 +525,7 @@ fun SideTodoPopoutOverlay(
             return@LaunchedEffect
         }
         isAutoHidden = false
-        delay(if (!anyActiveWork) 2_400L else 4_200L)
+        delay(if (!anyActiveWork) 1_600L else 2_800L)
         isAutoHidden = true
     }
 
@@ -643,22 +643,22 @@ fun SideTodoPopoutOverlay(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .width(if (anyActiveWork) 8.dp else 6.dp)
-                                        .height(if (anyActiveWork) 54.dp else 44.dp)
+                                        .width(if (anyActiveWork) 6.5.dp else 5.dp)
+                                        .height(if (anyActiveWork) 48.dp else 38.dp)
                                         .clip(barShape)
                                         .background(
                                             accentColor.copy(
                                                 alpha = when {
-                                                    anyActiveWork && dark -> 0.72f
-                                                    anyActiveWork -> 0.65f
-                                                    dark -> 0.44f
-                                                    else -> 0.48f
+                                                    anyActiveWork && dark -> 0.58f
+                                                    anyActiveWork -> 0.52f
+                                                    dark -> 0.34f
+                                                    else -> 0.36f
                                                 },
                                             ),
                                         )
                                         .border(
-                                            width = 0.6.dp,
-                                            color = accentColor.copy(alpha = if (anyActiveWork) 0.88f else 0.58f),
+                                            width = 0.5.dp,
+                                            color = accentColor.copy(alpha = if (anyActiveWork) 0.72f else 0.45f),
                                             shape = barShape,
                                         ),
                                 )
@@ -673,15 +673,16 @@ fun SideTodoPopoutOverlay(
                             )
                             Column(
                                 modifier = Modifier
+                                    .graphicsLayer { alpha = if (isDragging) 1f else 0.86f }
                                     .liquidGlassPopover(
                                         shape = earShape,
                                         dark = dark,
                                         baseColor = palette.card,
                                     )
                                     .border(
-                                        width = if (isDragging) 1.3.dp else 0.85.dp,
+                                        width = if (isDragging) 1.2.dp else 0.75.dp,
                                         color = accentColor.copy(
-                                            alpha = if (isDragging) 0.85f else if (dark) 0.42f else 0.34f,
+                                            alpha = if (isDragging) 0.82f else if (dark) 0.36f else 0.28f,
                                         ),
                                         shape = earShape,
                                     )
@@ -689,7 +690,7 @@ fun SideTodoPopoutOverlay(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSelectTab(pickDefaultExpandTab())
                                     }
-                                    .padding(start = 6.dp, end = 5.dp, top = 6.dp, bottom = 6.dp),
+                                    .padding(start = 4.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {

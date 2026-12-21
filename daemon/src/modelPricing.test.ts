@@ -400,8 +400,101 @@ test("resolveModelPricing 精确归并 Orchestrator 与 Gemini Helium 单价", (
   assert.ok(helium);
   assert.equal(helium.family, "Gemini Helium");
   assert.equal(helium.inputPerMillion, 1.5);
+  assert.equal(helium.cacheReadPerMillion, 0.075);
+  assert.equal(helium.outputPerMillion, 7.5);
+
+  const helium4 = resolveModelPricing("gemini-4-helium");
+  assert.ok(helium4);
+  assert.equal(helium4.family, "Gemini Helium");
+  assert.equal(helium4.inputPerMillion, 1.5);
+  assert.equal(helium4.cacheReadPerMillion, 0.075);
+  assert.equal(helium4.outputPerMillion, 7.5);
 
   const heliumExtra = resolveModelPricing("gemini-helium-xhigh");
   assert.ok(heliumExtra);
   assert.equal(heliumExtra.family, "Gemini Helium");
+
+  const flashWorker = resolveModelPricing("gemini-flash-worker-agy");
+  assert.ok(flashWorker);
+  assert.equal(flashWorker.family, "Gemini 3.8 Flash");
+  assert.equal(flashWorker.inputPerMillion, 0.75);
+  assert.equal(flashWorker.outputPerMillion, 3.75);
+
+  const flash3 = resolveModelPricing("gemini-3-flash-preview");
+  assert.ok(flash3);
+  assert.equal(flash3.family, "Gemini 3 Flash");
+  assert.equal(flash3.inputPerMillion, 0.5);
+  assert.equal(flash3.outputPerMillion, 3.0);
+
+  const flash31Lite = resolveModelPricing("gemini-3.1-flash-lite");
+  assert.ok(flash31Lite);
+  assert.equal(flash31Lite.family, "Gemini 3.1 Flash-Lite");
+  assert.equal(flash31Lite.inputPerMillion, 0.25);
+  assert.equal(flash31Lite.outputPerMillion, 1.5);
+
+  const dsV4Flash = resolveModelPricing("workbuddy/deepseek-v4.1-flash");
+  assert.ok(dsV4Flash);
+  assert.equal(dsV4Flash.family, "DeepSeek V4.1 Flash");
+  assert.equal(dsV4Flash.inputPerMillion, 0.3);
+  assert.equal(dsV4Flash.cacheReadPerMillion, 0.006);
+  assert.equal(dsV4Flash.outputPerMillion, 1.2);
+
+  const dsV4Pro = resolveModelPricing("deepseek-v4-pro");
+  assert.ok(dsV4Pro);
+  assert.equal(dsV4Pro.family, "DeepSeek V4 Pro");
+  assert.equal(dsV4Pro.inputPerMillion, 1.32);
+  assert.equal(dsV4Pro.outputPerMillion, 3.96);
+
+  const glm53Flash = resolveModelPricing("glm-5.3-flash");
+  assert.ok(glm53Flash);
+  assert.equal(glm53Flash.inputPerMillion, 0.15);
+  assert.equal(glm53Flash.outputPerMillion, 0.5);
+
+  const qwen4Max = resolveModelPricing("qwen4-max");
+  assert.ok(qwen4Max);
+  assert.equal(qwen4Max.inputPerMillion, 1.5);
+  assert.equal(qwen4Max.outputPerMillion, 4.5);
+});
+
+test("getUsageAggregation 自动修正历史账本中过时的估算单价快照（如 gemini-4-helium）", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kc-usage-reprice-"));
+  const db = new KeyCodeDatabase(path.join(dir, "keycode.sqlite"));
+  try {
+    const now = new Date().toISOString();
+    // 模拟历史错误快照：gemini-4-helium 当时被错误落盘为 $3 / $0.15 / $15
+    db.sqlite
+      .prepare(
+        `INSERT INTO usage_ledger (
+          message_id, source, agy_session_id, thread_id, thread_title, project_id,
+          provider, engine, model_id, agy_account,
+          input_tokens, cached_tokens, cache_write_tokens, thinking_tokens, response_tokens, output_tokens,
+          reported_cost_usd, effective_cost_usd, api_paid_cost_usd, subscription_cost_usd,
+          input_cost_usd, cache_read_cost_usd, cache_write_cost_usd, output_cost_usd, cache_saved_usd,
+          input_per_million, cache_read_per_million, cache_write_per_million, output_per_million,
+          pricing_known, is_subscription, created_at
+        ) VALUES (
+          'msg-stale-helium', 'agy_log', 'sess-1', 'agy:sess-1', 'Helium 历史会话', NULL,
+          'agy', 'agy', 'gemini-4-helium', NULL,
+          1000000, 1000000, 0, 0, 100000, 100000,
+          0, 4.65, 0, 4.65,
+          3.0, 0.15, 0, 1.5, 2.85,
+          3.0, 0.15, 3.0, 15.0,
+          1, 1, ?
+        )`,
+      )
+      .run(now);
+
+    const agg = db.getUsageAggregation(30);
+    // 修正后：1M in ($1.50) + 1M cached ($0.075) + 0.1M out ($0.75) = $2.325; saved = $1.425
+    assert.ok(Math.abs(agg.totalCostUsd - 2.325) < 1e-3);
+    assert.ok(Math.abs(agg.cacheSavedUsd - 1.425) < 1e-3);
+    const helium = agg.models.find((m) => m.modelId === "gemini-4-helium");
+    assert.ok(helium);
+    assert.equal(helium.inputPerMillion, 1.5);
+    assert.equal(helium.cacheReadPerMillion, 0.075);
+    assert.equal(helium.outputPerMillion, 7.5);
+  } finally {
+    db.sqlite.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

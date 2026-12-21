@@ -1419,6 +1419,7 @@ fun ChatScreen(
                                     onOpenArtifact = { id -> openArtifactId = id },
                                     onPreviewAttachment = { att -> previewingAttachment = att },
                                     onQuoteText = { md -> quoteSourceMarkdown = md },
+                                    onDirectQuote = { excerpt -> addCitationChip(excerpt) },
                                     onInsertToInput = { text ->
                                         inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
                                     },
@@ -1439,6 +1440,7 @@ fun ChatScreen(
                                     onOpenArtifact = { id -> openArtifactId = id },
                                     onPreviewAttachment = { att -> previewingAttachment = att },
                                     onQuoteText = { md -> quoteSourceMarkdown = md },
+                                    onDirectQuote = { excerpt -> addCitationChip(excerpt) },
                                     onInsertToInput = { text ->
                                         inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
                                     },
@@ -1462,6 +1464,7 @@ fun ChatScreen(
                                     onOpenGitDiff = { onOpenGit(threadId) },
                                     onOpenCheckpoints = { showCheckpointsSheet = true },
                                     onQuoteText = { md -> quoteSourceMarkdown = md },
+                                    onDirectQuote = { excerpt -> addCitationChip(excerpt) },
                                     onInsertToInput = { text ->
                                         inputText.value = if (inputText.value.isBlank()) text else "${inputText.value}\n\n$text"
                                     },

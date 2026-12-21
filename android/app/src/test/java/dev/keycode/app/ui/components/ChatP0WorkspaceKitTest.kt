@@ -165,6 +165,26 @@ class ChatP0WorkspaceKitTest {
         assertEquals(2, dir.children.size)
 
         assertEquals(28 to 11, extractToolDiffStats("Applied 2 edits in Foo.kt (+28/-11 lines)."))
+        assertEquals(
+            2 to 1,
+            extractToolDiffStats("@@ -1,2 +1,3 @@\n context\n-old\n+new1\n+new2"),
+        )
+        assertEquals(
+            3 to 0,
+            extractToolDiffStats(
+                resultText = "Created file.",
+                argsJson = """{"Path":"/repo/A.kt","Content":"line1\nline2\nline3"}""",
+                isNewFile = true,
+            ),
+        )
+        assertEquals(
+            2 to 1,
+            extractToolDiffStats(
+                resultText = "Edited.",
+                argsJson = """{"Target":"old1","Replacement":"new1\nnew2"}""",
+                isNewFile = false,
+            ),
+        )
     }
 
     @Test

@@ -82,7 +82,10 @@ export function normalizePricingModelKey(modelId: string | null | undefined): st
   // 去掉 ":free" / "@2025..." 这类网关后缀
   bare = bare.replace(/[:@].*$/, "");
   if (!bare.startsWith("gpt-oss-")) {
-    bare = bare.replace(/-(?:off|minimal|low|medium|high|xhigh|max|thinking|preview|latest|exp)$/i, "");
+    // 保护 qwen*-max / mistral-*-max 等模型名本体里的 -max，仅剥离非 Qwen 模型的 -max 思考档位后缀
+    bare = bare.startsWith("qwen")
+      ? bare.replace(/-(?:off|minimal|low|medium|high|xhigh|thinking|preview|latest|exp)$/i, "")
+      : bare.replace(/-(?:off|minimal|low|medium|high|xhigh|max|thinking|preview|latest|exp)$/i, "");
   }
   // 去掉 8 位日期快照后缀（如 -20250514、-2025-04-14）
   bare = bare.replace(/-(?:20\d{2}-?\d{2}-?\d{2})$/, "");
@@ -159,7 +162,7 @@ const PRICING_RULES: readonly PricingRule[] = [
     pricing: p("Gemini 4 Hydrogen", 1.5, 0.075, 1.5, 7.5),
   },
   {
-    match: (k) => k.startsWith("gemini-helium"),
+    match: (k) => k.startsWith("gemini-helium") || k.startsWith("gemini-4-helium"),
     pricing: p("Gemini Helium", 1.5, 0.075, 1.5, 7.5),
   },
   {
@@ -167,8 +170,17 @@ const PRICING_RULES: readonly PricingRule[] = [
     pricing: p("Gemini 4", 3.0, 0.15, 3.0, 15.0),
   },
   {
-    match: (k) => /gemini-3[.-][58]-flash|gemini-3-flash/.test(k),
+    match: (k) => /gemini-3[.-]1-flash-lite/.test(k),
+    pricing: p("Gemini 3.1 Flash-Lite", 0.25, 0.025, 0.25, 1.5),
+  },
+  {
+    match: (k) =>
+      /gemini-3[.-][5678]-flash/.test(k) || k.startsWith("gemini-flash-worker"),
     pricing: p("Gemini 3.8 Flash", 0.75, 0.075, 0.75, 3.75),
+  },
+  {
+    match: (k) => k.startsWith("gemini-3-flash"),
+    pricing: p("Gemini 3 Flash", 0.5, 0.05, 0.5, 3.0),
   },
   {
     match: (k) => k.startsWith("gemini-3") || k.startsWith("gemini-pro-orchestrator"),
@@ -284,8 +296,17 @@ const PRICING_RULES: readonly PricingRule[] = [
   },
 
   // =========================================================================
-  // DeepSeek (Server-side Context Caching: ~75–90% off)
+  // DeepSeek (Server-side Context Caching: ~98% off on V4, ~75% off on V3/R1)
   // =========================================================================
+  {
+    match: (k) => k.includes("deepseek-v4-pro") || k.includes("deepseek-v4.1-pro"),
+    pricing: p("DeepSeek V4 Pro", 1.32, 0.044, 1.32, 3.96),
+  },
+  {
+    match: (k) =>
+      /deepseek-v4(?:[.-]\d+)?-flash|deepseek-flash/.test(k),
+    pricing: p("DeepSeek V4.1 Flash", 0.3, 0.006, 0.3, 1.2),
+  },
   {
     match: (k) => k.includes("deepseek-r1") || k.includes("deepseek-reasoner"),
     pricing: p("DeepSeek R1", 0.55, 0.14, 0.55, 2.19),
@@ -323,6 +344,10 @@ const PRICING_RULES: readonly PricingRule[] = [
   // Alibaba Qwen
   // =========================================================================
   {
+    match: (k) => /qwen-?4-max/.test(k),
+    pricing: p("Qwen 4 Max", 1.5, 0.15, 1.5, 4.5),
+  },
+  {
     match: (k) => /qwen3[.-]8-flash|qwen-?3-flash/.test(k),
     pricing: p("Qwen 3.8 Flash", 0.15, 0.016, 0.15, 0.47),
   },
@@ -342,6 +367,14 @@ const PRICING_RULES: readonly PricingRule[] = [
   // =========================================================================
   // Zhipu GLM
   // =========================================================================
+  {
+    match: (k) => /glm-5(?:[.-]\d+)?-flashx/.test(k),
+    pricing: p("GLM-5.3 FlashX", 0.37, 0.075, 0.37, 1.25),
+  },
+  {
+    match: (k) => /glm-5(?:[.-]\d+)?-flash/.test(k),
+    pricing: p("GLM-5.3 Flash", 0.15, 0.03, 0.15, 0.5),
+  },
   {
     match: (k) => k.startsWith("glm-5"),
     pricing: p("GLM-5", 1.4, 0.26, 1.4, 4.4),
@@ -368,7 +401,7 @@ const PRICING_RULES: readonly PricingRule[] = [
   // =========================================================================
   {
     match: (k) => /kimi-k2[.-]6/.test(k),
-    pricing: p("Kimi K2.6", 0.95, 0.16, 0.95, 4.0),
+    pricing: p("Kimi K2.6", 0.8, 0.16, 0.8, 3.4),
   },
   {
     match: (k) => k.startsWith("kimi-k2") || k.startsWith("kimi-") || k.startsWith("moonshot-"),

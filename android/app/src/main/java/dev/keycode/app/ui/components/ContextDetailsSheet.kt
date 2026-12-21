@@ -652,19 +652,15 @@ fun ContextDetailsSheet(
                         .clip(RoundedCornerShape(16.dp))
                         .background(palette.card)
                         .border(0.75.dp, warmthAccent.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-                // 用 drawWithContent 绘制左侧 3.5dp 强调条，消除 IntrinsicSize.Min 二次测量开销
+                // 克制细线缓存状态卡（去掉厚重侧边彩条，与上方灰字自动压缩提示和谐统一）
                 Column(
-                    modifier = cacheCardMod
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                color = warmthAccent,
-                                topLeft = Offset.Zero,
-                                size = Size(3.5.dp.toPx(), size.height),
-                            )
-                        }
-                        .padding(start = 15.5.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.card)
+                        .border(0.75.dp, palette.separator.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -680,12 +676,12 @@ fun ContextDetailsSheet(
                                     modifier = Modifier
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(warmthAccent),
+                                        .background(warmthAccent.copy(alpha = 0.85f)),
                                 )
                                 Text(
                                     text = cacheWarmth.headline,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = warmthAccent,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = palette.foreground.copy(alpha = 0.88f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -693,16 +689,19 @@ fun ContextDetailsSheet(
                                     text = fmtTokens(cacheWarmth.cachedTokens),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontFamily = mono,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Medium,
                                     ),
-                                    color = palette.secondaryText,
+                                    color = palette.mutedText,
                                 )
                             }
                             Spacer(Modifier.width(6.dp))
-                            ContextStatusBadge(
+                            Text(
                                 text = cacheWarmth.pillText,
-                                bg = warmthAccent.copy(alpha = 0.14f),
-                                fg = warmthAccent,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = mono,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = warmthAccent.copy(alpha = 0.90f),
                             )
                         }
 
@@ -710,14 +709,14 @@ fun ContextDetailsSheet(
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp),
+                                .height(3.dp),
                         ) {
                             val frac = (cacheWarmth.progressFraction * gaugeAnimProgressState.value).coerceIn(0f, 1f)
-                            val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                            val r = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
                             drawRoundRect(color = palette.chrome, size = size, cornerRadius = r)
                             if (frac > 0f) {
                                 drawRoundRect(
-                                    color = warmthAccent,
+                                    color = warmthAccent.copy(alpha = 0.82f),
                                     size = Size(size.width * frac, size.height),
                                     cornerRadius = r,
                                 )
@@ -727,7 +726,7 @@ fun ContextDetailsSheet(
                         Text(
                             text = cacheWarmth.detail,
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryText,
+                            color = palette.mutedText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -827,7 +826,7 @@ fun ContextDetailsSheet(
                 if (canCompact) {
                     ContextActionButton(
                         label = if (isCompacting) "压缩中…" else "压缩",
-                        icon = Icons.Rounded.Compress,
+                        iconRes = R.drawable.ic_t3_compact,
                         enabled = !isBusy && !isCompacting,
                         bg = palette.accent,
                         fg = palette.onAccent,
@@ -843,7 +842,7 @@ fun ContextDetailsSheet(
 
                 ContextActionButton(
                     label = "复制",
-                    icon = Icons.Rounded.ContentCopy,
+                    iconRes = R.drawable.ic_kc_copy,
                     enabled = true,
                     bg = palette.card,
                     fg = palette.foreground,
@@ -974,7 +973,8 @@ private fun MiniStat(label: String, value: String, valueColor: Color) {
 @Composable
 private fun ContextActionButton(
     label: String,
-    icon: ImageVector,
+    icon: ImageVector? = null,
+    iconRes: Int? = null,
     enabled: Boolean,
     bg: Color,
     fg: Color,
@@ -998,7 +998,11 @@ private fun ContextActionButton(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        if (iconRes != null) {
+            KcIcon(resId = iconRes, tint = fg, size = 15.dp)
+        } else if (icon != null) {
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        }
         Spacer(Modifier.width(6.dp))
         Text(
             text = label,

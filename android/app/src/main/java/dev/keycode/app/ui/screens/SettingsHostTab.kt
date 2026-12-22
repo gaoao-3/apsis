@@ -174,13 +174,18 @@ internal fun HostTabContainer(
             threads = state.threads,
             archivedThreads = state.archivedThreads,
             activeContextStats = state.activeThreadDetail?.contextStats,
-            hostname = state.hostname.ifBlank { "hina-SER" },
+            hostname = state.hostname.ifBlank { state.preferences.credentials?.hostname.orEmpty().ifBlank { "开发主机" } },
             latencyMs = state.latencyMs,
             onOpenThread = { tid ->
                 showUsageSheet = false
                 onOpenThread?.invoke(tid)
             },
-            onRefresh = { scope.launch { store.refreshBootstrap() } },
+            onRefresh = {
+                scope.launch {
+                    store.refreshUsageStats(days = state.usageDays, usageScope = state.usageScope, forceSync = true)
+                    store.refreshBootstrap()
+                }
+            },
             onSelectDays = { days -> store.fetchUsageStats(days) },
             usageStats = state.usageStats,
             agyAccounts = state.agyAccounts,
@@ -304,7 +309,13 @@ internal fun HostTab(
             ListItem(
                 colors = listItemColors,
                 headlineContent = { Text("用量查询仪表盘") },
-                supportingContent = { Text("查看全局 Token 消耗、缓存节省率与会话排行") },
+                supportingContent = {
+                    Text(
+                        text = "查看 Token 消耗、缓存命中与会话排行",
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                },
                 leadingContent = { Icon(Icons.Rounded.Analytics, contentDescription = null, tint = palette.accent) },
                 trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.mutedText) },
                 modifier = Modifier.clickable(onClick = onOpenUsage),
@@ -358,7 +369,7 @@ internal fun HostTab(
                                         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("URL", url))
                                         Toast.makeText(context, "已复制地址", Toast.LENGTH_SHORT).show()
                                     },
-                                    label = { Text(url.removePrefix("http://"), style = MaterialTheme.typography.labelSmall) },
+                                    label = { Text(url.removePrefix("https://").removePrefix("http://"), style = MaterialTheme.typography.labelSmall) },
                                 )
                             }
                         }
@@ -372,6 +383,12 @@ internal fun HostTab(
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 state.preferences.savedHosts.forEachIndexed { index, host ->
                     val isCurrent = host.environmentId == creds?.environmentId || host.baseUrl == creds?.baseUrl
+                    val primaryName = host.label.ifBlank { host.hostname.ifBlank { "开发主机" } }
+                    val subtitleText = if (host.label.isNotBlank() && host.hostname.isNotBlank() && host.label != host.hostname) {
+                        "${host.hostname} · ${host.baseUrl}"
+                    } else {
+                        host.baseUrl
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -380,7 +397,7 @@ internal fun HostTab(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch {
                                         store.switchToHost(host)
-                                        Toast.makeText(context, "已切换到主机 ${host.hostname}", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "已切换到主机 $primaryName", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             }
@@ -391,7 +408,7 @@ internal fun HostTab(
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = host.hostname.ifBlank { "开发主机" },
+                                    text = primaryName,
                                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = palette.foreground,
                                 )
@@ -407,7 +424,7 @@ internal fun HostTab(
                                 }
                             }
                             Text(
-                                text = host.baseUrl,
+                                text = subtitleText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.secondaryText,
                             )
@@ -512,7 +529,7 @@ internal fun AddHostDialog(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var url by remember { mutableStateOf("http://192.168.1.141:3888") }
+    var url by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
 
@@ -526,6 +543,7 @@ internal fun AddHostDialog(
                     value = url,
                     onValueChange = { url = it },
                     label = { Text("主机地址") },
+                    placeholder = { Text("例如 http://192.168.1.10:3888") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -547,7 +565,8 @@ internal fun AddHostDialog(
                     loading = true
                     scope.launch {
                         runCatching {
-                            val res = store.api.exchangePair(cleanUrl, cleanCode, "Pixel 9 Pro")
+                            val deviceModel = android.os.Build.MODEL?.trim().orEmpty().ifBlank { "Android" }
+                            val res = store.api.exchangePair(cleanUrl, cleanCode, deviceModel)
                             val creds = dev.keycode.app.data.ConnectionCredentials(
                                 baseUrl = cleanUrl,
                                 accessToken = res.accessToken,
@@ -563,7 +582,7 @@ internal fun AddHostDialog(
                         }
                     }
                 },
-                enabled = !loading,
+                enabled = !loading && url.isNotBlank() && code.isNotBlank(),
             ) {
                 Text(if (loading) "配对中…" else "确认配对")
             }

@@ -374,7 +374,6 @@ object NotificationHelper {
         notifyOnError: Boolean = true,
         notifyOnApproval: Boolean = true,
         notifySound: Boolean = true,
-        notifyVibration: Boolean = true,
         showDetails: Boolean = true,
     ) {
         if (!hasNotificationPermission(context)) return
@@ -468,10 +467,6 @@ object NotificationHelper {
             .addExtras(Bundle().apply { putString(EXTRA_ALERT_KIND, alert.kind) })
             .setContentIntent(pendingIntent)
             .setDeleteIntent(deleteIntent)
-
-        if (!notifyVibration) {
-            builder.setVibrate(longArrayOf(0))
-        }
 
         // 非测试会话提醒挂载直达操作（P4-3 通知栏直批与快捷追问）：
         // - confirm 类待审批：直接提供「批准 / 拒绝 / 追问」三联直达（离线 FCM 唤醒也可一键处理）

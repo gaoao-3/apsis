@@ -269,7 +269,7 @@ class KeyCodeApi {
                 val effectiveBase = baseRef?.trim()?.takeIf { it.isNotEmpty() } ?: worktreeOptions?.baseRef
                 if (!effectiveBase.isNullOrBlank()) put("baseRef", JsonPrimitive(effectiveBase))
                 if (worktreeOptions != null) {
-                    put("startFromOrigin", JsonPrimitive(worktreeOptions.startFromOrigin))
+                    worktreeOptions.startFromOrigin?.let { put("startFromOrigin", JsonPrimitive(it)) }
                     put("submodulePolicy", JsonPrimitive(worktreeOptions.submodulePolicy))
                     put("branchNamingStrategy", JsonPrimitive(worktreeOptions.branchNamingStrategy))
                     put("branchPrefix", JsonPrimitive(worktreeOptions.branchPrefix))
@@ -446,7 +446,6 @@ class KeyCodeApi {
         clearApiKey: Boolean = false,
         gcpProject: String? = null,
         gcpLocation: String? = null,
-        orchestrator: AntigravityOrchestratorConfig? = null,
     ): AntigravityRuntimeResponse {
         val body =
             buildJsonObject {
@@ -459,15 +458,6 @@ class KeyCodeApi {
                 }
                 if (gcpProject != null) put("gcpProject", JsonPrimitive(gcpProject))
                 if (gcpLocation != null) put("gcpLocation", JsonPrimitive(gcpLocation))
-                if (orchestrator != null) {
-                    put(
-                        "orchestrator",
-                        buildJsonObject {
-                            put("planner", JsonPrimitive(orchestrator.planner))
-                            put("executor", JsonPrimitive(orchestrator.executor))
-                        },
-                    )
-                }
             }
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "PUT", "/api/antigravity/runtime/config", body.toString())
         return KeyCodeJson.instance.decodeFromString(AntigravityRuntimeResponse.serializer(), raw)
@@ -509,127 +499,6 @@ class KeyCodeApi {
     suspend fun logoutAntigravityAuth(creds: ConnectionCredentials): AntigravityAuthResponse {
         val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/auth/logout", "{}")
         return KeyCodeJson.instance.decodeFromString(AntigravityAuthResponse.serializer(), raw)
-    }
-
-    suspend fun fetchAgyAccountInventory(creds: ConnectionCredentials): AgyAccountsResponse {
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "GET", "/api/antigravity/accounts")
-        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
-    }
-
-    suspend fun fetchAgyAccounts(creds: ConnectionCredentials): List<AgyAccountInfo> = fetchAgyAccountInventory(creds).accounts
-
-    suspend fun setAgyAccountEnabled(
-        creds: ConnectionCredentials,
-        accountId: String,
-        enabled: Boolean,
-    ): AgyAccountsResponse {
-        val encoded = URLEncoder.encode(accountId, "UTF-8")
-        val action = if (enabled) "enable" else "disable"
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/accounts/$encoded/$action", "{}")
-        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
-    }
-
-    suspend fun setDefaultAgyAccount(
-        creds: ConnectionCredentials,
-        accountId: String,
-    ): AgyAccountsResponse {
-        val encoded = URLEncoder.encode(accountId, "UTF-8")
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "POST", "/api/antigravity/accounts/$encoded/default", "{}")
-        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
-    }
-
-    suspend fun updateAgyAccountLabel(
-        creds: ConnectionCredentials,
-        accountId: String,
-        label: String?,
-    ): AgyAccountsResponse {
-        val encoded = URLEncoder.encode(accountId, "UTF-8")
-        val normalized = label?.trim()?.takeIf { it.isNotEmpty() }
-        val body =
-            buildJsonObject {
-                if (normalized != null) {
-                    put("label", JsonPrimitive(normalized))
-                } else {
-                    put("label", JsonNull)
-                }
-            }
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "PATCH", "/api/antigravity/accounts/$encoded", body.toString())
-        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
-    }
-
-    suspend fun deleteAgyAccount(
-        creds: ConnectionCredentials,
-        accountId: String,
-    ): AgyAccountsResponse {
-        val encoded = URLEncoder.encode(accountId, "UTF-8")
-        val raw = requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/antigravity/accounts/$encoded")
-        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
-    }
-
-    /** 发起应用内登录：不传 accountId 时 daemon 会新建一个账号目录。 */
-    suspend fun startAgyLogin(
-        creds: ConnectionCredentials,
-        accountId: String? = null,
-    ): AgyLoginFlow {
-        val body =
-            buildJsonObject {
-                val normalized = accountId?.trim()?.takeIf { it.isNotEmpty() }
-                if (normalized != null) put("accountId", JsonPrimitive(normalized))
-            }
-        val raw =
-            requestRaw(
-                creds.baseUrl,
-                creds.accessToken,
-                "POST",
-                "/api/antigravity/accounts/login",
-                body.toString(),
-            )
-        return KeyCodeJson.instance.decodeFromString(AgyLoginFlow.serializer(), raw)
-    }
-
-    /** 回填授权码或整段回调 URL，等 daemon 完成登录并返回最新账号列表。 */
-    suspend fun submitAgyLogin(
-        creds: ConnectionCredentials,
-        accountId: String,
-        code: String,
-    ): AgyAccountsResponse {
-        val encoded = URLEncoder.encode(accountId, "UTF-8")
-        val body = buildJsonObject { put("code", JsonPrimitive(code)) }
-        val raw =
-            requestRaw(
-                creds.baseUrl,
-                creds.accessToken,
-                "POST",
-                "/api/antigravity/accounts/$encoded/login",
-                body.toString(),
-            )
-        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
-    }
-
-    /** 取消进行中的登录流程。 */
-    suspend fun cancelAgyLogin(
-        creds: ConnectionCredentials,
-        accountId: String,
-    ) {
-        val encoded = URLEncoder.encode(accountId, "UTF-8")
-        requestRaw(creds.baseUrl, creds.accessToken, "DELETE", "/api/antigravity/accounts/$encoded/login")
-    }
-
-    /** 登出账号（清除保存的凭据，目录保留）。 */
-    suspend fun logoutAgyAccount(
-        creds: ConnectionCredentials,
-        accountId: String,
-    ): AgyAccountsResponse {
-        val encoded = URLEncoder.encode(accountId, "UTF-8")
-        val raw =
-            requestRaw(
-                creds.baseUrl,
-                creds.accessToken,
-                "POST",
-                "/api/antigravity/accounts/$encoded/logout",
-                "{}",
-            )
-        return KeyCodeJson.instance.decodeFromString(AgyAccountsResponse.serializer(), raw)
     }
 
     suspend fun fetchAgyQuota(
@@ -804,22 +673,6 @@ class KeyCodeApi {
             ?.jsonPrimitive
             ?.content ?: modeId
     }
-
-    suspend fun switchEngine(
-        creds: ConnectionCredentials,
-        threadId: String,
-        engine: String,
-        agyAccount: String?,
-        carryHistory: Boolean = true,
-    ): ThreadSummary =
-        switchThreadChannel(
-            creds = creds,
-            threadId = threadId,
-            channelId = null,
-            engine = engine,
-            agyAccount = agyAccount,
-            carryHistory = carryHistory,
-        )
 
     suspend fun switchThreadChannel(
         creds: ConnectionCredentials,
@@ -997,7 +850,7 @@ class KeyCodeApi {
                         if (!worktreeOptions.baseRef.isNullOrBlank()) {
                             put("baseRef", JsonPrimitive(worktreeOptions.baseRef.trim()))
                         }
-                        put("startFromOrigin", JsonPrimitive(worktreeOptions.startFromOrigin))
+                        worktreeOptions.startFromOrigin?.let { put("startFromOrigin", JsonPrimitive(it)) }
                         put("submodulePolicy", JsonPrimitive(worktreeOptions.submodulePolicy))
                         put("branchNamingStrategy", JsonPrimitive(worktreeOptions.branchNamingStrategy))
                         put("branchPrefix", JsonPrimitive(worktreeOptions.branchPrefix))
@@ -1998,7 +1851,7 @@ class KeyCodeApi {
                 if (!worktreeOptions.baseRef.isNullOrBlank()) {
                     put("baseRef", JsonPrimitive(worktreeOptions.baseRef.trim()))
                 }
-                put("startFromOrigin", JsonPrimitive(worktreeOptions.startFromOrigin))
+                worktreeOptions.startFromOrigin?.let { put("startFromOrigin", JsonPrimitive(it)) }
                 put("submodulePolicy", JsonPrimitive(worktreeOptions.submodulePolicy))
                 put("branchNamingStrategy", JsonPrimitive(worktreeOptions.branchNamingStrategy))
                 put("branchPrefix", JsonPrimitive(worktreeOptions.branchPrefix))

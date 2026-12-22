@@ -18,7 +18,7 @@ class ThemeCustomizationTest {
 
     @Test
     fun `oledPureBlack sets dark canvas to true black while keeping light mode unchanged`() {
-        val baseDark = generateCustomPalette(0xFF346BF1L, isDark = true)
+        val baseDark = defaultPalette(dark = true)
         val oledDark = applyThemeCustomization(
             base = baseDark,
             options = KeyCodeThemeOptions(oledPureBlack = true),
@@ -27,7 +27,7 @@ class ThemeCustomizationTest {
         assertEquals(Color.Black, oledDark.canvas)
         assertEquals(Color.Black, oledDark.chrome)
 
-        val baseLight = generateCustomPalette(0xFF346BF1L, isDark = false)
+        val baseLight = defaultPalette(dark = false)
         val oledLight = applyThemeCustomization(
             base = baseLight,
             options = KeyCodeThemeOptions(oledPureBlack = true),
@@ -37,19 +37,18 @@ class ThemeCustomizationTest {
     }
 
     @Test
-    fun `accent override and surface tint modify palette`() {
-        val base = generateCustomPalette(0xFF346BF1L, isDark = false)
+    fun `accent override and contrast boost modify palette`() {
+        val base = defaultPalette(dark = false)
         val customized = applyThemeCustomization(
             base = base,
             options = KeyCodeThemeOptions(
                 accentOverrideArgb = 0xFFE86A2CL,
-                surfaceTintArgb = 0xFFD9C3A3L,
-                surfaceTintStrength = 0.5f,
                 contrastBoost = 0.5f,
             ),
             isDark = false,
         )
         assertEquals(Color(0xFFE86A2CL), customized.accent)
-        assertNotEquals(base.card, customized.card)
+        assertNotEquals(base.foreground, customized.foreground)
+        assertNotEquals(base.border, customized.border)
     }
 }

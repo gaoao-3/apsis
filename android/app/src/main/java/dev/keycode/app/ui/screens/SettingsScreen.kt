@@ -115,11 +115,13 @@ fun SettingsRootScreen(
         ThemeMode.LIGHT -> "浅色"
         ThemeMode.SYSTEM -> "跟随系统"
     }
-    val fontSizeLabel = when (prefs.chatFontSize) {
+    val baseFontLabel = when (prefs.chatFontSize) {
         "small" -> "小"
         "large" -> "大"
         else -> "标准"
     }
+    val fontScalePct = kotlin.math.round(prefs.fontSizeScale * 100f).toInt()
+    val fontSizeLabel = if (fontScalePct != 100) "$baseFontLabel · $fontScalePct%" else baseFontLabel
     val workspaceLabel = if (prefs.defaultWorkspaceMode == "worktree") "Worktree" else "主目录"
     val voiceEngineLabel = VoiceEngineMode.fromId(prefs.voiceEngine).shortLabel
     val isConnected = state.connectionState == ConnectionState.CONNECTED
@@ -311,7 +313,7 @@ fun SettingsRootScreen(
                     EditorialNavigationRow(
                         icon = Icons.Rounded.TextFields,
                         title = "字体与排版",
-                        subtitle = "界面与代码字体、字重、字号与公式渲染",
+                        subtitle = "界面与代码字体、字重与字号",
                         trailingValue = fontSizeLabel,
                         iconTint = roseTint,
                         iconContainer = roseTint.copy(alpha = badgeAlpha),
@@ -531,7 +533,6 @@ fun SettingsSubPageScreen(
                         onToggleNotifyError = { scope.launch { store.prefs.setNotifyOnError(it) } },
                         onToggleNotifyApproval = { scope.launch { store.prefs.setNotifyOnApproval(it) } },
                         onToggleNotifySound = { scope.launch { store.prefs.setNotifySound(it) } },
-                        onToggleNotifyVibration = { scope.launch { store.prefs.setNotifyVibration(it) } },
                         onToggleHaptic = { scope.launch { store.prefs.setHapticFeedback(it) } },
                         onOpenSystemSettings = openSystemNotificationSettings,
                     )

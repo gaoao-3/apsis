@@ -119,6 +119,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -143,7 +151,9 @@ import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.ProjectRecord
 import dev.keycode.app.data.ProjectWorktreeOptionsResponse
 import dev.keycode.app.data.ThreadSummary
+import dev.keycode.app.data.formatWorktreeBranchNamingLabel
 import dev.keycode.app.data.formatWorktreeFolderName
+import dev.keycode.app.data.formatWorktreeOriginPolicyLabel
 import dev.keycode.app.data.summarizeWorktreeMetaFeedback
 import dev.keycode.app.data.toWorktreeCreateOptions
 import dev.keycode.app.ui.components.BottomDockRoundedMask
@@ -4247,6 +4257,9 @@ private fun GeminiWelcomeCanvas(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            val isSendOnEnter = state.preferences.composerEnterBehavior != "newline"
+                            val canLaunchHero = heroText.isNotBlank() && !creating
+                            val heroHaptic = LocalHapticFeedback.current
                             BasicTextField(
                                 value = heroText,
                                 onValueChange = { heroText = it },
@@ -4255,7 +4268,34 @@ private fun GeminiWelcomeCanvas(
                                 maxLines = 5,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onFocusChanged { heroFocused = it.isFocused },
+                                    .onFocusChanged { heroFocused = it.isFocused }
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                                            if (isSendOnEnter) {
+                                                if (event.isShiftPressed) {
+                                                    false
+                                                } else {
+                                                    if (canLaunchHero) {
+                                                        heroHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        launchWithPrompt(heroText)
+                                                    }
+                                                    true
+                                                }
+                                            } else {
+                                                if (event.isCtrlPressed || event.isMetaPressed) {
+                                                    if (canLaunchHero) {
+                                                        heroHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        launchWithPrompt(heroText)
+                                                    }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    },
                             )
                         }
                     }
@@ -4322,7 +4362,7 @@ private fun GeminiWelcomeCanvas(
                                         )
                                         .clickable { onOpenNewThreadSheet(selectedProject?.id) }
                                         .padding(
-                                            horizontal = if (isT3HomeComposer) 5.dp else 9.dp,
+                                            horizontal = if (isT3HomeComposer) 4.dp else 8.dp,
                                             vertical = if (isT3HomeComposer) 5.dp else if (useStructuredHomeComp) 0.dp else 6.dp,
                                         ),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -4353,7 +4393,7 @@ private fun GeminiWelcomeCanvas(
                                 }
 
                                 // Project Switcher (t3code ghost inline trigger when native/soft)
-                                Box(modifier = Modifier.weight(1f, fill = false)) {
+                                Box(modifier = Modifier.widthIn(max = 104.dp)) {
                                     Row(
                                         modifier = Modifier
                                             .then(if (useStructuredHomeComp && !isT3HomeComposer) Modifier.height(heroKeyHeight) else Modifier)
@@ -4379,7 +4419,7 @@ private fun GeminiWelcomeCanvas(
                                             )
                                             .clickable { projectMenuOpen = true }
                                             .padding(
-                                                horizontal = if (isT3HomeComposer) 6.dp else 10.dp,
+                                                horizontal = if (isT3HomeComposer) 5.dp else 8.dp,
                                                 vertical = if (isT3HomeComposer) 5.dp else if (useStructuredHomeComp) 0.dp else 6.dp,
                                             ),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -4524,7 +4564,12 @@ private fun GeminiWelcomeCanvas(
                                                 heroWorktreeMenuOpen = false
                                             },
                                         )
-                                        val originDesc = if (state.preferences.worktreeStartFromOrigin) "远端优先" else "HEAD"
+                                        val originDesc = formatWorktreeOriginPolicyLabel(
+                                            state.preferences.worktreeStartFromOriginPolicy,
+                                        )
+                                        val namingDesc = formatWorktreeBranchNamingLabel(
+                                            state.preferences.worktreeBranchNamingStrategy,
+                                        )
                                         DropdownMenuItem(
                                             text = {
                                                 Column {
@@ -4533,7 +4578,7 @@ private fun GeminiWelcomeCanvas(
                                                         text = if (!isRepo) {
                                                             "当前项目非 Git 仓库"
                                                         } else {
-                                                            "$originDesc · 命名 ${state.preferences.worktreeBranchNamingStrategy}"
+                                                            "$originDesc · 命名 $namingDesc"
                                                         },
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = palette.mutedText,

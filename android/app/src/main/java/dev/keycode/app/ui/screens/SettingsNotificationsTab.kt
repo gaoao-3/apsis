@@ -115,7 +115,6 @@ internal fun NotificationsTab(
     onToggleNotifyError: (Boolean) -> Unit,
     onToggleNotifyApproval: (Boolean) -> Unit,
     onToggleNotifySound: (Boolean) -> Unit,
-    onToggleNotifyVibration: (Boolean) -> Unit,
     onToggleHaptic: (Boolean) -> Unit,
     onOpenSystemSettings: () -> Unit,
 ) {
@@ -163,7 +162,11 @@ internal fun NotificationsTab(
                         if (!hasPerm) {
                             "尚未授予系统通知权限，开启开关以申请授权。"
                         } else if (effectiveChecked) {
-                            "已通过前台保活服务维持长连接，任务完成或等待确认时提醒。"
+                            when (prefs.keepAliveMode) {
+                                KeepAliveMode.FCM_ONLY -> "已启用后台提醒，当前仅通过 FCM 离线推送唤醒，不挂前台服务。"
+                                KeepAliveMode.ALWAYS -> "已通过常驻前台保活服务维持长连接，任务完成或等待确认时提醒。"
+                                KeepAliveMode.SMART -> "已启用后台提醒，按当前网络与 FCM 状态智能调度保活与推送。"
+                            }
                         } else {
                             "已暂停后台连接保活与本机提醒。"
                         },
@@ -274,13 +277,20 @@ internal fun NotificationsTab(
                 )
                 ListItem(
                     colors = listItemColors,
-                    headlineContent = { Text("提示音效") },
+                    headlineContent = { Text("提醒声音与振动") },
+                    supportingContent = { Text("关闭后本机提醒将静默送达（无响铃与振动）；分渠道铃声或单独开关振动请在下方系统渠道调整") },
                     trailingContent = { Switch(checked = prefs.notifySound, onCheckedChange = onToggleNotifySound) },
                 )
                 ListItem(
                     colors = listItemColors,
-                    headlineContent = { Text("系统振动") },
-                    trailingContent = { Switch(checked = prefs.notifyVibration, onCheckedChange = onToggleNotifyVibration) },
+                    headlineContent = { Text("通知与实况卡展示任务详情") },
+                    supportingContent = { Text("关闭后锁屏通知与流体云仅显示脱敏的待审批/运行数量，保护对话与代码隐私") },
+                    trailingContent = {
+                        Switch(
+                            checked = prefs.liveUpdatesShowDetails,
+                            onCheckedChange = onToggleLiveUpdatesDetails,
+                        )
+                    },
                 )
             }
 
@@ -500,19 +510,6 @@ internal fun NotificationsTab(
                         Text("前往系统开启实况通知权限")
                     }
                 }
-            }
-            if (prefs.liveUpdatesEnabled && effectiveChecked) {
-                ListItem(
-                    colors = listItemColors,
-                    headlineContent = { Text("通知与实况卡展示任务详情") },
-                    supportingContent = { Text("关闭后锁屏仅显示脱敏的待审批/运行数量，保护对话与代码隐私") },
-                    trailingContent = {
-                        Switch(
-                            checked = prefs.liveUpdatesShowDetails,
-                            onCheckedChange = onToggleLiveUpdatesDetails,
-                        )
-                    },
-                )
             }
         }
 

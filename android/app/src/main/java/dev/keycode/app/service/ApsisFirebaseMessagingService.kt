@@ -59,7 +59,6 @@ class ApsisFirebaseMessagingService : FirebaseMessagingService() {
                 notifyOnError = prefs?.notifyOnError ?: true,
                 notifyOnApproval = prefs?.notifyOnApproval ?: true,
                 notifySound = prefs?.notifySound ?: true,
-                notifyVibration = prefs?.notifyVibration ?: true,
                 showDetails = prefs?.liveUpdatesShowDetails ?: true,
             )
         }

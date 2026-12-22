@@ -26,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -37,7 +36,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -87,45 +85,56 @@ fun WorktreesScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // Section 1: 新建 Worktree - 基于远端分支创建
-            WorktreeSectionCard("新建 Worktree") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.AltRoute,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(24.dp),
-                    )
+            // Section 1: 新建 Worktree - 基线来源策略
+            WorktreeSectionCard("Worktree 基线来源") {
+                val originOptions = listOf(
+                    Triple("origin", "基于远端分支创建", "优先使用基线分支所跟踪远端或同名 origin 分支的最新提交，远端不存在时回退本地分支。"),
+                    Triple("inherit", "跟随仓库 apsis.json", "不强制覆盖；优先按仓库 apsis.json 的 worktree.startFromOrigin 配置，未配置时使用本地分支。"),
+                    Triple("local", "仅使用本地分支", "直接从本地基线分支或 HEAD 创建，不拉取远端更新。"),
+                )
 
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "基于远端分支创建",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.foreground,
-                        )
-                        Text(
-                            text = "使用基线分支所跟踪远端分支的最新提交，即使分支名称不同。未找到远端分支时使用同名 origin 分支，若远端也不存在则使用本地分支。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondaryText,
-                        )
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    originOptions.forEachIndexed { index, (key, title, subtitle) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch { store.prefs.setWorktreeStartFromOriginPolicy(key) }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.foreground,
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondaryText,
+                                )
+                            }
+                            RadioButton(
+                                selected = prefs.worktreeStartFromOriginPolicy == key,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch { store.prefs.setWorktreeStartFromOriginPolicy(key) }
+                                },
+                                colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
+                            )
+                        }
+
+                        if (index < originOptions.lastIndex) {
+                            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
+                        }
                     }
-
-                    Switch(
-                        checked = prefs.worktreeStartFromOrigin,
-                        onCheckedChange = { checked ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setWorktreeStartFromOrigin(checked) }
-                        },
-                    )
                 }
             }
 
@@ -187,8 +196,8 @@ fun WorktreesScreen(
             WorktreeSectionCard("Worktree 分支命名规范") {
                 val namingOptions = listOf(
                     Triple("static", "静态前缀", "在自动生成的分支名称前附加您的专属前缀。"),
-                    Triple("semantic", "语义化前缀", "由模型自动选择 feat/、fix/、refactor/ 等符合业务语义的前缀。"),
-                    Triple("custom", "自定义指令", "完全由智能体生成完整分支名，不附加任何前缀或后缀。"),
+                    Triple("semantic", "语义化前缀", "按任务描述关键词自动匹配 feat/、fix/、refactor/、docs/ 等语义前缀。"),
+                    Triple("custom", "无前缀（纯任务名）", "直接使用任务描述生成的短横线分支名，不附加任何前缀。"),
                 )
 
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {

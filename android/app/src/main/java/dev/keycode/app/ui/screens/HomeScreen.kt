@@ -104,6 +104,7 @@ import dev.keycode.app.data.ProjectRecord
 import dev.keycode.app.data.ProjectWorktreeOptionsResponse
 import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.data.formatWorktreeFolderName
+import dev.keycode.app.data.formatWorktreeOriginPolicyLabel
 import dev.keycode.app.data.suggestWorktreeBranchName
 import dev.keycode.app.data.summarizeWorktreeMetaFeedback
 import dev.keycode.app.data.toWorktreeCreateOptions
@@ -927,11 +928,6 @@ fun HomeScreen(
                         store.prefs.activateThemePack(
                             packId = pack.id,
                             suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                            topSafeDp = pack.manifest.stage.topSafeDp,
-                            cardAlpha = pack.manifest.stage.cardAlpha,
-                            scrimAlpha = pack.manifest.stage.scrimAlpha,
-                            composerBgAlpha = pack.manifest.composer.bgAlpha,
-                            bubbleCornerDp = pack.manifest.bubble.cornerDp,
                         )
                     }
                 },
@@ -950,7 +946,12 @@ fun HomeScreen(
                     showUsageSheet = false
                     onOpenThread(tid)
                 },
-                onRefresh = { scope.launch { store.refreshBootstrap() } },
+                onRefresh = {
+                    scope.launch {
+                        store.refreshUsageStats(days = state.usageDays, usageScope = state.usageScope, forceSync = true)
+                        store.refreshBootstrap()
+                    }
+                },
                 onSelectDays = { days -> store.fetchUsageStats(days) },
                 usageStats = state.usageStats,
                 agyAccounts = state.agyAccounts,
@@ -1424,7 +1425,7 @@ internal fun NewThreadSheet(
 
             if (effectiveEngine == "agy") {
                 Text(
-                    text = "将使用单实例 Antigravity 托管运行时；如需安装或切换登录方式，请前往 设置 → Antigravity。",
+                    text = "将使用单实例 Antigravity 托管运行时；如需安装或切换登录方式，请前往 设置 → Agent 管理。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1510,11 +1511,10 @@ internal fun NewThreadSheet(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val defaultBaseLabel = if (prefs.worktreeStartFromOrigin) {
-                            "默认（远端优先）"
-                        } else {
-                            "默认（HEAD）"
-                        }
+                        val defaultBaseLabel = formatWorktreeOriginPolicyLabel(
+                            prefs.worktreeStartFromOriginPolicy,
+                            withDefaultPrefix = true,
+                        )
                         FilterChip(
                             selected = selectedBaseRef == null,
                             onClick = { selectedBaseRef = null },

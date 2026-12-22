@@ -1575,11 +1575,6 @@ fun ArtifactViewerDialog(
                                         PreferencesStore(context.applicationContext).activateThemePack(
                                             packId = pack.id,
                                             suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                                            topSafeDp = pack.manifest.stage.topSafeDp,
-                                            cardAlpha = pack.manifest.stage.cardAlpha,
-                                            scrimAlpha = pack.manifest.stage.scrimAlpha,
-                                            composerBgAlpha = pack.manifest.composer.bgAlpha,
-                                            bubbleCornerDp = pack.manifest.bubble.cornerDp,
                                         )
                                     }
                                     themePackBusy = false
@@ -2733,6 +2728,7 @@ private fun SideEffectBridgeBinder(
     onRuntimeError: (String, Int) -> Unit,
     onDownloadFile: (String, String, String) -> Unit,
 ) {
+    val latestHapticEnabled by rememberUpdatedState(dev.keycode.app.ui.theme.LocalHapticFeedbackEnabled.current)
     SideEffect {
         bridge.onAction = onAction
         bridge.onOpenArtifact = onOpenArtifact
@@ -2749,13 +2745,15 @@ private fun SideEffectBridgeBinder(
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
         bridge.onHaptic = { style ->
-            val wv = webViewProvider()
-            val constant = when (style) {
-                "long", "heavy" -> HapticFeedbackConstants.LONG_PRESS
-                "confirm", "medium" -> HapticFeedbackConstants.CONTEXT_CLICK
-                else -> HapticFeedbackConstants.CLOCK_TICK
+            if (latestHapticEnabled) {
+                val wv = webViewProvider()
+                val constant = when (style) {
+                    "long", "heavy" -> HapticFeedbackConstants.LONG_PRESS
+                    "confirm", "medium" -> HapticFeedbackConstants.CONTEXT_CLICK
+                    else -> HapticFeedbackConstants.CLOCK_TICK
+                }
+                wv?.performHapticFeedback(constant)
             }
-            wv?.performHapticFeedback(constant)
         }
         bridge.onDownloadFile = { filename, content, mimeType ->
             onDownloadFile(filename, content, mimeType)

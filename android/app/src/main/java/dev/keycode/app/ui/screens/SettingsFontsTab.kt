@@ -12,9 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -24,6 +22,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.keycode.app.data.AppPreferences
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.ui.components.FontCustomizationPanel
@@ -71,13 +70,18 @@ internal fun FontsTab(
                         .padding(14.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val (previewSize, previewLineHeight) = when (prefs.chatFontSize) {
+                            "small" -> 13.5.sp to 20.sp
+                            "large" -> 17.sp to 25.sp
+                            else -> 15.sp to 22.sp
+                        }
                         Text(
                             text = "快速的棕色狐狸跳过懒狗 · The quick brown fox jumps over the lazy dog.",
-                            style = when (prefs.chatFontSize) {
-                                "small" -> MaterialTheme.typography.bodySmall
-                                "large" -> MaterialTheme.typography.bodyLarge
-                                else -> MaterialTheme.typography.bodyMedium
-                            }.copy(fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset)),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = previewSize,
+                                lineHeight = previewLineHeight,
+                                fontWeight = shiftFontWeight(FontWeight.Medium, weightOffset),
+                            ),
                             color = palette.foreground,
                         )
                         Text(
@@ -106,26 +110,6 @@ internal fun FontsTab(
                             )
                         }
                     }
-                }
-
-                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("渲染数学公式", style = MaterialTheme.typography.bodyLarge, color = palette.foreground)
-                        Text("使用 KaTeX 离线排版数学公式与矩阵", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                    Switch(
-                        checked = prefs.renderMath,
-                        onCheckedChange = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setRenderMath(it) }
-                        },
-                    )
                 }
             }
         }

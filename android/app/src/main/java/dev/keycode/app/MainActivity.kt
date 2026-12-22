@@ -84,6 +84,8 @@ class MainActivity : ComponentActivity() {
     private val pendingDeepLink = mutableStateOf<PendingDeepLinkEvent?>(null)
     private lateinit var frameRateController: DisplayFrameRateController
     private val frameHintController = FramePerformanceHintController()
+    @Volatile
+    private var currentTargetFrameBudgetNs: Long = 16_666_666L
     private var frameMetricsThread: HandlerThread? = null
     private var frameMetricsListener: Window.OnFrameMetricsAvailableListener? = null
 
@@ -95,7 +97,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        frameRateController = DisplayFrameRateController(this)
+        frameRateController = DisplayFrameRateController(this) { targetHz ->
+            val safeHz = targetHz.coerceAtLeast(60f)
+            currentTargetFrameBudgetNs = (1_000_000_000.0 / safeHz.toDouble()).toLong()
+            frameHintController.updateRefreshRate(safeHz)
+        }
         KeyCodeMotionScheduler.Global.bindBoostCallback { frameRateController.notifyMotionActive() }
         attachFrameMetricsMonitor()
         setPendingDeepLink(intent?.dataString)
@@ -251,11 +257,6 @@ class MainActivity : ComponentActivity() {
                             store.prefs.activateThemePack(
                                 packId = next.id,
                                 suggestedMode = if (next.isDualMode) null else next.manifest.suggestedMode,
-                                topSafeDp = next.manifest.stage.topSafeDp,
-                                cardAlpha = next.manifest.stage.cardAlpha,
-                                scrimAlpha = next.manifest.stage.scrimAlpha,
-                                composerBgAlpha = next.manifest.composer.bgAlpha,
-                                bubbleCornerDp = next.manifest.bubble.cornerDp,
                             )
                         }
                     }
@@ -264,12 +265,6 @@ class MainActivity : ComponentActivity() {
             val activeThemePack = remember(
                 installedThemePacks,
                 state.preferences.activeThemePackId,
-                state.preferences.themePackScrimAlpha,
-                state.preferences.themePackTopSafeDp,
-                state.preferences.themePackCardAlpha,
-                state.preferences.themePackBubbleCornerDp,
-                state.preferences.themePackLayoutOverride,
-                state.preferences.themePackComposerBgAlpha,
                 state.preferences.themePackShowComposerPeek,
                 state.preferences.themePackUseAltAvatar,
                 state.preferences.themePackApplyPalette,
@@ -284,12 +279,6 @@ class MainActivity : ComponentActivity() {
                         pack = it,
                         overrides = dev.keycode.app.ui.theme.ThemePackOverrides(
                             activePackId = id,
-                            scrimAlpha = state.preferences.themePackScrimAlpha,
-                            topSafeDp = state.preferences.themePackTopSafeDp,
-                            cardAlpha = state.preferences.themePackCardAlpha,
-                            bubbleCornerDp = state.preferences.themePackBubbleCornerDp,
-                            layoutOverride = state.preferences.themePackLayoutOverride,
-                            composerBgAlpha = state.preferences.themePackComposerBgAlpha,
                             showComposerPeek = state.preferences.themePackShowComposerPeek,
                             useAltAvatar = state.preferences.themePackUseAltAvatar,
                             applyPalette = state.preferences.themePackApplyPalette,
@@ -339,18 +328,15 @@ class MainActivity : ComponentActivity() {
             ) {
             KeyCodeTheme(
                 themeMode = state.preferences.themeMode,
-                themePreset = state.preferences.themePreset,
                 dynamicColors = state.preferences.dynamicColors,
                 themeOptions = dev.keycode.app.ui.theme.KeyCodeThemeOptions(
-                    customAccentArgb = state.preferences.customAccentArgb,
                     accentOverrideArgb = state.preferences.accentOverrideArgb,
-                    surfaceTintArgb = state.preferences.surfaceTintArgb,
-                    surfaceTintStrength = state.preferences.surfaceTintStrength,
                     contrastBoost = state.preferences.contrastBoost,
                     oledPureBlack = state.preferences.oledPureBlack,
                 ),
                 fontConfig = effectiveFontConfig,
                 activeThemePack = activeThemePack,
+                hapticFeedbackEnabled = state.preferences.hapticFeedbackEnabled,
             ) {
                 LiquidGlassBackdrop {
                     val creds = state.preferences.credentials
@@ -517,11 +503,6 @@ class MainActivity : ComponentActivity() {
                                     store.prefs.activateThemePack(
                                         packId = pack.id,
                                         suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                                        topSafeDp = pack.manifest.stage.topSafeDp,
-                                        cardAlpha = pack.manifest.stage.cardAlpha,
-                                        scrimAlpha = pack.manifest.stage.scrimAlpha,
-                                        composerBgAlpha = pack.manifest.composer.bgAlpha,
-                                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
                                     )
                                 }
                             },
@@ -618,11 +599,6 @@ class MainActivity : ComponentActivity() {
                                                 store.prefs.activateThemePack(
                                                     packId = pack.id,
                                                     suggestedMode = pack.manifest.suggestedMode,
-                                                    topSafeDp = pack.manifest.stage.topSafeDp,
-                                                    cardAlpha = pack.manifest.stage.cardAlpha,
-                                                    scrimAlpha = pack.manifest.stage.scrimAlpha,
-                                                    bubbleCornerDp = pack.manifest.bubble.cornerDp,
-                                                    composerBgAlpha = pack.manifest.composer.bgAlpha,
                                                 )
                                                 android.widget.Toast.makeText(
                                                     applicationContext,
@@ -662,12 +638,12 @@ class MainActivity : ComponentActivity() {
         val thread = HandlerThread("keycode-frame-metrics", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
         frameMetricsThread = thread
         val peakHz = DisplayFrameRateController.detectMaxRefreshRateHz(this).coerceAtLeast(60f)
-        val targetBudgetNs = (1_000_000_000.0 / peakHz.toDouble()).toLong()
+        currentTargetFrameBudgetNs = (1_000_000_000.0 / peakHz.toDouble()).toLong()
         frameHintController.attachMainThread(this, peakHz)
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
             val totalNs = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
             if (totalNs > 0L) {
-                KeyCodeMotionScheduler.Global.recordFrameDurationNs(totalNs, targetBudgetNs)
+                KeyCodeMotionScheduler.Global.recordFrameDurationNs(totalNs, currentTargetFrameBudgetNs)
                 frameHintController.reportActualWorkDurationNs(totalNs)
             }
         }

@@ -14,10 +14,14 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.TextStyle
@@ -29,7 +33,6 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import dev.keycode.app.data.ThemeMode
-import dev.keycode.app.data.ThemePreset
 
 private fun buildKeyCodeTypography(
     fontFamily: FontFamily,
@@ -77,14 +80,20 @@ private val KeyCodeShapes = Shapes(
     extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
 )
 
+val LocalHapticFeedbackEnabled = staticCompositionLocalOf { true }
+
+private object NoOpHapticFeedback : HapticFeedback {
+    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
+}
+
 @Composable
 fun KeyCodeTheme(
     themeMode: ThemeMode,
-    themePreset: ThemePreset = ThemePreset.T3_CODE,
     dynamicColors: Boolean,
     themeOptions: KeyCodeThemeOptions = KeyCodeThemeOptions.Default,
     fontConfig: KeyCodeFontConfig = KeyCodeFontConfig(),
     activeThemePack: ActiveThemePackState? = null,
+    hapticFeedbackEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val systemDark = LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
@@ -103,7 +112,6 @@ fun KeyCodeTheme(
     }
     val palette = androidx.compose.runtime.remember(
         isDark,
-        themePreset,
         dynamicScheme,
         themeOptions,
         activeThemePack?.pack?.manifest,
@@ -111,7 +119,7 @@ fun KeyCodeTheme(
     ) {
         val basePalette = when {
             dynamicScheme != null -> dynamicPalette(dynamicScheme, isDark)
-            else -> staticPalette(themePreset, isDark, themeOptions.customAccentArgb)
+            else -> defaultPalette(isDark)
         }
         val withPack = if (packApplyPalette && activeThemePack != null) {
             applyThemePackPalette(basePalette, activeThemePack.pack.manifest, isDark)
@@ -235,6 +243,8 @@ fun KeyCodeTheme(
     }
 
     val resolvedActiveThemePack = activeThemePack?.copy(isDark = isDark)
+    val platformHaptic = LocalHapticFeedback.current
+    val effectiveHaptic = if (hapticFeedbackEnabled) platformHaptic else NoOpHapticFeedback
 
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
@@ -242,6 +252,8 @@ fun KeyCodeTheme(
         LocalCodeFontFamily provides codeFontFamily,
         LocalFontWeightOffset provides fontConfig.fontWeightOffset,
         LocalActiveThemePack provides resolvedActiveThemePack,
+        LocalHapticFeedback provides effectiveHaptic,
+        LocalHapticFeedbackEnabled provides hapticFeedbackEnabled,
     ) {
         MaterialTheme(
             colorScheme = scheme,

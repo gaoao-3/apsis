@@ -100,7 +100,7 @@ class WorktreeHelpersTest {
     @Test
     fun appPreferencesToWorktreeCreateOptionsPreservesAllFields() {
         val prefs = AppPreferences(
-            worktreeStartFromOrigin = false,
+            worktreeStartFromOriginPolicy = "local",
             worktreeSubmodulePolicy = "top-level",
             worktreeBranchNamingStrategy = "semantic",
             worktreeBranchPrefix = "dev/",
@@ -111,12 +111,27 @@ class WorktreeHelpersTest {
             carryUncommittedChanges = true,
         )
         assertEquals("develop", opts.baseRef)
-        assertFalse(opts.startFromOrigin)
+        assertEquals(false, opts.startFromOrigin)
         assertEquals("top-level", opts.submodulePolicy)
         assertEquals("semantic", opts.branchNamingStrategy)
         assertEquals("dev/", opts.branchPrefix)
         assertFalse(opts.runSetupScript)
         assertTrue(opts.carryUncommittedChanges)
+
+        assertEquals(
+            true,
+            AppPreferences(worktreeStartFromOriginPolicy = "origin").toWorktreeCreateOptions().startFromOrigin,
+        )
+        assertNull(
+            AppPreferences(worktreeStartFromOriginPolicy = "inherit").toWorktreeCreateOptions().startFromOrigin,
+        )
+        assertEquals("远端优先", formatWorktreeOriginPolicyLabel("origin"))
+        assertEquals("默认（跟随仓库）", formatWorktreeOriginPolicyLabel("inherit", withDefaultPrefix = true))
+        assertEquals("本地 HEAD", formatWorktreeOriginPolicyLabel("local"))
+        assertEquals("仅顶层", formatWorktreeSubmodulePolicyLabel("top-level"))
+        assertEquals("无前缀", formatWorktreeBranchNamingLabel("custom"))
+        assertEquals("语义化", formatWorktreeBranchNamingLabel("semantic"))
+        assertEquals("固定前缀", formatWorktreeBranchNamingLabel("static"))
     }
 
     @Test

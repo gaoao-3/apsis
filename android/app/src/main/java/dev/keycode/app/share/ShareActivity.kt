@@ -147,18 +147,15 @@ class ShareActivity : ComponentActivity() {
             }
             KeyCodeTheme(
                 themeMode = prefs.themeMode,
-                themePreset = prefs.themePreset,
                 dynamicColors = prefs.dynamicColors,
                 themeOptions = KeyCodeThemeOptions(
-                    customAccentArgb = prefs.customAccentArgb,
                     accentOverrideArgb = prefs.accentOverrideArgb,
-                    surfaceTintArgb = prefs.surfaceTintArgb,
-                    surfaceTintStrength = prefs.surfaceTintStrength,
                     contrastBoost = prefs.contrastBoost,
                     oledPureBlack = prefs.oledPureBlack,
                 ),
                 fontConfig = effectiveFontConfig,
                 activeThemePack = activeThemePack,
+                hapticFeedbackEnabled = prefs.hapticFeedbackEnabled,
             ) {
                 ShareSheetScreen(
                     store = store,
@@ -382,11 +379,6 @@ private fun ShareSheetScreen(
                                     store.prefs.activateThemePack(
                                         packId = pack.id,
                                         suggestedMode = pack.manifest.suggestedMode,
-                                        topSafeDp = pack.manifest.stage.topSafeDp,
-                                        cardAlpha = pack.manifest.stage.cardAlpha,
-                                        scrimAlpha = pack.manifest.stage.scrimAlpha,
-                                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
-                                        composerBgAlpha = pack.manifest.composer.bgAlpha,
                                     )
                                     Toast.makeText(context, "已一键导入并启用：${pack.manifest.name}", Toast.LENGTH_SHORT).show()
                                     onThemeImported()

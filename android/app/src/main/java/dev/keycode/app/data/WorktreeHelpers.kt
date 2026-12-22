@@ -2,13 +2,47 @@ package dev.keycode.app.data
 
 data class WorktreeCreateOptions(
     val baseRef: String? = null,
-    val startFromOrigin: Boolean = true,
+    val startFromOrigin: Boolean? = true,
     val submodulePolicy: String = "inherit",
     val branchNamingStrategy: String = "static",
     val branchPrefix: String = "kc",
     val runSetupScript: Boolean = true,
     val carryUncommittedChanges: Boolean = false,
 )
+
+fun resolveWorktreeStartFromOrigin(policy: String): Boolean? =
+    when (policy) {
+        "origin" -> true
+        "local" -> false
+        "inherit" -> null
+        else -> true
+    }
+
+fun formatWorktreeOriginPolicyLabel(policy: String, withDefaultPrefix: Boolean = false): String {
+    val core = when (policy) {
+        "origin" -> "远端优先"
+        "local" -> "本地 HEAD"
+        "inherit" -> "跟随仓库"
+        else -> "远端优先"
+    }
+    return if (withDefaultPrefix) "默认（$core）" else core
+}
+
+fun formatWorktreeSubmodulePolicyLabel(policy: String): String =
+    when (policy) {
+        "inherit" -> "继承"
+        "recursive" -> "递归"
+        "top-level" -> "仅顶层"
+        "skip" -> "跳过"
+        else -> policy
+    }
+
+fun formatWorktreeBranchNamingLabel(strategy: String): String =
+    when (strategy) {
+        "semantic" -> "语义化"
+        "custom" -> "无前缀"
+        else -> "固定前缀"
+    }
 
 fun AppPreferences.toWorktreeCreateOptions(
     baseRef: String? = null,
@@ -17,7 +51,7 @@ fun AppPreferences.toWorktreeCreateOptions(
 ): WorktreeCreateOptions =
     WorktreeCreateOptions(
         baseRef = baseRef?.trim()?.takeIf { it.isNotEmpty() },
-        startFromOrigin = worktreeStartFromOrigin,
+        startFromOrigin = resolveWorktreeStartFromOrigin(worktreeStartFromOriginPolicy),
         submodulePolicy = worktreeSubmodulePolicy,
         branchNamingStrategy = worktreeBranchNamingStrategy,
         branchPrefix = worktreeBranchPrefix,

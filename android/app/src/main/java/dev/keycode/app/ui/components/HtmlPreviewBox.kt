@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -1011,6 +1012,7 @@ private fun ChromiumWebViewContainer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val latestHapticEnabled by rememberUpdatedState(dev.keycode.app.ui.theme.LocalHapticFeedbackEnabled.current)
     val containerModifier =
         if (autoSize) {
             modifier
@@ -1082,12 +1084,14 @@ private fun ChromiumWebViewContainer(
                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
                         slot.bridge.onHaptic = { style ->
-                            val constant = when (style) {
-                                "long", "heavy" -> HapticFeedbackConstants.LONG_PRESS
-                                "confirm", "medium" -> HapticFeedbackConstants.CONTEXT_CLICK
-                                else -> HapticFeedbackConstants.CLOCK_TICK
+                            if (latestHapticEnabled) {
+                                val constant = when (style) {
+                                    "long", "heavy" -> HapticFeedbackConstants.LONG_PRESS
+                                    "confirm", "medium" -> HapticFeedbackConstants.CONTEXT_CLICK
+                                    else -> HapticFeedbackConstants.CLOCK_TICK
+                                }
+                                previewWv.performHapticFeedback(constant)
                             }
-                            previewWv.performHapticFeedback(constant)
                         }
 
                         if (slot.cacheKey != cacheKey || slot.reloadNonce != reloadNonce) {

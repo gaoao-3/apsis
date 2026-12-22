@@ -145,11 +145,6 @@ fun ThemePackWorkshopSection(
             store.prefs.activateThemePack(
                 packId = pack.id,
                 suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                topSafeDp = pack.manifest.stage.topSafeDp,
-                cardAlpha = pack.manifest.stage.cardAlpha,
-                scrimAlpha = pack.manifest.stage.scrimAlpha,
-                composerBgAlpha = pack.manifest.composer.bgAlpha,
-                bubbleCornerDp = pack.manifest.bubble.cornerDp,
             )
         }
     }
@@ -189,11 +184,6 @@ fun ThemePackWorkshopSection(
                     store.prefs.activateThemePack(
                         packId = updatedPack.id,
                         suggestedMode = null,
-                        topSafeDp = prefs.themePackTopSafeDp,
-                        cardAlpha = prefs.themePackCardAlpha,
-                        scrimAlpha = prefs.themePackScrimAlpha,
-                        composerBgAlpha = prefs.themePackComposerBgAlpha,
-                        bubbleCornerDp = prefs.themePackBubbleCornerDp,
                     )
                 }
                 Toast.makeText(context, "已更新${slot.label}", Toast.LENGTH_SHORT).show()
@@ -228,11 +218,6 @@ fun ThemePackWorkshopSection(
                     store.prefs.activateThemePack(
                         packId = updatedPack.id,
                         suggestedMode = null,
-                        topSafeDp = prefs.themePackTopSafeDp,
-                        cardAlpha = prefs.themePackCardAlpha,
-                        scrimAlpha = prefs.themePackScrimAlpha,
-                        composerBgAlpha = prefs.themePackComposerBgAlpha,
-                        bubbleCornerDp = prefs.themePackBubbleCornerDp,
                     )
                 }
                 val targetName = if (isAppIcon) "桌面图标" else iconSlot!!.label
@@ -784,11 +769,6 @@ fun ThemePackWorkshopSection(
                                                                         store.prefs.activateThemePack(
                                                                             packId = updated.id,
                                                                             suggestedMode = null,
-                                                                            topSafeDp = prefs.themePackTopSafeDp,
-                                                                            cardAlpha = prefs.themePackCardAlpha,
-                                                                            scrimAlpha = prefs.themePackScrimAlpha,
-                                                                            composerBgAlpha = prefs.themePackComposerBgAlpha,
-                                                                            bubbleCornerDp = prefs.themePackBubbleCornerDp,
                                                                         )
                                                                     }
                                                                     Toast.makeText(context, "已移除${slot.label}", Toast.LENGTH_SHORT).show()
@@ -870,11 +850,6 @@ fun ThemePackWorkshopSection(
                                                                 store.prefs.activateThemePack(
                                                                     packId = updated.id,
                                                                     suggestedMode = null,
-                                                                    topSafeDp = prefs.themePackTopSafeDp,
-                                                                    cardAlpha = prefs.themePackCardAlpha,
-                                                                    scrimAlpha = prefs.themePackScrimAlpha,
-                                                                    composerBgAlpha = prefs.themePackComposerBgAlpha,
-                                                                    bubbleCornerDp = prefs.themePackBubbleCornerDp,
                                                                 )
                                                             }
                                                             Toast.makeText(context, "已恢复默认${slot.label}", Toast.LENGTH_SHORT).show()
@@ -908,11 +883,6 @@ fun ThemePackWorkshopSection(
                                                                 store.prefs.activateThemePack(
                                                                     packId = updated.id,
                                                                     suggestedMode = null,
-                                                                    topSafeDp = prefs.themePackTopSafeDp,
-                                                                    cardAlpha = prefs.themePackCardAlpha,
-                                                                    scrimAlpha = prefs.themePackScrimAlpha,
-                                                                    composerBgAlpha = prefs.themePackComposerBgAlpha,
-                                                                    bubbleCornerDp = prefs.themePackBubbleCornerDp,
                                                                 )
                                                             }
                                                         }
@@ -1028,20 +998,12 @@ fun ThemePackWorkshopSection(
             scope = scope,
             onDismiss = { showStudioDialog = false },
             onSaved = { updated ->
-                scope.launch {
-                    if (updated.id != prefs.activeThemePackId) {
+                if (updated.id != prefs.activeThemePackId) {
+                    scope.launch {
                         store.prefs.activateThemePack(
                             packId = updated.id,
                             suggestedMode = if (updated.isDualMode) null else updated.manifest.suggestedMode,
-                            topSafeDp = prefs.themePackTopSafeDp,
-                            cardAlpha = prefs.themePackCardAlpha,
-                            scrimAlpha = prefs.themePackScrimAlpha,
-                            composerBgAlpha = prefs.themePackComposerBgAlpha,
-                            bubbleCornerDp = updated.manifest.bubble.cornerDp,
                         )
-                    } else {
-                        store.prefs.setThemePackBubbleCornerDp(updated.manifest.bubble.cornerDp)
-                        store.prefs.setThemePackLayoutOverride("")
                     }
                 }
             },

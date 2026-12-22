@@ -4,7 +4,6 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import dev.keycode.app.data.ThemePreset
 
 @Immutable
 data class KeyCodePalette(
@@ -139,169 +138,7 @@ private val T3CodeDark = palette(
     dangerSoft = Color(0x28F28B82),
 )
 
-private val T3ChatLight = palette(
-    canvas = Color(0xFFFDF7FD), surface = Color(0xFFFAF3FB), raised = Color(0xFFFDFAFD),
-    border = Color(0xFFEEE1ED), text = Color(0xFF501854), secondaryText = Color(0xFFAC1668),
-    mutedText = Color(0xFF8D1255), accent = Color(0xFFDB2777), onAccent = Color.White,
-    accentSoft = Color(0xFFF1C4E6), onAccentSoft = Color(0xFF77347C),
-    userBubble = Color(0xFFF7DEF2), userBubbleText = Color(0xFF492C61),
-    codeBackground = Color(0xFFF5ECF9), success = Color(0xFF15803D),
-    warning = Color(0xFFB05109), danger = Color(0xFF9D174D), dangerSoft = Color(0xFFFDE4F1),
-)
-
-private val T3ChatDark = palette(
-    canvas = Color(0xFF1F1A24), surface = Color(0xFF29232D), raised = Color(0xFF2C2631),
-    border = Color(0xFF27242C), text = Color(0xFFF9F8FB), secondaryText = Color(0xFFE7D0DD),
-    mutedText = Color(0xFFB9A8B7), accent = Color(0xFFFF70B5), onAccent = Color(0xFF3B0B28),
-    accentSoft = Color(0xFF362D3D), onAccentSoft = Color(0xFFD4C7E1),
-    userBubble = Color(0xFF2B2431), userBubbleText = Color(0xFFF2EBFA),
-    codeBackground = Color(0xFF1F1A24), success = Color(0xFF4ADE80),
-    warning = Color(0xFFFBBF24), danger = Color(0xFFFBD0E8), dangerSoft = Color(0xFF331A2B),
-)
-
-private val GroveLight = palette(
-    canvas = Color(0xFFF3F7F4), surface = Color(0xFFF3F7F4), raised = Color(0xFFECEFED),
-    border = Color(0xFFCBD5D1), text = Color(0xFF241523), secondaryText = Color(0xFF746C73),
-    mutedText = Color(0xFF6E696F), accent = Color(0xFF1B7D50), onAccent = Color(0xFFFFFAFF),
-    accentSoft = Color(0xFFE2EDE7), onAccentSoft = Color(0xFF241523),
-    userBubble = Color(0xFFCCE1D7), userBubbleText = Color(0xFF241523),
-    codeBackground = Color(0xFFEEF1EF), success = Color(0xFF15803D),
-    warning = Color(0xFFB64A00), danger = Color(0xFFC10007), dangerSoft = Color(0xFFF4E7E5),
-)
-
-private val GroveDark = palette(
-    canvas = Color(0xFF1B2821), surface = Color(0xFF1B2821), raised = Color(0xFF36413C),
-    border = Color(0xFF415F4F), text = Color(0xFFFFFAFF), secondaryText = Color(0xFF919595),
-    mutedText = Color(0xFF9DA5A2), accent = Color(0xFF69D69A), onAccent = Color(0xFF241523),
-    accentSoft = Color(0xFF2A4B39), onAccentSoft = Color(0xFFFFFAFF),
-    userBubble = Color(0xFF37664D), userBubbleText = Color(0xFFFFFAFF),
-    codeBackground = Color(0xFF28342E), success = Color(0xFF69D69A),
-    warning = Color(0xFFFFB900), danger = Color(0xFFFF6668), dangerSoft = Color(0xFF3F2C28),
-)
-
-private val OceanLight = palette(
-    canvas = Color(0xFFF5F7F8), surface = Color(0xFFF5F7F8), raised = Color(0xFFEDEFF1),
-    border = Color(0xFFCDD4DC), text = Color(0xFF241523), secondaryText = Color(0xFF746C75),
-    mutedText = Color(0xFF6F6873), accent = Color(0xFF2672AF), onAccent = Color(0xFFFFFAFF),
-    accentSoft = Color(0xFFE4ECF2), onAccentSoft = Color(0xFF241523),
-    userBubble = Color(0xFFD0DFEB), userBubbleText = Color(0xFF241523),
-    codeBackground = Color(0xFFF0F1F3), success = Color(0xFF0F766E),
-    warning = Color(0xFFB74B00), danger = Color(0xFFC10007), dangerSoft = Color(0xFFF5E6E9),
-)
-
-private val OceanDark = palette(
-    canvas = Color(0xFF17212B), surface = Color(0xFF17212B), raised = Color(0xFF333B45),
-    border = Color(0xFF405567), text = Color(0xFFFFFAFF), secondaryText = Color(0xFF8D8F97),
-    mutedText = Color(0xFF969CA6), accent = Color(0xFF70B9EE), onAccent = Color(0xFF241523),
-    accentSoft = Color(0xFF293F52), onAccentSoft = Color(0xFFFFFAFF),
-    userBubble = Color(0xFF375871), userBubbleText = Color(0xFFFFFAFF),
-    codeBackground = Color(0xFF252E38), success = Color(0xFF5BD0D6),
-    warning = Color(0xFFFFB900), danger = Color(0xFFFF6467), dangerSoft = Color(0xFF3C2630),
-)
-
-private val EmberLight = palette(
-    canvas = Color(0xFFF9F7F5), surface = Color(0xFFF9F7F5), raised = Color(0xFFF1EFEE),
-    border = Color(0xFFDDD2CE), text = Color(0xFF241523), secondaryText = Color(0xFF766C74),
-    mutedText = Color(0xFF74686F), accent = Color(0xFFAE552A), onAccent = Color(0xFFFFFAFF),
-    accentSoft = Color(0xFFF3EAE5), onAccentSoft = Color(0xFF241523),
-    userBubble = Color(0xFFEBDAD1), userBubbleText = Color(0xFF241523),
-    codeBackground = Color(0xFFF3F1F0), success = Color(0xFF15803D),
-    warning = Color(0xFFB84B00), danger = Color(0xFFC10007), dangerSoft = Color(0xFFF9E7E6),
-)
-
-private val EmberDark = palette(
-    canvas = Color(0xFF291E1A), surface = Color(0xFF291E1A), raised = Color(0xFF433835),
-    border = Color(0xFF664C3F), text = Color(0xFFFFFAFF), secondaryText = Color(0xFF968E8F),
-    mutedText = Color(0xFFA59996), accent = Color(0xFFF09A64), onAccent = Color(0xFF241523),
-    accentSoft = Color(0xFF513728), onAccentSoft = Color(0xFFFFFAFF),
-    userBubble = Color(0xFF704B34), userBubbleText = Color(0xFFFFFAFF),
-    codeBackground = Color(0xFF362B27), success = Color(0xFF4ADE80),
-    warning = Color(0xFFFFB900), danger = Color(0xFFFF6467), dangerSoft = Color(0xFF4A2321),
-)
-
-private val IrisLight = palette(
-    canvas = Color(0xFFF8F7F9), surface = Color(0xFFF8F7F9), raised = Color(0xFFF0EFF2),
-    border = Color(0xFFD6D1DE), text = Color(0xFF241523), secondaryText = Color(0xFF766C76),
-    mutedText = Color(0xFF726874), accent = Color(0xFF7253B9), onAccent = Color(0xFFFFFAFF),
-    accentSoft = Color(0xFFEDEAF4), onAccentSoft = Color(0xFF241523),
-    userBubble = Color(0xFFE0D9EE), userBubbleText = Color(0xFF241523),
-    codeBackground = Color(0xFFF2F1F4), success = Color(0xFF15803D),
-    warning = Color(0xFFB84B00), danger = Color(0xFFC10007), dangerSoft = Color(0xFFF8E6EA),
-)
-
-private val IrisDark = palette(
-    canvas = Color(0xFF1D1929), surface = Color(0xFF1D1929), raised = Color(0xFF383443),
-    border = Color(0xFF4D4366), text = Color(0xFFFFFAFF), secondaryText = Color(0xFF8E8A95),
-    mutedText = Color(0xFF9690A1), accent = Color(0xFF9D7DF2), onAccent = Color(0xFF241523),
-    accentSoft = Color(0xFF362D51), onAccentSoft = Color(0xFFFFFAFF),
-    userBubble = Color(0xFF4B3D72), userBubbleText = Color(0xFFFFFAFF),
-    codeBackground = Color(0xFF2A2736), success = Color(0xFF4ADE80),
-    warning = Color(0xFFFFB900), danger = Color(0xFFFF6467), dangerSoft = Color(0xFF40202E),
-)
-
-private val GraphiteProLight = palette(
-    canvas = Color(0xFFE3E7EC),
-    surface = Color(0xFFF1F4F7),
-    raised = Color(0xFFF8FAFC),
-    groupedCard = Color(0xFFEEF2F6),
-    composer = Color(0xFFE8ECF1),
-    border = Color(0xFFB3BCC8),
-    separator = Color(0xFFC8D0DA),
-    text = Color(0xFF171C24),
-    secondaryText = Color(0xFF46505E),
-    mutedText = Color(0xFF6F7B8B),
-    accent = Color(0xFF1D5FD6),
-    onAccent = Color.White,
-    accentSoft = Color(0xFFD6E4FA),
-    onAccentSoft = Color(0xFF0B2A66),
-    userBubble = Color(0xFFEAEEF4),
-    userBubbleText = Color(0xFF171C24),
-    codeBackground = Color(0xFFD9DFE7),
-    success = Color(0xFF1B7A5A),
-    warning = Color(0xFFB8670A),
-    danger = Color(0xFFC83232),
-    dangerSoft = Color(0xFFF6DADA),
-)
-
-private val GraphiteProDark = palette(
-    canvas = Color(0xFF13161B),
-    surface = Color(0xFF1D222A),
-    raised = Color(0xFF262C36),
-    groupedCard = Color(0xFF1B2027),
-    composer = Color(0xFF1A1F26),
-    border = Color(0xFF394252),
-    separator = Color(0xFF2A313D),
-    text = Color(0xFFE7ECF2),
-    secondaryText = Color(0xFFA9B4C2),
-    mutedText = Color(0xFF798596),
-    accent = Color(0xFF5CB2FF),
-    onAccent = Color(0xFF041C36),
-    accentSoft = Color(0xFF1A3656),
-    onAccentSoft = Color(0xFFC6E4FF),
-    userBubble = Color(0xFF252C37),
-    userBubbleText = Color(0xFFEDF2F8),
-    codeBackground = Color(0xFF0E1116),
-    success = Color(0xFF4ED19C),
-    warning = Color(0xFFF5BC4B),
-    danger = Color(0xFFFF6D75),
-    dangerSoft = Color(0xFF401E24),
-)
-
-fun staticPalette(
-    preset: ThemePreset,
-    dark: Boolean,
-    customAccentArgb: Long = KeyCodeThemeOptions.DEFAULT_CUSTOM_ACCENT_ARGB,
-): KeyCodePalette = when (preset) {
-    ThemePreset.T3_CODE -> if (dark) T3CodeDark else T3CodeLight
-    ThemePreset.GRAPHITE_PRO -> if (dark) GraphiteProDark else GraphiteProLight
-    ThemePreset.T3_CHAT -> if (dark) T3ChatDark else T3ChatLight
-    ThemePreset.GROVE -> if (dark) GroveDark else GroveLight
-    ThemePreset.OCEAN -> if (dark) OceanDark else OceanLight
-    ThemePreset.EMBER -> if (dark) EmberDark else EmberLight
-    ThemePreset.IRIS -> if (dark) IrisDark else IrisLight
-    ThemePreset.MATERIAL_YOU -> if (dark) T3CodeDark else T3CodeLight
-    ThemePreset.CUSTOM -> generateCustomPalette(customAccentArgb, dark)
-}
+fun defaultPalette(dark: Boolean): KeyCodePalette = if (dark) T3CodeDark else T3CodeLight
 
 fun dynamicPalette(scheme: ColorScheme, dark: Boolean): KeyCodePalette = KeyCodePalette(
     canvas = scheme.background,
@@ -331,9 +168,3 @@ fun dynamicPalette(scheme: ColorScheme, dark: Boolean): KeyCodePalette = KeyCode
     dangerSoft = scheme.errorContainer,
     onDangerSoft = scheme.onErrorContainer,
 )
-
-fun themePreviewColors(preset: ThemePreset): List<Color> {
-    val dark = staticPalette(preset, true)
-    val light = staticPalette(preset, false)
-    return listOf(dark.canvas, light.accent, light.userBubble)
-}

@@ -48,7 +48,10 @@ import dev.keycode.app.data.AppPreferences
 import dev.keycode.app.data.GitWorktreeItem
 import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.data.WorktreeCreateOptions
+import dev.keycode.app.data.formatWorktreeBranchNamingLabel
 import dev.keycode.app.data.formatWorktreeFolderName
+import dev.keycode.app.data.formatWorktreeOriginPolicyLabel
+import dev.keycode.app.data.formatWorktreeSubmodulePolicyLabel
 import dev.keycode.app.data.suggestWorktreeBranchName
 import dev.keycode.app.data.toWorktreeCreateOptions
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
@@ -255,11 +258,10 @@ fun WorktreeHandoffDialog(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val defaultLabel = if (preferences.worktreeStartFromOrigin) {
-                            "默认（远端优先）"
-                        } else {
-                            "默认（HEAD）"
-                        }
+                        val defaultLabel = formatWorktreeOriginPolicyLabel(
+                            preferences.worktreeStartFromOriginPolicy,
+                            withDefaultPrefix = true,
+                        )
                         FilterChip(
                             selected = selectedBaseRef == null,
                             onClick = { if (!busy) selectedBaseRef = null },
@@ -346,11 +348,11 @@ fun WorktreeHandoffDialog(
 
                     val policySummary = buildString {
                         append("基线: ")
-                        append(if (preferences.worktreeStartFromOrigin) "远端优先" else "本地HEAD")
+                        append(formatWorktreeOriginPolicyLabel(preferences.worktreeStartFromOriginPolicy))
                         append(" · 子模块: ")
-                        append(preferences.worktreeSubmodulePolicy)
+                        append(formatWorktreeSubmodulePolicyLabel(preferences.worktreeSubmodulePolicy))
                         append(" · 命名: ")
-                        append(preferences.worktreeBranchNamingStrategy)
+                        append(formatWorktreeBranchNamingLabel(preferences.worktreeBranchNamingStrategy))
                     }
                     Box(
                         modifier = Modifier

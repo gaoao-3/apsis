@@ -80,7 +80,6 @@ data class AppPreferences(
     val notifyOnError: Boolean = true,
     val notifyOnApproval: Boolean = true,
     val notifySound: Boolean = true,
-    val notifyVibration: Boolean = true,
     /** Android 16+ 流体云 / 实况通知总开关。 */
     val liveUpdatesEnabled: Boolean = true,
     /** 锁屏/胶囊展示会话详情（关闭则仅显示脱敏计数）。 */
@@ -88,32 +87,13 @@ data class AppPreferences(
     /** 屏幕刷新率策略：auto（120Hz LTPO 智能高刷）或 system（跟随系统）。 */
     val frameRateMode: String = "auto",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val glassMaterialMode: GlassMaterialMode = GlassMaterialMode.LIQUID_GLASS,
-    val themePreset: ThemePreset = ThemePreset.T3_CODE,
     val dynamicColors: Boolean = true,
-    /** 自定义调色盘主色 ARGB（当 themePreset == CUSTOM 时生效）。 */
-    val customAccentArgb: Long = 0xFF346BF1L,
-    /** 覆盖任意主题预设的强调色 ARGB（null 表示沿用预设）。 */
+    /** 覆盖基础主题的强调色 ARGB（null 表示沿用默认）。 */
     val accentOverrideArgb: Long? = null,
-    /** 可选表面染色 ARGB（null 表示关闭）。 */
-    val surfaceTintArgb: Long? = null,
-    val surfaceTintStrength: Float = 0.22f,
     val contrastBoost: Float = 0f,
     val oledPureBlack: Boolean = false,
     /** 当前激活的 Apsis 子主题包 ID（空字符串表示关闭，沿用默认主题）。 */
     val activeThemePackId: String = "",
-    /** 子主题包壁纸护眼遮罩透明度（0.0–0.50，零实时模糊）。 */
-    val themePackScrimAlpha: Float = 0.10f,
-    /** 子主题包顶部安全窗留白（dp，0–220，确保顶部插画完整露出）。 */
-    val themePackTopSafeDp: Int = 116,
-    /** 子主题包卡片/气泡不透明度（0.62–1.0）。 */
-    val themePackCardAlpha: Float = 0.90f,
-    /** 子主题包用户气泡圆角（dp，6–28）。 */
-    val themePackBubbleCornerDp: Int = 18,
-    /** 子主题包布局骨架覆盖（空表示跟随包内 layoutArchetype）。 */
-    val themePackLayoutOverride: String = "",
-    /** 子主题包底栏输入框背景图可见度（0.08–0.85）。 */
-    val themePackComposerBgAlpha: Float = 0.34f,
     /** 是否展示底栏上沿扒栏挂件（若主题包包含 composer_peek）。 */
     val themePackShowComposerPeek: Boolean = true,
     /** 是否优先使用子主题包的备选头像（如 Q 版/第二立绘）。 */
@@ -150,22 +130,17 @@ data class AppPreferences(
     val keepScreenOnWhileStreaming: Boolean = true,
     val composerEnterBehavior: String = "send",
     val defaultWorkspaceMode: String = "root",
-    val defaultRuntimeMode: String = "full-access",
-    val responseStreamingMode: String = "stream",
-    val autoArchiveInactive: Boolean = true,
-    val inactiveDays: Int = 7,
-    val worktreeStartFromOrigin: Boolean = true,
+    val worktreeStartFromOriginPolicy: String = "origin",
     val worktreeSubmodulePolicy: String = "inherit",
     val worktreeBranchNamingStrategy: String = "static",
     val worktreeBranchPrefix: String = "kc",
     val savedHosts: List<ConnectionCredentials> = emptyList(),
-    /** 自动选路的候选地址（租户内多个可达地址，来自 daemon 的 /health 广播）。 */
-    val endpointCandidates: List<String> = emptyList(),
+    /** 按主机 environmentId 隔离的自动选路候选地址池（来自带鉴权 /health 广播）。 */
+    val endpointCandidatesByHost: Map<String, List<String>> = emptyMap(),
     /** 是否启用内置 Tailscale（tsnet，不占 VPN 槽）。 */
     val tsnetEnabled: Boolean = false,
     /** 内置节点用的预授权 key；空表示走交互式登录。 */
     val tsnetAuthKey: String = "",
-    val renderMath: Boolean = true,
     val collapsedProjects: Set<String> = emptySet(),
     /** 语音识别引擎：local（本地下载离线模型）/ system（系统端侧优先）/ whisper（OpenAI 兼容 API）。 */
     val voiceEngine: String = "system",
@@ -193,7 +168,13 @@ data class AppPreferences(
     val hideCompletedSideTodo: Boolean = false,
     /** 子代理全部完成后彻底隐藏右侧边缘子代理标签（false 则保留历史入口）。 */
     val hideCompletedSideSubagents: Boolean = false,
-)
+) {
+    fun endpointCandidatesFor(environmentId: String?): List<String> {
+        val id = environmentId?.trim().orEmpty()
+        if (id.isEmpty()) return emptyList()
+        return endpointCandidatesByHost[id].orEmpty()
+    }
+}
 
 class PreferencesStore(
     private val context: Context,
@@ -206,7 +187,6 @@ class PreferencesStore(
         val BG_NOTIFICATIONS = booleanPreferencesKey("bg_notifications")
         val KEEP_ALIVE_MODE = stringPreferencesKey("keep_alive_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
-        val THEME_PRESET = stringPreferencesKey("theme_preset")
         val DYNAMIC_COLORS = booleanPreferencesKey("dynamic_colors")
         val TOOL_DISPLAY = stringPreferencesKey("tool_display")
         val SHOW_THINKING = booleanPreferencesKey("show_thinking")
@@ -214,24 +194,13 @@ class PreferencesStore(
         val NOTIFY_ERROR = booleanPreferencesKey("notify_error")
         val NOTIFY_APPROVAL = booleanPreferencesKey("notify_approval")
         val NOTIFY_SOUND = booleanPreferencesKey("notify_sound")
-        val NOTIFY_VIBRATION = booleanPreferencesKey("notify_vibration")
         val LIVE_UPDATES_ENABLED = booleanPreferencesKey("live_updates_enabled")
         val LIVE_UPDATES_SHOW_DETAILS = booleanPreferencesKey("live_updates_show_details")
         val FRAME_RATE_MODE = stringPreferencesKey("frame_rate_mode")
-        val GLASS_MATERIAL_MODE = stringPreferencesKey("glass_material_mode")
-        val CUSTOM_ACCENT_ARGB = longPreferencesKey("custom_accent_argb")
         val ACCENT_OVERRIDE_ARGB = longPreferencesKey("accent_override_argb")
-        val SURFACE_TINT_ARGB = longPreferencesKey("surface_tint_argb")
-        val SURFACE_TINT_STRENGTH = floatPreferencesKey("surface_tint_strength")
         val CONTRAST_BOOST = floatPreferencesKey("contrast_boost")
         val OLED_PURE_BLACK = booleanPreferencesKey("oled_pure_black")
         val ACTIVE_THEME_PACK_ID = stringPreferencesKey("active_theme_pack_id")
-        val THEME_PACK_SCRIM_ALPHA = floatPreferencesKey("theme_pack_scrim_alpha")
-        val THEME_PACK_TOP_SAFE_DP = intPreferencesKey("theme_pack_top_safe_dp")
-        val THEME_PACK_CARD_ALPHA = floatPreferencesKey("theme_pack_card_alpha")
-        val THEME_PACK_BUBBLE_CORNER_DP = intPreferencesKey("theme_pack_bubble_corner_dp")
-        val THEME_PACK_LAYOUT_OVERRIDE = stringPreferencesKey("theme_pack_layout_override")
-        val THEME_PACK_COMPOSER_BG_ALPHA = floatPreferencesKey("theme_pack_composer_bg_alpha")
         val THEME_PACK_SHOW_COMPOSER_PEEK = booleanPreferencesKey("theme_pack_show_composer_peek")
         val THEME_PACK_USE_ALT_AVATAR = booleanPreferencesKey("theme_pack_use_alt_avatar")
         val THEME_PACK_APPLY_PALETTE = booleanPreferencesKey("theme_pack_apply_palette")
@@ -252,19 +221,16 @@ class PreferencesStore(
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         val COMPOSER_ENTER_BEHAVIOR = stringPreferencesKey("composer_enter_behavior")
         val DEFAULT_WORKSPACE_MODE = stringPreferencesKey("default_workspace_mode")
-        val DEFAULT_RUNTIME_MODE = stringPreferencesKey("default_runtime_mode")
-        val RESPONSE_STREAMING_MODE = stringPreferencesKey("response_streaming_mode")
-        val AUTO_ARCHIVE_INACTIVE = booleanPreferencesKey("auto_archive_inactive")
-        val INACTIVE_DAYS = intPreferencesKey("inactive_days")
         val WORKTREE_START_FROM_ORIGIN = booleanPreferencesKey("worktree_start_from_origin")
+        val WORKTREE_START_FROM_ORIGIN_POLICY = stringPreferencesKey("worktree_start_from_origin_policy")
         val WORKTREE_SUBMODULE_POLICY = stringPreferencesKey("worktree_submodule_policy")
         val WORKTREE_BRANCH_NAMING_STRATEGY = stringPreferencesKey("worktree_branch_naming_strategy")
         val WORKTREE_BRANCH_PREFIX = stringPreferencesKey("worktree_branch_prefix")
         val SAVED_HOSTS = stringPreferencesKey("saved_hosts")
         val ENDPOINT_CANDIDATES = stringSetPreferencesKey("endpoint_candidates")
+        val ENDPOINT_CANDIDATES_BY_HOST = stringPreferencesKey("endpoint_candidates_by_host")
         val TSNET_ENABLED = booleanPreferencesKey("tsnet_enabled")
         val TSNET_AUTH_KEY = stringPreferencesKey("tsnet_auth_key")
-        val RENDER_MATH = booleanPreferencesKey("render_math")
         val COLLAPSED_PROJECTS = stringSetPreferencesKey("collapsed_projects")
         val VOICE_ENGINE = stringPreferencesKey("voice_engine")
         val VOICE_LOCAL_MODEL_ID = stringPreferencesKey("voice_local_model_id")
@@ -341,36 +307,19 @@ class PreferencesStore(
                 notifyOnError = prefs[Keys.NOTIFY_ERROR] ?: true,
                 notifyOnApproval = prefs[Keys.NOTIFY_APPROVAL] ?: true,
                 notifySound = prefs[Keys.NOTIFY_SOUND] ?: true,
-                notifyVibration = prefs[Keys.NOTIFY_VIBRATION] ?: true,
                 liveUpdatesEnabled = prefs[Keys.LIVE_UPDATES_ENABLED] ?: true,
                 liveUpdatesShowDetails = prefs[Keys.LIVE_UPDATES_SHOW_DETAILS] ?: true,
                 frameRateMode = prefs[Keys.FRAME_RATE_MODE] ?: "auto",
                 themeMode =
                     prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
                         ?: ThemeMode.SYSTEM,
-                glassMaterialMode =
-                    prefs[Keys.GLASS_MATERIAL_MODE]?.let { runCatching { GlassMaterialMode.valueOf(it) }.getOrNull() }
-                        ?: GlassMaterialMode.LIQUID_GLASS,
-                themePreset =
-                    prefs[Keys.THEME_PRESET]?.let {
-                        runCatching { ThemePreset.valueOf(it) }.getOrNull()
-                    } ?: ThemePreset.T3_CODE,
                 dynamicColors = prefs[Keys.DYNAMIC_COLORS] ?: true,
-                customAccentArgb = prefs[Keys.CUSTOM_ACCENT_ARGB] ?: 0xFF346BF1L,
                 accentOverrideArgb = prefs[Keys.ACCENT_OVERRIDE_ARGB],
-                surfaceTintArgb = prefs[Keys.SURFACE_TINT_ARGB],
-                surfaceTintStrength = (prefs[Keys.SURFACE_TINT_STRENGTH] ?: 0.22f).coerceIn(0f, 1f),
                 contrastBoost = (prefs[Keys.CONTRAST_BOOST] ?: 0f).coerceIn(0f, 1f),
                 oledPureBlack = prefs[Keys.OLED_PURE_BLACK] ?: false,
                 activeThemePackId = dev.keycode.app.ui.theme.migrateLegacyThemePackId(
                     prefs[Keys.ACTIVE_THEME_PACK_ID].orEmpty(),
                 ),
-                themePackScrimAlpha = (prefs[Keys.THEME_PACK_SCRIM_ALPHA] ?: 0.10f).coerceIn(0f, 0.50f),
-                themePackTopSafeDp = (prefs[Keys.THEME_PACK_TOP_SAFE_DP] ?: 116).coerceIn(0, 220),
-                themePackCardAlpha = (prefs[Keys.THEME_PACK_CARD_ALPHA] ?: 0.90f).coerceIn(0.62f, 1.0f),
-                themePackBubbleCornerDp = (prefs[Keys.THEME_PACK_BUBBLE_CORNER_DP] ?: 18).coerceIn(6, 28),
-                themePackLayoutOverride = prefs[Keys.THEME_PACK_LAYOUT_OVERRIDE].orEmpty(),
-                themePackComposerBgAlpha = (prefs[Keys.THEME_PACK_COMPOSER_BG_ALPHA] ?: 0.34f).coerceIn(0.08f, 0.85f),
                 themePackShowComposerPeek = prefs[Keys.THEME_PACK_SHOW_COMPOSER_PEEK] ?: true,
                 themePackUseAltAvatar = prefs[Keys.THEME_PACK_USE_ALT_AVATAR] ?: false,
                 themePackApplyPalette = prefs[Keys.THEME_PACK_APPLY_PALETTE] ?: true,
@@ -402,20 +351,45 @@ class PreferencesStore(
                 keepScreenOnWhileStreaming = prefs[Keys.KEEP_SCREEN_ON] ?: true,
                 composerEnterBehavior = prefs[Keys.COMPOSER_ENTER_BEHAVIOR] ?: "send",
                 defaultWorkspaceMode = prefs[Keys.DEFAULT_WORKSPACE_MODE] ?: "root",
-                defaultRuntimeMode = prefs[Keys.DEFAULT_RUNTIME_MODE] ?: "full-access",
-                responseStreamingMode = prefs[Keys.RESPONSE_STREAMING_MODE] ?: "stream",
-                autoArchiveInactive = prefs[Keys.AUTO_ARCHIVE_INACTIVE] ?: true,
-                inactiveDays = prefs[Keys.INACTIVE_DAYS] ?: 7,
-                worktreeStartFromOrigin = prefs[Keys.WORKTREE_START_FROM_ORIGIN] ?: true,
+                worktreeStartFromOriginPolicy =
+                    prefs[Keys.WORKTREE_START_FROM_ORIGIN_POLICY]
+                        ?.takeIf { it == "origin" || it == "inherit" || it == "local" }
+                        ?: when (prefs[Keys.WORKTREE_START_FROM_ORIGIN]) {
+                            true -> "origin"
+                            false -> "local"
+                            null -> "origin"
+                        },
                 worktreeSubmodulePolicy = prefs[Keys.WORKTREE_SUBMODULE_POLICY] ?: "inherit",
                 worktreeBranchNamingStrategy = prefs[Keys.WORKTREE_BRANCH_NAMING_STRATEGY] ?: "static",
                 worktreeBranchPrefix = prefs[Keys.WORKTREE_BRANCH_PREFIX] ?: "kc",
                 savedHosts = allHosts,
-                endpointCandidates = (prefs[Keys.ENDPOINT_CANDIDATES] ?: emptySet()).toList(),
+                endpointCandidatesByHost = run {
+                    val rawByHost = prefs[Keys.ENDPOINT_CANDIDATES_BY_HOST].orEmpty()
+                    val parsed =
+                        if (rawByHost.isNotBlank()) {
+                            runCatching {
+                                outboxJson.decodeFromString<Map<String, List<String>>>(rawByHost)
+                            }.getOrDefault(emptyMap())
+                        } else {
+                            emptyMap()
+                        }
+                    if (parsed.isNotEmpty()) {
+                        parsed
+                    } else if (allHosts.size <= 1 && !enrichedCreds?.environmentId.isNullOrBlank()) {
+                        val legacy = prefs[Keys.ENDPOINT_CANDIDATES] ?: emptySet()
+                        val normalized = EndpointProber.normalize(legacy)
+                        if (normalized.isNotEmpty()) {
+                            mapOf(enrichedCreds!!.environmentId to normalized)
+                        } else {
+                            emptyMap()
+                        }
+                    } else {
+                        emptyMap()
+                    }
+                },
             tsnetEnabled = prefs[Keys.TSNET_ENABLED] ?: false,
             tsnetAuthKey = SecureTokenCipher.decrypt(prefs[Keys.TSNET_AUTH_KEY].orEmpty()),
                 collapsedProjects = prefs[Keys.COLLAPSED_PROJECTS] ?: emptySet(),
-                renderMath = prefs[Keys.RENDER_MATH] ?: true,
                 voiceEngine = prefs[Keys.VOICE_ENGINE] ?: "system",
                 voiceLocalModelId = prefs[Keys.VOICE_LOCAL_MODEL_ID] ?: "sensevoice-small-int8",
                 voiceDownloadMirror = prefs[Keys.VOICE_DOWNLOAD_MIRROR] ?: "hf-mirror",
@@ -434,13 +408,27 @@ class PreferencesStore(
             )
         }
 
-    /** 记录自动选路的候选地址（去重、限长，避免历史无限膨胀）。 */
-    suspend fun saveEndpointCandidates(urls: Collection<String>) {
-        if (urls.isEmpty()) return
+    /** 按主机 environmentId 隔离记录自动选路候选地址（去重、限长，并清理旧全局键）。 */
+    suspend fun saveEndpointCandidates(
+        environmentId: String,
+        urls: Collection<String>,
+    ) {
+        val envId = environmentId.trim()
+        if (envId.isEmpty() || urls.isEmpty()) return
         context.keyCodeDataStore.edit { prefs ->
-            val merged = LinkedHashSet(prefs[Keys.ENDPOINT_CANDIDATES] ?: emptySet())
-            merged.addAll(urls)
-            prefs[Keys.ENDPOINT_CANDIDATES] = merged.toList().takeLast(12).toSet()
+            val rawByHost = prefs[Keys.ENDPOINT_CANDIDATES_BY_HOST].orEmpty()
+            val current =
+                if (rawByHost.isNotBlank()) {
+                    runCatching {
+                        outboxJson.decodeFromString<Map<String, List<String>>>(rawByHost)
+                    }.getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
+            val merged = EndpointProber.normalize((current[envId].orEmpty()) + urls).takeLast(12)
+            val updated = current.toMutableMap().apply { put(envId, merged) }
+            prefs[Keys.ENDPOINT_CANDIDATES_BY_HOST] = outboxJson.encodeToString(updated)
+            prefs.remove(Keys.ENDPOINT_CANDIDATES)
         }
     }
 
@@ -555,6 +543,18 @@ class PreferencesStore(
             val filtered = existing.filterNot { it.environmentId == environmentId }
             prefs[Keys.SAVED_HOSTS] = Json.encodeToString(filtered)
 
+            val rawByHost = prefs[Keys.ENDPOINT_CANDIDATES_BY_HOST].orEmpty()
+            if (rawByHost.isNotBlank()) {
+                val parsedByHost =
+                    runCatching {
+                        outboxJson.decodeFromString<Map<String, List<String>>>(rawByHost)
+                    }.getOrDefault(emptyMap())
+                if (parsedByHost.containsKey(environmentId)) {
+                    val updatedByHost = parsedByHost.toMutableMap().apply { remove(environmentId) }
+                    prefs[Keys.ENDPOINT_CANDIDATES_BY_HOST] = outboxJson.encodeToString(updatedByHost)
+                }
+            }
+
             val currentEnvId = prefs[Keys.ENV_ID]
             if (currentEnvId == environmentId) {
                 val next = filtered.firstOrNull()
@@ -582,10 +582,6 @@ class PreferencesStore(
         }
     }
 
-    suspend fun setRenderMath(enabled: Boolean) {
-        context.keyCodeDataStore.edit { it[Keys.RENDER_MATH] = enabled }
-    }
-
     suspend fun setCollapsedProjects(ids: Set<String>) {
         context.keyCodeDataStore.edit { it[Keys.COLLAPSED_PROJECTS] = ids }
     }
@@ -600,14 +596,6 @@ class PreferencesStore(
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.keyCodeDataStore.edit { it[Keys.THEME_MODE] = mode.name }
-    }
-
-    suspend fun setGlassMaterialMode(mode: GlassMaterialMode) {
-        context.keyCodeDataStore.edit { it[Keys.GLASS_MATERIAL_MODE] = mode.name }
-    }
-
-    suspend fun setThemePreset(preset: ThemePreset) {
-        context.keyCodeDataStore.edit { it[Keys.THEME_PRESET] = preset.name }
     }
 
     suspend fun setDynamicColors(enabled: Boolean) {
@@ -638,10 +626,6 @@ class PreferencesStore(
         context.keyCodeDataStore.edit { it[Keys.NOTIFY_SOUND] = enabled }
     }
 
-    suspend fun setNotifyVibration(enabled: Boolean) {
-        context.keyCodeDataStore.edit { it[Keys.NOTIFY_VIBRATION] = enabled }
-    }
-
     suspend fun setChatFontSize(size: String) {
         context.keyCodeDataStore.edit { it[Keys.CHAT_FONT_SIZE] = size }
     }
@@ -666,24 +650,19 @@ class PreferencesStore(
         context.keyCodeDataStore.edit { it[Keys.DEFAULT_WORKSPACE_MODE] = mode }
     }
 
-    suspend fun setDefaultRuntimeMode(mode: String) {
-        context.keyCodeDataStore.edit { it[Keys.DEFAULT_RUNTIME_MODE] = mode }
-    }
-
-    suspend fun setResponseStreamingMode(mode: String) {
-        context.keyCodeDataStore.edit { it[Keys.RESPONSE_STREAMING_MODE] = mode }
-    }
-
-    suspend fun setAutoArchiveInactive(enabled: Boolean) {
-        context.keyCodeDataStore.edit { it[Keys.AUTO_ARCHIVE_INACTIVE] = enabled }
-    }
-
-    suspend fun setInactiveDays(days: Int) {
-        context.keyCodeDataStore.edit { it[Keys.INACTIVE_DAYS] = days.coerceIn(1, 90) }
-    }
-
-    suspend fun setWorktreeStartFromOrigin(enabled: Boolean) {
-        context.keyCodeDataStore.edit { it[Keys.WORKTREE_START_FROM_ORIGIN] = enabled }
+    suspend fun setWorktreeStartFromOriginPolicy(policy: String) {
+        val normalized = when (policy) {
+            "origin", "inherit", "local" -> policy
+            else -> "origin"
+        }
+        context.keyCodeDataStore.edit {
+            it[Keys.WORKTREE_START_FROM_ORIGIN_POLICY] = normalized
+            when (normalized) {
+                "origin" -> it[Keys.WORKTREE_START_FROM_ORIGIN] = true
+                "local" -> it[Keys.WORKTREE_START_FROM_ORIGIN] = false
+                else -> it.remove(Keys.WORKTREE_START_FROM_ORIGIN)
+            }
+        }
     }
 
     suspend fun setWorktreeSubmodulePolicy(policy: String) {
@@ -710,24 +689,10 @@ class PreferencesStore(
         context.keyCodeDataStore.edit { it[Keys.FRAME_RATE_MODE] = mode }
     }
 
-    suspend fun setCustomAccentArgb(argb: Long) {
-        context.keyCodeDataStore.edit { it[Keys.CUSTOM_ACCENT_ARGB] = argb }
-    }
-
     suspend fun setAccentOverrideArgb(argb: Long?) {
         context.keyCodeDataStore.edit {
             if (argb == null) it.remove(Keys.ACCENT_OVERRIDE_ARGB) else it[Keys.ACCENT_OVERRIDE_ARGB] = argb
         }
-    }
-
-    suspend fun setSurfaceTintArgb(argb: Long?) {
-        context.keyCodeDataStore.edit {
-            if (argb == null) it.remove(Keys.SURFACE_TINT_ARGB) else it[Keys.SURFACE_TINT_ARGB] = argb
-        }
-    }
-
-    suspend fun setSurfaceTintStrength(strength: Float) {
-        context.keyCodeDataStore.edit { it[Keys.SURFACE_TINT_STRENGTH] = strength.coerceIn(0f, 1f) }
     }
 
     suspend fun setContrastBoost(boost: Float) {
@@ -738,34 +703,13 @@ class PreferencesStore(
         context.keyCodeDataStore.edit { it[Keys.OLED_PURE_BLACK] = enabled }
     }
 
-    suspend fun resetThemeCustomization() {
-        context.keyCodeDataStore.edit {
-            it.remove(Keys.ACCENT_OVERRIDE_ARGB)
-            it.remove(Keys.SURFACE_TINT_ARGB)
-            it[Keys.SURFACE_TINT_STRENGTH] = 0.22f
-            it[Keys.CONTRAST_BOOST] = 0f
-            it[Keys.OLED_PURE_BLACK] = false
-        }
-    }
-
     suspend fun activateThemePack(
         packId: String,
         suggestedMode: ThemeMode? = null,
-        topSafeDp: Int = 116,
-        cardAlpha: Float = 0.90f,
-        scrimAlpha: Float = 0.10f,
-        composerBgAlpha: Float = 0.34f,
-        bubbleCornerDp: Int = 18,
     ) {
         context.keyCodeDataStore.edit {
             it[Keys.ACTIVE_THEME_PACK_ID] = packId
             suggestedMode?.let { mode -> it[Keys.THEME_MODE] = mode.name }
-            it[Keys.THEME_PACK_TOP_SAFE_DP] = topSafeDp.coerceIn(0, 220)
-            it[Keys.THEME_PACK_CARD_ALPHA] = cardAlpha.coerceIn(0.62f, 1.0f)
-            it[Keys.THEME_PACK_SCRIM_ALPHA] = scrimAlpha.coerceIn(0f, 0.50f)
-            it[Keys.THEME_PACK_COMPOSER_BG_ALPHA] = composerBgAlpha.coerceIn(0.08f, 0.85f)
-            it[Keys.THEME_PACK_BUBBLE_CORNER_DP] = bubbleCornerDp.coerceIn(6, 28)
-            it[Keys.THEME_PACK_LAYOUT_OVERRIDE] = ""
             it[Keys.THEME_PACK_SHOW_COMPOSER_PEEK] = true
             it[Keys.THEME_PACK_USE_ALT_AVATAR] = false
         }
@@ -775,22 +719,6 @@ class PreferencesStore(
         context.keyCodeDataStore.edit {
             it[Keys.ACTIVE_THEME_PACK_ID] = ""
         }
-    }
-
-    suspend fun setThemePackScrimAlpha(alpha: Float) {
-        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_SCRIM_ALPHA] = alpha.coerceIn(0f, 0.50f) }
-    }
-
-    suspend fun setThemePackTopSafeDp(dp: Int) {
-        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_TOP_SAFE_DP] = dp.coerceIn(0, 220) }
-    }
-
-    suspend fun setThemePackCardAlpha(alpha: Float) {
-        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_CARD_ALPHA] = alpha.coerceIn(0.62f, 1.0f) }
-    }
-
-    suspend fun setThemePackComposerBgAlpha(alpha: Float) {
-        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_COMPOSER_BG_ALPHA] = alpha.coerceIn(0.08f, 0.85f) }
     }
 
     suspend fun setThemePackShowComposerPeek(enabled: Boolean) {
@@ -803,14 +731,6 @@ class PreferencesStore(
 
     suspend fun setThemePackApplyPalette(enabled: Boolean) {
         context.keyCodeDataStore.edit { it[Keys.THEME_PACK_APPLY_PALETTE] = enabled }
-    }
-
-    suspend fun setThemePackBubbleCornerDp(dp: Int) {
-        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_BUBBLE_CORNER_DP] = dp.coerceIn(6, 28) }
-    }
-
-    suspend fun setThemePackLayoutOverride(layoutKey: String) {
-        context.keyCodeDataStore.edit { it[Keys.THEME_PACK_LAYOUT_OVERRIDE] = layoutKey.trim() }
     }
 
     suspend fun setThemePackApplyTypography(enabled: Boolean) {

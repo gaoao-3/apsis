@@ -1,9 +1,8 @@
 package dev.keycode.app.ui.components
 
 import coil3.size.Scale
-import dev.keycode.app.data.ThemePreset
 import dev.keycode.app.data.ToolCallRecord
-import dev.keycode.app.ui.theme.staticPalette
+import dev.keycode.app.ui.theme.defaultPalette
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -254,7 +253,7 @@ class DiagramAndNextStepTest {
         assertEquals(DiagramLayoutMode.STANDARD, classifyDiagramLayout(DiagramKind.MERMAID, 420, 320))
 
         val darkJson = DiagramRenderer.buildMermaidThemeVarsJson(
-            palette = staticPalette(ThemePreset.T3_CODE, dark = true),
+            palette = defaultPalette(dark = true),
             isDark = true,
         )
         val obj = Json.parseToJsonElement(darkJson).jsonObject

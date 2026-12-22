@@ -178,11 +178,6 @@ fun ThemeWorkshopScreen(
             store.prefs.activateThemePack(
                 packId = pack.id,
                 suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                topSafeDp = pack.manifest.stage.topSafeDp,
-                cardAlpha = pack.manifest.stage.cardAlpha,
-                scrimAlpha = pack.manifest.stage.scrimAlpha,
-                bubbleCornerDp = pack.manifest.bubble.cornerDp,
-                composerBgAlpha = pack.manifest.composer.bgAlpha,
             )
         }
     }

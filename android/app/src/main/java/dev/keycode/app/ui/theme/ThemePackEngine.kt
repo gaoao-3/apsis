@@ -859,12 +859,6 @@ data class ResolvedThemePack(
 @Immutable
 data class ThemePackOverrides(
     val activePackId: String = "",
-    val scrimAlpha: Float = 0.10f,
-    val topSafeDp: Int = 116,
-    val cardAlpha: Float = 0.90f,
-    val bubbleCornerDp: Int = 18,
-    val layoutOverride: String = "",
-    val composerBgAlpha: Float = 0.34f,
     val showComposerPeek: Boolean = true,
     val useAltAvatar: Boolean = false,
     val applyPalette: Boolean = true,

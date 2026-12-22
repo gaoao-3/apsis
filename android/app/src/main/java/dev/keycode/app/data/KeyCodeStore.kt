@@ -71,7 +71,6 @@ data class KeyCodeUiState(
     val agyAccounts: List<AgyAccountInfo> = emptyList(),
     val disabledAgyAccounts: List<AgyAccountInfo> = emptyList(),
     val defaultAgyAccountId: String? = null,
-    val agyAccountBusyIds: Set<String> = emptySet(),
     /** 单实例 Antigravity 托管运行时状态与 ACP 认证状态。 */
     val antigravityRuntime: AntigravityRuntimeStatus? = null,
     val antigravityAuth: AntigravityAuthStatus? = null,
@@ -297,7 +296,6 @@ class KeyCodeStore(private val appContext: Context) {
                             agyAccounts = emptyList(),
                             disabledAgyAccounts = emptyList(),
                             defaultAgyAccountId = null,
-                            agyAccountBusyIds = emptySet(),
                             antigravityRuntime = null,
                             antigravityAuth = null,
                             antigravityRuntimeBusy = false,
@@ -474,7 +472,6 @@ class KeyCodeStore(private val appContext: Context) {
                 notifyOnError = pref.notifyOnError,
                 notifyOnApproval = pref.notifyOnApproval,
                 notifySound = pref.notifySound,
-                notifyVibration = pref.notifyVibration,
                 showDetails = pref.liveUpdatesShowDetails,
             )
         }
@@ -1059,7 +1056,7 @@ class KeyCodeStore(private val appContext: Context) {
                 // 探测目标是 daemon：优先用已学到的候选，再补一条当前地址。
                 val probeTargets =
                     (listOfNotNull(preferredProbe) +
-                        prefsNow.endpointCandidates +
+                        prefsNow.endpointCandidatesFor(prefsNow.credentials?.environmentId) +
                         listOfNotNull(prefsNow.credentials?.baseUrl))
                         .let { EndpointProber.normalize(it) }
                 val port = TsnetTunnel.ensureStarted(appContext, key, probeTargets)
@@ -1087,33 +1084,37 @@ class KeyCodeStore(private val appContext: Context) {
         connectJob =
             scope.launch {
                 val socksPort = api.currentSocksPort()
-                val selfUrl = TsnetTunnel.selfBaseUrl()
-                // 当前地址能用就直接连；不能用就并发探测一遍候选地址（局域网 / Tailscale / 上次成功的），
-                // 挑最快的写回 prefs —— 写回会再次触发这里，于是自动完成"换网络后的重新选路"。
-                val current = EndpointProber.probeWithUrls(creds.baseUrl, socksPort)
-                if (current != null) {
+                val selfAddress = TsnetTunnel.selfAddress()
+                // 当前地址能用且 environmentId 匹配就直接连；否则仅在当前主机的候选池内并发探测并选路，
+                // 避免多主机场景把 Host A 的候选误写到 Host B 上。
+                val current = EndpointProber.probeWithUrls(creds.baseUrl, socksPort, accessToken = creds.accessToken)
+                if (current != null && EndpointProber.matchesEnvironment(current.first, creds.environmentId)) {
                     val (_, advertised) = current
-                    val filtered = advertised.filterNot { it == selfUrl }
-                    if (filtered.isNotEmpty()) prefs.saveEndpointCandidates(filtered)
+                    val filtered = advertised.filterNot { EndpointProber.isSameHost(it, selfAddress) }
+                    if (filtered.isNotEmpty()) prefs.saveEndpointCandidates(creds.environmentId, filtered)
                     if (activeCredentials == creds) refreshBootstrap()
                     return@launch
                 }
                 val candidates =
-                    EndpointProber.normalize(
-                        listOf(creds.baseUrl) + prefs.flow.first().endpointCandidates,
-                    )
+                    EndpointProber
+                        .normalize(prefs.flow.first().endpointCandidatesFor(creds.environmentId))
+                        .filterNot { EndpointProber.isSameHost(it, selfAddress) }
                 val best =
-                    EndpointProber.pickFastest(
+                    EndpointProber.pickFastestWithHealth(
                         candidates = candidates,
                         socksPort = socksPort,
-                        excludeUrls = setOfNotNull(selfUrl),
+                        excludeUrls = setOf(creds.baseUrl),
+                        accessToken = creds.accessToken,
+                        expectedEnvironmentId = creds.environmentId,
                     )
-                if (best != null && best != creds.baseUrl) {
-                    EndpointProber.probe(best, socksPort)?.urls?.takeIf { it.isNotEmpty() }?.let { urls ->
-                        val filtered = EndpointProber.normalize(urls).filterNot { it == selfUrl }
-                        if (filtered.isNotEmpty()) prefs.saveEndpointCandidates(filtered)
-                    }
-                    prefs.saveCredentials(creds.copy(baseUrl = best))
+                if (best != null) {
+                    val (bestUrl, bestHealth) = best
+                    val filtered =
+                        EndpointProber
+                            .normalize(bestHealth.urls)
+                            .filterNot { EndpointProber.isSameHost(it, selfAddress) }
+                    if (filtered.isNotEmpty()) prefs.saveEndpointCandidates(creds.environmentId, filtered)
+                    prefs.saveCredentials(creds.copy(baseUrl = bestUrl))
                     return@launch
                 }
                 // 全部不可达：照常走原流程，让界面显示真实错误。
@@ -1744,7 +1745,6 @@ class KeyCodeStore(private val appContext: Context) {
                         notifyOnError = p.notifyOnError,
                         notifyOnApproval = p.notifyOnApproval,
                         notifySound = p.notifySound,
-                        notifyVibration = p.notifyVibration,
                         showDetails = p.liveUpdatesShowDetails,
                     )
                 }
@@ -1818,7 +1818,7 @@ class KeyCodeStore(private val appContext: Context) {
 
     private suspend fun awaitTsnetIfNeeded(creds: ConnectionCredentials) {
         if (!_state.value.preferences.tsnetEnabled) return
-        if (!EndpointProber.isTailnetHost(creds.baseUrl)) return
+        if (!EndpointProber.isTailnetUrl(creds.baseUrl)) return
         if (api.currentSocksPort() != null) return
         if (tsnetJob?.isActive != true) {
             startTsnetTunnel(preferredProbe = creds.baseUrl)
@@ -2435,7 +2435,6 @@ class KeyCodeStore(private val appContext: Context) {
         clearApiKey: Boolean = false,
         gcpProject: String? = null,
         gcpLocation: String? = null,
-        orchestrator: AntigravityOrchestratorConfig? = null,
     ): Result<AntigravityRuntimeResponse> {
         val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
         return withAntigravityBusy {
@@ -2449,7 +2448,6 @@ class KeyCodeStore(private val appContext: Context) {
                         clearApiKey = clearApiKey,
                         gcpProject = gcpProject,
                         gcpLocation = gcpLocation,
-                        orchestrator = orchestrator,
                     )
                 _state.update {
                     it.copy(
@@ -2521,121 +2519,6 @@ class KeyCodeStore(private val appContext: Context) {
                 }
                 res
             }
-        }
-    }
-
-    suspend fun refreshAgyAccounts(): Result<AgyAccountsResponse> {
-        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        return runCatching {
-            val res = api.fetchAgyAccountInventory(creds)
-            applyAgyAccountInventory(res)
-            res
-        }
-    }
-
-    suspend fun setAgyAccountEnabled(
-        accountId: String,
-        enabled: Boolean,
-    ): Result<AgyAccountsResponse> {
-        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
-        return try {
-            runCatching {
-                val res = api.setAgyAccountEnabled(creds, accountId, enabled)
-                applyAgyAccountInventory(res)
-                res
-            }
-        } finally {
-            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
-        }
-    }
-
-    suspend fun setDefaultAgyAccount(accountId: String): Result<AgyAccountsResponse> {
-        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
-        return try {
-            runCatching {
-                val res = api.setDefaultAgyAccount(creds, accountId)
-                applyAgyAccountInventory(res)
-                res
-            }
-        } finally {
-            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
-        }
-    }
-
-    suspend fun updateAgyAccountLabel(
-        accountId: String,
-        label: String?,
-    ): Result<AgyAccountsResponse> {
-        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
-        return try {
-            runCatching {
-                val res = api.updateAgyAccountLabel(creds, accountId, label)
-                applyAgyAccountInventory(res)
-                res
-            }
-        } finally {
-            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
-        }
-    }
-
-    suspend fun deleteAgyAccount(accountId: String): Result<AgyAccountsResponse> {
-        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
-        return try {
-            runCatching {
-                val res = api.deleteAgyAccount(creds, accountId)
-                applyAgyAccountInventory(res)
-                res
-            }
-        } finally {
-            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
-        }
-    }
-
-    /** 发起应用内登录（accountId 为空表示新建账号）。 */
-    suspend fun startAgyLogin(accountId: String? = null): Result<AgyLoginFlow> {
-        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        return runCatching { api.startAgyLogin(creds, accountId) }
-    }
-
-    /** 回填授权码/回调 URL，完成后刷新账号列表。 */
-    suspend fun submitAgyLogin(
-        accountId: String,
-        code: String,
-    ): Result<AgyAccountsResponse> {
-        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
-        return try {
-            runCatching {
-                val res = api.submitAgyLogin(creds, accountId, code)
-                applyAgyAccountInventory(res)
-                res
-            }
-        } finally {
-            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
-        }
-    }
-
-    suspend fun cancelAgyLogin(accountId: String): Result<Unit> {
-        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        return runCatching { api.cancelAgyLogin(creds, accountId) }
-    }
-
-    /** 登出账号：清除保存的凭据，账号目录保留。 */
-    suspend fun logoutAgyAccount(accountId: String): Result<AgyAccountsResponse> {
-        val creds = activeCredentials ?: return Result.failure(IllegalStateException("尚未连接主机"))
-        _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds + accountId) }
-        return try {
-            runCatching {
-                val res = api.logoutAgyAccount(creds, accountId)
-                applyAgyAccountInventory(res)
-                res
-            }
-        } finally {
-            _state.update { it.copy(agyAccountBusyIds = it.agyAccountBusyIds - accountId) }
         }
     }
 

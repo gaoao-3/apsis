@@ -3,7 +3,6 @@ package dev.keycode.app.ui.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import dev.keycode.app.data.ThemeMode
-import dev.keycode.app.data.ThemePreset
 import dev.keycode.app.ui.components.applyTintToIconSvg
 import dev.keycode.app.ui.components.isMonochromeIconSvg
 import dev.keycode.app.ui.components.isSvgIconModel
@@ -155,13 +154,13 @@ class ThemePackEngineTest {
             ),
         )
 
-        val darkBase = staticPalette(ThemePreset.T3_CODE, dark = true)
+        val darkBase = defaultPalette(dark = true)
         val blendedOnDark = applyThemePackPalette(darkBase, lightPack, isDark = true)
         // Must NOT overwrite dark canvas with light canvas, only accent is borrowed
         assertTrue(blendedOnDark.canvas.luminance() < 0.20f)
         assertEquals(Color(0xFFD14A38L), blendedOnDark.accent)
 
-        val lightBase = staticPalette(ThemePreset.T3_CODE, dark = false)
+        val lightBase = defaultPalette(dark = false)
         val blendedOnLight = applyThemePackPalette(lightBase, lightPack, isDark = false)
         assertEquals(Color(0xFFF5F1E8L), blendedOnLight.canvas)
         assertEquals(Color(0xFFD14A38L), blendedOnLight.accent)
@@ -377,11 +376,11 @@ class ThemePackEngineTest {
         assertEquals("听雨写代码…", reparsed.darkComposerHint)
 
         // Palette blending applies full Light palette in Light mode and full Dark palette in Dark mode
-        val lightApplied = applyThemePackPalette(staticPalette(ThemePreset.T3_CODE, dark = false), manifest, isDark = false)
+        val lightApplied = applyThemePackPalette(defaultPalette(dark = false), manifest, isDark = false)
         assertEquals(Color(0xFFF5F1E8L), lightApplied.canvas)
         assertEquals(Color(0xFFD14A38L), lightApplied.accent)
 
-        val darkApplied = applyThemePackPalette(staticPalette(ThemePreset.T3_CODE, dark = true), manifest, isDark = true)
+        val darkApplied = applyThemePackPalette(defaultPalette(dark = true), manifest, isDark = true)
         assertEquals(Color(0xFF0D1518L), darkApplied.canvas)
         assertEquals(Color(0xFFF5A623L), darkApplied.accent)
 
@@ -696,14 +695,7 @@ class ThemePackEngineTest {
         )
         val defaultState = ActiveThemePackState(
             pack = resolved,
-            overrides = ThemePackOverrides(
-                topSafeDp = 40,
-                scrimAlpha = 0.40f,
-                cardAlpha = 0.65f,
-                bubbleCornerDp = 8,
-                composerBgAlpha = 0.10f,
-                layoutOverride = "",
-            ),
+            overrides = ThemePackOverrides(),
         )
         assertEquals(120, defaultState.effectiveTopSafeDp)
         assertEquals(0.14f, defaultState.effectiveScrimAlpha, 0.001f)
@@ -718,14 +710,9 @@ class ThemePackEngineTest {
             manifest = resolved.manifest.copy(layoutArchetype = "ATELIER_RAIL"),
             isBuiltIn = false,
         )
-        // 即使 overrides 带旧版 layoutOverride，布局骨架也严格绑定于主题包 manifest
-        val staleOverrideState = defaultState.copy(
-            overrides = defaultState.overrides.copy(layoutOverride = "ORBIT_FLOAT"),
-        )
         val orbitState = ActiveThemePackState(pack = orbitPack, overrides = ThemePackOverrides())
         val atelierState = ActiveThemePackState(pack = atelierPack, overrides = ThemePackOverrides())
         assertEquals(ThemePackLayoutArchetype.FOLIO_STAGE, defaultState.effectiveLayout)
-        assertEquals(ThemePackLayoutArchetype.FOLIO_STAGE, staleOverrideState.effectiveLayout)
         assertEquals(120, defaultState.effectiveScaledTopSafeDp)
         assertEquals(ThemePackLayoutArchetype.ORBIT_FLOAT, orbitState.effectiveLayout)
         assertTrue(orbitState.effectiveScaledTopSafeDp > 140)
@@ -837,8 +824,8 @@ class ThemePackEngineTest {
 
     @Test
     fun applyThemePackPalette_enforcesWcagReadabilityOnLowContrastPacks() {
-        val lightBase = staticPalette(dev.keycode.app.data.ThemePreset.T3_CODE, dark = false)
-        val darkBase = staticPalette(dev.keycode.app.data.ThemePreset.T3_CODE, dark = true)
+        val lightBase = defaultPalette(dark = false)
+        val darkBase = defaultPalette(dark = true)
 
         // 浅色主题配极浅灰强调色与极浅文字 -> 自动拉升至可读 WCAG 对比度
         val lowContrastLight = ThemePackManifest(

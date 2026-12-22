@@ -367,24 +367,6 @@ data class AgyAccountsResponse(
     val channels: List<AgentChannel>? = null,
 )
 
-/** 应用内 Antigravity 登录流程（daemon 侧 `agy login --no-browser` 的授权链接）。 */
-@Serializable
-data class AgyLoginFlow(
-    val accountId: String = "",
-    val homePath: String = "",
-    val url: String = "",
-    val startedAt: String = "",
-    val expiresAt: String = "",
-    val createdAccount: Boolean = false,
-    val error: String? = null,
-)
-
-/** `GET /api/antigravity/accounts/:id/login` 的包装（没有进行中的流程时 login 为 null）。 */
-@Serializable
-data class AgyLoginSnapshotResponse(
-    val login: AgyLoginFlow? = null,
-)
-
 @Immutable
 @Serializable
 data class AgyModelInfo(
@@ -1878,20 +1860,12 @@ data class PiPackageActionResponse(
 
 @Immutable
 @Serializable
-data class AntigravityOrchestratorConfig(
-    val planner: String = "",
-    val executor: String = "",
-)
-
-@Immutable
-@Serializable
 data class AntigravityManagedConfig(
     val binaryPath: String = "",
     val authMethod: String = "oauth-personal",
     val gcpProject: String = "",
     val gcpLocation: String = "",
     val hasApiKey: Boolean = false,
-    val orchestrator: AntigravityOrchestratorConfig = AntigravityOrchestratorConfig(),
 )
 
 @Immutable

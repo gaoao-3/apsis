@@ -23,6 +23,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -84,7 +85,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -808,121 +808,6 @@ internal fun ChatTab(
             }
         }
 
-        SectionCard("默认权限模式") {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                // Option 1: 完全访问
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setDefaultRuntimeMode("full-access") }
-                        }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("完全访问", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
-                        Text("允许直接执行命令与文件编辑，不再逐项询问。", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                    RadioButton(
-                        selected = prefs.defaultRuntimeMode == "full-access",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setDefaultRuntimeMode("full-access") }
-                        },
-                        colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
-                    )
-                }
-
-                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-
-                // Option 2: 需要确认
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setDefaultRuntimeMode("approval-required") }
-                        }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("需要确认", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
-                        Text("执行命令和文件改动前会先请求确认。", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                    RadioButton(
-                        selected = prefs.defaultRuntimeMode == "approval-required",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setDefaultRuntimeMode("approval-required") }
-                        },
-                        colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
-                    )
-                }
-            }
-        }
-
-        SectionCard("回复流式输出") {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                // Option 1: 流式显示
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setResponseStreamingMode("stream") }
-                        }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("按完成段落流式显示", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
-                        Text("每完成一个段落或代码块即立刻渲染出来。", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                    RadioButton(
-                        selected = prefs.responseStreamingMode == "stream",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setResponseStreamingMode("stream") }
-                        },
-                        colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
-                    )
-                }
-
-                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-
-                // Option 2: 回合完成后显示
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setResponseStreamingMode("complete") }
-                        }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("回合完成后显示", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), color = palette.foreground)
-                        Text("等待智能体完整生成后再展示回复。", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
-                    }
-                    RadioButton(
-                        selected = prefs.responseStreamingMode == "complete",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { store.prefs.setResponseStreamingMode("complete") }
-                        },
-                        colors = RadioButtonDefaults.colors(selectedColor = palette.accent),
-                    )
-                }
-            }
-        }
         SectionCard("键盘") {
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 Text(
@@ -1015,76 +900,6 @@ internal fun ChatTab(
             color = palette.mutedText,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp),
         )
-        SectionCard("自动归结") {
-            ListItem(
-                colors = listItemColors,
-                headlineContent = { Text("长期不活跃自动归结") },
-                supportingContent = { Text("会话闲置达到设定天数后自动移至已归档列表") },
-                trailingContent = {
-                    Switch(
-                        checked = prefs.autoArchiveInactive,
-                        onCheckedChange = { scope.launch { store.prefs.setAutoArchiveInactive(it) } },
-                    )
-                },
-            )
-
-            if (prefs.autoArchiveInactive) {
-                HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "不活跃天数",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.foreground,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(palette.chrome)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch { store.prefs.setInactiveDays(prefs.inactiveDays - 1) }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("-", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = palette.foreground)
-                        }
-
-                        Text(
-                            text = "${prefs.inactiveDays}",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                            color = palette.foreground,
-                            modifier = Modifier.width(28.dp),
-                            textAlign = TextAlign.Center,
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(palette.chrome)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch { store.prefs.setInactiveDays(prefs.inactiveDays + 1) }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("+", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = palette.foreground)
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1109,6 +924,7 @@ internal fun VoiceSettingsTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VoiceInputSettingsCard(
     prefs: dev.keycode.app.data.AppPreferences,
@@ -1134,7 +950,7 @@ private fun VoiceInputSettingsCard(
     val activeLocalDownloaded = modelStatuses[activeLocalSpec.id] is OfflineModelStatus.Downloaded
     val currentMirror = VoiceDownloadMirror.fromId(prefs.voiceDownloadMirror)
 
-    SectionCard("语音输入与转写") {
+    SectionCard("语音识别引擎") {
         Column(modifier = Modifier.padding(vertical = 4.dp)) {
             // Engine Option 1: Local Downloadable Offline Models (sherpa-onnx)
             Row(
@@ -1601,11 +1417,10 @@ private fun VoiceInputSettingsCard(
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = palette.foreground,
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     VoiceLanguageOption.entries.forEach { lang ->
                         FilterChip(

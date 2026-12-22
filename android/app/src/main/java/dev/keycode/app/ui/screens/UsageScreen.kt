@@ -864,120 +864,17 @@ private fun UsageHeroChartCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Hero Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = if (isCost) "模型真实等价消耗（按官方单价）" else "周期处理 Token 总量",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.mutedText,
-                )
-                if (isCost) {
-                    val (intPart, decPart) = splitUsdDisplay(totalCost)
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = "$",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                            ),
-                            color = palette.mutedText,
-                            modifier = Modifier.padding(bottom = 3.dp, end = 1.dp),
-                        )
-                        Text(
-                            text = intPart,
-                            style = MaterialTheme.typography.displaySmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 34.sp,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                letterSpacing = (-1).sp,
-                            ),
-                            color = palette.foreground,
-                        )
-                        Text(
-                            text = decPart,
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                            ),
-                            color = palette.mutedText,
-                            modifier = Modifier.padding(bottom = 3.dp),
-                        )
-                    }
-                } else {
-                    val (numPart, unitPart) = splitTokenDisplay(totalProcessed)
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = numPart,
-                            style = MaterialTheme.typography.displaySmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 34.sp,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                letterSpacing = (-1).sp,
-                            ),
-                            color = palette.foreground,
-                        )
-                        if (unitPart.isNotEmpty()) {
-                            Text(
-                                text = unitPart,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                ),
-                                color = palette.mutedText,
-                                modifier = Modifier.padding(start = 3.dp, bottom = 4.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Right Delta / Savings Pill
-            val badgeText = when {
-                isCost && cacheSavedUsd > 0.0 -> "缓存省 ${formatUsageUsd(cacheSavedUsd)}"
-                activeDays > 0 -> "$activeDays 活跃天"
-                else -> "暂无记录"
-            }
-            Text(
-                text = badgeText,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                ),
-                color = if (isCost && cacheSavedUsd > 0.0) palette.success else palette.accent,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(
-                        if (isCost && cacheSavedUsd > 0.0) palette.success.copy(alpha = 0.14f) else palette.accentSoft,
-                    )
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            )
-        }
-
-        // Subscription vs Pay-As-You-Go split pills in Cost mode
-        if (isCost && (subCost > 0.0 || apiCost > 0.0)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SplitDotChip(
-                    dotColor = palette.accent,
-                    label = "订阅等价 ${formatUsageUsd(subCost)}",
-                    palette = palette,
-                    borderColor = cardBorder,
-                )
-                SplitDotChip(
-                    dotColor = palette.success,
-                    label = "按量实付 ${formatUsageUsd(apiCost)}",
-                    palette = palette,
-                    borderColor = cardBorder,
-                )
-            }
-        }
+        UsageHeroHeaderRow(
+            isCost = isCost,
+            totalCost = totalCost,
+            subCost = subCost,
+            apiCost = apiCost,
+            cacheSavedUsd = cacheSavedUsd,
+            totalProcessed = totalProcessed,
+            activeDays = activeDays,
+            cardBorder = cardBorder,
+            palette = palette,
+        )
 
         // Interactive Selected-Day Readout Bar
         if (selectedDay != null && peakDaily > 0.0) {
@@ -1035,482 +932,679 @@ private fun UsageHeroChartCard(
             }
         }
 
-        // Interactive Stacked Bar / Area Trend Chart with Average Line
-        if (dailyStats.isEmpty() || peakDaily <= 0.0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(92.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "当前时间范围内暂无历史用量记录，对话后自动生成趋势。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.mutedText,
-                )
-            }
-        } else {
-            var chartStyle by remember { mutableStateOf(UsageChartStyle.BAR) }
-            val chartScale = remember(peakDaily, avgDaily) { computeUsageChartScale(peakDaily, avgDaily) }
-            val avgColor = if (isCost) palette.warning else palette.accent
-            val avgPrefix = when {
-                isHourly -> "时均"
-                bucketSpanDays > 1 -> "${bucketSpanDays}日均"
-                else -> "日均"
-            }
-            val avgText = if (isCost) formatUsageUsd(avgDaily) else formatUsageTokens(avgDaily.toLong())
-            val peakText = if (isCost) formatUsageUsd(chartScale.peak) else formatUsageTokens(chartScale.peak.toLong())
-            val midText = if (isCost) formatUsageUsd(chartScale.mid) else formatUsageTokens(chartScale.mid.toLong())
-            val chartReveal = remember { Animatable(1f) }
-            LaunchedEffect(dailyStats, metricMode, chartStyle) {
-                chartReveal.snapTo(0.08f)
-                chartReveal.animateTo(1f, tween(durationMillis = 340, easing = FastOutSlowInEasing))
-            }
+        UsageHeroInteractivePlot(
+            dailyStats = dailyStats,
+            isCost = isCost,
+            isHourly = isHourly,
+            bucketSpanDays = bucketSpanDays,
+            peakDaily = peakDaily,
+            avgDaily = avgDaily,
+            safeSelectedIdx = safeSelectedIdx,
+            onSelectBar = onSelectBar,
+            metricMode = metricMode,
+            selectedRangeKey = selectedRangeKey,
+            darkHero = darkHero,
+            chartCacheReadColor = chartCacheReadColor,
+            chartInputColor = chartInputColor,
+            chartCacheWriteColor = chartCacheWriteColor,
+            chartOutputColor = chartOutputColor,
+            chartThinkingColor = chartThinkingColor,
+            cardBorder = cardBorder,
+            palette = palette,
+        )
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Chart Toolbar: Style Toggle + Peak/Average Readouts
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(palette.cardAlt.copy(alpha = 0.88f))
-                            .border(0.5.dp, cardBorder, CircleShape)
-                            .padding(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        listOf(UsageChartStyle.BAR to "柱状", UsageChartStyle.AREA to "趋势").forEach { (style, label) ->
-                            val selected = chartStyle == style
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (selected) palette.card else Color.Transparent)
-                                    .clickable {
-                                        if (chartStyle != style) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            chartStyle = style
-                                        }
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 3.5.dp),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.5.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                    color = if (selected) palette.foreground else palette.mutedText,
-                                )
-                            }
-                        }
-                    }
+        UsageHeroCompositionFooter(
+            usageStats = usageStats,
+            isCost = isCost,
+            chartCacheReadColor = chartCacheReadColor,
+            chartInputColor = chartInputColor,
+            chartCacheWriteColor = chartCacheWriteColor,
+            chartOutputColor = chartOutputColor,
+            chartThinkingColor = chartThinkingColor,
+            palette = palette,
+        )
+    }
+}
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "峰值 $peakText",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                            ),
-                            color = palette.mutedText,
-                        )
-                        if (avgDaily > 0.0) {
-                            Text(
-                                text = "$avgPrefix $avgText",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                ),
-                                color = avgColor,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(avgColor.copy(alpha = 0.12f))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
+@Composable
+private fun UsageHeroHeaderRow(
+    isCost: Boolean,
+    totalCost: Double,
+    subCost: Double,
+    apiCost: Double,
+    cacheSavedUsd: Double,
+    totalProcessed: Long,
+    activeDays: Int,
+    cardBorder: Color,
+    palette: KeyCodePalette,
+) {
+    // Hero Header
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = if (isCost) "模型真实等价消耗（按官方单价）" else "周期处理 Token 总量",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.mutedText,
+            )
+            if (isCost) {
+                val (intPart, decPart) = splitUsdDisplay(totalCost)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = "$",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        ),
+                        color = palette.mutedText,
+                        modifier = Modifier.padding(bottom = 3.dp, end = 1.dp),
+                    )
+                    Text(
+                        text = intPart,
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 34.sp,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                            letterSpacing = (-1).sp,
+                        ),
+                        color = palette.foreground,
+                    )
+                    Text(
+                        text = decPart,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        ),
+                        color = palette.mutedText,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    // Left Y-axis ticks (aligned cleanly outside the plot width)
-                    Column(
-                        modifier = Modifier
-                            .width(44.dp)
-                            .height(148.dp)
-                            .padding(top = 6.dp, bottom = 2.dp, end = 6.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                        horizontalAlignment = Alignment.End,
-                    ) {
+            } else {
+                val (numPart, unitPart) = splitTokenDisplay(totalProcessed)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = numPart,
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 34.sp,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                            letterSpacing = (-1).sp,
+                        ),
+                        color = palette.foreground,
+                    )
+                    if (unitPart.isNotEmpty()) {
                         Text(
-                            text = peakText,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.5.sp,
+                            text = unitPart,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
                                 fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
                             ),
-                            color = palette.mutedText.copy(alpha = 0.85f),
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = midText,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.5.sp,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                            ),
-                            color = palette.mutedText.copy(alpha = 0.72f),
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = "0",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.5.sp,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                            ),
-                            color = palette.mutedText.copy(alpha = 0.65f),
-                            maxLines = 1,
-                        )
-                    }
-
-                    val gridColor = palette.separator.copy(alpha = 0.45f)
-                    Canvas(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(148.dp)
-                            .pointerInput(dailyStats.size) {
-                                detectTapGestures { offset ->
-                                    if (dailyStats.isNotEmpty() && size.width > 0) {
-                                        val idx = ((offset.x / size.width) * dailyStats.size)
-                                            .toInt()
-                                            .coerceIn(0, dailyStats.lastIndex)
-                                        onSelectBar(idx)
-                                    }
-                                }
-                            }
-                            .pointerInput(dailyStats.size) {
-                                detectHorizontalDragGestures { change, _ ->
-                                    if (dailyStats.isNotEmpty() && size.width > 0) {
-                                        val idx = ((change.position.x / size.width) * dailyStats.size)
-                                            .toInt()
-                                            .coerceIn(0, dailyStats.lastIndex)
-                                        onSelectBar(idx)
-                                    }
-                                }
-                            },
-                    ) {
-                        val topPad = 14.dp.toPx()
-                        val bottomPad = 4.dp.toPx()
-                        val baselineY = size.height - bottomPad
-                        val usableH = (baselineY - topPad).coerceAtLeast(1f)
-                        val reveal = chartReveal.value.coerceIn(0f, 1f)
-
-                        // Gridlines: 100%, 50%, 0%
-                        val dashGrid = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-                        drawLine(gridColor.copy(alpha = 0.35f), Offset(0f, topPad), Offset(size.width, topPad), 0.65.dp.toPx(), pathEffect = dashGrid)
-                        drawLine(gridColor, Offset(0f, topPad + usableH * 0.5f), Offset(size.width, topPad + usableH * 0.5f), 0.7.dp.toPx(), pathEffect = dashGrid)
-                        drawLine(gridColor.copy(alpha = 0.8f), Offset(0f, baselineY), Offset(size.width, baselineY), 0.85.dp.toPx())
-
-                        // Average dashed rule
-                        chartScale.avgRatio?.let { ratio ->
-                            val avgY = baselineY - usableH * ratio
-                            drawLine(
-                                color = avgColor.copy(alpha = 0.58f),
-                                start = Offset(0f, avgY),
-                                end = Offset(size.width, avgY),
-                                strokeWidth = 1.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 6f), 0f),
-                            )
-                        }
-
-                        val count = dailyStats.size.coerceAtLeast(1)
-                        val slotW = size.width / count
-
-                        // Active selection highlight lane + hairline crosshair
-                        val selCenterX = safeSelectedIdx * slotW + slotW / 2f
-                        val laneW = slotW.coerceAtMost(28.dp.toPx())
-                        drawRoundRect(
-                            color = avgColor.copy(alpha = if (darkHero) 0.11f else 0.08f),
-                            topLeft = Offset(selCenterX - laneW / 2f, topPad * 0.5f),
-                            size = Size(laneW, baselineY - topPad * 0.5f),
-                            cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
-                        )
-                        drawLine(
-                            color = avgColor.copy(alpha = 0.35f),
-                            start = Offset(selCenterX, topPad * 0.5f),
-                            end = Offset(selCenterX, baselineY),
-                            strokeWidth = 0.8.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f),
-                        )
-
-                        if (chartStyle == UsageChartStyle.BAR) {
-                            val barW = (slotW * 0.60f).coerceAtMost(22.dp.toPx()).coerceAtLeast(4.dp.toPx())
-                            val segGap = 1.dp.toPx()
-                            dailyStats.forEachIndexed { i, day ->
-                                val value = if (isCost) day.cost else day.total.toDouble()
-                                val isSelected = i == safeSelectedIdx
-                                val x = i * slotW + (slotW - barW) / 2f
-                                if (value <= 0.0) {
-                                    if (isSelected) {
-                                        drawCircle(
-                                            color = avgColor,
-                                            radius = 2.6.dp.toPx(),
-                                            center = Offset(x + barW / 2f, baselineY - 2.dp.toPx()),
-                                        )
-                                    }
-                                    return@forEachIndexed
-                                }
-                                val alpha = if (isSelected) 1f else if (darkHero) 0.60f else 0.48f
-                                val ratio = (value / peakDaily).toFloat().coerceIn(0.06f, 1f)
-                                val totalH = (usableH * ratio * reveal).coerceAtLeast(4.dp.toPx())
-                                val topY = baselineY - totalH
-
-                                val barClip = Path().apply {
-                                    addRoundRect(
-                                        RoundRect(
-                                            left = x,
-                                            top = topY,
-                                            right = x + barW,
-                                            bottom = baselineY,
-                                            topLeftCornerRadius = CornerRadius(5.dp.toPx()),
-                                            topRightCornerRadius = CornerRadius(5.dp.toPx()),
-                                            bottomLeftCornerRadius = CornerRadius(2.dp.toPx()),
-                                            bottomRightCornerRadius = CornerRadius(2.dp.toPx()),
-                                        ),
-                                    )
-                                }
-
-                                clipPath(barClip) {
-                                    if (isCost) {
-                                        val sumParts = day.inputCost + day.cacheReadCost + day.cacheWriteCost + day.outputCost
-                                        if (sumParts <= 0.0) {
-                                            drawRect(chartOutputColor.copy(alpha = alpha), Offset(x, topY), Size(barW, totalH))
-                                        } else {
-                                            val cacheH = totalH * ((day.cacheReadCost + day.cacheWriteCost) / sumParts).toFloat()
-                                            val inH = totalH * (day.inputCost / sumParts).toFloat()
-                                            val outH = (totalH - cacheH - inH).coerceAtLeast(0f)
-                                            var y = baselineY
-                                            if (cacheH > 0.5f) {
-                                                y -= cacheH
-                                                val drawH = (cacheH - if (inH > 0.5f || outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
-                                                drawRect(chartCacheReadColor.copy(alpha = alpha), Offset(x, y + (cacheH - drawH)), Size(barW, drawH))
-                                            }
-                                            if (inH > 0.5f) {
-                                                y -= inH
-                                                val drawH = (inH - if (outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
-                                                drawRect(chartInputColor.copy(alpha = alpha), Offset(x, y + (inH - drawH)), Size(barW, drawH))
-                                            }
-                                            if (outH > 0.5f) {
-                                                y -= outH
-                                                drawRect(chartOutputColor.copy(alpha = alpha), Offset(x, y), Size(barW, outH))
-                                            }
-                                        }
-                                    } else {
-                                        val denom = day.total.coerceAtLeast(1L).toFloat()
-                                        val caH = totalH * (day.cached.toFloat() / denom)
-                                        val inH = totalH * ((day.input + day.cacheWrite).toFloat() / denom)
-                                        val thH = totalH * (day.thinking.toFloat() / denom)
-                                        val outH = (totalH - caH - inH - thH).coerceAtLeast(0f)
-                                        var y = baselineY
-                                        if (caH > 0.5f) {
-                                            y -= caH
-                                            val drawH = (caH - if (inH > 0.5f || thH > 0.5f || outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
-                                            drawRect(chartCacheReadColor.copy(alpha = alpha), Offset(x, y + (caH - drawH)), Size(barW, drawH))
-                                        }
-                                        if (inH > 0.5f) {
-                                            y -= inH
-                                            val drawH = (inH - if (thH > 0.5f || outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
-                                            drawRect(chartInputColor.copy(alpha = alpha), Offset(x, y + (inH - drawH)), Size(barW, drawH))
-                                        }
-                                        if (thH > 0.5f) {
-                                            y -= thH
-                                            val drawH = (thH - if (outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
-                                            drawRect(chartThinkingColor.copy(alpha = alpha), Offset(x, y + (thH - drawH)), Size(barW, drawH))
-                                        }
-                                        if (outH > 0.5f) {
-                                            y -= outH
-                                            drawRect(chartOutputColor.copy(alpha = alpha), Offset(x, y), Size(barW, outH))
-                                        }
-                                    }
-                                }
-
-                                if (isSelected) {
-                                    drawCircle(
-                                        color = avgColor,
-                                        radius = 2.6.dp.toPx(),
-                                        center = Offset(x + barW / 2f, (topY - 6.dp.toPx()).coerceAtLeast(3.dp.toPx())),
-                                    )
-                                }
-                            }
-                        } else {
-                            // Smooth Area Trend Curve
-                            val points = dailyStats.mapIndexed { i, day ->
-                                val value = if (isCost) day.cost else day.total.toDouble()
-                                val ratio = if (value > 0.0) (value / peakDaily).toFloat().coerceIn(0f, 1f) else 0f
-                                val py = baselineY - usableH * ratio * reveal
-                                Offset(i * slotW + slotW / 2f, py)
-                            }
-                            if (points.size == 1) {
-                                val p = points.first()
-                                drawLine(
-                                    color = avgColor,
-                                    start = Offset((p.x - 18.dp.toPx()).coerceAtLeast(0f), p.y),
-                                    end = Offset((p.x + 18.dp.toPx()).coerceAtMost(size.width), p.y),
-                                    strokeWidth = 2.4.dp.toPx(),
-                                    cap = StrokeCap.Round,
-                                )
-                            } else if (points.size >= 2) {
-                                val linePath = Path().apply {
-                                    moveTo(points.first().x, points.first().y)
-                                    for (i in 0 until points.lastIndex) {
-                                        val p0 = points[i]
-                                        val p1 = points[i + 1]
-                                        val midX = (p0.x + p1.x) * 0.5f
-                                        cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
-                                    }
-                                }
-                                val fillPath = Path().apply {
-                                    addPath(linePath)
-                                    lineTo(points.last().x, baselineY)
-                                    lineTo(points.first().x, baselineY)
-                                    close()
-                                }
-                                drawPath(
-                                    path = fillPath,
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(avgColor.copy(alpha = 0.34f), avgColor.copy(alpha = 0.02f)),
-                                        startY = topPad,
-                                        endY = baselineY,
-                                    ),
-                                )
-                                drawPath(
-                                    path = linePath,
-                                    color = avgColor,
-                                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                                )
-                            }
-                            points.forEachIndexed { idx, pt ->
-                                if (idx != safeSelectedIdx) {
-                                    drawCircle(
-                                        color = avgColor.copy(alpha = 0.52f),
-                                        radius = 2.dp.toPx(),
-                                        center = pt,
-                                    )
-                                }
-                            }
-                            points.getOrNull(safeSelectedIdx)?.let { activePt ->
-                                drawCircle(color = avgColor.copy(alpha = 0.24f), radius = 7.dp.toPx(), center = activePt)
-                                drawCircle(color = avgColor, radius = 4.2.dp.toPx(), center = activePt)
-                                drawCircle(color = palette.card, radius = 2.dp.toPx(), center = activePt)
-                            }
-                        }
-                    }
-                }
-
-                // X-axis labels aligned directly under plot area
-                if (dailyStats.size <= 7) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(start = 44.dp)) {
-                        dailyStats.forEachIndexed { idx, day ->
-                            Text(
-                                text = formatUsageBucketLabel(day.date, isHourly = isHourly, compactAxis = true),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                    fontSize = 10.sp,
-                                    fontWeight = if (idx == safeSelectedIdx) FontWeight.Bold else FontWeight.Normal,
-                                ),
-                                color = if (idx == safeSelectedIdx) palette.foreground else palette.mutedText,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 44.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = formatUsageBucketLabel(dailyStats.firstOrNull()?.date ?: selectedRangeKey, isHourly = isHourly, compactAxis = true),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
                             color = palette.mutedText,
-                        )
-                        Text(
-                            text = formatUsageBucketLabel(dailyStats[dailyStats.size / 2].date, isHourly = isHourly, compactAxis = true),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
-                            color = palette.mutedText,
-                        )
-                        Text(
-                            text = formatUsageBucketLabel(dailyStats.last().date, isHourly = isHourly, compactAxis = true),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
-                            color = palette.mutedText,
+                            modifier = Modifier.padding(start = 3.dp, bottom = 4.dp),
                         )
                     }
                 }
             }
         }
 
-        // 4-Part Composition Ribbon + 2x2 Legend
-        if (isCost) {
-            val cOut = usageStats?.totalOutputCostUsd ?: 0.0
-            val cIn = usageStats?.totalInputCostUsd ?: 0.0
-            val cCa = usageStats?.totalCacheReadCostUsd ?: 0.0
-            val cCw = usageStats?.totalCacheWriteCostUsd ?: 0.0
-            val cSum = cOut + cIn + cCa + cCw
-            if (cSum > 0.0) {
-                CompositionRibbon(
-                    parts = listOf(
-                        cOut.toFloat() to chartOutputColor,
-                        cIn.toFloat() to chartInputColor,
-                        cCa.toFloat() to chartCacheReadColor,
-                        cCw.toFloat() to chartCacheWriteColor,
-                    ),
-                    trackColor = palette.cardAlt,
+        // Right Delta / Savings Pill
+        val badgeText = when {
+            isCost && cacheSavedUsd > 0.0 -> "缓存省 ${formatUsageUsd(cacheSavedUsd)}"
+            activeDays > 0 -> "$activeDays 活跃天"
+            else -> "暂无记录"
+        }
+        Text(
+            text = badgeText,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Bold,
+                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+            ),
+            color = if (isCost && cacheSavedUsd > 0.0) palette.success else palette.accent,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(
+                    if (isCost && cacheSavedUsd > 0.0) palette.success.copy(alpha = 0.14f) else palette.accentSoft,
                 )
-                LegendTwoByTwo(
-                    items = listOf(
-                        Triple("输出与思考", formatUsageUsd(cOut), chartOutputColor),
-                        Triple("新输入费", formatUsageUsd(cIn), chartInputColor),
-                        Triple("缓存读费", formatUsageUsd(cCa), chartCacheReadColor),
-                        Triple("缓存写费", formatUsageUsd(cCw), chartCacheWriteColor),
-                    ),
-                    palette = palette,
-                )
+                .padding(horizontal = 9.dp, vertical = 4.dp),
+        )
+    }
+
+    // Subscription vs Pay-As-You-Go split pills in Cost mode
+    if (isCost && (subCost > 0.0 || apiCost > 0.0)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SplitDotChip(
+                dotColor = palette.accent,
+                label = "订阅等价 ${formatUsageUsd(subCost)}",
+                palette = palette,
+                borderColor = cardBorder,
+            )
+            SplitDotChip(
+                dotColor = palette.success,
+                label = "按量实付 ${formatUsageUsd(apiCost)}",
+                palette = palette,
+                borderColor = cardBorder,
+            )
+        }
+    }
+
+}
+
+@Composable
+private fun UsageHeroInteractivePlot(
+    dailyStats: List<UsageDailyStat>,
+    isCost: Boolean,
+    isHourly: Boolean,
+    bucketSpanDays: Int,
+    peakDaily: Double,
+    avgDaily: Double,
+    safeSelectedIdx: Int,
+    onSelectBar: (Int) -> Unit,
+    metricMode: UsageMetricMode,
+    selectedRangeKey: String,
+    darkHero: Boolean,
+    chartCacheReadColor: Color,
+    chartInputColor: Color,
+    chartCacheWriteColor: Color,
+    chartOutputColor: Color,
+    chartThinkingColor: Color,
+    cardBorder: Color,
+    palette: KeyCodePalette,
+) {
+    val haptic = LocalHapticFeedback.current
+    // Interactive Stacked Bar / Area Trend Chart with Average Line
+    if (dailyStats.isEmpty() || peakDaily <= 0.0) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "当前时间范围内暂无历史用量记录，对话后自动生成趋势。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+    } else {
+        var chartStyle by remember { mutableStateOf(UsageChartStyle.BAR) }
+        val chartScale = remember(peakDaily, avgDaily) { computeUsageChartScale(peakDaily, avgDaily) }
+        val avgColor = if (isCost) palette.warning else palette.accent
+        val avgPrefix = when {
+            isHourly -> "时均"
+            bucketSpanDays > 1 -> "${bucketSpanDays}日均"
+            else -> "日均"
+        }
+        val avgText = if (isCost) formatUsageUsd(avgDaily) else formatUsageTokens(avgDaily.toLong())
+        val peakText = if (isCost) formatUsageUsd(chartScale.peak) else formatUsageTokens(chartScale.peak.toLong())
+        val midText = if (isCost) formatUsageUsd(chartScale.mid) else formatUsageTokens(chartScale.mid.toLong())
+        val chartReveal = remember { Animatable(1f) }
+        LaunchedEffect(dailyStats, metricMode, chartStyle) {
+            chartReveal.snapTo(0.08f)
+            chartReveal.animateTo(1f, tween(durationMillis = 340, easing = FastOutSlowInEasing))
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Chart Toolbar: Style Toggle + Peak/Average Readouts
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.cardAlt.copy(alpha = 0.88f))
+                        .border(0.5.dp, cardBorder, CircleShape)
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    listOf(UsageChartStyle.BAR to "柱状", UsageChartStyle.AREA to "趋势").forEach { (style, label) ->
+                        val selected = chartStyle == style
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (selected) palette.card else Color.Transparent)
+                                .clickable {
+                                    if (chartStyle != style) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        chartStyle = style
+                                    }
+                                }
+                                .padding(horizontal = 9.dp, vertical = 3.5.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) palette.foreground else palette.mutedText,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "峰值 $peakText",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        ),
+                        color = palette.mutedText,
+                    )
+                    if (avgDaily > 0.0) {
+                        Text(
+                            text = "$avgPrefix $avgText",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                            ),
+                            color = avgColor,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(avgColor.copy(alpha = 0.12f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
             }
-        } else {
-            val tCa = usageStats?.totalCached ?: 0L
-            val tIn = (usageStats?.totalInput ?: 0L) + (usageStats?.totalCacheWrite ?: 0L)
-            val tTh = usageStats?.totalThinking ?: 0L
-            val tOut = (usageStats?.totalResponse?.takeIf { it > 0L } ?: ((usageStats?.totalOutput ?: 0L) - tTh)).coerceAtLeast(0L)
-            val tSum = tCa + tIn + tTh + tOut
-            if (tSum > 0L) {
-                CompositionRibbon(
-                    parts = listOf(
-                        tCa.toFloat() to chartCacheReadColor,
-                        tIn.toFloat() to chartInputColor,
-                        tTh.toFloat() to chartThinkingColor,
-                        tOut.toFloat() to chartOutputColor,
-                    ),
-                    trackColor = palette.cardAlt,
-                )
-                LegendTwoByTwo(
-                    items = listOf(
-                        Triple("缓存读", formatUsageTokens(tCa), chartCacheReadColor),
-                        Triple("新输入", formatUsageTokens(tIn), chartInputColor),
-                        Triple("思考", formatUsageTokens(tTh), chartThinkingColor),
-                        Triple("输出", formatUsageTokens(tOut), chartOutputColor),
-                    ),
-                    palette = palette,
-                )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                // Left Y-axis ticks (aligned cleanly outside the plot width)
+                Column(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(148.dp)
+                        .padding(top = 6.dp, bottom = 2.dp, end = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    Text(
+                        text = peakText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        ),
+                        color = palette.mutedText.copy(alpha = 0.85f),
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = midText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        ),
+                        color = palette.mutedText.copy(alpha = 0.72f),
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "0",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        ),
+                        color = palette.mutedText.copy(alpha = 0.65f),
+                        maxLines = 1,
+                    )
+                }
+
+                val gridColor = palette.separator.copy(alpha = 0.45f)
+                Canvas(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(148.dp)
+                        .pointerInput(dailyStats.size) {
+                            detectTapGestures { offset ->
+                                if (dailyStats.isNotEmpty() && size.width > 0) {
+                                    val idx = ((offset.x / size.width) * dailyStats.size)
+                                        .toInt()
+                                        .coerceIn(0, dailyStats.lastIndex)
+                                    onSelectBar(idx)
+                                }
+                            }
+                        }
+                        .pointerInput(dailyStats.size) {
+                            detectHorizontalDragGestures { change, _ ->
+                                if (dailyStats.isNotEmpty() && size.width > 0) {
+                                    val idx = ((change.position.x / size.width) * dailyStats.size)
+                                        .toInt()
+                                        .coerceIn(0, dailyStats.lastIndex)
+                                    onSelectBar(idx)
+                                }
+                            }
+                        },
+                ) {
+                    val topPad = 14.dp.toPx()
+                    val bottomPad = 4.dp.toPx()
+                    val baselineY = size.height - bottomPad
+                    val usableH = (baselineY - topPad).coerceAtLeast(1f)
+                    val reveal = chartReveal.value.coerceIn(0f, 1f)
+
+                    // Gridlines: 100%, 50%, 0%
+                    val dashGrid = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                    drawLine(gridColor.copy(alpha = 0.35f), Offset(0f, topPad), Offset(size.width, topPad), 0.65.dp.toPx(), pathEffect = dashGrid)
+                    drawLine(gridColor, Offset(0f, topPad + usableH * 0.5f), Offset(size.width, topPad + usableH * 0.5f), 0.7.dp.toPx(), pathEffect = dashGrid)
+                    drawLine(gridColor.copy(alpha = 0.8f), Offset(0f, baselineY), Offset(size.width, baselineY), 0.85.dp.toPx())
+
+                    // Average dashed rule
+                    chartScale.avgRatio?.let { ratio ->
+                        val avgY = baselineY - usableH * ratio
+                        drawLine(
+                            color = avgColor.copy(alpha = 0.58f),
+                            start = Offset(0f, avgY),
+                            end = Offset(size.width, avgY),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 6f), 0f),
+                        )
+                    }
+
+                    val count = dailyStats.size.coerceAtLeast(1)
+                    val slotW = size.width / count
+
+                    // Active selection highlight lane + hairline crosshair
+                    val selCenterX = safeSelectedIdx * slotW + slotW / 2f
+                    val laneW = slotW.coerceAtMost(28.dp.toPx())
+                    drawRoundRect(
+                        color = avgColor.copy(alpha = if (darkHero) 0.11f else 0.08f),
+                        topLeft = Offset(selCenterX - laneW / 2f, topPad * 0.5f),
+                        size = Size(laneW, baselineY - topPad * 0.5f),
+                        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                    )
+                    drawLine(
+                        color = avgColor.copy(alpha = 0.35f),
+                        start = Offset(selCenterX, topPad * 0.5f),
+                        end = Offset(selCenterX, baselineY),
+                        strokeWidth = 0.8.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f),
+                    )
+
+                    if (chartStyle == UsageChartStyle.BAR) {
+                        val barW = (slotW * 0.60f).coerceAtMost(22.dp.toPx()).coerceAtLeast(4.dp.toPx())
+                        val segGap = 1.dp.toPx()
+                        dailyStats.forEachIndexed { i, day ->
+                            val value = if (isCost) day.cost else day.total.toDouble()
+                            val isSelected = i == safeSelectedIdx
+                            val x = i * slotW + (slotW - barW) / 2f
+                            if (value <= 0.0) {
+                                if (isSelected) {
+                                    drawCircle(
+                                        color = avgColor,
+                                        radius = 2.6.dp.toPx(),
+                                        center = Offset(x + barW / 2f, baselineY - 2.dp.toPx()),
+                                    )
+                                }
+                                return@forEachIndexed
+                            }
+                            val alpha = if (isSelected) 1f else if (darkHero) 0.60f else 0.48f
+                            val ratio = (value / peakDaily).toFloat().coerceIn(0.06f, 1f)
+                            val totalH = (usableH * ratio * reveal).coerceAtLeast(4.dp.toPx())
+                            val topY = baselineY - totalH
+
+                            val barClip = Path().apply {
+                                addRoundRect(
+                                    RoundRect(
+                                        left = x,
+                                        top = topY,
+                                        right = x + barW,
+                                        bottom = baselineY,
+                                        topLeftCornerRadius = CornerRadius(5.dp.toPx()),
+                                        topRightCornerRadius = CornerRadius(5.dp.toPx()),
+                                        bottomLeftCornerRadius = CornerRadius(2.dp.toPx()),
+                                        bottomRightCornerRadius = CornerRadius(2.dp.toPx()),
+                                    ),
+                                )
+                            }
+
+                            clipPath(barClip) {
+                                if (isCost) {
+                                    val sumParts = day.inputCost + day.cacheReadCost + day.cacheWriteCost + day.outputCost
+                                    if (sumParts <= 0.0) {
+                                        drawRect(chartOutputColor.copy(alpha = alpha), Offset(x, topY), Size(barW, totalH))
+                                    } else {
+                                        val cacheH = totalH * ((day.cacheReadCost + day.cacheWriteCost) / sumParts).toFloat()
+                                        val inH = totalH * (day.inputCost / sumParts).toFloat()
+                                        val outH = (totalH - cacheH - inH).coerceAtLeast(0f)
+                                        var y = baselineY
+                                        if (cacheH > 0.5f) {
+                                            y -= cacheH
+                                            val drawH = (cacheH - if (inH > 0.5f || outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                            drawRect(chartCacheReadColor.copy(alpha = alpha), Offset(x, y + (cacheH - drawH)), Size(barW, drawH))
+                                        }
+                                        if (inH > 0.5f) {
+                                            y -= inH
+                                            val drawH = (inH - if (outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                            drawRect(chartInputColor.copy(alpha = alpha), Offset(x, y + (inH - drawH)), Size(barW, drawH))
+                                        }
+                                        if (outH > 0.5f) {
+                                            y -= outH
+                                            drawRect(chartOutputColor.copy(alpha = alpha), Offset(x, y), Size(barW, outH))
+                                        }
+                                    }
+                                } else {
+                                    val denom = day.total.coerceAtLeast(1L).toFloat()
+                                    val caH = totalH * (day.cached.toFloat() / denom)
+                                    val inH = totalH * ((day.input + day.cacheWrite).toFloat() / denom)
+                                    val thH = totalH * (day.thinking.toFloat() / denom)
+                                    val outH = (totalH - caH - inH - thH).coerceAtLeast(0f)
+                                    var y = baselineY
+                                    if (caH > 0.5f) {
+                                        y -= caH
+                                        val drawH = (caH - if (inH > 0.5f || thH > 0.5f || outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                        drawRect(chartCacheReadColor.copy(alpha = alpha), Offset(x, y + (caH - drawH)), Size(barW, drawH))
+                                    }
+                                    if (inH > 0.5f) {
+                                        y -= inH
+                                        val drawH = (inH - if (thH > 0.5f || outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                        drawRect(chartInputColor.copy(alpha = alpha), Offset(x, y + (inH - drawH)), Size(barW, drawH))
+                                    }
+                                    if (thH > 0.5f) {
+                                        y -= thH
+                                        val drawH = (thH - if (outH > 0.5f) segGap else 0f).coerceAtLeast(1f)
+                                        drawRect(chartThinkingColor.copy(alpha = alpha), Offset(x, y + (thH - drawH)), Size(barW, drawH))
+                                    }
+                                    if (outH > 0.5f) {
+                                        y -= outH
+                                        drawRect(chartOutputColor.copy(alpha = alpha), Offset(x, y), Size(barW, outH))
+                                    }
+                                }
+                            }
+
+                            if (isSelected) {
+                                drawCircle(
+                                    color = avgColor,
+                                    radius = 2.6.dp.toPx(),
+                                    center = Offset(x + barW / 2f, (topY - 6.dp.toPx()).coerceAtLeast(3.dp.toPx())),
+                                )
+                            }
+                        }
+                    } else {
+                        // Smooth Area Trend Curve
+                        val points = dailyStats.mapIndexed { i, day ->
+                            val value = if (isCost) day.cost else day.total.toDouble()
+                            val ratio = if (value > 0.0) (value / peakDaily).toFloat().coerceIn(0f, 1f) else 0f
+                            val py = baselineY - usableH * ratio * reveal
+                            Offset(i * slotW + slotW / 2f, py)
+                        }
+                        if (points.size == 1) {
+                            val p = points.first()
+                            drawLine(
+                                color = avgColor,
+                                start = Offset((p.x - 18.dp.toPx()).coerceAtLeast(0f), p.y),
+                                end = Offset((p.x + 18.dp.toPx()).coerceAtMost(size.width), p.y),
+                                strokeWidth = 2.4.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        } else if (points.size >= 2) {
+                            val linePath = Path().apply {
+                                moveTo(points.first().x, points.first().y)
+                                for (i in 0 until points.lastIndex) {
+                                    val p0 = points[i]
+                                    val p1 = points[i + 1]
+                                    val midX = (p0.x + p1.x) * 0.5f
+                                    cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                                }
+                            }
+                            val fillPath = Path().apply {
+                                addPath(linePath)
+                                lineTo(points.last().x, baselineY)
+                                lineTo(points.first().x, baselineY)
+                                close()
+                            }
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(avgColor.copy(alpha = 0.34f), avgColor.copy(alpha = 0.02f)),
+                                    startY = topPad,
+                                    endY = baselineY,
+                                ),
+                            )
+                            drawPath(
+                                path = linePath,
+                                color = avgColor,
+                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
+                        points.forEachIndexed { idx, pt ->
+                            if (idx != safeSelectedIdx) {
+                                drawCircle(
+                                    color = avgColor.copy(alpha = 0.52f),
+                                    radius = 2.dp.toPx(),
+                                    center = pt,
+                                )
+                            }
+                        }
+                        points.getOrNull(safeSelectedIdx)?.let { activePt ->
+                            drawCircle(color = avgColor.copy(alpha = 0.24f), radius = 7.dp.toPx(), center = activePt)
+                            drawCircle(color = avgColor, radius = 4.2.dp.toPx(), center = activePt)
+                            drawCircle(color = palette.card, radius = 2.dp.toPx(), center = activePt)
+                        }
+                    }
+                }
             }
+
+            // X-axis labels aligned directly under plot area
+            if (dailyStats.size <= 7) {
+                Row(modifier = Modifier.fillMaxWidth().padding(start = 44.dp)) {
+                    dailyStats.forEachIndexed { idx, day ->
+                        Text(
+                            text = formatUsageBucketLabel(day.date, isHourly = isHourly, compactAxis = true),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                fontSize = 10.sp,
+                                fontWeight = if (idx == safeSelectedIdx) FontWeight.Bold else FontWeight.Normal,
+                            ),
+                            color = if (idx == safeSelectedIdx) palette.foreground else palette.mutedText,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 44.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = formatUsageBucketLabel(dailyStats.firstOrNull()?.date ?: selectedRangeKey, isHourly = isHourly, compactAxis = true),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
+                        color = palette.mutedText,
+                    )
+                    Text(
+                        text = formatUsageBucketLabel(dailyStats[dailyStats.size / 2].date, isHourly = isHourly, compactAxis = true),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
+                        color = palette.mutedText,
+                    )
+                    Text(
+                        text = formatUsageBucketLabel(dailyStats.last().date, isHourly = isHourly, compactAxis = true),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current, fontSize = 10.sp),
+                        color = palette.mutedText,
+                    )
+                }
+            }
+        }
+    }
+
+}
+
+@Composable
+private fun UsageHeroCompositionFooter(
+    usageStats: UsageResponse?,
+    isCost: Boolean,
+    chartCacheReadColor: Color,
+    chartInputColor: Color,
+    chartCacheWriteColor: Color,
+    chartOutputColor: Color,
+    chartThinkingColor: Color,
+    palette: KeyCodePalette,
+) {
+    // 4-Part Composition Ribbon + 2x2 Legend
+    if (isCost) {
+        val cOut = usageStats?.totalOutputCostUsd ?: 0.0
+        val cIn = usageStats?.totalInputCostUsd ?: 0.0
+        val cCa = usageStats?.totalCacheReadCostUsd ?: 0.0
+        val cCw = usageStats?.totalCacheWriteCostUsd ?: 0.0
+        val cSum = cOut + cIn + cCa + cCw
+        if (cSum > 0.0) {
+            CompositionRibbon(
+                parts = listOf(
+                    cOut.toFloat() to chartOutputColor,
+                    cIn.toFloat() to chartInputColor,
+                    cCa.toFloat() to chartCacheReadColor,
+                    cCw.toFloat() to chartCacheWriteColor,
+                ),
+                trackColor = palette.cardAlt,
+            )
+            LegendTwoByTwo(
+                items = listOf(
+                    Triple("输出与思考", formatUsageUsd(cOut), chartOutputColor),
+                    Triple("新输入费", formatUsageUsd(cIn), chartInputColor),
+                    Triple("缓存读费", formatUsageUsd(cCa), chartCacheReadColor),
+                    Triple("缓存写费", formatUsageUsd(cCw), chartCacheWriteColor),
+                ),
+                palette = palette,
+            )
+        }
+    } else {
+        val tCa = usageStats?.totalCached ?: 0L
+        val tIn = (usageStats?.totalInput ?: 0L) + (usageStats?.totalCacheWrite ?: 0L)
+        val tTh = usageStats?.totalThinking ?: 0L
+        val tOut = (usageStats?.totalResponse?.takeIf { it > 0L } ?: ((usageStats?.totalOutput ?: 0L) - tTh)).coerceAtLeast(0L)
+        val tSum = tCa + tIn + tTh + tOut
+        if (tSum > 0L) {
+            CompositionRibbon(
+                parts = listOf(
+                    tCa.toFloat() to chartCacheReadColor,
+                    tIn.toFloat() to chartInputColor,
+                    tTh.toFloat() to chartThinkingColor,
+                    tOut.toFloat() to chartOutputColor,
+                ),
+                trackColor = palette.cardAlt,
+            )
+            LegendTwoByTwo(
+                items = listOf(
+                    Triple("缓存读", formatUsageTokens(tCa), chartCacheReadColor),
+                    Triple("新输入", formatUsageTokens(tIn), chartInputColor),
+                    Triple("思考", formatUsageTokens(tTh), chartThinkingColor),
+                    Triple("输出", formatUsageTokens(tOut), chartOutputColor),
+                ),
+                palette = palette,
+            )
         }
     }
 }

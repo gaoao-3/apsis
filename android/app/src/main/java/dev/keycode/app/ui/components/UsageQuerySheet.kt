@@ -60,6 +60,7 @@ import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.ContextStats
 import dev.keycode.app.data.ThreadSummary
 import dev.keycode.app.data.UsageResponse
+import dev.keycode.app.data.UsageDailyStat
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import java.text.SimpleDateFormat
@@ -414,58 +415,13 @@ fun UsageQuerySheet(
             }
 
             if (selectedMetricTab == "limit") {
-                Text(
-                    text = "默认仅读本地缓存，点击刷新调用官方 agy /usage 更新额度。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondaryText,
+                UsageQueryLimitTabContent(
+                    orderedAgyAccounts = orderedAgyAccounts,
+                    agyQuotaRefreshingAll = agyQuotaRefreshingAll,
+                    agyQuotaRefreshingIds = agyQuotaRefreshingIds,
+                    onRefreshAgyQuotasAll = onRefreshAgyQuotasAll,
+                    onRefreshAgyQuotaAccount = onRefreshAgyQuotaAccount,
                 )
-
-                OutlinedButton(
-                    onClick = {
-                        if (agyQuotaRefreshingAll) return@OutlinedButton
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onRefreshAgyQuotasAll()
-                    },
-                    enabled = !agyQuotaRefreshingAll && orderedAgyAccounts.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (agyQuotaRefreshingAll) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
-                    } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text("刷新额度", maxLines = 1)
-                }
-
-                if (orderedAgyAccounts.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(palette.cardAlt.copy(alpha = 0.55f))
-                            .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                            .padding(20.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "宿主机暂未发现 Antigravity 账号登录态。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.mutedText,
-                        )
-                    }
-                } else {
-                    orderedAgyAccounts.forEach { account ->
-                        AgyAccountQuotaCard(
-                            account = account,
-                            isRefreshing = agyQuotaRefreshingAll || account.id in agyQuotaRefreshingIds,
-                            onRefresh = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onRefreshAgyQuotaAccount(account.id)
-                            },
-                        )
-                    }
-                }
             } else {
                 // Time range pills
                 Row(
@@ -504,419 +460,536 @@ fun UsageQuerySheet(
                 }
 
                 // 5-Part Overview + Stacked Histogram Card
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(palette.card)
-                        .border(0.5.dp, palette.border, RoundedCornerShape(22.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = if (isCostTab) "API 折算估算费用" else "周期处理 Token 总量",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.secondaryText,
-                            )
-                            Text(
-                                text = if (isCostTab) {
-                                    formatCompactUsd(usageStats?.totalCostUsd ?: 0.0)
-                                } else {
-                                    formatTokenAbbr(usageStats?.totalProcessed ?: 0L)
-                                },
-                                style = MaterialTheme.typography.headlineLarge.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                ),
-                                color = palette.foreground,
-                            )
-                            Text(
-                                text = if (isCostTab) {
-                                    "仅统计按量 API 费用（订阅会员渠道计为 $0）"
-                                } else {
-                                    val activeDays = usageStats?.activeDays ?: 0
-                                    if (activeDays > 0) "共 $activeDays 个活跃天 · 日均 ${formatTokenAbbr(usageStats?.avgDailyTokens ?: 0L)}"
-                                    else "所选时间范围内暂无用量记录"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.mutedText,
-                            )
-                        }
-
-                        if (peakDailyValue > 0.0) {
-                            val peakText = if (isCostTab) {
-                                "峰值 ${formatCompactUsd(peakDailyValue)}"
-                            } else {
-                                "峰值 ${formatTokenAbbr(peakDailyValue.toLong())}"
-                            }
-                            QuotaPill(
-                                text = peakText,
-                                bg = palette.chrome,
-                                fg = palette.secondaryText,
-                            )
-                        }
-                    }
-
-                    // 5-part stacked bar: 缓存读 / 缓存写 / 新输入 / 思考 / 正文输出
-                    val totalCa = usageStats?.totalCached ?: 0L
-                    val totalCw = usageStats?.totalCacheWrite ?: 0L
-                    val totalIn = usageStats?.totalInput ?: 0L
-                    val totalTh = usageStats?.totalThinking ?: 0L
-                    val totalOut = usageStats?.totalOutput ?: 0L
-                    val totalResp = (usageStats?.totalResponse?.takeIf { it > 0L } ?: (totalOut - totalTh)).coerceAtLeast(0L)
-                    val totalAll = totalCa + totalCw + totalIn + totalTh + totalResp
-                    if (totalAll > 0L) {
-                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(8.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(palette.chrome),
-                                horizontalArrangement = Arrangement.spacedBy(1.dp),
-                            ) {
-                                if (totalCa > 0L) Box(Modifier.weight(totalCa.toFloat()).fillMaxHeight().background(palette.success))
-                                if (totalCw > 0L) Box(Modifier.weight(totalCw.toFloat()).fillMaxHeight().background(UsageCyan))
-                                if (totalIn > 0L) Box(Modifier.weight(totalIn.toFloat()).fillMaxHeight().background(palette.accent))
-                                if (totalTh > 0L) Box(Modifier.weight(totalTh.toFloat()).fillMaxHeight().background(UsageViolet))
-                                if (totalResp > 0L) Box(Modifier.weight(totalResp.toFloat()).fillMaxHeight().background(palette.warning))
-                            }
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (totalCa > 0L || totalAll > 0L) CompositionDotLabel("缓存读 ${formatTokenAbbr(totalCa)}", palette.success, palette)
-                                if (totalCw > 0L) CompositionDotLabel("缓存写 ${formatTokenAbbr(totalCw)}", UsageCyan, palette)
-                                CompositionDotLabel("新输入 ${formatTokenAbbr(totalIn)}", palette.accent, palette)
-                                if (totalTh > 0L) CompositionDotLabel("思考 ${formatTokenAbbr(totalTh)}", UsageViolet, palette)
-                                CompositionDotLabel("输出 ${formatTokenAbbr(totalResp)}", palette.warning, palette)
-                            }
-                        }
-                    }
-
-                    // Stacked Multi-Day Histogram
-                    val gridLineColor = palette.separator.copy(alpha = 0.55f)
-                    if (dailyStats.isEmpty() || peakDailyValue <= 0.0) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(88.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (isCostTab && (usageStats?.totalProcessed ?: 0L) > 0L) {
-                                    "当前周期内均为订阅渠道（费用 $0），可切至「Token」查看每日消耗。"
-                                } else {
-                                    "暂无历史用量记录，开始对话后这里将展示每日趋势。"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.mutedText,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    } else {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(116.dp),
-                        ) {
-                            val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
-                            drawLine(
-                                color = gridLineColor,
-                                start = Offset(0f, size.height * 0.5f),
-                                end = Offset(size.width, size.height * 0.5f),
-                                strokeWidth = 1.dp.toPx(),
-                                pathEffect = dash,
-                            )
-                            val count = dailyStats.size.coerceAtLeast(1)
-                            val slotWidth = size.width / count
-                            val barWidth = (slotWidth * 0.62f).coerceAtMost(20.dp.toPx()).coerceAtLeast(4.dp.toPx())
-                            val maxHeight = size.height - 8.dp.toPx()
-
-                            dailyStats.forEachIndexed { i, day ->
-                                val v = if (isCostTab) day.cost else day.total.toDouble()
-                                if (v <= 0.0) return@forEachIndexed
-                                val ratio = (v / peakDailyValue).toFloat().coerceIn(0.06f, 1f)
-                                val totalH = (maxHeight * ratio).coerceAtLeast(6.dp.toPx())
-                                val x = i * slotWidth + (slotWidth - barWidth) / 2f
-                                val topY = size.height - totalH
-
-                                if (isCostTab) {
-                                    drawRoundRect(
-                                        color = palette.warning,
-                                        topLeft = Offset(x, topY),
-                                        size = Size(barWidth, totalH),
-                                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
-                                    )
-                                } else {
-                                    val denom = day.total.coerceAtLeast(1L).toFloat()
-                                    val cacheH = totalH * (day.cached.toFloat() / denom)
-                                    val inH = totalH * ((day.input + day.cacheWrite).toFloat() / denom)
-                                    val outH = (totalH - cacheH - inH).coerceAtLeast(0f)
-
-                                    var y = size.height
-                                    if (cacheH > 0.5f) {
-                                        y -= cacheH
-                                        drawRoundRect(
-                                            color = palette.success,
-                                            topLeft = Offset(x, y),
-                                            size = Size(barWidth, cacheH),
-                                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                        )
-                                    }
-                                    if (inH > 0.5f) {
-                                        y -= inH
-                                        drawRoundRect(
-                                            color = palette.accent,
-                                            topLeft = Offset(x, y),
-                                            size = Size(barWidth, inH),
-                                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                        )
-                                    }
-                                    if (outH > 0.5f) {
-                                        y -= outH
-                                        drawRoundRect(
-                                            color = UsageViolet,
-                                            topLeft = Offset(x, y),
-                                            size = Size(barWidth, outH),
-                                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (dailyStats.size <= 1) Arrangement.Center else Arrangement.SpaceBetween,
-                        ) {
-                            val fmt = SimpleDateFormat("MM-dd", Locale.CHINA)
-                            val startDate = dailyStats.firstOrNull()?.date?.let {
-                                runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)?.let(fmt::format) }.getOrNull()
-                            } ?: selectedTimeRange
-                            val endDate = dailyStats.lastOrNull()?.date?.let {
-                                runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)?.let(fmt::format) }.getOrNull()
-                            } ?: "今天"
-                            Text(startDate, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
-                            if (dailyStats.size > 1) {
-                                Text(endDate, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
-                            }
-                        }
-                    }
-                }
+                UsageQueryOverviewHistogramCard(
+                    usageStats = usageStats,
+                    dailyStats = dailyStats,
+                    peakDailyValue = peakDailyValue,
+                    isCostTab = isCostTab,
+                    selectedTimeRange = selectedTimeRange,
+                    palette = palette,
+                )
 
                 // 2-Column Cache & Savings KPI
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(palette.card)
-                            .border(0.5.dp, palette.border, RoundedCornerShape(18.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text("综合缓存命中", style = MaterialTheme.typography.labelMedium, color = palette.mutedText)
-                        Text(
-                            text = realCacheHitRate?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—",
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                            ),
-                            color = if (realCacheHitRate != null && realCacheHitRate > 0.0) palette.success else palette.mutedText,
-                        )
-                        Text(
-                            text = if (realCacheHitRate != null) "全渠道输入缓存占比" else "本周期无缓存数据",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryText,
-                        )
-                    }
+                UsageQueryCacheKpiRow(
+                    realCacheHitRate = realCacheHitRate,
+                    cachedSaved = usageStats?.totalCached ?: 0L,
+                    palette = palette,
+                )
 
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(palette.card)
-                            .border(0.5.dp, palette.border, RoundedCornerShape(18.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text("缓存累计节省", style = MaterialTheme.typography.labelMedium, color = palette.mutedText)
-                        val cachedSaved = usageStats?.totalCached ?: 0L
-                        Text(
-                            text = if (cachedSaved > 0L) formatTokenAbbr(cachedSaved) else "0",
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                            ),
-                            color = if (cachedSaved > 0L) palette.accent else palette.mutedText,
+                // Multi-Dimensional Breakdown Card: 按模型 / 按渠道 / 按会话
+                UsageQueryBreakdownCard(
+                    selectedGroupBy = selectedGroupBy,
+                    onSelectGroupBy = { selectedGroupBy = it },
+                    breakdownRows = breakdownRows,
+                    onOpenThread = onOpenThread,
+                    palette = palette,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageQueryLimitTabContent(
+    orderedAgyAccounts: List<AgyAccountInfo>,
+    agyQuotaRefreshingAll: Boolean,
+    agyQuotaRefreshingIds: Set<String>,
+    onRefreshAgyQuotasAll: () -> Unit,
+    onRefreshAgyQuotaAccount: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    Text(
+        text = "默认仅读本地缓存，点击刷新调用官方 agy /usage 更新额度。",
+        style = MaterialTheme.typography.bodySmall,
+        color = palette.secondaryText,
+    )
+
+    OutlinedButton(
+        onClick = {
+            if (agyQuotaRefreshingAll) return@OutlinedButton
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onRefreshAgyQuotasAll()
+        },
+        enabled = !agyQuotaRefreshingAll && orderedAgyAccounts.isNotEmpty(),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (agyQuotaRefreshingAll) {
+            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+        } else {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+        }
+        Spacer(Modifier.width(6.dp))
+        Text("刷新额度", maxLines = 1)
+    }
+
+    if (orderedAgyAccounts.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(palette.cardAlt.copy(alpha = 0.55f))
+                .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                .padding(20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "宿主机暂未发现 Antigravity 账号登录态。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+    } else {
+        orderedAgyAccounts.forEach { account ->
+            AgyAccountQuotaCard(
+                account = account,
+                isRefreshing = agyQuotaRefreshingAll || account.id in agyQuotaRefreshingIds,
+                onRefresh = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRefreshAgyQuotaAccount(account.id)
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UsageQueryOverviewHistogramCard(
+    usageStats: UsageResponse?,
+    dailyStats: List<UsageDailyStat>,
+    peakDailyValue: Double,
+    isCostTab: Boolean,
+    selectedTimeRange: String,
+    palette: KeyCodePalette,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(palette.card)
+            .border(0.5.dp, palette.border, RoundedCornerShape(22.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (isCostTab) "API 折算估算费用" else "周期处理 Token 总量",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.secondaryText,
+                )
+                Text(
+                    text = if (isCostTab) {
+                        formatCompactUsd(usageStats?.totalCostUsd ?: 0.0)
+                    } else {
+                        formatTokenAbbr(usageStats?.totalProcessed ?: 0L)
+                    },
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                    ),
+                    color = palette.foreground,
+                )
+                Text(
+                    text = if (isCostTab) {
+                        "仅统计按量 API 费用（订阅会员渠道计为 $0）"
+                    } else {
+                        val activeDays = usageStats?.activeDays ?: 0
+                        if (activeDays > 0) "共 $activeDays 个活跃天 · 日均 ${formatTokenAbbr(usageStats?.avgDailyTokens ?: 0L)}"
+                        else "所选时间范围内暂无用量记录"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+
+            if (peakDailyValue > 0.0) {
+                val peakText = if (isCostTab) {
+                    "峰值 ${formatCompactUsd(peakDailyValue)}"
+                } else {
+                    "峰值 ${formatTokenAbbr(peakDailyValue.toLong())}"
+                }
+                QuotaPill(
+                    text = peakText,
+                    bg = palette.chrome,
+                    fg = palette.secondaryText,
+                )
+            }
+        }
+
+        // 5-part stacked bar: 缓存读 / 缓存写 / 新输入 / 思考 / 正文输出
+        val totalCa = usageStats?.totalCached ?: 0L
+        val totalCw = usageStats?.totalCacheWrite ?: 0L
+        val totalIn = usageStats?.totalInput ?: 0L
+        val totalTh = usageStats?.totalThinking ?: 0L
+        val totalOut = usageStats?.totalOutput ?: 0L
+        val totalResp = (usageStats?.totalResponse?.takeIf { it > 0L } ?: (totalOut - totalTh)).coerceAtLeast(0L)
+        val totalAll = totalCa + totalCw + totalIn + totalTh + totalResp
+        if (totalAll > 0L) {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(palette.chrome),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    if (totalCa > 0L) Box(Modifier.weight(totalCa.toFloat()).fillMaxHeight().background(palette.success))
+                    if (totalCw > 0L) Box(Modifier.weight(totalCw.toFloat()).fillMaxHeight().background(UsageCyan))
+                    if (totalIn > 0L) Box(Modifier.weight(totalIn.toFloat()).fillMaxHeight().background(palette.accent))
+                    if (totalTh > 0L) Box(Modifier.weight(totalTh.toFloat()).fillMaxHeight().background(UsageViolet))
+                    if (totalResp > 0L) Box(Modifier.weight(totalResp.toFloat()).fillMaxHeight().background(palette.warning))
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (totalCa > 0L || totalAll > 0L) CompositionDotLabel("缓存读 ${formatTokenAbbr(totalCa)}", palette.success, palette)
+                    if (totalCw > 0L) CompositionDotLabel("缓存写 ${formatTokenAbbr(totalCw)}", UsageCyan, palette)
+                    CompositionDotLabel("新输入 ${formatTokenAbbr(totalIn)}", palette.accent, palette)
+                    if (totalTh > 0L) CompositionDotLabel("思考 ${formatTokenAbbr(totalTh)}", UsageViolet, palette)
+                    CompositionDotLabel("输出 ${formatTokenAbbr(totalResp)}", palette.warning, palette)
+                }
+            }
+        }
+
+        // Stacked Multi-Day Histogram
+        val gridLineColor = palette.separator.copy(alpha = 0.55f)
+        if (dailyStats.isEmpty() || peakDailyValue <= 0.0) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(88.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (isCostTab && (usageStats?.totalProcessed ?: 0L) > 0L) {
+                        "当前周期内均为订阅渠道（费用 $0），可切至「Token」查看每日消耗。"
+                    } else {
+                        "暂无历史用量记录，开始对话后这里将展示每日趋势。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(116.dp),
+            ) {
+                val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                drawLine(
+                    color = gridLineColor,
+                    start = Offset(0f, size.height * 0.5f),
+                    end = Offset(size.width, size.height * 0.5f),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dash,
+                )
+                val count = dailyStats.size.coerceAtLeast(1)
+                val slotWidth = size.width / count
+                val barWidth = (slotWidth * 0.62f).coerceAtMost(20.dp.toPx()).coerceAtLeast(4.dp.toPx())
+                val maxHeight = size.height - 8.dp.toPx()
+
+                dailyStats.forEachIndexed { i, day ->
+                    val v = if (isCostTab) day.cost else day.total.toDouble()
+                    if (v <= 0.0) return@forEachIndexed
+                    val ratio = (v / peakDailyValue).toFloat().coerceIn(0.06f, 1f)
+                    val totalH = (maxHeight * ratio).coerceAtLeast(6.dp.toPx())
+                    val x = i * slotWidth + (slotWidth - barWidth) / 2f
+                    val topY = size.height - totalH
+
+                    if (isCostTab) {
+                        drawRoundRect(
+                            color = palette.warning,
+                            topLeft = Offset(x, topY),
+                            size = Size(barWidth, totalH),
+                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
                         )
+                    } else {
+                        val denom = day.total.coerceAtLeast(1L).toFloat()
+                        val cacheH = totalH * (day.cached.toFloat() / denom)
+                        val inH = totalH * ((day.input + day.cacheWrite).toFloat() / denom)
+                        val outH = (totalH - cacheH - inH).coerceAtLeast(0f)
+
+                        var y = size.height
+                        if (cacheH > 0.5f) {
+                            y -= cacheH
+                            drawRoundRect(
+                                color = palette.success,
+                                topLeft = Offset(x, y),
+                                size = Size(barWidth, cacheH),
+                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                            )
+                        }
+                        if (inH > 0.5f) {
+                            y -= inH
+                            drawRoundRect(
+                                color = palette.accent,
+                                topLeft = Offset(x, y),
+                                size = Size(barWidth, inH),
+                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                            )
+                        }
+                        if (outH > 0.5f) {
+                            y -= outH
+                            drawRoundRect(
+                                color = UsageViolet,
+                                topLeft = Offset(x, y),
+                                size = Size(barWidth, outH),
+                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = if (dailyStats.size <= 1) Arrangement.Center else Arrangement.SpaceBetween,
+            ) {
+                val fmt = SimpleDateFormat("MM-dd", Locale.CHINA)
+                val startDate = dailyStats.firstOrNull()?.date?.let {
+                    runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)?.let(fmt::format) }.getOrNull()
+                } ?: selectedTimeRange
+                val endDate = dailyStats.lastOrNull()?.date?.let {
+                    runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).parse(it)?.let(fmt::format) }.getOrNull()
+                } ?: "今天"
+                Text(startDate, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                if (dailyStats.size > 1) {
+                    Text(endDate, style = MaterialTheme.typography.labelSmall, color = palette.mutedText)
+                }
+            }
+        }
+    }
+
+}
+
+@Composable
+private fun UsageQueryCacheKpiRow(
+    realCacheHitRate: Double?,
+    cachedSaved: Long,
+    palette: KeyCodePalette,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.card)
+                .border(0.5.dp, palette.border, RoundedCornerShape(18.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("综合缓存命中", style = MaterialTheme.typography.labelMedium, color = palette.mutedText)
+            Text(
+                text = realCacheHitRate?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—",
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                ),
+                color = if (realCacheHitRate != null && realCacheHitRate > 0.0) palette.success else palette.mutedText,
+            )
+            Text(
+                text = if (realCacheHitRate != null) "全渠道输入缓存占比" else "本周期无缓存数据",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.secondaryText,
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.card)
+                .border(0.5.dp, palette.border, RoundedCornerShape(18.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("缓存累计节省", style = MaterialTheme.typography.labelMedium, color = palette.mutedText)
+            val cachedSaved = cachedSaved
+            Text(
+                text = if (cachedSaved > 0L) formatTokenAbbr(cachedSaved) else "0",
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                ),
+                color = if (cachedSaved > 0L) palette.accent else palette.mutedText,
+            )
+            Text(
+                text = "免重复计算输入 token",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.secondaryText,
+            )
+        }
+    }
+
+}
+
+@Composable
+private fun UsageQueryBreakdownCard(
+    selectedGroupBy: String,
+    onSelectGroupBy: (String) -> Unit,
+    breakdownRows: List<BreakdownRowUi>,
+    onOpenThread: (String) -> Unit,
+    palette: KeyCodePalette,
+) {
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(palette.card)
+            .border(0.5.dp, palette.border, RoundedCornerShape(20.dp))
+            .padding(15.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "消耗分布",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = palette.foreground,
+            )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.chrome)
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                listOf("model" to "按模型", "channel" to "按渠道", "thread" to "按会话").forEach { (key, label) ->
+                    val active = selectedGroupBy == key
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (active) palette.card else Color.Transparent)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectGroupBy(key)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
                         Text(
-                            text = "免重复计算输入 token",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryText,
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (active) palette.foreground else palette.mutedText,
                         )
                     }
                 }
+            }
+        }
 
-                // Multi-Dimensional Breakdown Card: 按模型 / 按渠道 / 按会话
+        if (breakdownRows.isEmpty()) {
+            Text(
+                text = "当前周期内暂无分布记录。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+        } else {
+            breakdownRows.forEachIndexed { idx, row ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(palette.card)
-                        .border(0.5.dp, palette.border, RoundedCornerShape(20.dp))
-                        .padding(15.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .then(
+                            if (row.clickable && row.id != null) {
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenThread(row.id)
+                                    }
+                                    .padding(vertical = 2.dp)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "消耗分布",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = palette.foreground,
-                        )
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(palette.chrome)
-                                .padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.weight(1f),
                         ) {
-                            listOf("model" to "按模型", "channel" to "按渠道", "thread" to "按会话").forEach { (key, label) ->
-                                val active = selectedGroupBy == key
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (active) palette.card else Color.Transparent)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            selectedGroupBy = key
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        ),
-                                        color = if (active) palette.foreground else palette.mutedText,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (breakdownRows.isEmpty()) {
-                        Text(
-                            text = "当前周期内暂无分布记录。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.mutedText,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
-                    } else {
-                        breakdownRows.forEachIndexed { idx, row ->
-                            Column(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(
-                                        if (row.clickable && row.id != null) {
-                                            Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    onOpenThread(row.id)
-                                                }
-                                                .padding(vertical = 2.dp)
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(row.color),
-                                        )
-                                        Text(
-                                            text = row.title,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = palette.foreground,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = row.rightValue,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                            ),
-                                            color = palette.foreground,
-                                        )
-                                        if (row.clickable) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                contentDescription = null,
-                                                tint = palette.mutedText,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(palette.chrome),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(row.shareFraction)
-                                            .fillMaxHeight()
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(row.color),
-                                    )
-                                }
-                                Text(
-                                    text = row.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(row.color),
+                            )
+                            Text(
+                                text = row.title,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = row.rightValue,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                                ),
+                                color = palette.foreground,
+                            )
+                            if (row.clickable) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = palette.mutedText,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
-                            if (idx < breakdownRows.lastIndex) {
-                                HorizontalDivider(color = palette.separator.copy(alpha = 0.45f), thickness = 0.5.dp)
-                            }
                         }
                     }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(palette.chrome),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(row.shareFraction)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(row.color),
+                        )
+                    }
+                    Text(
+                        text = row.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (idx < breakdownRows.lastIndex) {
+                    HorizontalDivider(color = palette.separator.copy(alpha = 0.45f), thickness = 0.5.dp)
                 }
             }
         }

@@ -93,6 +93,7 @@ export function getHarnessThinkingLevels(driver: CliHarnessDriver): readonly Thi
 export function buildClaudeExecArgs(input: {
   readonly sessionId: string | null;
   readonly modelId: string | null;
+  readonly thinkingLevel?: ThinkingLevel;
   readonly mode: string | null;
   readonly permission: "follow" | "auto" | "ask";
   readonly systemPromptAppend: string | null;
@@ -111,10 +112,26 @@ export function buildClaudeExecArgs(input: {
   if (input.modelId?.trim()) {
     args.push("--model", input.modelId.trim());
   }
-  if (input.permission === "auto" || input.mode === "bypassPermissions") {
-    args.push("--dangerously-skip-permissions");
-  } else if (input.mode === "plan") {
+  const claudeEffort =
+    input.thinkingLevel === "minimal" || input.thinkingLevel === "low"
+      ? "low"
+      : input.thinkingLevel === "medium"
+        ? "medium"
+        : input.thinkingLevel === "high"
+          ? "high"
+          : input.thinkingLevel === "xhigh"
+            ? "xhigh"
+            : input.thinkingLevel === "max"
+              ? "max"
+              : null;
+  if (claudeEffort) {
+    args.push("--effort", claudeEffort);
+  }
+  // 显式 plan 只读模式优先于残留的 permission="auto"
+  if (input.mode === "plan") {
     args.push("--permission-mode", "plan");
+  } else if (input.permission === "auto" || input.mode === "bypassPermissions") {
+    args.push("--dangerously-skip-permissions");
   } else if (input.mode === "acceptEdits" || input.mode === "accept-edits") {
     args.push("--permission-mode", "acceptEdits");
   } else if (input.mode === "dontAsk") {
@@ -165,11 +182,20 @@ export function buildCodexExecArgs(input: {
   if (input.thinkingLevel !== "off") {
     args.push("-c", `model_reasoning_effort=${effort}`);
   }
-  if (input.permission === "auto" || input.mode === "yolo") {
+  // 显式只读模式优先于残留的 permission="auto"，且在 exec resume 时通过 -c 持续生效
+  if (input.mode === "read-only" || input.mode === "plan") {
+    if (input.sessionId) {
+      args.push("-c", "sandbox_mode=read-only");
+    } else {
+      args.push("--sandbox", "read-only");
+    }
+  } else if (input.permission === "auto" || input.mode === "yolo") {
     args.push("--dangerously-bypass-approvals-and-sandbox");
-  } else if (input.mode === "read-only" || input.mode === "plan") {
-    if (!input.sessionId) args.push("--sandbox", "read-only");
-  } else if (!input.sessionId) {
+  } else if (input.permission === "ask") {
+    args.push("-c", "approval_policy=untrusted");
+  } else if (input.sessionId) {
+    args.push("-c", "sandbox_mode=workspace-write");
+  } else {
     args.push("--full-auto");
   }
   if (input.extraArgs.length > 0) {
@@ -702,14 +728,37 @@ export class CliHarnessSessionManager {
   async updateMode(threadId: string, modeId: string): Promise<void> {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
-    this.db.updateThread(threadId, { agyMode: modeId });
+    const driver = summary.engine === "codex" ? "codex" : "claude";
+    const nextPermission: "follow" | "auto" | "ask" =
+      driver === "claude"
+        ? modeId === "bypassPermissions"
+          ? "auto"
+          : modeId === "default"
+            ? "ask"
+            : "follow"
+        : modeId === "yolo"
+          ? "auto"
+          : "follow";
+    this.db.updateThread(threadId, { agyMode: modeId, agyPermission: nextPermission });
     this.broadcastShellSnapshot();
   }
 
   async updatePermission(threadId: string, policy: "follow" | "auto" | "ask"): Promise<void> {
     const summary = this.db.getThreadSummary(threadId);
     if (!summary) throw new Error("会话不存在");
-    this.db.updateThread(threadId, { agyPermission: policy });
+    const driver = summary.engine === "codex" ? "codex" : "claude";
+    let nextMode: string | undefined;
+    if (policy === "auto") {
+      nextMode = driver === "codex" ? "yolo" : "bypassPermissions";
+    } else if (driver === "claude" && summary.agyMode === "bypassPermissions") {
+      nextMode = policy === "ask" ? "default" : "acceptEdits";
+    } else if (driver === "codex" && summary.agyMode === "yolo") {
+      nextMode = "full-auto";
+    }
+    this.db.updateThread(threadId, {
+      agyPermission: policy,
+      ...(nextMode !== undefined ? { agyMode: nextMode } : {}),
+    });
     this.broadcastShellSnapshot();
   }
 
@@ -836,6 +885,7 @@ export class CliHarnessSessionManager {
         ? buildClaudeExecArgs({
             sessionId,
             modelId: summary.modelId,
+            thinkingLevel: summary.thinkingLevel,
             mode: summary.agyMode,
             permission: summary.agyPermission,
             systemPromptAppend: appendNotes || null,
@@ -854,6 +904,9 @@ export class CliHarnessSessionManager {
     const artifactEnv = buildArtifactProcessEnv(this.config, threadId, cwd, runtime.env);
     const env: NodeJS.ProcessEnv = {
       ...process.env,
+      ...(driver === "claude" && summary.thinkingLevel === "off" && runtime.env.MAX_THINKING_TOKENS === undefined
+        ? { MAX_THINKING_TOKENS: "0" }
+        : {}),
       ...artifactEnv,
     };
 

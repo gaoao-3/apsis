@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PiByteLineFramer } from "./PiRpcProcess.ts";
+import { matchPendingRpcResponseId, PiByteLineFramer } from "./PiRpcProcess.ts";
+import {
+  clearAgentEndFallbackTimer,
+  handleAgentEnd,
+  handleAgentSettled,
+  handleAgentStart,
+} from "./handlers/agentLifecycle.ts";
 import { calibrateStreamSnapshot } from "./handlers/streaming.ts";
+import type { PiEventRuntime } from "./runtime.ts";
+import type { ManagedSession } from "./sessionState.ts";
 import {
   parsePiCompactCommand,
   sanitizePiOneShotError,
@@ -184,4 +192,91 @@ test("sanitizePiOneShotError redacts raw provider error bodies and keeps HTTP st
     "Pi 标题生成失败：模型服务返回错误",
   );
   assert.equal(sanitizePiOneShotError(null), "Pi 标题生成失败：模型服务返回错误");
+});
+
+test("matchPendingRpcResponseId matches exact id first and falls back to command name for Pi 0.73.x", () => {
+  const pending = new Map<string, { readonly command: string }>([
+    ["kc_1", { command: "get_state" }],
+    ["kc_2", { command: "get_available_thinking_levels" }],
+    ["kc_3", { command: "set_model" }],
+  ]);
+
+  assert.equal(matchPendingRpcResponseId(pending, { type: "response", id: "kc_3" }), "kc_3");
+  assert.equal(matchPendingRpcResponseId(pending, { type: "response", id: "missing" }), null);
+  assert.equal(
+    matchPendingRpcResponseId(pending, {
+      type: "response",
+      command: "get_available_thinking_levels",
+      success: false,
+      error: "Unknown command: get_available_thinking_levels",
+    }),
+    "kc_2",
+  );
+  assert.equal(
+    matchPendingRpcResponseId(pending, {
+      type: "response",
+      command: "nonexistent",
+    }),
+    null,
+  );
+});
+
+test("agent_end fallback settles Pi 0.73.x once and deduplicates native agent_settled", async () => {
+  const settledCalls: string[] = [];
+  const rt = {
+    db: {
+      updateThread: () => {},
+      getThreadSummary: () => ({ id: "t1", lastError: null, pendingRequest: null, latestAssistantPreview: "ok" }),
+      clearPendingRequestsForThread: () => {},
+    },
+    bus: {
+      broadcastAll: () => {},
+      broadcastThread: () => {},
+    },
+    broadcastShellSnapshot: () => {},
+    commitActiveAssistantTurn: () => {},
+    clearPendingRequestTimers: () => {},
+    emitSnapshotAndSettled: (_tid: string, kind: string) => {
+      settledCalls.push(kind);
+    },
+    refreshContextFromStats: () => {},
+  } as unknown as PiEventRuntime;
+
+  const managed = {
+    threadId: "t1",
+    channelId: "pi",
+    proc: {} as ManagedSession["proc"],
+    cwd: "/tmp",
+    contextWindow: 0,
+    activeTurn: null,
+    availableThinkingLevels: ["off", "low"],
+    nativeCompacting: false,
+    heldPrompts: [],
+    lastActivityAt: 0,
+    streamFlushTimer: null,
+    lastStderr: null,
+  } as ManagedSession;
+
+  try {
+    // 1. Pi 0.73.x: only agent_end fires -> fallback settles exactly once
+    handleAgentStart(rt, managed);
+    handleAgentEnd(rt, managed);
+    await new Promise((r) => setTimeout(r, 220));
+    assert.deepEqual(settledCalls, ["completed"]);
+
+    // 2. Native agent_settled after start + end must NOT double-settle
+    handleAgentStart(rt, managed);
+    handleAgentEnd(rt, managed);
+    handleAgentSettled(rt, managed, {});
+    await new Promise((r) => setTimeout(r, 220));
+    assert.deepEqual(settledCalls, ["completed", "completed"]);
+
+    // 3. Once sawAgentSettled is true, agent_end alone does not trigger fallback
+    handleAgentStart(rt, managed);
+    handleAgentEnd(rt, managed);
+    await new Promise((r) => setTimeout(r, 220));
+    assert.deepEqual(settledCalls, ["completed", "completed"]);
+  } finally {
+    clearAgentEndFallbackTimer(managed);
+  }
 });

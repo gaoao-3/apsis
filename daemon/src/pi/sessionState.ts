@@ -41,6 +41,14 @@ export interface ManagedSession {
   availableThinkingLevels: ThinkingLevel[];
   /** Pi 是否正处于原生压缩中（含扩展在 agent_settled 后触发的压缩）。 */
   nativeCompacting: boolean;
+  /** 该 Pi 进程是否曾发出过原生 agent_settled（@earendil-works/pi 1.10+ 有；@mariozechner/pi 0.73 无）。 */
+  sawAgentSettled?: boolean;
+  /** 当前回合是否已执行过 settled 结算，避免 agent_end 兜底与 agent_settled 重复触发。 */
+  turnSettled?: boolean;
+  /** Pi 是否正在执行自动重试，期间禁止 agent_end 提前触发 settled 兜底。 */
+  autoRetrying?: boolean;
+  /** 兼容仅发 agent_end 不发 agent_settled 的 Pi 版本的短延时兜底定时器。 */
+  agentEndFallbackTimer?: ReturnType<typeof setTimeout> | null;
   /** 压缩期间暂存待补发的 prompt 队列。 */
   heldPrompts: HeldPiPrompt[];
   /** 避免并发重放 heldPrompts。 */

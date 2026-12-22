@@ -1,6 +1,7 @@
 import type { PendingUiRequest, ThreadMessage } from "../../types.ts";
 import type { PiEventRuntime } from "../runtime.ts";
 import type { ManagedSession } from "../sessionState.ts";
+import { clearAgentEndFallbackTimer, scheduleAgentEndSettleFallback } from "./agentLifecycle.ts";
 
 const UI_METHODS = new Set(["select", "confirm", "input", "editor"]);
 const MAX_NOTIFY_CHARS = 2_000;
@@ -122,6 +123,7 @@ export function handleExtensionUiRequest(
 }
 
 export function handleCompactionStart(rt: PiEventRuntime, managed: ManagedSession): void {
+  clearAgentEndFallbackTimer(managed);
   managed.nativeCompacting = true;
   rt.db.updateThread(managed.threadId, { isCompacting: true });
   rt.broadcastShellSnapshot();
@@ -262,6 +264,8 @@ export function handleAutoRetryStart(
   managed: ManagedSession,
   ev: Record<string, unknown>,
 ): void {
+  clearAgentEndFallbackTimer(managed);
+  managed.autoRetrying = true;
   appendSystemNotice(rt, managed.threadId, formatPiAutoRetryStartNotice(ev));
   rt.db.updateThread(managed.threadId, { status: "running" });
   rt.broadcastShellSnapshot();
@@ -272,6 +276,7 @@ export function handleAutoRetryEnd(
   managed: ManagedSession,
   ev: Record<string, unknown>,
 ): void {
+  managed.autoRetrying = false;
   const outcome = formatPiAutoRetryEndNotice(ev);
   appendSystemNotice(rt, managed.threadId, outcome.text);
   // 重试成功时清除此前暂存的错误，避免 agent_settled 误判回合失败
@@ -279,6 +284,9 @@ export function handleAutoRetryEnd(
     lastError: outcome.ok ? null : outcome.errorMessage,
   });
   rt.broadcastShellSnapshot();
+  if (!outcome.ok && !managed.sawAgentSettled && !managed.turnSettled) {
+    scheduleAgentEndSettleFallback(rt, managed);
+  }
 }
 
 export function handleExtensionError(

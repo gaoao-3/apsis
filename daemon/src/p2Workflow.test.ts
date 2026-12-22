@@ -340,6 +340,72 @@ test("P2-3 DoctorService 检测多引擎/工具链并对代理凭据脱敏", asy
   }
 });
 
+test("DoctorService 识别单实例 Antigravity 托管运行时并遵循 channel.binPath 与 KEYCODE_*_BIN", async () => {
+  const dbPath = path.join(os.tmpdir(), `apsis-doc-managed-${Date.now()}.db`);
+  const db = new KeyCodeDatabase(dbPath);
+  try {
+    let signedIn = true;
+    const doctor = new DoctorService({
+      config: {
+        host: "127.0.0.1",
+        port: 3888,
+        dataDir: os.tmpdir(),
+        dbPath,
+        sessionsDir: os.tmpdir(),
+        worktreesDir: os.tmpdir(),
+        uploadsDir: os.tmpdir(),
+        piBin: "/nonexistent/pi",
+        agyBin: "/nonexistent/agy",
+        claudeBin: process.execPath,
+        codexBin: process.execPath,
+        agyAccountsDir: os.tmpdir(),
+        agyDisabledAccountsDir: os.tmpdir(),
+        agyDefaultAccount: "",
+        agyAutoApprove: false,
+        turnStallMs: 90_000,
+      },
+      db,
+      channels: {
+        listChannels: () => [
+          { driver: "pi", config: { binPath: process.execPath } },
+        ],
+      } as never,
+      engines: {
+        getAntigravityManagedRuntime: () => ({
+          getStatus: () => ({
+            source: "managed",
+            installed: true,
+            activeVersion: "1.6.1",
+            executablePath: "/opt/antigravity",
+            signedIn,
+            signedInEmail: signedIn ? "dev@example.com" : null,
+            configIssue: null,
+            config: { authMethod: "oauth-personal" },
+          }),
+        }),
+      } as never,
+    });
+
+    const okReport = await doctor.runReport();
+    const agyOk = okReport.checks.find((c) => c.id === "engine_agy");
+    assert.equal(agyOk?.status, "ok");
+    assert.match(agyOk?.summary ?? "", /托管运行时/);
+    assert.match(agyOk?.summary ?? "", /dev@example\.com/);
+    assert.equal(okReport.checks.find((c) => c.id === "engine_pi")?.status, "ok");
+    assert.equal(okReport.checks.find((c) => c.id === "engine_claude")?.path, process.execPath);
+    assert.equal(okReport.checks.find((c) => c.id === "engine_codex")?.path, process.execPath);
+
+    signedIn = false;
+    const warnReport = await doctor.runReport();
+    const agyWarn = warnReport.checks.find((c) => c.id === "engine_agy");
+    assert.equal(agyWarn?.status, "warn");
+    assert.doesNotMatch(agyWarn?.fixCommand ?? "", /agy auth login/);
+  } finally {
+    db.sqlite.close();
+    fs.rmSync(dbPath, { force: true });
+  }
+});
+
 test("P2-4 discoverProjectActions 自动发现自定义命令、脚本、package.json 与 Makefile 并忽略越界软链", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-p2-act-"));
   const outsideFile = path.join(os.tmpdir(), `apsis-outside-${Date.now()}.json`);

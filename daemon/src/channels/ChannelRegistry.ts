@@ -33,7 +33,7 @@ export function getDriverCapabilities(driver: ChannelDriverId): ChannelCapabilit
       multiAccount: false,
       apiProviders: false,
       modes: true,
-      permissions: true,
+      permissions: false,
     };
   }
   return {
@@ -368,6 +368,12 @@ export class ChannelRegistry {
   ): Promise<ChannelProbeResult> {
     const defaultBin = this.defaultBinFor(driver);
     const norm = normalizeConfig(config);
+    if (driver === "agy" && !norm.binPath?.trim() && this.agyRuntimeProvider) {
+      const managedStatus = this.agyRuntimeProvider().getStatus();
+      if (managedStatus.installed && managedStatus.executablePath) {
+        return this.probeBinary(driver, managedStatus.executablePath, norm.env ?? {});
+      }
+    }
     return this.probeBinary(driver, norm.binPath?.trim() || defaultBin, norm.env ?? {});
   }
 

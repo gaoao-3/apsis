@@ -17,6 +17,7 @@ import type {
 import { PiRpcProcess } from "./PiRpcProcess.ts";
 import { inspectProcessTree } from "../processTree.ts";
 import { PI_EVENT_HANDLERS } from "./handlers/index.ts";
+import { clearAgentEndFallbackTimer, PI_AGENT_END_SETTLE_FALLBACK_MS } from "./handlers/agentLifecycle.ts";
 import type { DaemonEventBus, PiEventRuntime } from "./runtime.ts";
 import type { ManagedSession } from "./sessionState.ts";
 import { flushStreamNow, scheduleStreamFlush } from "./streamFlush.ts";
@@ -431,6 +432,21 @@ export class PiSessionManager {
     return undefined;
   }
 
+  private async fetchAvailableThinkingLevels(
+    proc: PiRpcProcess,
+    provider: string | null | undefined,
+    modelId: string | null | undefined,
+    fallbackModel?: Record<string, unknown>,
+  ): Promise<ThinkingLevel[]> {
+    const levelsRes = await proc
+      .call<{ levels?: string[] }>("get_available_thinking_levels", {}, 8_000)
+      .catch(() => null);
+    return filterPiThinkingLevels(
+      levelsRes?.levels,
+      this.findRawModelMeta(provider, modelId, fallbackModel),
+    );
+  }
+
   getAvailableThinkingLevels(threadId: string): ThinkingLevel[] {
     const active = this.sessions.get(threadId);
     if (active) return active.availableThinkingLevels;
@@ -494,6 +510,7 @@ export class PiSessionManager {
     });
 
     proc.on("exit", ({ code }) => {
+      clearAgentEndFallbackTimer(managed);
       if (managed.streamFlushTimer) {
         clearTimeout(managed.streamFlushTimer);
         managed.streamFlushTimer = null;
@@ -580,16 +597,13 @@ export class PiSessionManager {
         if (resolved > 0) managed.contextWindow = resolved;
       }
 
-      const levelsRes = (await proc.call<{ levels?: string[] }>(
-        "get_available_thinking_levels",
-        {},
-        8_000,
-      )) ?? {};
       const resolvedProvider = typeof model?.provider === "string" ? model.provider : startProvider;
       const resolvedModelId = typeof model?.id === "string" ? model.id : startModelId;
-      managed.availableThinkingLevels = filterPiThinkingLevels(
-        levelsRes.levels,
-        this.findRawModelMeta(resolvedProvider, resolvedModelId, model),
+      managed.availableThinkingLevels = await this.fetchAvailableThinkingLevels(
+        proc,
+        resolvedProvider,
+        resolvedModelId,
+        model,
       );
 
       if (!this.catalogLoaded || this.cachedModels.length === 0) {
@@ -733,6 +747,7 @@ export class PiSessionManager {
     const managed = this.sessions.get(threadId);
     if (!managed) return;
     managed.heldPrompts.length = 0;
+    clearAgentEndFallbackTimer(managed);
     this.clearPendingRequestTimers(managed);
     if (managed.streamFlushTimer) clearTimeout(managed.streamFlushTimer);
     this.sessions.delete(threadId);
@@ -900,6 +915,7 @@ export class PiSessionManager {
     managed.activeTurn = null;
     managed.nativeCompacting = false;
     managed.heldPrompts.length = 0;
+    clearAgentEndFallbackTimer(managed);
     this.clearPendingRequestTimers(managed);
     if (managed.streamFlushTimer) {
       clearTimeout(managed.streamFlushTimer);
@@ -944,11 +960,17 @@ export class PiSessionManager {
     const managed = await this.ensureSession(input.threadId);
     managed.lastActivityAt = Date.now();
 
-    if (input.provider && input.modelId) {
+    if (input.modelId) {
       // magpie 的 id 带分组前缀（antigravity/…），客户端传剥了前缀的短 id 时在这里补回，
       // 否则 pi 会抛 Model not found: magpie/<短 id>。
       const resolvedModel = resolveModelRef(this.cachedModels, input.provider, input.modelId);
-      const provider = resolvedModel?.provider ?? input.provider;
+      const provider =
+        resolvedModel?.provider ??
+        input.provider ??
+        this.db.getThreadSummary(input.threadId)?.provider;
+      if (!provider) {
+        throw new Error("切换 Pi 模型需要提供 provider（或先刷新模型目录）");
+      }
       const modelId = resolvedModel?.id ?? input.modelId;
       try {
         await managed.proc.call("set_model", { provider, modelId });
@@ -964,14 +986,10 @@ export class PiSessionManager {
       this.db.updateThread(input.threadId, { provider, modelId });
       const resolvedWindow = resolveContextWindow(this.cachedModels, provider, modelId);
       if (resolvedWindow > 0) managed.contextWindow = resolvedWindow;
-      const levelsRes = (await managed.proc.call<{ levels?: string[] }>(
-        "get_available_thinking_levels",
-        {},
-        8_000,
-      )) ?? {};
-      managed.availableThinkingLevels = filterPiThinkingLevels(
-        levelsRes.levels,
-        this.findRawModelMeta(provider, modelId),
+      managed.availableThinkingLevels = await this.fetchAvailableThinkingLevels(
+        managed.proc,
+        provider,
+        modelId,
       );
       if (!input.thinkingLevel) {
         const currentLevel = this.db.getThreadSummary(input.threadId)?.thinkingLevel;
@@ -1069,6 +1087,15 @@ export class PiSessionManager {
     let fallbackEndText = "";
     let streamError: string | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let endFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let retrying = false;
+
+    const clearEndFallback = () => {
+      if (endFallbackTimer) {
+        clearTimeout(endFallbackTimer);
+        endFallbackTimer = null;
+      }
+    };
 
     const settled = new Promise<string>((resolve, reject) => {
       let done = false;
@@ -1076,6 +1103,7 @@ export class PiSessionManager {
         if (done) return;
         done = true;
         if (timer) clearTimeout(timer);
+        clearEndFallback();
         const text = (collectedText || fallbackEndText).trim();
         if (streamError && !text) {
           reject(new Error(streamError));
@@ -1087,7 +1115,17 @@ export class PiSessionManager {
         if (done) return;
         done = true;
         if (timer) clearTimeout(timer);
+        clearEndFallback();
         reject(err instanceof Error ? err : new Error(String(err)));
+      };
+
+      const scheduleEndFallback = () => {
+        clearEndFallback();
+        endFallbackTimer = setTimeout(() => {
+          endFallbackTimer = null;
+          if (!retrying) finishOk();
+        }, PI_AGENT_END_SETTLE_FALLBACK_MS);
+        endFallbackTimer.unref?.();
       };
 
       timer = setTimeout(() => {
@@ -1101,6 +1139,20 @@ export class PiSessionManager {
       });
       proc.on("event", (ev: Record<string, unknown>) => {
         const type = typeof ev.type === "string" ? ev.type : "";
+        if (type === "agent_start") {
+          clearEndFallback();
+          return;
+        }
+        if (type === "auto_retry_start") {
+          retrying = true;
+          clearEndFallback();
+          return;
+        }
+        if (type === "auto_retry_end") {
+          retrying = false;
+          if (ev.success === false) scheduleEndFallback();
+          return;
+        }
         if (type === "message_update") {
           const sub = (ev.assistantMessageEvent as Record<string, unknown> | undefined) ?? {};
           if (sub.type === "text_delta" && typeof sub.delta === "string") {
@@ -1132,6 +1184,11 @@ export class PiSessionManager {
           }
           return;
         }
+        if (type === "agent_end") {
+          // 兼容仅发射 agent_end 不发射 agent_settled 的 Pi 0.73.x
+          if (!retrying) scheduleEndFallback();
+          return;
+        }
         // 等到 agent_settled 而非 agent_end，避免自动重试途中提前结束
         if (type === "agent_settled") {
           finishOk();
@@ -1160,6 +1217,7 @@ export class PiSessionManager {
       return await settled;
     } finally {
       if (timer) clearTimeout(timer);
+      clearEndFallback();
       proc.stop(true);
     }
   }

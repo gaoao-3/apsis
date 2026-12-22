@@ -128,6 +128,20 @@ test("ChannelRegistry probeChannel / probeDraft 能检测可用二进制与 ENOE
 
     const draftOk = await registry.probeDraft("pi", { binPath: process.execPath });
     assert.equal(draftOk.available, true);
+
+    // 绑定托管运行时后，probeDraft("agy", {}) 应使用托管 executablePath 探测而非失效的 agyBin
+    registry.setAntigravityRuntimeProvider(() => ({
+      getStatus: () => ({
+        installed: true,
+        executablePath: process.execPath,
+      }),
+    }) as never);
+    const agyDraft = await registry.probeDraft("agy", {});
+    assert.equal(agyDraft.available, true);
+
+    assert.equal(registry.getChannel("agy")?.capabilities.permissions, true);
+    assert.equal(registry.getChannel("claude")?.capabilities.permissions, false);
+    assert.equal(registry.getChannel("codex")?.capabilities.permissions, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

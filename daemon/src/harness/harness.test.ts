@@ -336,3 +336,137 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 500,
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("buildClaudeExecArgs 支持 --effort、plan 优先于 permission=auto；buildCodexExecArgs 支持 resume 沙盒与 ask", async () => {
+  const claudeEffort = buildClaudeExecArgs({
+    sessionId: null,
+    modelId: "claude-sonnet-4-6",
+    thinkingLevel: "high",
+    mode: "plan",
+    permission: "auto",
+    systemPromptAppend: null,
+    extraArgs: [],
+  });
+  assert.ok(claudeEffort.includes("--effort") && claudeEffort.includes("high"));
+  assert.ok(claudeEffort.includes("--permission-mode") && claudeEffort.includes("plan"));
+  assert.ok(!claudeEffort.includes("--dangerously-skip-permissions"));
+
+  const claudeOff = buildClaudeExecArgs({
+    sessionId: null,
+    modelId: "claude-sonnet-4-6",
+    thinkingLevel: "off",
+    mode: "acceptEdits",
+    permission: "follow",
+    systemPromptAppend: null,
+    extraArgs: [],
+  });
+  assert.ok(!claudeOff.includes("--effort"));
+
+  const codexReadOnlyResume = buildCodexExecArgs({
+    sessionId: "codex_1",
+    cwd: "/tmp/repo",
+    modelId: "gpt-5.4",
+    thinkingLevel: "medium",
+    mode: "read-only",
+    permission: "auto",
+    extraArgs: [],
+  });
+  assert.ok(codexReadOnlyResume.includes("sandbox_mode=read-only"));
+  assert.ok(!codexReadOnlyResume.includes("--dangerously-bypass-approvals-and-sandbox"));
+
+  const codexAsk = buildCodexExecArgs({
+    sessionId: "codex_2",
+    cwd: "/tmp/repo",
+    modelId: "gpt-5.4",
+    thinkingLevel: "low",
+    mode: "full-auto",
+    permission: "ask",
+    extraArgs: [],
+  });
+  assert.ok(codexAsk.includes("approval_policy=untrusted"));
+  assert.ok(!codexAsk.includes("--full-auto"));
+
+  const codexResumeWrite = buildCodexExecArgs({
+    sessionId: "codex_3",
+    cwd: "/tmp/repo",
+    modelId: "gpt-5.4",
+    thinkingLevel: "medium",
+    mode: "full-auto",
+    permission: "follow",
+    extraArgs: [],
+  });
+  assert.ok(codexResumeWrite.includes("sandbox_mode=workspace-write"));
+
+  const env = makeHarnessEnv();
+  try {
+    const cThread = env.db.createThread({
+      projectId: null,
+      title: "claude",
+      cwd: env.dir,
+      engine: "claude",
+      channelId: "claude",
+    });
+    await env.manager.updateMode(cThread.id, "bypassPermissions");
+    assert.equal(env.db.getThreadSummary(cThread.id)?.agyPermission, "auto");
+    await env.manager.updatePermission(cThread.id, "ask");
+    assert.equal(env.db.getThreadSummary(cThread.id)?.agyMode, "default");
+
+    const xThread = env.db.createThread({
+      projectId: null,
+      title: "codex",
+      cwd: env.dir,
+      engine: "codex",
+      channelId: "codex",
+    });
+    await env.manager.updatePermission(xThread.id, "auto");
+    assert.equal(env.db.getThreadSummary(xThread.id)?.agyMode, "yolo");
+    await env.manager.updateMode(xThread.id, "read-only");
+    assert.equal(env.db.getThreadSummary(xThread.id)?.agyPermission, "follow");
+    await env.manager.updateMode(xThread.id, "yolo");
+    assert.equal(env.db.getThreadSummary(xThread.id)?.agyPermission, "auto");
+    await env.manager.updatePermission(xThread.id, "follow");
+    assert.equal(env.db.getThreadSummary(xThread.id)?.agyMode, "full-auto");
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("Claude thinkingLevel=off 时注入 MAX_THINKING_TOKENS=0（不覆盖渠道显式配置）", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "keycode-claude-env-"));
+  const envLog = path.join(dir, "env.json");
+  const fakeClaude = writeFakeNodeBin(
+    dir,
+    "fake-claude-env",
+    `import fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(envLog)}, JSON.stringify({ maxThinking: process.env.MAX_THINKING_TOKENS ?? null, args: process.argv.slice(2) }));
+console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "c_env_1", model: "claude-sonnet-4-6" }));
+console.log(JSON.stringify({ type: "result", session_id: "c_env_1", usage: { input_tokens: 10, output_tokens: 5 } }));
+`,
+  );
+  const env = makeHarnessEnv({ claudeBin: fakeClaude });
+  try {
+    const t = env.db.createThread({
+      projectId: null,
+      title: "env check",
+      cwd: dir,
+      engine: "claude",
+      channelId: "claude",
+      thinkingLevel: "off",
+    });
+    await env.manager.sendMessage({ threadId: t.id, text: "hi", mode: "auto" });
+    for (let i = 0; i < 100; i++) {
+      const s = env.db.getThreadSummary(t.id);
+      if (s && s.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    const recorded = JSON.parse(fs.readFileSync(envLog, "utf8")) as {
+      maxThinking: string | null;
+      args: string[];
+    };
+    assert.equal(recorded.maxThinking, "0");
+    assert.ok(!recorded.args.includes("--effort"));
+  } finally {
+    env.cleanup();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

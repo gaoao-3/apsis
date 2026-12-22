@@ -20,9 +20,32 @@ export interface PiRpcStartOptions {
 }
 
 interface PendingRpcCall {
+  readonly command: string;
   readonly resolve: (data: unknown) => void;
   readonly reject: (err: Error) => void;
   readonly timer: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * 匹配 Pi RPC `response` 与挂起请求：
+ * - 常规情况按 `id` 精确匹配；
+ * - 兼容 `@mariozechner/pi-coding-agent` 0.73.x 对未知命令返回无 `id` 的错误包（按 `command` 匹配首个挂起调用）。
+ */
+export function matchPendingRpcResponseId(
+  pending: ReadonlyMap<string, { readonly command: string }>,
+  msg: Record<string, unknown>,
+): string | null {
+  if (typeof msg.id === "string") {
+    return pending.has(msg.id) ? msg.id : null;
+  }
+  if (typeof msg.command === "string") {
+    for (const [pendingId, pendingCall] of pending) {
+      if (pendingCall.command === msg.command) {
+        return pendingId;
+      }
+    }
+  }
+  return null;
 }
 
 /** 单条 Pi RPC stdout JSONL 记录上限（32 MiB，兼容多张高分辨率 base64 图片且防异常输出打爆内存）。 */
@@ -213,10 +236,11 @@ export class PiRpcProcess extends EventEmitter {
       return;
     }
 
-    if (msg.type === "response" && typeof msg.id === "string") {
-      const call = this.pending.get(msg.id);
-      if (call) {
-        this.pending.delete(msg.id);
+    if (msg.type === "response") {
+      const matchedId = matchPendingRpcResponseId(this.pending, msg);
+      if (matchedId) {
+        const call = this.pending.get(matchedId)!;
+        this.pending.delete(matchedId);
         clearTimeout(call.timer);
         if (msg.success === false) {
           const errMsg = typeof msg.error === "string" ? msg.error : "RPC command failed";
@@ -254,6 +278,7 @@ export class PiRpcProcess extends EventEmitter {
       }, timeoutMs);
 
       this.pending.set(id, {
+        command: type,
         resolve: (data) => resolve(data as T),
         reject,
         timer,

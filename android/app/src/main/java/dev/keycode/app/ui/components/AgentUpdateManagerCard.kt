@@ -108,12 +108,17 @@ internal fun formatAgentVersionSummary(agent: AgentUpdateInfo): String {
     }
 }
 
+internal fun isEligibleForBatchAgentUpdate(agent: AgentUpdateInfo): Boolean =
+    agent.installed &&
+        agent.canUpdate &&
+        (agent.updateAvailable || (agent.updateCheckMode == "self_updater" && agent.latestVersion.isNullOrBlank()))
+
 internal fun resolveAgentActionLabel(agent: AgentUpdateInfo): String =
     when {
         !agent.installed && agent.canInstall -> "一键安装"
         !agent.installed -> "手动安装"
         agent.updateAvailable -> "立即更新"
-        agent.updateCheckMode == "self_updater" -> "检查并升级"
+        agent.updateCheckMode == "self_updater" && agent.latestVersion.isNullOrBlank() -> "检查并升级"
         agent.canUpdate -> "重新安装最新"
         else -> "暂不可用"
     }
@@ -281,9 +286,7 @@ fun AgentUpdateManagerCard(
     }
 
     val eligibleBatchAgents = remember(overview) {
-        overview?.agents?.filter { a ->
-            a.installed && a.canUpdate && (a.updateAvailable || a.updateCheckMode == "self_updater")
-        }.orEmpty()
+        overview?.agents?.filter(::isEligibleForBatchAgentUpdate).orEmpty()
     }
 
     Column(

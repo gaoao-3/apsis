@@ -12,8 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -65,14 +64,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AntigravityAuthStatus
-import dev.keycode.app.data.AntigravityOrchestratorConfig
 import dev.keycode.app.data.KeyCodeStore
 import dev.keycode.app.data.KeyCodeUiState
-import dev.keycode.app.ui.components.composeOrchestratorModelSpec
-import dev.keycode.app.ui.components.formatOrchestratorEffortLabel
-import dev.keycode.app.ui.components.formatOrchestratorSummary
-import dev.keycode.app.ui.components.splitOrchestratorModelSpec
-import dev.keycode.app.ui.components.supportedOrchestratorEfforts
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 import kotlinx.coroutines.delay
@@ -89,10 +82,9 @@ private val AUTH_METHOD_OPTIONS =
         AuthMethodOption("oauth-personal", "Google 个人号", "通过浏览器 OAuth 登录个人 Google 账号"),
         AuthMethodOption("oauth-business", "Gemini Enterprise", "浏览器登录 + GCP Project / Location"),
         AuthMethodOption("gemini-api-key", "Gemini API Key", "无需浏览器，直接用 API Key 连接"),
-        AuthMethodOption("agent-platform", "Vertex AI", "API Key 或宿主机 ADC + GCP Project / Location"),
+        AuthMethodOption("agent-platform", "Vertex AI", "宿主机 ADC + GCP Project / Location"),
     )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AntigravityManagedPanel(
     store: KeyCodeStore,
@@ -128,14 +120,6 @@ internal fun AntigravityManagedPanel(
     var gcpLocationDraft by remember(runtime?.config?.gcpLocation) {
         mutableStateOf(runtime?.config?.gcpLocation.orEmpty())
     }
-    val savedOrchestrator = runtime?.config?.orchestrator ?: AntigravityOrchestratorConfig()
-    var plannerDraft by remember(savedOrchestrator.planner) {
-        mutableStateOf(savedOrchestrator.planner)
-    }
-    var executorDraft by remember(savedOrchestrator.executor) {
-        mutableStateOf(savedOrchestrator.executor)
-    }
-    var showCustomOrchestratorInputs by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         store.refreshAntigravityRuntime()
@@ -551,7 +535,7 @@ internal fun AntigravityManagedPanel(
                 color = palette.secondaryText,
             )
 
-            val needsApiKey = authMethodDraft == "gemini-api-key" || authMethodDraft == "agent-platform"
+            val needsApiKey = authMethodDraft == "gemini-api-key"
             val needsGcp = authMethodDraft == "oauth-business" || authMethodDraft == "agent-platform"
 
             if (needsApiKey) {
@@ -758,312 +742,16 @@ internal fun AntigravityManagedPanel(
                     contentColor = palette.accent,
                 ),
                 border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Antigravity 能力中心（MCP / 插件 / 规则 / 存储）", maxLines = 1)
-            }
-        }
-    }
-
-    // 卡片 3：Orchestrator 双模型编排（Planner / Executor，支持 Gemini Helium 与档位）
-    val plannerSpec = splitOrchestratorModelSpec(plannerDraft)
-    val executorSpec = splitOrchestratorModelSpec(executorDraft)
-    val agyChannelIds =
-        remember(state.channels) {
-            state.channels.filter { it.driver == "agy" }.map { it.id }.toSet()
-        }
-    val discoveredAgyModels =
-        remember(state.titleCandidateModels, agyChannelIds) {
-            state.titleCandidateModels
-                .filter {
-                    val modelId = it.modelId.trim()
-                    modelId.isNotEmpty() &&
-                        !modelId.contains("orchestrator", ignoreCase = true) &&
-                        (it.provider.equals("agy", ignoreCase = true) ||
-                            it.provider.equals("antigravity", ignoreCase = true) ||
-                            (it.channelId != null && it.channelId in agyChannelIds))
-                }
-                .map { model ->
-                    val base = splitOrchestratorModelSpec(model.modelId).baseModel
-                    base to model.name.ifBlank { base }
-                }
-                .distinctBy { it.first.lowercase() }
-        }
-    val plannerPresets =
-        remember(discoveredAgyModels) {
-            val basePresets =
-                listOf(
-                    "" to "默认 · Neon",
-                    "gemini-4-neon" to "Gemini Neon",
-                    "gemini-4-carbon" to "Gemini Carbon",
-                    "claude-opus-5-5" to "Claude Opus 5.5",
-                )
-            val seen = basePresets.map { it.first.lowercase() }.toMutableSet()
-            val extras =
-                discoveredAgyModels
-                    .filter { seen.add(it.first.lowercase()) }
-                    .take(4)
-            basePresets + extras
-        }
-    val executorPresets =
-        remember {
-            listOf(
-                "" to "默认 · Helium",
-                "gemini-helium" to "Gemini Helium",
-                "gemini-4-hydrogen" to "Gemini Hydrogen",
-                "gemini-4-neon" to "Gemini Neon",
-                "claude-sonnet-5-5" to "Claude Sonnet 5.5",
-            )
-        }
-    val hasSavedOrchestrator = savedOrchestrator.planner.isNotBlank() || savedOrchestrator.executor.isNotBlank()
-    val hasDraftOrchestrator = plannerDraft.isNotBlank() || executorDraft.isNotBlank()
-    val orchestratorDirty =
-        plannerDraft.trim() != savedOrchestrator.planner ||
-            executorDraft.trim() != savedOrchestrator.executor
-
-    SectionCard("Orchestrator 双模型编排") {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = formatOrchestratorSummary(
-                    AntigravityOrchestratorConfig(
-                        planner = plannerDraft.trim(),
-                        executor = executorDraft.trim(),
-                    ),
-                ),
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = palette.accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "规划模型负责拆解与评审，执行模型负责改码与验证；仅 Google AI Pro / Ultra 生效，保存后写入 antigravity-acp/settings.json 并重启活跃 agy 会话。",
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.secondaryText,
-            )
-
-            // 规划模型（Planner）
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "规划模型（Planner）",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.foreground,
+                    text = "能力中心 · MCP / 插件 / 规则 / 存储",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    plannerPresets.forEach { (modelId, label) ->
-                        val selected =
-                            if (modelId.isEmpty()) {
-                                plannerSpec.baseModel.isEmpty()
-                            } else {
-                                plannerSpec.baseModel.equals(modelId, ignoreCase = true)
-                            }
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                plannerDraft =
-                                    if (modelId.isEmpty()) {
-                                        ""
-                                    } else {
-                                        val efforts = supportedOrchestratorEfforts(modelId)
-                                        val keepEffort =
-                                            if (plannerSpec.effort in efforts) plannerSpec.effort else ""
-                                        composeOrchestratorModelSpec(modelId, keepEffort)
-                                    }
-                            },
-                            label = { Text(label, maxLines = 1) },
-                        )
-                    }
-                }
-                if (plannerSpec.baseModel.isNotEmpty()) {
-                    val plannerEfforts = supportedOrchestratorEfforts(plannerSpec.baseModel)
-                    if (plannerEfforts.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            (listOf("") + plannerEfforts).forEach { effort ->
-                                FilterChip(
-                                    selected = plannerSpec.effort.equals(effort, ignoreCase = true),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        plannerDraft = composeOrchestratorModelSpec(plannerSpec.baseModel, effort)
-                                    },
-                                    label = { Text(formatOrchestratorEffortLabel(effort), maxLines = 1) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-
-            // 执行模型（Executor）
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "执行模型（Executor）",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.foreground,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    executorPresets.forEach { (modelId, label) ->
-                        val selected =
-                            if (modelId.isEmpty()) {
-                                executorSpec.baseModel.isEmpty()
-                            } else {
-                                executorSpec.baseModel.equals(modelId, ignoreCase = true)
-                            }
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                executorDraft =
-                                    if (modelId.isEmpty()) {
-                                        ""
-                                    } else {
-                                        val efforts = supportedOrchestratorEfforts(modelId)
-                                        val keepEffort =
-                                            if (executorSpec.effort in efforts) executorSpec.effort else ""
-                                        composeOrchestratorModelSpec(modelId, keepEffort)
-                                    }
-                            },
-                            label = { Text(label, maxLines = 1) },
-                        )
-                    }
-                }
-                if (executorSpec.baseModel.isNotEmpty()) {
-                    val executorEfforts = supportedOrchestratorEfforts(executorSpec.baseModel)
-                    if (executorEfforts.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            (listOf("") + executorEfforts).forEach { effort ->
-                                FilterChip(
-                                    selected = executorSpec.effort.equals(effort, ignoreCase = true),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        executorDraft = composeOrchestratorModelSpec(executorSpec.baseModel, effort)
-                                    },
-                                    label = { Text(formatOrchestratorEffortLabel(effort), maxLines = 1) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.5.dp)
-
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { showCustomOrchestratorInputs = !showCustomOrchestratorInputs }
-                        .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "手动指定模型 ID / 标签（高级）",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.secondaryText,
-                )
-                Icon(
-                    imageVector =
-                        if (showCustomOrchestratorInputs) {
-                            Icons.Rounded.KeyboardArrowUp
-                        } else {
-                            Icons.Rounded.KeyboardArrowDown
-                        },
-                    contentDescription = null,
-                    tint = palette.secondaryText,
-                )
-            }
-
-            if (showCustomOrchestratorInputs) {
-                OutlinedTextField(
-                    value = plannerDraft,
-                    onValueChange = { plannerDraft = it },
-                    label = { Text("Planner 模型 ID / 标签") },
-                    placeholder = { Text("如 gemini-4-neon 或 gemini-4-carbon-high") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = executorDraft,
-                    onValueChange = { executorDraft = it },
-                    label = { Text("Executor 模型 ID / 标签") },
-                    placeholder = { Text("如 gemini-helium 或 gemini-helium-high") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (hasSavedOrchestrator || hasDraftOrchestrator) {
-                    OutlinedButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            plannerDraft = ""
-                            executorDraft = ""
-                            scope.launch {
-                                store
-                                    .updateAntigravityRuntimeConfig(
-                                        orchestrator = AntigravityOrchestratorConfig("", ""),
-                                    ).onSuccess {
-                                        Toast.makeText(context, "已恢复 Orchestrator 默认编排", Toast.LENGTH_SHORT).show()
-                                    }.onFailure { err ->
-                                        Toast.makeText(context, err.message ?: "恢复默认失败", Toast.LENGTH_SHORT).show()
-                                    }
-                            }
-                        },
-                        enabled = !state.antigravityRuntimeBusy,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.foreground),
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("恢复默认", maxLines = 1)
-                    }
-                }
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scope.launch {
-                            store
-                                .updateAntigravityRuntimeConfig(
-                                    orchestrator =
-                                        AntigravityOrchestratorConfig(
-                                            planner = plannerDraft.trim(),
-                                            executor = executorDraft.trim(),
-                                        ),
-                                ).onSuccess {
-                                    Toast.makeText(context, "Orchestrator 编排配置已保存", Toast.LENGTH_SHORT).show()
-                                }.onFailure { err ->
-                                    Toast.makeText(context, err.message ?: "保存失败", Toast.LENGTH_SHORT).show()
-                                }
-                        }
-                    },
-                    enabled = orchestratorDirty && !state.antigravityRuntimeBusy,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("保存编排配置", maxLines = 1)
-                }
             }
         }
     }

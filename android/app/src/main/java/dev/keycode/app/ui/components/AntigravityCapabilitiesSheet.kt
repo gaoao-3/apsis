@@ -79,7 +79,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.data.AgyCapabilitiesOverview
 import dev.keycode.app.data.AgyCustomizationContentResponse
 import dev.keycode.app.data.AgyCustomizationItem
@@ -210,7 +209,7 @@ private data class CustomizationModalRequest(
 /**
  * Antigravity 能力中心底部抽屉：
  * 集中管理宿主机 agy 的 MCP 服务器、插件、工作区/全局/插件/内置规则技能（支持全文预览与在线编辑）、
- * 多账号影子 HOME 存储压缩与 CLI 更新日志。
+ * 托管运行时会话存储压缩与 CLI 更新日志。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -265,13 +264,6 @@ fun AntigravityCapabilitiesSheet(
     var changelogExpanded by remember { mutableStateOf(false) }
     var changelogLoading by remember { mutableStateOf(false) }
     var changelogText by remember { mutableStateOf<String?>(null) }
-
-    val orderedAccounts = remember(state.agyAccounts) {
-        state.agyAccounts.sortedWith(
-            compareByDescending<AgyAccountInfo> { it.isDefault }
-                .thenBy { it.displayName().lowercase(Locale.US) },
-        )
-    }
 
     LaunchedEffect(cacheKey, reloadNonce) {
         val cached = AgyCapabilitiesOverviewCache.get(cacheKey)
@@ -714,7 +706,7 @@ fun AntigravityCapabilitiesSheet(
             onDismissRequest = { confirmCompactAll = false },
             title = { Text("压缩全部闲置会话？") },
             text = {
-                Text("将对当前账号下所有闲置 Antigravity 会话执行磁盘压缩（agy 会自动保留原始备份，支持随时撤销）。")
+                Text("将对所有闲置 Antigravity 会话执行磁盘压缩（agy 会自动保留原始备份，支持随时撤销）。")
             },
             confirmButton = {
                 Button(
@@ -800,33 +792,6 @@ fun AntigravityCapabilitiesSheet(
                 triggerReload(force = false)
             },
             onDismiss = { viewingCustom = null },
-        )
-    }
-}
-
-@Composable
-private fun AccountChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val palette = LocalKeyCodePalette.current
-    val shape = RoundedCornerShape(999.dp)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) palette.accent.copy(alpha = 0.16f) else Color.Transparent)
-            .border(1.dp, if (selected) palette.accent else palette.border, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            ),
-            color = if (selected) palette.accent else palette.secondaryText,
-            maxLines = 1,
         )
     }
 }

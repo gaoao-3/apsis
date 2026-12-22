@@ -313,6 +313,7 @@ fun ThreeTierComposer(
     pendingAgyPermission: String? = null,
     onSelectAgyPermission: ((String) -> Unit)? = null,
     driver: String = "pi",
+    supportsSteering: Boolean = true,
     agyQuota: AgyAccountQuota? = null,
     onOpenAgyQuota: (() -> Unit)? = null,
     quotaDrawerExpanded: Boolean = false,
@@ -1615,7 +1616,7 @@ fun ThreeTierComposer(
 
                     // Running + typing dual queue button ("+ 排队")
                     AnimatedVisibility(
-                        visible = isRunning && hasContent,
+                        visible = isRunning && hasContent && supportsSteering,
                         enter = fadeIn(MotionTokens.FadeTween) +
                             scaleIn(initialScale = 0.85f, animationSpec = MotionTokens.SnappyOrbSpring),
                         exit = fadeOut(MotionTokens.ExitFadeTween) +
@@ -1662,7 +1663,8 @@ fun ThreeTierComposer(
                         voiceState.phase == VoicePhase.LISTENING && voiceState.isLocked -> "voice_locked"
                         voiceState.phase == VoicePhase.LISTENING -> "voice_holding"
                         isRunning && !hasContentForOrb -> "stop"
-                        isRunning && hasContentForOrb -> "steer"
+                        isRunning && hasContentForOrb && supportsSteering -> "steer"
+                        isRunning && hasContentForOrb -> "queue"
                         hasContentForOrb -> "send"
                         else -> "send_disabled"
                     }
@@ -1762,6 +1764,30 @@ fun ThreeTierComposer(
                                     )
                                     Text(
                                         text = "引导",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = palette.onAccent,
+                                    )
+                                }
+                            }
+                            "queue" -> {
+                                Row(
+                                    modifier = Modifier
+                                        .springPress(0.92f)
+                                        .clip(actionOrbShape)
+                                        .background(palette.accent)
+                                        .then(if (isY2kWindow) Modifier.border(1.4.dp, Color.White.copy(alpha = 0.88f), actionOrbShape) else Modifier)
+                                        .clickable {
+                                            orbHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSend("follow_up")
+                                        }
+                                        .padding(horizontal = if (isT3MinimalComposer) 10.dp else 11.dp, vertical = if (isT3MinimalComposer) 6.dp else 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = "+ 排队",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontWeight = FontWeight.Bold,
                                         ),

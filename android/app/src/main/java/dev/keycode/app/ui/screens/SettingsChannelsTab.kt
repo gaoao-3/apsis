@@ -93,8 +93,6 @@ import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AgentChannel
 import dev.keycode.app.data.AgentUpdateInfo
 import dev.keycode.app.data.AgentUpdatesOverview
-import dev.keycode.app.data.AgyAccountInfo
-import dev.keycode.app.data.AgyLoginFlow
 import dev.keycode.app.data.ApiException
 import dev.keycode.app.data.ChannelConfig
 import dev.keycode.app.data.ChannelProbeResult
@@ -471,8 +469,8 @@ internal fun ChannelsTab(
                 onDelete = { deletingChannel = activeChannel },
             )
 
-            // CLI 版本与升级条（复用更新中心统一行组件）
-            if (matchedAgentUpdate != null) {
+            // CLI 版本与升级条（复用更新中心统一行组件；AGY 由下方托管运行时卡片统一管理）
+            if (matchedAgentUpdate != null && activeChannel.driver != "agy") {
                 AgentUpdateRowItem(
                     agent = matchedAgentUpdate,
                     isUpdating = matchedAgentUpdate.updating || matchedAgentUpdate.driver in updatingDrivers,
@@ -663,7 +661,6 @@ internal fun ChannelsTab(
     if (showCreateChannel || editingChannel != null) {
         ChannelEditorSheet(
             initial = editingChannel,
-            agyAccounts = state.agyAccounts,
             onDismiss = {
                 showCreateChannel = false
                 editingChannel = null
@@ -1011,7 +1008,6 @@ private fun SelectedAgentInspectorCard(
             if (channel.capabilities.steering) ChannelCapabilityTag("Steering")
             if (channel.capabilities.compact) ChannelCapabilityTag("上下文压缩")
             if (channel.capabilities.apiProviders) ChannelCapabilityTag("自定义 API")
-            if (channel.capabilities.multiAccount) ChannelCapabilityTag("多账号")
             if (channel.capabilities.modes) ChannelCapabilityTag("会话模式")
             if (channel.capabilities.permissions) ChannelCapabilityTag("权限策略")
         }
@@ -1140,7 +1136,6 @@ private fun ChannelCapabilityTag(text: String) {
 @Composable
 private fun ChannelEditorSheet(
     initial: AgentChannel?,
-    agyAccounts: List<AgyAccountInfo>,
     onDismiss: () -> Unit,
     onProbeDraft: suspend (driver: String, config: ChannelConfig) -> Result<ChannelProbeResult>,
     onSave: (
@@ -1179,7 +1174,9 @@ private fun ChannelEditorSheet(
     var defaultModelId by remember(initial) { mutableStateOf(initial?.config?.defaultModelId ?: "") }
     var defaultThinkingLevel by remember(initial) { mutableStateOf(initial?.config?.defaultThinkingLevel ?: "") }
     var defaultMode by remember(initial) { mutableStateOf(initial?.config?.defaultMode ?: "") }
-    var defaultPermission by remember(initial) { mutableStateOf(initial?.config?.defaultPermission ?: "") }
+    var defaultPermission by remember(initial) {
+        mutableStateOf(initial?.config?.defaultPermission?.takeUnless { it == "follow" } ?: "")
+    }
 
     var probing by remember { mutableStateOf(false) }
     var draftProbe by remember { mutableStateOf<ChannelProbeResult?>(null) }
@@ -1207,8 +1204,8 @@ private fun ChannelEditorSheet(
             defaultModelId = defaultModelId.trim().ifBlank { null },
             defaultThinkingLevel = defaultThinkingLevel.trim().ifBlank { null },
             defaultMode = if (driver == "agy" || driver == "claude" || driver == "codex") defaultMode.trim().ifBlank { null } else null,
-            defaultPermission = if (driver == "agy" || driver == "claude" || driver == "codex") defaultPermission.trim().ifBlank { null } else null,
-            defaultAccountId = null,
+            defaultPermission = if (driver == "agy") defaultPermission.trim().ifBlank { null } else null,
+            defaultAccountId = initial?.config?.defaultAccountId,
         )
     }
 
@@ -1280,7 +1277,8 @@ private fun ChannelEditorSheet(
                 value = description,
                 onValueChange = { description = it },
                 label = { Text("描述（可选）") },
-                singleLine = true,
+                minLines = 1,
+                maxLines = 2,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -1381,8 +1379,13 @@ private fun ChannelEditorSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text("默认会话模式", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
+                val modeChoices = when (driver) {
+                    "claude" -> listOf("", "acceptEdits", "default", "plan", "bypassPermissions")
+                    "codex" -> listOf("", "full-auto", "read-only", "yolo")
+                    else -> listOf("", "default", "accept-edits", "auto", "yolo")
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("", "default", "accept-edits", "auto", "yolo").forEach { id ->
+                    modeChoices.forEach { id ->
                         val label = if (id.isEmpty()) "不指定" else agyModeLabel(id)
                         FilterChip(
                             selected = defaultMode == id,
@@ -1391,15 +1394,17 @@ private fun ChannelEditorSheet(
                         )
                     }
                 }
-                Text("默认权限策略", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("", "follow", "ask", "auto").forEach { id ->
-                        val label = if (id.isEmpty()) "跟随全局" else agyPermissionLabel(id)
-                        FilterChip(
-                            selected = defaultPermission == id,
-                            onClick = { defaultPermission = id },
-                            label = { Text(label) },
-                        )
+                if (driver == "agy") {
+                    Text("默认权限策略", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("", "ask", "auto").forEach { id ->
+                            val label = if (id.isEmpty()) "跟随全局" else agyPermissionLabel(id)
+                            FilterChip(
+                                selected = defaultPermission == id,
+                                onClick = { defaultPermission = id },
+                                label = { Text(label) },
+                            )
+                        }
                     }
                 }
             }

@@ -2585,27 +2585,9 @@ fun ChatScreen(
                     },
                     agyPermission = thread?.agyPermission ?: "follow",
                     pendingAgyPermission = pendingAgyPermission,
-                    onSelectAgyPermission =
-                        if (isAgyThread) {
-                            null
-                        } else {
-                            { policy ->
-                                pendingAgyPermission = policy
-                                scope.launch {
-                                    val creds = store.currentCreds() ?: run {
-                                        pendingAgyPermission = null
-                                        return@launch
-                                    }
-                                    runCatching { store.api.updateAgyPermission(creds, threadId, policy) }
-                                        .onSuccess { store.openThread(threadId) }
-                                        .onFailure {
-                                            pendingAgyPermission = null
-                                            Toast.makeText(context, it.message ?: "更新权限策略失败", Toast.LENGTH_SHORT).show()
-                                        }
-                                }
-                            }
-                        },
+                    onSelectAgyPermission = null,
                     driver = currentDriver,
+                    supportsSteering = currentChannel?.capabilities?.steering ?: !isCliHarnessThread,
                     agyQuota = agyAccountInfo?.quota,
                     onOpenAgyQuota =
                         if (isAgyThread && agyAccountInfo != null) {
@@ -2862,6 +2844,11 @@ fun ChatScreen(
                                     models.size
                                 }
                             }
+                        } else if (isCliHarnessThread) {
+                            runCatching {
+                                store.refreshBootstrap()
+                                store.state.value.harnessModels[currentDriver].orEmpty().size
+                            }
                         } else {
                             store.refreshCatalog().map { it.models.size }
                         }
@@ -2970,6 +2957,11 @@ fun ChatScreen(
                             models.size
                         }
                     }
+                } else if (isCliHarnessThread) {
+                    runCatching {
+                        store.refreshBootstrap()
+                        store.state.value.harnessModels[currentDriver].orEmpty().size
+                    }
                 } else {
                     store.refreshCatalog().map { it.models.size }
                 }
@@ -3068,14 +3060,9 @@ fun ChatScreen(
             channels = state.channels,
             currentChannelId = thread?.channelId,
             currentEngine = thread?.engine ?: "pi",
-            currentAccount = thread?.agyAccount,
-            accounts = state.agyAccounts,
             isBusy = thread?.status == "running",
-            onLoadQuotas = {
-                scope.launch { store.loadAgyQuotas(force = false) }
-            },
             onDismiss = { showEngineSheet = false },
-            onSwitch = { channelId, engine, account, carry ->
+            onSwitch = { channelId, engine, carry ->
                 showEngineSheet = false
                 scope.launch {
                     val creds = store.currentCreds() ?: return@launch
@@ -3085,7 +3072,7 @@ fun ChatScreen(
                             threadId = threadId,
                             channelId = channelId,
                             engine = engine,
-                            agyAccount = account,
+                            agyAccount = null,
                             carryHistory = carry,
                         )
                     }
@@ -3265,11 +3252,6 @@ fun ChatScreen(
                     store.prefs.activateThemePack(
                         packId = pack.id,
                         suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                        topSafeDp = pack.manifest.stage.topSafeDp,
-                        cardAlpha = pack.manifest.stage.cardAlpha,
-                        scrimAlpha = pack.manifest.stage.scrimAlpha,
-                        composerBgAlpha = pack.manifest.composer.bgAlpha,
-                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
                     )
                 }
             },
@@ -3321,11 +3303,6 @@ fun ChatScreen(
                     store.prefs.activateThemePack(
                         packId = pack.id,
                         suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                        topSafeDp = pack.manifest.stage.topSafeDp,
-                        cardAlpha = pack.manifest.stage.cardAlpha,
-                        scrimAlpha = pack.manifest.stage.scrimAlpha,
-                        composerBgAlpha = pack.manifest.composer.bgAlpha,
-                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
                     )
                 }
             },
@@ -3541,11 +3518,6 @@ fun ChatScreen(
                     store.prefs.activateThemePack(
                         packId = pack.id,
                         suggestedMode = if (pack.isDualMode) null else pack.manifest.suggestedMode,
-                        topSafeDp = pack.manifest.stage.topSafeDp,
-                        cardAlpha = pack.manifest.stage.cardAlpha,
-                        scrimAlpha = pack.manifest.stage.scrimAlpha,
-                        composerBgAlpha = pack.manifest.composer.bgAlpha,
-                        bubbleCornerDp = pack.manifest.bubble.cornerDp,
                     )
                 }
             },

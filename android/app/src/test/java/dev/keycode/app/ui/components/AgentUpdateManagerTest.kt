@@ -61,6 +61,10 @@ class AgentUpdateManagerTest {
             canUpdate = true,
         )
         assertEquals("v1.5.32 · 已是最新", formatAgentVersionSummary(managedUpToDateAgy))
+        assertEquals("重新安装最新", resolveAgentActionLabel(managedUpToDateAgy))
+        assertFalse(isEligibleForBatchAgentUpdate(managedUpToDateAgy))
+        assertTrue(isEligibleForBatchAgentUpdate(selfUpdaterAgy))
+        assertTrue(isEligibleForBatchAgentUpdate(outdatedPi))
 
         val missingCodex = AgentUpdateInfo(
             driver = "codex",

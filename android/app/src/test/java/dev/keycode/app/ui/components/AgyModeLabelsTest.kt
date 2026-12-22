@@ -1,7 +1,6 @@
 package dev.keycode.app.ui.components
 
 import dev.keycode.app.data.AgyModeInfo
-import dev.keycode.app.data.AntigravityOrchestratorConfig
 import dev.keycode.app.data.AntigravityRuntimeStatus
 import dev.keycode.app.data.KeyCodeJson
 import org.junit.Assert.assertEquals
@@ -17,6 +16,9 @@ class AgyModeLabelsTest {
         assertEquals("自动接受编辑", agyModeLabel("auto_edit", "Auto edit"))
         assertEquals("自动", agyModeLabel("auto", "Auto"))
         assertEquals("全放行", agyModeLabel("yolo", "YOLO"))
+        assertEquals("全自动放行", agyModeLabel("bypassPermissions", "Bypass permissions"))
+        assertEquals("自动沙盒", agyModeLabel("full-auto", "Full auto"))
+        assertEquals("只读规划", agyModeLabel("read-only", "Read only"))
         assertEquals("快速", agyModeLabel("fast", "Fast"))
         assertEquals("规划只读", agyModeLabel("plan", "Plan"))
         assertEquals("自动编辑", agyModeChipLabel("accept-edits", "Accept edits"))
@@ -33,6 +35,9 @@ class AgyModeLabelsTest {
     @Test
     fun `descriptions prefer the localised text for known ids`() {
         assertEquals("自动批准编辑与安全命令（高风险或不可逆操作仍询问）", agyModeDescription("auto", "Auto-approve all"))
+        assertEquals("跳过权限确认（等同 --dangerously-skip-permissions）", agyModeDescription("bypassPermissions"))
+        assertEquals("工作区内自动读写并运行沙盒命令（--full-auto）", agyModeDescription("full-auto"))
+        assertEquals("仅读取与分析代码（--sandbox read-only）", agyModeDescription("read-only"))
         assertEquals("Keep me", agyModeDescription("brand-new-mode", "Keep me"))
         assertNull(agyModeDescription("brand-new-mode", "  "))
     }
@@ -60,31 +65,13 @@ class AgyModeLabelsTest {
     }
 
     @Test
-    fun `orchestrator model helpers split compose label and decode json`() {
-        assertEquals(OrchestratorModelSpec("gemini-helium", "high"), splitOrchestratorModelSpec("gemini-helium-high"))
-        assertEquals(OrchestratorModelSpec("gemini-4-neon", "xhigh"), splitOrchestratorModelSpec("gemini-4-neon-xhigh"))
-        assertEquals(OrchestratorModelSpec("gpt-oss-120b-medium", ""), splitOrchestratorModelSpec("gpt-oss-120b-medium"))
-        assertEquals("gemini-helium-xhigh", composeOrchestratorModelSpec("gemini-helium", "xhigh"))
-        assertEquals("gemini-helium", composeOrchestratorModelSpec("gemini-helium", ""))
-        assertEquals("", composeOrchestratorModelSpec("", "high"))
-
-        assertEquals(listOf("low", "medium", "high", "xhigh"), supportedOrchestratorEfforts("gemini-helium"))
-        assertEquals(listOf("low", "medium", "high", "max"), supportedOrchestratorEfforts("claude-opus-5-5"))
-        assertEquals(
-            "Gemini Neon → Gemini Helium (High)",
-            formatOrchestratorSummary(AntigravityOrchestratorConfig("gemini-4-neon", "gemini-helium-high")),
-        )
-        assertEquals(
-            "默认 (Neon) → 默认 (Helium)",
-            formatOrchestratorSummary(AntigravityOrchestratorConfig("", "")),
-        )
-
+    fun `antigravity runtime status ignores legacy orchestrator json field`() {
         val decoded =
             KeyCodeJson.instance.decodeFromString(
                 AntigravityRuntimeStatus.serializer(),
                 """{"installed":true,"managedVersion":"1.6.0","config":{"authMethod":"oauth-personal","orchestrator":{"planner":"gemini-4-neon","executor":"gemini-helium-high"}}}""",
             )
-        assertEquals("gemini-4-neon", decoded.config.orchestrator.planner)
-        assertEquals("gemini-helium-high", decoded.config.orchestrator.executor)
+        assertEquals(true, decoded.installed)
+        assertEquals("oauth-personal", decoded.config.authMethod)
     }
 }

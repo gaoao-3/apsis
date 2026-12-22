@@ -415,7 +415,7 @@ fun UsageQuerySheet(
 
             if (selectedMetricTab == "limit") {
                 Text(
-                    text = "默认仅读本地缓存（不自动刷号），点击刷新调用官方 agy /usage 串行更新。",
+                    text = "默认仅读本地缓存，点击刷新调用官方 agy /usage 更新额度。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondaryText,
                 )
@@ -435,7 +435,7 @@ fun UsageQuerySheet(
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                     Spacer(Modifier.width(6.dp))
-                    Text("刷新全部账号额度", maxLines = 1)
+                    Text("刷新额度", maxLines = 1)
                 }
 
                 if (orderedAgyAccounts.isEmpty()) {

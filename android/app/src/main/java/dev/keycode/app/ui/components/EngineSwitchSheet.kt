@@ -33,7 +33,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +45,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keycode.app.data.AgentChannel
-import dev.keycode.app.data.AgyAccountInfo
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalKeyCodePalette
 
@@ -62,12 +60,9 @@ fun EngineSwitchSheet(
     channels: List<AgentChannel>,
     currentChannelId: String?,
     currentEngine: String,
-    currentAccount: String?,
-    accounts: List<AgyAccountInfo>,
     isBusy: Boolean,
-    onLoadQuotas: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    onSwitch: (channelId: String?, engine: String, agyAccount: String?, carryHistory: Boolean) -> Unit,
+    onSwitch: (channelId: String?, engine: String, carryHistory: Boolean) -> Unit,
 ) {
     val palette = LocalKeyCodePalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -202,14 +197,14 @@ fun EngineSwitchSheet(
                     enabled = true,
                     icon = { Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     title = "Antigravity（ACP）",
-                    subtitle = "本机 agy acp：Gemini 3.8 / Claude 4.6 / GPT-OSS",
+                    subtitle = "单实例 Antigravity ACP 引擎（支持 Gemini / Claude / GPT-OSS）",
                     onClick = { fallbackEngine = "agy" },
                 )
             }
 
             if (selectedDriver == "agy") {
                 Text(
-                    text = "使用单实例 Antigravity 托管运行时（可在设置 → Antigravity 中管理运行时与登录）。",
+                    text = "使用单实例 Antigravity 托管运行时（可在设置 → Agent 管理 中管理运行时与登录）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -253,7 +248,6 @@ fun EngineSwitchSheet(
                     onSwitch(
                         selectedChannel?.id,
                         selectedDriver,
-                        null,
                         carryHistory,
                     )
                 },

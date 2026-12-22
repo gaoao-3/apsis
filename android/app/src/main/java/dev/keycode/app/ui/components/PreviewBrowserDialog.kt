@@ -899,312 +899,30 @@ fun PreviewBrowserDialog(
                 .navigationBarsPadding(),
         ) {
             // 1. Multi-tab strip + PiP MiniPlayer button + Close button
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.cardAlt)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    session.tabs.forEach { tab ->
-                        val isCurrent = tab.id == activeTab.id
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isCurrent) palette.card else Color.Transparent)
-                                .border(
-                                    0.6.dp,
-                                    if (isCurrent) palette.border else palette.border.copy(alpha = 0.45f),
-                                    RoundedCornerShape(10.dp),
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    session.pickerActive = false
-                                    session.pickedElement = null
-                                    session.activeTabId = tab.id
-                                    addressDraft = tab.displayUrl
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = tab.title.ifBlank { "起始页" },
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                    fontFamily = monoFont,
-                                    fontSize = 11.sp,
-                                ),
-                                color = if (isCurrent) palette.foreground else palette.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(82.dp),
-                            )
-                            if (session.tabs.size > 1) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "关闭标签",
-                                    tint = palette.mutedText,
-                                    modifier = Modifier
-                                        .size(13.dp)
-                                        .clickable {
-                                            session.webViews.remove(tab.id)?.destroy()
-                                            val idx = session.tabs.indexOfFirst { it.id == tab.id }
-                                            session.tabs.removeAll { it.id == tab.id }
-                                            if (session.activeTabId == tab.id && session.tabs.isNotEmpty()) {
-                                                val next = session.tabs[(idx - 1).coerceAtLeast(0)]
-                                                session.activeTabId = next.id
-                                                addressDraft = next.displayUrl
-                                            }
-                                        },
-                                )
-                            }
-                        }
-                    }
-
-                    if (session.tabs.size < 6) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(palette.card)
-                                .border(0.6.dp, palette.border, RoundedCornerShape(8.dp))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val created = BrowserTabState()
-                                    session.tabs.add(created)
-                                    session.activeTabId = created.id
-                                    addressDraft = ""
-                                    session.pickerActive = false
-                                    session.pickedElement = null
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "新建标签",
-                                tint = palette.foreground,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.card)
-                        .border(0.6.dp, palette.border, RoundedCornerShape(8.dp))
-                        .clickable {
-                            keyboardController?.hide()
-                            session.hideAndPause()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭浏览器",
-                        tint = palette.foreground,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+            PreviewBrowserTabStrip(
+                session = session,
+                activeTab = activeTab,
+                monoFont = monoFont,
+                onAddressDraftChange = { addressDraft = it },
+            )
 
             // 2. Chrome navigation + smart address bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.card)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                BrowserIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "后退",
-                    enabled = activeTab.canGoBack,
-                    palette = palette,
-                    onClick = { session.webViews[activeTab.id]?.goBack() },
-                )
-                BrowserIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription = "前进",
-                    enabled = activeTab.canGoForward,
-                    palette = palette,
-                    onClick = { session.webViews[activeTab.id]?.goForward() },
-                )
-                BrowserIconButton(
-                    icon = if (activeTab.loading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                    contentDescription = if (activeTab.loading) "停止" else "刷新",
-                    enabled = activeTab.displayUrl.isNotBlank(),
-                    palette = palette,
-                    onClick = {
-                        val wv = session.webViews[activeTab.id]
-                        if (activeTab.loading) wv?.stopLoading() else wv?.reload()
-                    },
-                )
-
-                // Address Bar
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.cardAlt)
-                        .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    val shownText = if (addressFocused) addressDraft else activeTab.displayUrl
-                    BasicTextField(
-                        value = shownText,
-                        onValueChange = { addressDraft = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(
-                            color = palette.foreground,
-                            fontFamily = monoFont,
-                            fontSize = 12.sp,
-                        ),
-                        cursorBrush = SolidColor(palette.accent),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Go,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onGo = { submitAddress(addressDraft) },
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { st ->
-                                if (st.isFocused && !addressFocused) {
-                                    addressDraft = activeTab.displayUrl
-                                }
-                                addressFocused = st.isFocused
-                            },
-                        decorationBox = { inner ->
-                            if (shownText.isEmpty()) {
-                                Text(
-                                    text = "输入 localhost:5173 / 网址或关键词…",
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = monoFont,
-                                        fontSize = 11.5.sp,
-                                    ),
-                                    color = palette.mutedText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            inner()
-                        },
-                    )
-                }
-
-                // Overflow More Menu
-                Box {
-                    BrowserIconButton(
-                        icon = Icons.Rounded.MoreVert,
-                        contentDescription = "更多选项",
-                        enabled = true,
-                        palette = palette,
-                        onClick = { showMoreMenu = true },
-                    )
-                    DropdownMenu(
-                        expanded = showMoreMenu,
-                        onDismissRequest = { showMoreMenu = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("强制刷新（清缓存）") },
-                            enabled = activeTab.displayUrl.isNotBlank(),
-                            onClick = {
-                                showMoreMenu = false
-                                session.webViews[activeTab.id]?.let { wv ->
-                                    wv.clearCache(true)
-                                    wv.reload()
-                                }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("解析当前网页（提取正文给 AI）") },
-                            enabled = activeTab.displayUrl.isNotBlank() && onParseWebPage != null,
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Article, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                triggerParseCurrentPage()
-                            },
-                        )
-                        HorizontalDivider()
-                        BrowserViewportPreset.entries.forEach { preset ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (session.viewportPreset == preset) "✓ 视口：${preset.label}" else "视口：${preset.label}")
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = when (preset) {
-                                            BrowserViewportPreset.MOBILE -> Icons.Rounded.PhoneAndroid
-                                            BrowserViewportPreset.TABLET -> Icons.Rounded.TabletAndroid
-                                            BrowserViewportPreset.DESKTOP -> Icons.Rounded.DesktopWindows
-                                        },
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    session.viewportPreset = preset
-                                    session.webViews[activeTab.id]?.let { wv ->
-                                        session.applyViewportAndZoom(wv, preset, session.textZoomPercent)
-                                        if (activeTab.displayUrl.isNotBlank()) wv.reload()
-                                    }
-                                },
-                            )
-                        }
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("文字缩放：${session.textZoomPercent}%（点此循环）") },
-                            onClick = {
-                                val steps = listOf(75, 90, 100, 115, 125)
-                                val next = steps[(steps.indexOf(session.textZoomPercent) + 1) % steps.size]
-                                session.textZoomPercent = next
-                                session.webViews[activeTab.id]?.let { session.applyViewportAndZoom(it, session.viewportPreset, next) }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("清除 Cookie 与缓存") },
-                            onClick = {
-                                showMoreMenu = false
-                                CookieManager.getInstance().removeAllCookies(null)
-                                session.webViews.values.forEach { it.clearCache(true) }
-                                Toast.makeText(context, "已清理浏览器 Cookie 与缓存", Toast.LENGTH_SHORT).show()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("在系统浏览器打开") },
-                            enabled = activeTab.displayUrl.isNotBlank(),
-                            leadingIcon = {
-                                Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                val target = toWebViewLoadUrl(activeTab.displayUrl, daemonBaseUrl, accessToken)
-                                openExternalUriSafely(context, target, "无法唤起系统浏览器")
-                            },
-                        )
-                    }
-                }
-            }
+            PreviewBrowserChromeBar(
+                session = session,
+                activeTab = activeTab,
+                addressDraft = addressDraft,
+                addressFocused = addressFocused,
+                showMoreMenu = showMoreMenu,
+                canParseWebPage = onParseWebPage != null,
+                daemonBaseUrl = daemonBaseUrl,
+                accessToken = accessToken,
+                monoFont = monoFont,
+                onAddressDraftChange = { addressDraft = it },
+                onAddressFocusedChange = { addressFocused = it },
+                onShowMoreMenuChange = { showMoreMenu = it },
+                onSubmitAddress = ::submitAddress,
+                onTriggerParseCurrentPage = ::triggerParseCurrentPage,
+            )
 
             // Loading progress hairline
             if (activeTab.loading && activeTab.progress in 1..99) {
@@ -1295,296 +1013,47 @@ fun PreviewBrowserDialog(
 
                 // Picked Element Confirmation Overlay Card
                 session.pickedElement?.let { el ->
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(10.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(palette.card)
-                            .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "已拾取元素 · ${el.selector.ifBlank { el.tag }}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = monoFont,
-                                ),
-                                color = palette.success,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "关闭",
-                                tint = palette.mutedText,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable { session.pickedElement = null },
-                            )
-                        }
-                        if (el.rect.isNotBlank() || el.text.isNotBlank()) {
-                            Text(
-                                text = listOfNotNull(
-                                    el.rect.takeIf { it.isNotBlank() },
-                                    el.text.takeIf { it.isNotBlank() }?.let { "“${it.take(60)}”" },
-                                ).joinToString(" · "),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
-                                color = palette.mutedText,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        OutlinedTextField(
-                            value = session.pickedNote,
-                            onValueChange = { session.pickedNote = it },
-                            singleLine = true,
-                            placeholder = { Text("附言给 Agent（可选，如：调大这个按钮间距）", fontSize = 12.sp) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.accent)
-                                    .clickable {
-                                        val prompt = formatPickedElementPrompt(activeTab.displayUrl, el, session.pickedNote)
-                                        session.pickedElement = null
-                                        onSendToAgent(prompt)
-                                        Toast.makeText(context, "已填入元素上下文到输入框", Toast.LENGTH_SHORT).show()
-                                        session.hideAndPause()
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = "发给 Agent",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = monoFont,
-                                        ),
-                                        color = Color.White,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    PreviewPickedElementCard(
+                        el = el,
+                        session = session,
+                        activeTabUrl = activeTab.displayUrl,
+                        monoFont = monoFont,
+                        onSendToAgent = onSendToAgent,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
             }
 
             // 4. Optional Live Console Drawer
             if (showConsoleDrawer) {
-                val filteredLogs = if (consoleErrorsOnly) {
-                    activeTab.consoleLogs.filter { it.level == "error" || it.level == "network" || it.level == "warn" }
-                } else {
-                    activeTab.consoleLogs
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 150.dp, max = 250.dp)
-                        .background(Color(0xFF10140F))
-                        .border(1.dp, palette.border),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFF181E16))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "CONSOLE (${filteredLogs.size})",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = monoFont,
-                                ),
-                                color = Color(0xFF72EF6A),
-                            )
-                            Text(
-                                text = if (consoleErrorsOnly) "仅告警/错误" else "全部",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont, fontSize = 10.5.sp),
-                                color = Color(0xFFEAB308),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF262D23))
-                                    .clickable { consoleErrorsOnly = !consoleErrorsOnly }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (filteredLogs.isNotEmpty()) {
-                                Text(
-                                    text = "发给 Agent",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = monoFont,
-                                    ),
-                                    color = Color(0xFFF7C924),
-                                    modifier = Modifier.clickable {
-                                        val prompt = formatConsoleLogsPrompt(activeTab.displayUrl, filteredLogs)
-                                        showConsoleDrawer = false
-                                        onSendToAgent(prompt)
-                                        Toast.makeText(context, "已填入控制台日志到输入框", Toast.LENGTH_SHORT).show()
-                                        session.hideAndPause()
-                                    },
-                                )
-                            }
-                            Text(
-                                text = "清空",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
-                                color = Color(0xFF8F9C88),
-                                modifier = Modifier.clickable {
-                                    session.updateTab(activeTab.id) { it.copy(consoleLogs = emptyList()) }
-                                },
-                            )
-                        }
-                    }
-                    if (filteredLogs.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "暂无控制台输出或网络错误",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
-                                color = Color(0xFF6E7A69),
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            items(filteredLogs.reversed(), key = { it.id }) { entry ->
-                                val levelColor = when (entry.level) {
-                                    "error", "network" -> Color(0xFFF87171)
-                                    "warn" -> Color(0xFFFBBF24)
-                                    else -> Color(0xFFD6E2D0)
-                                }
-                                Text(
-                                    text = buildString {
-                                        append("[${entry.level.uppercase()}] ")
-                                        append(entry.message)
-                                        if (entry.source.isNotBlank()) append(" (${entry.source})")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = monoFont,
-                                        fontSize = 11.sp,
-                                        lineHeight = 15.sp,
-                                    ),
-                                    color = levelColor,
-                                )
-                            }
-                        }
-                    }
-                }
+                PreviewBrowserConsoleDrawer(
+                    session = session,
+                    activeTab = activeTab,
+                    consoleErrorsOnly = consoleErrorsOnly,
+                    monoFont = monoFont,
+                    onToggleConsoleErrorsOnly = { consoleErrorsOnly = !consoleErrorsOnly },
+                    onCloseConsole = { showConsoleDrawer = false },
+                    onSendToAgent = onSendToAgent,
+                )
             }
 
             // 5. Bottom AI Collaboration Dock
-            HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.75.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.card)
-                    .padding(horizontal = 6.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BrowserDockAction(
-                    icon = Icons.Rounded.Home,
-                    label = "端口页",
-                    active = activeTab.displayUrl.isBlank(),
-                    palette = palette,
-                    onClick = {
-                        session.pickerActive = false
-                        session.pickedElement = null
-                        session.updateTab(activeTab.id) { it.copy(displayUrl = "", title = "起始页", loading = false) }
-                        addressDraft = ""
-                        refreshLocalServers()
-                    },
-                )
-                BrowserDockAction(
-                    icon = Icons.Rounded.TouchApp,
-                    label = if (session.pickerActive) "拾取中" else "拾取元素",
-                    active = session.pickerActive,
-                    palette = palette,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (!session.togglePicker(!session.pickerActive)) {
-                            Toast.makeText(context, "请先打开一个网页再拾取元素", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                )
-                if (onParseWebPage != null) {
-                    BrowserDockAction(
-                        icon = Icons.Rounded.Article,
-                        label = if (parsingPage) "解析中" else "解析",
-                        active = showWebParser,
-                        palette = palette,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            triggerParseCurrentPage()
-                        },
-                    )
-                }
-                BrowserDockAction(
-                    icon = Icons.Rounded.CameraAlt,
-                    label = if (capturingScreenshot) "截图中…" else "截图发AI",
-                    active = capturingScreenshot,
-                    palette = palette,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        captureAndAttach()
-                    },
-                )
-                BrowserDockAction(
-                    icon = Icons.Rounded.Terminal,
-                    label = when {
-                        errorCount > 0 -> "控制台($errorCount)"
-                        warnCount > 0 -> "控制台($warnCount)"
-                        else -> "控制台"
-                    },
-                    active = showConsoleDrawer,
-                    alertDot = errorCount > 0,
-                    palette = palette,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showConsoleDrawer = !showConsoleDrawer
-                    },
-                )
-            }
+            PreviewBrowserBottomDock(
+                session = session,
+                activeTab = activeTab,
+                canParseWebPage = onParseWebPage != null,
+                parsingPage = parsingPage,
+                showWebParser = showWebParser,
+                capturingScreenshot = capturingScreenshot,
+                showConsoleDrawer = showConsoleDrawer,
+                errorCount = errorCount,
+                warnCount = warnCount,
+                onAddressDraftChange = { addressDraft = it },
+                onRefreshLocalServers = ::refreshLocalServers,
+                onTriggerParseCurrentPage = ::triggerParseCurrentPage,
+                onCaptureAndAttach = ::captureAndAttach,
+                onToggleConsoleDrawer = { showConsoleDrawer = !showConsoleDrawer },
+            )
         }
     }
 
@@ -1607,6 +1076,678 @@ fun PreviewBrowserDialog(
                 onSendToAgent(buildParsedWebInlinePrompt(page))
                 Toast.makeText(context, "已填入网页正文到输入框", Toast.LENGTH_SHORT).show()
                 session.hideAndPause()
+            },
+        )
+    }
+}
+
+@Composable
+private fun PreviewBrowserTabStrip(
+    session: PreviewBrowserSessionState,
+    activeTab: BrowserTabState,
+    monoFont: androidx.compose.ui.text.font.FontFamily,
+    onAddressDraftChange: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val haptic = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    // 1. Multi-tab strip + PiP MiniPlayer button + Close button
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.cardAlt)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            session.tabs.forEach { tab ->
+                val isCurrent = tab.id == activeTab.id
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isCurrent) palette.card else Color.Transparent)
+                        .border(
+                            0.6.dp,
+                            if (isCurrent) palette.border else palette.border.copy(alpha = 0.45f),
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            session.pickerActive = false
+                            session.pickedElement = null
+                            session.activeTabId = tab.id
+                            onAddressDraftChange(tab.displayUrl)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = tab.title.ifBlank { "起始页" },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                            fontFamily = monoFont,
+                            fontSize = 11.sp,
+                        ),
+                        color = if (isCurrent) palette.foreground else palette.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(82.dp),
+                    )
+                    if (session.tabs.size > 1) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭标签",
+                            tint = palette.mutedText,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clickable {
+                                    session.webViews.remove(tab.id)?.destroy()
+                                    val idx = session.tabs.indexOfFirst { it.id == tab.id }
+                                    session.tabs.removeAll { it.id == tab.id }
+                                    if (session.activeTabId == tab.id && session.tabs.isNotEmpty()) {
+                                        val next = session.tabs[(idx - 1).coerceAtLeast(0)]
+                                        session.activeTabId = next.id
+                                        onAddressDraftChange(next.displayUrl)
+                                    }
+                                },
+                        )
+                    }
+                }
+            }
+
+            if (session.tabs.size < 6) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.card)
+                        .border(0.6.dp, palette.border, RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val created = BrowserTabState()
+                            session.tabs.add(created)
+                            session.activeTabId = created.id
+                            onAddressDraftChange("")
+                            session.pickerActive = false
+                            session.pickedElement = null
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "新建标签",
+                        tint = palette.foreground,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette.card)
+                .border(0.6.dp, palette.border, RoundedCornerShape(8.dp))
+                .clickable {
+                    keyboardController?.hide()
+                    session.hideAndPause()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "关闭浏览器",
+                tint = palette.foreground,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+
+}
+
+@Composable
+private fun PreviewBrowserChromeBar(
+    session: PreviewBrowserSessionState,
+    activeTab: BrowserTabState,
+    addressDraft: String,
+    addressFocused: Boolean,
+    showMoreMenu: Boolean,
+    canParseWebPage: Boolean,
+    daemonBaseUrl: String?,
+    accessToken: String?,
+    monoFont: androidx.compose.ui.text.font.FontFamily,
+    onAddressDraftChange: (String) -> Unit,
+    onAddressFocusedChange: (Boolean) -> Unit,
+    onShowMoreMenuChange: (Boolean) -> Unit,
+    onSubmitAddress: (String) -> Unit,
+    onTriggerParseCurrentPage: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    // 2. Chrome navigation + smart address bar
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.card)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        BrowserIconButton(
+            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+            contentDescription = "后退",
+            enabled = activeTab.canGoBack,
+            palette = palette,
+            onClick = { session.webViews[activeTab.id]?.goBack() },
+        )
+        BrowserIconButton(
+            icon = Icons.AutoMirrored.Rounded.ArrowForward,
+            contentDescription = "前进",
+            enabled = activeTab.canGoForward,
+            palette = palette,
+            onClick = { session.webViews[activeTab.id]?.goForward() },
+        )
+        BrowserIconButton(
+            icon = if (activeTab.loading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+            contentDescription = if (activeTab.loading) "停止" else "刷新",
+            enabled = activeTab.displayUrl.isNotBlank(),
+            palette = palette,
+            onClick = {
+                val wv = session.webViews[activeTab.id]
+                if (activeTab.loading) wv?.stopLoading() else wv?.reload()
+            },
+        )
+
+        // Address Bar
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.cardAlt)
+                .border(0.75.dp, palette.border, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            val shownText = if (addressFocused) addressDraft else activeTab.displayUrl
+            BasicTextField(
+                value = shownText,
+                onValueChange = { onAddressDraftChange(it) },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    color = palette.foreground,
+                    fontFamily = monoFont,
+                    fontSize = 12.sp,
+                ),
+                cursorBrush = SolidColor(palette.accent),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(
+                    onGo = { onSubmitAddress(addressDraft) },
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { st ->
+                        if (st.isFocused && !addressFocused) {
+                            onAddressDraftChange(activeTab.displayUrl)
+                        }
+                        onAddressFocusedChange(st.isFocused)
+                    },
+                decorationBox = { inner ->
+                    if (shownText.isEmpty()) {
+                        Text(
+                            text = "输入 localhost:5173 / 网址或关键词…",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = monoFont,
+                                fontSize = 11.5.sp,
+                            ),
+                            color = palette.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                },
+            )
+        }
+
+        // Overflow More Menu
+        Box {
+            BrowserIconButton(
+                icon = Icons.Rounded.MoreVert,
+                contentDescription = "更多选项",
+                enabled = true,
+                palette = palette,
+                onClick = { onShowMoreMenuChange(true) },
+            )
+            DropdownMenu(
+                expanded = showMoreMenu,
+                onDismissRequest = { onShowMoreMenuChange(false) },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("强制刷新（清缓存）") },
+                    enabled = activeTab.displayUrl.isNotBlank(),
+                    onClick = {
+                        onShowMoreMenuChange(false)
+                        session.webViews[activeTab.id]?.let { wv ->
+                            wv.clearCache(true)
+                            wv.reload()
+                        }
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("解析当前网页（提取正文给 AI）") },
+                    enabled = activeTab.displayUrl.isNotBlank() && canParseWebPage,
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Article, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    onClick = {
+                        onShowMoreMenuChange(false)
+                        onTriggerParseCurrentPage()
+                    },
+                )
+                HorizontalDivider()
+                BrowserViewportPreset.entries.forEach { preset ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (session.viewportPreset == preset) "✓ 视口：${preset.label}" else "视口：${preset.label}")
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = when (preset) {
+                                    BrowserViewportPreset.MOBILE -> Icons.Rounded.PhoneAndroid
+                                    BrowserViewportPreset.TABLET -> Icons.Rounded.TabletAndroid
+                                    BrowserViewportPreset.DESKTOP -> Icons.Rounded.DesktopWindows
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        onClick = {
+                            onShowMoreMenuChange(false)
+                            session.viewportPreset = preset
+                            session.webViews[activeTab.id]?.let { wv ->
+                                session.applyViewportAndZoom(wv, preset, session.textZoomPercent)
+                                if (activeTab.displayUrl.isNotBlank()) wv.reload()
+                            }
+                        },
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("文字缩放：${session.textZoomPercent}%（点此循环）") },
+                    onClick = {
+                        val steps = listOf(75, 90, 100, 115, 125)
+                        val next = steps[(steps.indexOf(session.textZoomPercent) + 1) % steps.size]
+                        session.textZoomPercent = next
+                        session.webViews[activeTab.id]?.let { session.applyViewportAndZoom(it, session.viewportPreset, next) }
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("清除 Cookie 与缓存") },
+                    onClick = {
+                        onShowMoreMenuChange(false)
+                        CookieManager.getInstance().removeAllCookies(null)
+                        session.webViews.values.forEach { it.clearCache(true) }
+                        Toast.makeText(context, "已清理浏览器 Cookie 与缓存", Toast.LENGTH_SHORT).show()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("在系统浏览器打开") },
+                    enabled = activeTab.displayUrl.isNotBlank(),
+                    leadingIcon = {
+                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    onClick = {
+                        onShowMoreMenuChange(false)
+                        val target = toWebViewLoadUrl(activeTab.displayUrl, daemonBaseUrl, accessToken)
+                        openExternalUriSafely(context, target, "无法唤起系统浏览器")
+                    },
+                )
+            }
+        }
+    }
+
+}
+
+@Composable
+private fun PreviewPickedElementCard(
+    el: PickedElementInfo,
+    session: PreviewBrowserSessionState,
+    activeTabUrl: String,
+    monoFont: androidx.compose.ui.text.font.FontFamily,
+    onSendToAgent: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    Column(
+        modifier = modifier
+                        .fillMaxWidth()
+            .padding(10.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.card)
+            .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "已拾取元素 · ${el.selector.ifBlank { el.tag }}",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = monoFont,
+                ),
+                color = palette.success,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "关闭",
+                tint = palette.mutedText,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable { session.pickedElement = null },
+            )
+        }
+        if (el.rect.isNotBlank() || el.text.isNotBlank()) {
+            Text(
+                text = listOfNotNull(
+                    el.rect.takeIf { it.isNotBlank() },
+                    el.text.takeIf { it.isNotBlank() }?.let { "“${it.take(60)}”" },
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
+                color = palette.mutedText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        OutlinedTextField(
+            value = session.pickedNote,
+            onValueChange = { session.pickedNote = it },
+            singleLine = true,
+            placeholder = { Text("附言给 Agent（可选，如：调大这个按钮间距）", fontSize = 12.sp) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.accent)
+                    .clickable {
+                        val prompt = formatPickedElementPrompt(activeTabUrl, el, session.pickedNote)
+                        session.pickedElement = null
+                        onSendToAgent(prompt)
+                        Toast.makeText(context, "已填入元素上下文到输入框", Toast.LENGTH_SHORT).show()
+                        session.hideAndPause()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "发给 Agent",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = monoFont,
+                        ),
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewBrowserConsoleDrawer(
+    session: PreviewBrowserSessionState,
+    activeTab: BrowserTabState,
+    consoleErrorsOnly: Boolean,
+    monoFont: androidx.compose.ui.text.font.FontFamily,
+    onToggleConsoleErrorsOnly: () -> Unit,
+    onCloseConsole: () -> Unit,
+    onSendToAgent: (String) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    val filteredLogs = if (consoleErrorsOnly) {
+        activeTab.consoleLogs.filter { it.level == "error" || it.level == "network" || it.level == "warn" }
+    } else {
+        activeTab.consoleLogs
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 150.dp, max = 250.dp)
+            .background(Color(0xFF10140F))
+            .border(1.dp, palette.border),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF181E16))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "CONSOLE (${filteredLogs.size})",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = monoFont,
+                    ),
+                    color = Color(0xFF72EF6A),
+                )
+                Text(
+                    text = if (consoleErrorsOnly) "仅告警/错误" else "全部",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont, fontSize = 10.5.sp),
+                    color = Color(0xFFEAB308),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF262D23))
+                        .clickable { onToggleConsoleErrorsOnly() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (filteredLogs.isNotEmpty()) {
+                    Text(
+                        text = "发给 Agent",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = monoFont,
+                        ),
+                        color = Color(0xFFF7C924),
+                        modifier = Modifier.clickable {
+                            val prompt = formatConsoleLogsPrompt(activeTab.displayUrl, filteredLogs)
+                            onCloseConsole()
+                            onSendToAgent(prompt)
+                            Toast.makeText(context, "已填入控制台日志到输入框", Toast.LENGTH_SHORT).show()
+                            session.hideAndPause()
+                        },
+                    )
+                }
+                Text(
+                    text = "清空",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
+                    color = Color(0xFF8F9C88),
+                    modifier = Modifier.clickable {
+                        session.updateTab(activeTab.id) { it.copy(consoleLogs = emptyList()) }
+                    },
+                )
+            }
+        }
+        if (filteredLogs.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "暂无控制台输出或网络错误",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
+                    color = Color(0xFF6E7A69),
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(filteredLogs.reversed(), key = { it.id }) { entry ->
+                    val levelColor = when (entry.level) {
+                        "error", "network" -> Color(0xFFF87171)
+                        "warn" -> Color(0xFFFBBF24)
+                        else -> Color(0xFFD6E2D0)
+                    }
+                    Text(
+                        text = buildString {
+                            append("[${entry.level.uppercase()}] ")
+                            append(entry.message)
+                            if (entry.source.isNotBlank()) append(" (${entry.source})")
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = monoFont,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        ),
+                        color = levelColor,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewBrowserBottomDock(
+    session: PreviewBrowserSessionState,
+    activeTab: BrowserTabState,
+    canParseWebPage: Boolean,
+    parsingPage: Boolean,
+    showWebParser: Boolean,
+    capturingScreenshot: Boolean,
+    showConsoleDrawer: Boolean,
+    errorCount: Int,
+    warnCount: Int,
+    onAddressDraftChange: (String) -> Unit,
+    onRefreshLocalServers: () -> Unit,
+    onTriggerParseCurrentPage: () -> Unit,
+    onCaptureAndAttach: () -> Unit,
+    onToggleConsoleDrawer: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    // 5. Bottom AI Collaboration Dock
+    HorizontalDivider(color = palette.separator.copy(alpha = 0.5f), thickness = 0.75.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.card)
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BrowserDockAction(
+            icon = Icons.Rounded.Home,
+            label = "端口页",
+            active = activeTab.displayUrl.isBlank(),
+            palette = palette,
+            onClick = {
+                session.pickerActive = false
+                session.pickedElement = null
+                session.updateTab(activeTab.id) { it.copy(displayUrl = "", title = "起始页", loading = false) }
+                onAddressDraftChange("")
+                onRefreshLocalServers()
+            },
+        )
+        BrowserDockAction(
+            icon = Icons.Rounded.TouchApp,
+            label = if (session.pickerActive) "拾取中" else "拾取元素",
+            active = session.pickerActive,
+            palette = palette,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (!session.togglePicker(!session.pickerActive)) {
+                    Toast.makeText(context, "请先打开一个网页再拾取元素", Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
+        if (canParseWebPage) {
+            BrowserDockAction(
+                icon = Icons.Rounded.Article,
+                label = if (parsingPage) "解析中" else "解析",
+                active = showWebParser,
+                palette = palette,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTriggerParseCurrentPage()
+                },
+            )
+        }
+        BrowserDockAction(
+            icon = Icons.Rounded.CameraAlt,
+            label = if (capturingScreenshot) "截图中…" else "截图发AI",
+            active = capturingScreenshot,
+            palette = palette,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCaptureAndAttach()
+            },
+        )
+        BrowserDockAction(
+            icon = Icons.Rounded.Terminal,
+            label = when {
+                errorCount > 0 -> "控制台($errorCount)"
+                warnCount > 0 -> "控制台($warnCount)"
+                else -> "控制台"
+            },
+            active = showConsoleDrawer,
+            alertDot = errorCount > 0,
+            palette = palette,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleConsoleDrawer()
             },
         )
     }

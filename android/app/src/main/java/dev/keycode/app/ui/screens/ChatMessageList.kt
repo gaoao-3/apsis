@@ -32,6 +32,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.ui.components.KcIcon
 import dev.keycode.app.ui.components.PiBrandBadge
@@ -327,305 +328,19 @@ internal fun MessageItem(
         "large" -> 17.sp
         else -> 15.sp
     }
-    // 气泡自适应：内容短就收紧，长到上限再换行（上限＝屏宽 86%，最多 520dp）。
-    val bubbleMaxWidth = minOf((LocalConfiguration.current.screenWidthDp * 0.86f).dp, 520.dp)
 
     when (message.role) {
         "user" -> {
-            // 自己的消息同样过一遍隐藏注释剔除 + 纯文本降级，面板里三档复制都基于它。
-            val copyableText = remember(message.text) {
-                NextStepExtractor.stripNextStepComments(message.text)
-            }
-            var menuAnchor by remember { mutableStateOf<Offset?>(null) }
-            var segmentText by remember { mutableStateOf<String?>(null) }
-            val msgWidthPx = remember { FloatArray(1) }
-            var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
-            val activeBubblePack = LocalActiveThemePack.current
-            val envController = LocalThemePackEnvironment.current
-            val haptic = LocalHapticFeedback.current
-            val bubbleInteraction = remember { MutableInteractionSource() }
-            var tapTriggerSeq by remember(message.id) { mutableLongStateOf(0L) }
-            var bubbleCenter by remember { mutableStateOf<Offset?>(null) }
-            val isDarkBubble = palette.canvas.luminance() < 0.18f
-            val resolvedBubbleStyle = activeBubblePack?.effectiveBubbleStyle ?: dev.keycode.app.ui.theme.ThemePackBubbleStyle.DEFAULT
-            val defaultBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp)
-            val resolvedBubbleShape = dev.keycode.app.ui.components.resolveThemePackUserBubbleShape(
-                active = activeBubblePack,
-                fallback = defaultBubbleShape,
-                isDarkFallback = isDarkBubble,
+            UserMessageBubbleItem(
+                message = message,
+                fontSize = fontSize,
+                onRetryMessage = onRetryMessage,
+                onPreviewAttachment = onPreviewAttachment,
+                onQuoteText = onQuoteText,
+                onDirectQuote = onDirectQuote,
+                onInsertToInput = onInsertToInput,
+                modifier = modifier,
             )
-            val bubbleTokens = activeBubblePack?.layoutTokens
-            val bubbleAlpha = ((activeBubblePack?.effectiveCardAlpha ?: 1f) * (bubbleTokens?.userBubbleAlphaMultiplier ?: 1f)).coerceIn(0.92f, 1f)
-            val bubbleCornerDp = (
-                bubbleTokens?.userBubbleCornerOverrideDp
-                    ?: ((activeBubblePack?.effectiveBubbleCornerDp ?: 18) + (bubbleTokens?.userBubbleCornerOffsetDp ?: 0)).coerceIn(6, 28)
-                ).dp
-            val dslUserBubble = activeBubblePack?.layoutDsl?.chat?.userBubble
-            val isZenBubble = if (dslUserBubble != null) {
-                dslUserBubble.surface == dev.keycode.app.ui.theme.DslSurfaceKind.FRAMELESS_RAIL
-            } else {
-                resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ZEN_MANUSCRIPT ||
-                    bubbleTokens?.useZenManuscript == true
-            }
-            val isFullWidthUserBubble = dslUserBubble?.fullWidth ?: isZenBubble
-            val isAtelierBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ATELIER_BLUEPRINT
-            val isY2kBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.Y2K_ACRYLIC
-            val hasTailSpace = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.WASHI_FOLIO
-            val hasCustomBubbleCrest = activeBubblePack?.effectiveBubbleCrestModel != null && !isY2kBubble
-            val bubbleFillColor = if (isZenBubble) {
-                palette.accentSoft.copy(alpha = if (isDarkBubble) 0.34f else 0.28f)
-            } else {
-                palette.userBubble.copy(alpha = if (isY2kBubble) 0.94f else bubbleAlpha)
-            }
-            val bubbleStartPad = when {
-                isZenBubble -> 16.dp
-                hasCustomBubbleCrest -> 28.dp
-                resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.WASHI_FOLIO && !isDarkBubble -> 22.dp
-                else -> 15.dp
-            }
-            val bubbleEndPad = when {
-                isZenBubble -> 14.dp
-                isAtelierBubble -> 18.dp
-                hasTailSpace -> 21.dp
-                else -> 15.dp
-            }
-            Box(
-                modifier =
-                    modifier
-                        .fillMaxWidth()
-                        .onSizeChanged { msgWidthPx[0] = it.width.toFloat() },
-                contentAlignment = if (isZenBubble) Alignment.CenterStart else Alignment.CenterEnd,
-            ) {
-                Surface(
-                    color = Color.Transparent,
-                    shape = resolvedBubbleShape,
-                    border = null,
-                    modifier = Modifier
-                        .then(if (isFullWidthUserBubble) Modifier.fillMaxWidth() else Modifier.widthIn(max = bubbleMaxWidth))
-                        .livingUserBubble(
-                            messageId = message.id,
-                            isFreshMessage = message.status == "sending",
-                            interactionSource = bubbleInteraction,
-                            tapTriggerSeq = tapTriggerSeq,
-                            accentColor = palette.accent,
-                            isDark = isDarkBubble,
-                            cornerRadiusDp = if (isZenBubble) 8.dp else bubbleCornerDp,
-                            shape = resolvedBubbleShape,
-                            layoutArchetype = activeBubblePack?.effectiveLayout,
-                            bubbleStyle = resolvedBubbleStyle,
-                            fillColor = bubbleFillColor,
-                            accent2Color = activeBubblePack?.effectiveAccent2Color,
-                            accent3Color = activeBubblePack?.effectiveAccent3Color,
-                            hasCustomCrest = hasCustomBubbleCrest,
-                            isSoftTint = dslUserBubble?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT,
-                            onCenterChanged = { bubbleCenter = it },
-                        )
-                        .combinedClickable(
-                            interactionSource = bubbleInteraction,
-                            indication = null,
-                            onClick = {
-                                tapTriggerSeq += 1L
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                envController?.triggerBurst(effect = "POKE", origin = bubbleCenter)
-                            },
-                            onLongClick = { menuAnchor = Offset(msgWidthPx[0] * 0.55f, 0f) },
-                        ),
-                ) {
-                    Box {
-                        if (!isZenBubble) {
-                            dev.keycode.app.ui.components.ThemePackUserBubbleBackgroundLayer(
-                                shape = resolvedBubbleShape,
-                                modifier = Modifier.matchParentSize(),
-                            )
-                        }
-                        if (hasCustomBubbleCrest && !isZenBubble) {
-                            dev.keycode.app.ui.components.ThemePackBubbleCrestBadge(
-                                size = 15.dp,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(start = 8.dp, top = 8.dp),
-                            )
-                        }
-                    Column(
-                        modifier = Modifier.padding(
-                            start = bubbleStartPad,
-                            end = bubbleEndPad,
-                            top = if (isZenBubble) 9.dp else 10.dp,
-                            bottom = if (isZenBubble) 9.dp else 10.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (message.attachments.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                for (attachment in message.attachments) {
-                                    val kind = classifyAttachmentMedia(attachment)
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                if (onPreviewAttachment != null) {
-                                                    onPreviewAttachment(attachment)
-                                                } else {
-                                                    previewAttachment = attachment
-                                                }
-                                            }
-                                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = attachmentMediaIcon(kind),
-                                            contentDescription = attachmentMediaBadgeLabel(kind),
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        if (kind != AttachmentMediaKind.OTHER) {
-                                            Text(
-                                                text = attachmentMediaBadgeLabel(kind),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = palette.accent,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(palette.accentSoft.copy(alpha = 0.7f))
-                                                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
-                                            )
-                                        }
-                                        Text(
-                                            text = attachment.name,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.accent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (attachment.sizeBytes > 0) {
-                                            Text(
-                                                text = formatBytes(attachment.sizeBytes),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.mutedText,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (message.text.isNotBlank()) {
-                            // 自己发的话也允许选段复制，且内嵌链接直接可点；前置引用块收折为紧凑引用芯片。
-                            val parsedUserMsg = remember(message.text) {
-                                dev.keycode.app.ui.components.parseLeadingUserCitations(message.text)
-                            }
-                            val userLinkColor = if (isZenBubble) palette.accent else palette.userBubbleText
-                            if (parsedUserMsg.citations.isNotEmpty()) {
-                                dev.keycode.app.ui.components.UserBubbleCitationsRow(
-                                    citations = parsedUserMsg.citations,
-                                    onBubbleTint = if (isZenBubble) palette.foreground else palette.userBubbleText,
-                                    isZenBubble = isZenBubble,
-                                )
-                            }
-                            if (parsedUserMsg.body.isNotBlank()) {
-                                val userAnnotatedText = remember(parsedUserMsg.body, userLinkColor) {
-                                    dev.keycode.app.ui.components.buildUserBubbleAnnotatedString(parsedUserMsg.body, userLinkColor)
-                                }
-                                SelectionContainer {
-                                    Text(
-                                        text = userAnnotatedText,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontSize = fontSize,
-                                            lineHeight = (fontSize.value * 1.45f).sp,
-                                            fontWeight = if (isZenBubble) FontWeight.Medium else FontWeight.Normal,
-                                        ),
-                                        color = if (isZenBubble) palette.foreground else palette.userBubbleText,
-                                    )
-                                }
-                            }
-                        }
-                        if (message.status != null) {
-                            DeliveryStatusRow(message.status, message.id, onRetryMessage, palette)
-                        }
-                    }
-                    }
-                }
-            }
-            menuAnchor?.let { anchor ->
-                MessageQuickMenu(
-                    anchor = anchor,
-                    actions =
-                        buildList {
-                            add(
-                                QuickAction(Icons.Rounded.ContentCopy, "复制") {
-                                    copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制")
-                                },
-                            )
-                            val editHandler = onInsertToInput ?: onQuoteText
-                            if (editHandler != null) {
-                                add(
-                                    QuickAction(Icons.Rounded.Edit, "重新编辑") {
-                                        editHandler(copyableText)
-                                        Toast.makeText(context, "已填入输入框", Toast.LENGTH_SHORT).show()
-                                    },
-                                )
-                            } else {
-                                add(
-                                    QuickAction(Icons.Rounded.Forward, "转发") {
-                                        copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制到剪贴板")
-                                    },
-                                )
-                            }
-                            add(
-                                QuickAction(Icons.Rounded.Translate, "翻译") {
-                                    val prompt = translationPrompt(copyableText)
-                                    val target = onInsertToInput ?: onQuoteText
-                                    if (target != null) {
-                                        target(prompt)
-                                        Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        copyPlainTextToClipboard(context, prompt, toastMessage = "翻译指令已复制")
-                                    }
-                                },
-                            )
-                        },
-                    moreActions =
-                        listOf(
-                            QuickAction(Icons.Rounded.TextFields, "部分选中") {
-                                segmentText = copyableText
-                            },
-                            QuickAction(Icons.Rounded.Notes, "纯文本") {
-                                copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), toastMessage = "纯文本已复制")
-                            },
-                            QuickAction(Icons.Rounded.Share, "分享") {
-                                sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
-                            },
-                        ),
-                    onDismiss = { menuAnchor = null },
-                )
-            }
-            segmentText?.let { raw ->
-                MessageSegmentSheet(
-                    rawMarkdown = raw,
-                    segments = MessageSegments.splitRich(raw),
-                    onDismiss = { segmentText = null },
-                    onCopyMarkdown = { picked ->
-                        copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
-                        segmentText = null
-                    },
-                    onCopyPlain = { picked ->
-                        copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
-                        segmentText = null
-                    },
-                    onQuote = (onDirectQuote ?: onQuoteText)?.let { cb ->
-                        { joined: String ->
-                            cb(joined)
-                            segmentText = null
-                        }
-                    },
-                )
-            }
-            previewAttachment?.let { attachment ->
-                AttachmentPreviewSheet(
-                    attachment = attachment,
-                    onDismiss = { previewAttachment = null },
-                )
-            }
         }
 
         "system" -> {
@@ -644,390 +359,858 @@ internal fun MessageItem(
         }
 
         else -> {
-            var menuAnchor by remember { mutableStateOf<Offset?>(null) }
-            var segmentText by remember { mutableStateOf<String?>(null) }
-            // 复制/引用一律用剔除隐藏注释后的文本：MarkdownView 渲染时自己会 sanitize，
-            // 但剪贴板拿的是原始 markdown，不处理就会把 <!--apsis-next: ...--> 一起复制出去。
-            val copyableText = remember(message.text) {
-                NextStepExtractor.stripNextStepComments(message.text)
+            StandaloneAssistantMessageItem(
+                message = message,
+                toolDisplayMode = toolDisplayMode,
+                showThinking = showThinking,
+                fontSize = fontSize,
+                codeBlockWrap = codeBlockWrap,
+                modelName = modelName,
+                driver = driver,
+                onRunCode = onRunCode,
+                onOpenSubagent = onOpenSubagent,
+                onOpenArtifact = onOpenArtifact,
+                onQuoteText = onQuoteText,
+                onDirectQuote = onDirectQuote,
+                onInsertToInput = onInsertToInput,
+                modifier = modifier,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UserMessageBubbleItem(
+    message: ThreadMessage,
+    fontSize: TextUnit,
+    onRetryMessage: ((String) -> Unit)?,
+    onPreviewAttachment: ((AttachmentRef) -> Unit)?,
+    onQuoteText: ((String) -> Unit)?,
+    onDirectQuote: ((String) -> Unit)?,
+    onInsertToInput: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    // 气泡自适应：内容短就收紧，长到上限再换行（上限＝屏宽 86%，最多 520dp）。
+    val bubbleMaxWidth = minOf((LocalConfiguration.current.screenWidthDp * 0.86f).dp, 520.dp)
+    // 自己的消息同样过一遍隐藏注释剔除 + 纯文本降级，面板里三档复制都基于它。
+    val copyableText = remember(message.text) {
+        NextStepExtractor.stripNextStepComments(message.text)
+    }
+    var menuAnchor by remember { mutableStateOf<Offset?>(null) }
+    var segmentText by remember { mutableStateOf<String?>(null) }
+    val msgWidthPx = remember { FloatArray(1) }
+    var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
+    val activeBubblePack = LocalActiveThemePack.current
+    val envController = LocalThemePackEnvironment.current
+    val haptic = LocalHapticFeedback.current
+    val bubbleInteraction = remember { MutableInteractionSource() }
+    var tapTriggerSeq by remember(message.id) { mutableLongStateOf(0L) }
+    var bubbleCenter by remember { mutableStateOf<Offset?>(null) }
+    val isDarkBubble = palette.canvas.luminance() < 0.18f
+    val resolvedBubbleStyle = activeBubblePack?.effectiveBubbleStyle ?: dev.keycode.app.ui.theme.ThemePackBubbleStyle.DEFAULT
+    val defaultBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp)
+    val resolvedBubbleShape = dev.keycode.app.ui.components.resolveThemePackUserBubbleShape(
+        active = activeBubblePack,
+        fallback = defaultBubbleShape,
+        isDarkFallback = isDarkBubble,
+    )
+    val bubbleTokens = activeBubblePack?.layoutTokens
+    val bubbleAlpha = ((activeBubblePack?.effectiveCardAlpha ?: 1f) * (bubbleTokens?.userBubbleAlphaMultiplier ?: 1f)).coerceIn(0.92f, 1f)
+    val bubbleCornerDp = (
+        bubbleTokens?.userBubbleCornerOverrideDp
+            ?: ((activeBubblePack?.effectiveBubbleCornerDp ?: 18) + (bubbleTokens?.userBubbleCornerOffsetDp ?: 0)).coerceIn(6, 28)
+        ).dp
+    val dslUserBubble = activeBubblePack?.layoutDsl?.chat?.userBubble
+    val isZenBubble = if (dslUserBubble != null) {
+        dslUserBubble.surface == dev.keycode.app.ui.theme.DslSurfaceKind.FRAMELESS_RAIL
+    } else {
+        resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ZEN_MANUSCRIPT ||
+            bubbleTokens?.useZenManuscript == true
+    }
+    val isFullWidthUserBubble = dslUserBubble?.fullWidth ?: isZenBubble
+    val isAtelierBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.ATELIER_BLUEPRINT
+    val isY2kBubble = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.Y2K_ACRYLIC
+    val hasTailSpace = resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.WASHI_FOLIO
+    val hasCustomBubbleCrest = activeBubblePack?.effectiveBubbleCrestModel != null && !isY2kBubble
+    val bubbleFillColor = if (isZenBubble) {
+        palette.accentSoft.copy(alpha = if (isDarkBubble) 0.34f else 0.28f)
+    } else {
+        palette.userBubble.copy(alpha = if (isY2kBubble) 0.94f else bubbleAlpha)
+    }
+    val bubbleStartPad = when {
+        isZenBubble -> 16.dp
+        hasCustomBubbleCrest -> 28.dp
+        resolvedBubbleStyle == dev.keycode.app.ui.theme.ThemePackBubbleStyle.WASHI_FOLIO && !isDarkBubble -> 22.dp
+        else -> 15.dp
+    }
+    val bubbleEndPad = when {
+        isZenBubble -> 14.dp
+        isAtelierBubble -> 18.dp
+        hasTailSpace -> 21.dp
+        else -> 15.dp
+    }
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .onSizeChanged { msgWidthPx[0] = it.width.toFloat() },
+        contentAlignment = if (isZenBubble) Alignment.CenterStart else Alignment.CenterEnd,
+    ) {
+        Surface(
+            color = Color.Transparent,
+            shape = resolvedBubbleShape,
+            border = null,
+            modifier = Modifier
+                .then(if (isFullWidthUserBubble) Modifier.fillMaxWidth() else Modifier.widthIn(max = bubbleMaxWidth))
+                .livingUserBubble(
+                    messageId = message.id,
+                    isFreshMessage = message.status == "sending",
+                    interactionSource = bubbleInteraction,
+                    tapTriggerSeq = tapTriggerSeq,
+                    accentColor = palette.accent,
+                    isDark = isDarkBubble,
+                    cornerRadiusDp = if (isZenBubble) 8.dp else bubbleCornerDp,
+                    shape = resolvedBubbleShape,
+                    layoutArchetype = activeBubblePack?.effectiveLayout,
+                    bubbleStyle = resolvedBubbleStyle,
+                    fillColor = bubbleFillColor,
+                    accent2Color = activeBubblePack?.effectiveAccent2Color,
+                    accent3Color = activeBubblePack?.effectiveAccent3Color,
+                    hasCustomCrest = hasCustomBubbleCrest,
+                    isSoftTint = dslUserBubble?.surface == dev.keycode.app.ui.theme.DslSurfaceKind.SOFT_TINT,
+                    onCenterChanged = { bubbleCenter = it },
+                )
+                .combinedClickable(
+                    interactionSource = bubbleInteraction,
+                    indication = null,
+                    onClick = {
+                        tapTriggerSeq += 1L
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        envController?.triggerBurst(effect = "POKE", origin = bubbleCenter)
+                    },
+                    onLongClick = { menuAnchor = Offset(msgWidthPx[0] * 0.55f, 0f) },
+                ),
+        ) {
+            Box {
+                if (!isZenBubble) {
+                    dev.keycode.app.ui.components.ThemePackUserBubbleBackgroundLayer(
+                        shape = resolvedBubbleShape,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
+                if (hasCustomBubbleCrest && !isZenBubble) {
+                    dev.keycode.app.ui.components.ThemePackBubbleCrestBadge(
+                        size = 15.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 8.dp, top = 8.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.padding(
+                        start = bubbleStartPad,
+                        end = bubbleEndPad,
+                        top = if (isZenBubble) 9.dp else 10.dp,
+                        bottom = if (isZenBubble) 9.dp else 10.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (message.attachments.isNotEmpty()) {
+                        UserMessageAttachmentsColumn(
+                            attachments = message.attachments,
+                            onOpenAttachment = { attachment ->
+                                if (onPreviewAttachment != null) {
+                                    onPreviewAttachment(attachment)
+                                } else {
+                                    previewAttachment = attachment
+                                }
+                            },
+                        )
+                    }
+                    if (message.text.isNotBlank()) {
+                        // 自己发的话也允许选段复制，且内嵌链接直接可点；前置引用块收折为紧凑引用芯片。
+                        val parsedUserMsg = remember(message.text) {
+                            dev.keycode.app.ui.components.parseLeadingUserCitations(message.text)
+                        }
+                        val userLinkColor = if (isZenBubble) palette.accent else palette.userBubbleText
+                        if (parsedUserMsg.citations.isNotEmpty()) {
+                            dev.keycode.app.ui.components.UserBubbleCitationsRow(
+                                citations = parsedUserMsg.citations,
+                                onBubbleTint = if (isZenBubble) palette.foreground else palette.userBubbleText,
+                                isZenBubble = isZenBubble,
+                            )
+                        }
+                        if (parsedUserMsg.body.isNotBlank()) {
+                            val userAnnotatedText = remember(parsedUserMsg.body, userLinkColor) {
+                                dev.keycode.app.ui.components.buildUserBubbleAnnotatedString(parsedUserMsg.body, userLinkColor)
+                            }
+                            SelectionContainer {
+                                Text(
+                                    text = userAnnotatedText,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = fontSize,
+                                        lineHeight = (fontSize.value * 1.45f).sp,
+                                        fontWeight = if (isZenBubble) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                    color = if (isZenBubble) palette.foreground else palette.userBubbleText,
+                                )
+                            }
+                        }
+                    }
+                    if (message.status != null) {
+                        DeliveryStatusRow(message.status, message.id, onRetryMessage, palette)
+                    }
+                }
             }
-            Column(
-                // 长按弹微信式悬浮菜单；「部分选中」才把正文切成可选，避免两个手势互抢。
-                modifier =
-                    modifier
-                        .fillMaxWidth()
-                        .pointerInput(message.id) {
-                            detectTapGestures(onLongPress = { menuAnchor = it })
+        }
+    }
+    menuAnchor?.let { anchor ->
+        MessageQuickMenu(
+            anchor = anchor,
+            actions =
+                buildList {
+                    add(
+                        QuickAction(Icons.Rounded.ContentCopy, "复制") {
+                            copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制")
                         },
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    )
+                    val editHandler = onInsertToInput ?: onQuoteText
+                    if (editHandler != null) {
+                        add(
+                            QuickAction(Icons.Rounded.Edit, "重新编辑") {
+                                editHandler(copyableText)
+                                Toast.makeText(context, "已填入输入框", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                    } else {
+                        add(
+                            QuickAction(Icons.Rounded.Forward, "转发") {
+                                copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制到剪贴板")
+                            },
+                        )
+                    }
+                    add(
+                        QuickAction(Icons.Rounded.Translate, "翻译") {
+                            val prompt = translationPrompt(copyableText)
+                            val target = onInsertToInput ?: onQuoteText
+                            if (target != null) {
+                                target(prompt)
+                                Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
+                            } else {
+                                copyPlainTextToClipboard(context, prompt, toastMessage = "翻译指令已复制")
+                            }
+                        },
+                    )
+                },
+            moreActions =
+                listOf(
+                    QuickAction(Icons.Rounded.TextFields, "部分选中") {
+                        segmentText = copyableText
+                    },
+                    QuickAction(Icons.Rounded.Notes, "纯文本") {
+                        copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), toastMessage = "纯文本已复制")
+                    },
+                    QuickAction(Icons.Rounded.Share, "分享") {
+                        sharePlainText(context, "Apsis 消息", MarkdownPlainText.convert(copyableText))
+                    },
+                ),
+            onDismiss = { menuAnchor = null },
+        )
+    }
+    segmentText?.let { raw ->
+        MessageSegmentSheet(
+            rawMarkdown = raw,
+            segments = MessageSegments.splitRich(raw),
+            onDismiss = { segmentText = null },
+            onCopyMarkdown = { picked ->
+                copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
+                segmentText = null
+            },
+            onCopyPlain = { picked ->
+                copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
+                segmentText = null
+            },
+            onQuote = (onDirectQuote ?: onQuoteText)?.let { cb ->
+                { joined: String ->
+                    cb(joined)
+                    segmentText = null
+                }
+            },
+        )
+    }
+    previewAttachment?.let { attachment ->
+        AttachmentPreviewSheet(
+            attachment = attachment,
+            onDismiss = { previewAttachment = null },
+        )
+    }
+}
+
+@Composable
+private fun UserMessageAttachmentsColumn(
+    attachments: List<AttachmentRef>,
+    onOpenAttachment: (AttachmentRef) -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (attachment in attachments) {
+            val kind = classifyAttachmentMedia(attachment)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onOpenAttachment(attachment) }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                Icon(
+                    imageVector = attachmentMediaIcon(kind),
+                    contentDescription = attachmentMediaBadgeLabel(kind),
+                    tint = palette.accent,
+                    modifier = Modifier.size(15.dp),
+                )
+                if (kind != AttachmentMediaKind.OTHER) {
+                    Text(
+                        text = attachmentMediaBadgeLabel(kind),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.accentSoft.copy(alpha = 0.7f))
+                            .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                    )
+                }
+                Text(
+                    text = attachment.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (attachment.sizeBytes > 0) {
+                    Text(
+                        text = formatBytes(attachment.sizeBytes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedText,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandaloneAssistantMessageItem(
+    message: ThreadMessage,
+    toolDisplayMode: ToolDisplayMode,
+    showThinking: Boolean,
+    fontSize: TextUnit,
+    codeBlockWrap: Boolean,
+    modelName: String?,
+    driver: String,
+    onRunCode: ((String, String) -> Unit)?,
+    onOpenSubagent: ((String) -> Unit)?,
+    onOpenArtifact: ((String) -> Unit)?,
+    onQuoteText: ((String) -> Unit)?,
+    onDirectQuote: ((String) -> Unit)?,
+    onInsertToInput: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalKeyCodePalette.current
+    var menuAnchor by remember { mutableStateOf<Offset?>(null) }
+    var segmentText by remember { mutableStateOf<String?>(null) }
+    // 复制/引用一律用剔除隐藏注释后的文本：MarkdownView 渲染时自己会 sanitize，
+    // 但剪贴板拿的是原始 markdown，不处理就会把 <!--apsis-next: ...--> 一起复制出去。
+    val copyableText = remember(message.text) {
+        NextStepExtractor.stripNextStepComments(message.text)
+    }
+    Column(
+        // 长按弹微信式悬浮菜单；「部分选中」才把正文切成可选，避免两个手势互抢。
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .pointerInput(message.id) {
+                    detectTapGestures(onLongPress = { menuAnchor = it })
+                },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            ProviderBrandIcon(
+                provider = null,
+                modelId = modelName,
+                engine = driver,
+                size = 19.dp,
+            )
+            Text(
+                text = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {
+                    "agy" -> "Antigravity"
+                    "claude" -> "Claude Code"
+                    "codex" -> "OpenAI Codex"
+                    else -> "Apsis"
+                },
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.secondaryText,
+            )
+        }
+
+        if (showThinking && !message.thinking.isNullOrBlank()) {
+            ThinkingCollapseBox(thinking = message.thinking, initiallyExpanded = false, isStreaming = false)
+        }
+
+        ToolCallList(
+            message.toolCalls,
+            toolDisplayMode,
+            isStreaming = false,
+            onOpenSubagent = onOpenSubagent,
+            onOpenArtifact = onOpenArtifact,
+        )
+
+        val activeStandalonePack = LocalActiveThemePack.current
+        if (message.text.isNotBlank()) {
+            val agyUsageReport = remember(message.text) { parseAgyUsageReport(message.text) }
+            LivingAiReplySurface(
+                activePack = activeStandalonePack,
+                isStreaming = false,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (agyUsageReport != null) {
+                    AgyUsageMessageCard(
+                        report = agyUsageReport,
+                        rawMarkdown = message.text,
+                        wrapCode = codeBlockWrap,
+                        fontSize = fontSize,
+                        onRunCode = onRunCode,
+                    )
+                } else {
+                    MarkdownView(
+                        text = message.text,
+                        wrapCode = codeBlockWrap,
+                        fontSize = fontSize,
+                        onRunCode = onRunCode,
+                    )
+                }
+            }
+        }
+
+        AssistantReplyFooterRow(
+            itemKey = message.id,
+            copyableText = copyableText,
+            inputTokens = message.usage?.inputTokens,
+            cachedTokens = message.usage?.cachedTokens,
+            outputTokens = message.usage?.outputTokens,
+            outputLabel = "输出",
+            usageAnimDurationMs = 620,
+            onOpenSegment = { segmentText = copyableText },
+            onQuoteText = onQuoteText,
+        )
+    }
+
+    AssistantReplyMenuAndSegmentOverlays(
+        menuAnchor = menuAnchor,
+        segmentText = segmentText,
+        copyableText = copyableText,
+        includeQuoteQuickAction = false,
+        onDismissMenu = { menuAnchor = null },
+        onOpenSegment = { segmentText = it },
+        onDismissSegment = { segmentText = null },
+        onQuoteText = onQuoteText,
+        onDirectQuote = onDirectQuote,
+        onInsertToInput = onInsertToInput,
+        onForkFromMessage = null,
+    )
+}
+
+@Composable
+private fun AssistantReplyFooterRow(
+    itemKey: String,
+    copyableText: String,
+    inputTokens: Int?,
+    cachedTokens: Int?,
+    outputTokens: Int?,
+    outputLabel: String = "输出",
+    usageAnimDurationMs: Int = 520,
+    onOpenSegment: () -> Unit,
+    onQuoteText: ((String) -> Unit)?,
+) {
+    val palette = LocalKeyCodePalette.current
+    val context = LocalContext.current
+    val isBentoFooter = LocalActiveThemePack.current?.let { p ->
+        p.layoutDsl?.chat?.aiBlock?.footerStyle == dev.keycode.app.ui.theme.DslAiFooterStyle.HARDWARE_CHIPS ||
+            (p.layoutDsl == null && p.layoutTokens.useBentoStudio)
+    } == true
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (isBentoFooter) 4.dp else 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        if (inputTokens != null && cachedTokens != null && outputTokens != null) {
+            val animInput by animateIntAsState(
+                inputTokens,
+                animationSpec = tween(durationMillis = usageAnimDurationMs, easing = FastOutSlowInEasing),
+                label = "reply-usage-input",
+            )
+            val animCached by animateIntAsState(
+                cachedTokens,
+                animationSpec = tween(durationMillis = usageAnimDurationMs, easing = FastOutSlowInEasing),
+                label = "reply-usage-cached",
+            )
+            val animOutput by animateIntAsState(
+                outputTokens,
+                animationSpec = tween(durationMillis = usageAnimDurationMs, easing = FastOutSlowInEasing),
+                label = "reply-usage-output",
+            )
+            val denom = inputTokens + cachedTokens
+            val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
+            Text(
+                text = String.format(
+                    Locale.US,
+                    "输入 %s · 缓存 %s (%.0f%%) · %s %s",
+                    fmtTokenNum(animInput),
+                    fmtTokenNum(animCached),
+                    hitRate,
+                    outputLabel,
+                    fmtTokenNum(animOutput),
+                ),
+                style = if (isBentoFooter) {
+                    MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
+                        fontSize = 10.5.sp,
+                    )
+                } else {
+                    MaterialTheme.typography.labelSmall
+                },
+                color = palette.mutedText,
+            )
+        } else {
+            Spacer(Modifier.width(1.dp))
+        }
+
+        if (copyableText.isNotBlank()) {
+            val actionHaptic = LocalHapticFeedback.current
+            var copiedRecently by remember(itemKey, copyableText) { mutableStateOf(false) }
+            LaunchedEffect(copiedRecently) {
+                if (copiedRecently) {
+                    delay(1600L)
+                    copiedRecently = false
+                }
+            }
+            if (isBentoFooter) {
+                val chipShape = RoundedCornerShape(7.dp)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    ProviderBrandIcon(
-                        provider = null,
-                        modelId = modelName,
-                        engine = driver,
-                        size = 19.dp,
-                    )
-                    Text(
-                        text = modelName?.let { formatCleanModelName(it, it) } ?: when (driver) {
-                            "agy" -> "Antigravity"
-                            "claude" -> "Claude Code"
-                            "codex" -> "OpenAI Codex"
-                            else -> "Apsis"
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.secondaryText,
-                    )
-                }
-
-                if (showThinking && !message.thinking.isNullOrBlank()) {
-                    ThinkingCollapseBox(thinking = message.thinking, initiallyExpanded = false, isStreaming = false)
-                }
-
-                ToolCallList(
-                    message.toolCalls,
-                    toolDisplayMode,
-                    isStreaming = false,
-                    onOpenSubagent = onOpenSubagent,
-                    onOpenArtifact = onOpenArtifact,
-                )
-
-                val activeStandalonePack = LocalActiveThemePack.current
-                if (message.text.isNotBlank()) {
-                    val agyUsageReport = remember(message.text) { parseAgyUsageReport(message.text) }
-                    LivingAiReplySurface(
-                        activePack = activeStandalonePack,
-                        isStreaming = false,
-                        modifier = Modifier.fillMaxWidth(),
+                    Box(
+                        modifier = Modifier
+                            .height(24.dp)
+                            .clip(chipShape)
+                            .background(palette.cardAlt)
+                            .border(1.dp, palette.border, chipShape)
+                            .clickable {
+                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenSegment()
+                            }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (agyUsageReport != null) {
-                            AgyUsageMessageCard(
-                                report = agyUsageReport,
-                                rawMarkdown = message.text,
-                                wrapCode = codeBlockWrap,
-                                fontSize = fontSize,
-                                onRunCode = onRunCode,
-                            )
-                        } else {
-                            MarkdownView(
-                                text = message.text,
-                                wrapCode = codeBlockWrap,
-                                fontSize = fontSize,
-                                onRunCode = onRunCode,
+                        Text(
+                            text = "选段",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = palette.foreground,
+                            maxLines = 1,
+                        )
+                    }
+                    if (onQuoteText != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(24.dp)
+                                .clip(chipShape)
+                                .background(palette.cardAlt)
+                                .border(1.dp, palette.border, chipShape)
+                                .clickable {
+                                    actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onQuoteText(copyableText)
+                                }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "引用",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = palette.foreground,
+                                maxLines = 1,
                             )
                         }
                     }
-                }
-
-                val isBentoMsg = LocalActiveThemePack.current?.let { p ->
-                    p.layoutDsl?.chat?.aiBlock?.footerStyle == dev.keycode.app.ui.theme.DslAiFooterStyle.HARDWARE_CHIPS ||
-                        (p.layoutDsl == null && p.layoutTokens.useBentoStudio)
-                } == true
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = if (isBentoMsg) 4.dp else 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    message.usage?.let { u ->
-                        val animInput by animateIntAsState(
-                            u.inputTokens,
-                            animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
-                            label = "usage-input",
-                        )
-                        val animCached by animateIntAsState(
-                            u.cachedTokens,
-                            animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
-                            label = "usage-cached",
-                        )
-                        val animOutput by animateIntAsState(
-                            u.outputTokens,
-                            animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
-                            label = "usage-output",
-                        )
-                        val denom = u.inputTokens + u.cachedTokens
-                        val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
-                        Text(
-                            text = String.format(
-                                Locale.US,
-                                "输入 %s · 缓存 %s (%.0f%%) · 输出 %s",
-                                fmtTokenNum(animInput),
-                                fmtTokenNum(animCached),
-                                hitRate,
-                                fmtTokenNum(animOutput),
-                            ),
-                            style = if (isBentoMsg) {
-                                MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                    fontSize = 10.5.sp,
-                                )
-                            } else {
-                                MaterialTheme.typography.labelSmall
-                            },
-                            color = palette.mutedText,
-                        )
-                    } ?: Spacer(Modifier.width(1.dp))
-
-                    if (copyableText.isNotBlank()) {
-                        val actionHaptic = LocalHapticFeedback.current
-                        var copiedRecently by remember(message.id, copyableText) { mutableStateOf(false) }
-                        LaunchedEffect(copiedRecently) {
-                            if (copiedRecently) {
-                                delay(1600L)
-                                copiedRecently = false
-                            }
-                        }
-                        if (isBentoMsg) {
-                            val chipShape = RoundedCornerShape(7.dp)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .height(24.dp)
-                                        .clip(chipShape)
-                                        .background(palette.cardAlt)
-                                        .border(1.dp, palette.border, chipShape)
-                                        .clickable {
-                                            actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            segmentText = copyableText
-                                        }
-                                        .padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "选段",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = palette.foreground,
-                                        maxLines = 1,
-                                    )
-                                }
-                                if (onQuoteText != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .height(24.dp)
-                                            .clip(chipShape)
-                                            .background(palette.cardAlt)
-                                            .border(1.dp, palette.border, chipShape)
-                                            .clickable {
-                                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onQuoteText(copyableText)
-                                            }
-                                            .padding(horizontal = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = "引用",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = palette.foreground,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .height(24.dp)
-                                        .clip(chipShape)
-                                        .background(if (copiedRecently) palette.accentSoft else palette.cardAlt)
-                                        .border(
-                                            1.dp,
-                                            if (copiedRecently) palette.accent.copy(alpha = 0.55f) else palette.border,
-                                            chipShape,
-                                        )
-                                        .combinedClickable(
-                                            onClick = {
-                                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                copyPlainTextToClipboard(context, copyableText, label = "Markdown", toastMessage = "已复制 Markdown（长按复制纯文本）")
-                                                copiedRecently = true
-                                            },
-                                            onLongClick = {
-                                                actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), label = "Plain text", toastMessage = "已复制纯文本")
-                                                copiedRecently = true
-                                            },
-                                        )
-                                        .padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = if (copiedRecently) "已复制" else "复制",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = if (copiedRecently) palette.accent else palette.foreground,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        } else {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            IconButton(
+                    Box(
+                        modifier = Modifier
+                            .height(24.dp)
+                            .clip(chipShape)
+                            .background(if (copiedRecently) palette.accentSoft else palette.cardAlt)
+                            .border(
+                                1.dp,
+                                if (copiedRecently) palette.accent.copy(alpha = 0.55f) else palette.border,
+                                chipShape,
+                            )
+                            .combinedClickable(
                                 onClick = {
                                     actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    segmentText = copyableText
+                                    copyPlainTextToClipboard(
+                                        context,
+                                        copyableText,
+                                        label = "Markdown",
+                                        toastMessage = "已复制 Markdown（长按复制纯文本）",
+                                    )
+                                    copiedRecently = true
                                 },
-                                modifier = Modifier.size(32.dp),
-                            ) {
+                                onLongClick = {
+                                    actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    copyPlainTextToClipboard(
+                                        context,
+                                        MarkdownPlainText.convert(copyableText),
+                                        label = "Plain text",
+                                        toastMessage = "已复制纯文本",
+                                    )
+                                    copiedRecently = true
+                                },
+                            )
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (copiedRecently) "已复制" else "复制",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = if (copiedRecently) palette.accent else palette.foreground,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenSegment()
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        KcIcon(
+                            resId = R.drawable.ic_t3_select_text,
+                            contentDescription = "分段选择",
+                            tint = palette.mutedText,
+                            size = 15.dp,
+                        )
+                    }
+                    if (onQuoteText != null) {
+                        IconButton(
+                            onClick = {
+                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onQuoteText(copyableText)
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            KcIcon(
+                                resId = R.drawable.ic_t3_citation,
+                                contentDescription = "引用追问",
+                                tint = palette.mutedText,
+                                size = 15.dp,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = {
+                                    actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    copyPlainTextToClipboard(
+                                        context,
+                                        copyableText,
+                                        label = "Markdown",
+                                        toastMessage = "已复制 Markdown（长按复制纯文本）",
+                                    )
+                                    copiedRecently = true
+                                },
+                                onLongClick = {
+                                    actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    copyPlainTextToClipboard(
+                                        context,
+                                        MarkdownPlainText.convert(copyableText),
+                                        label = "Plain text",
+                                        toastMessage = "已复制纯文本",
+                                    )
+                                    copiedRecently = true
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimatedContent(
+                            targetState = copiedRecently,
+                            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                            label = "reply-copy-check",
+                        ) { copied ->
+                            if (copied) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "已复制",
+                                    tint = palette.success,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            } else {
                                 KcIcon(
-                                    resId = R.drawable.ic_t3_select_text,
-                                    contentDescription = "分段选择",
+                                    resId = R.drawable.ic_kc_copy,
+                                    contentDescription = "复制回复（长按复制纯文本）",
                                     tint = palette.mutedText,
                                     size = 15.dp,
                                 )
                             }
-                            if (onQuoteText != null) {
-                                IconButton(
-                                    onClick = {
-                                        actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onQuoteText(copyableText)
-                                    },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    KcIcon(
-                                        resId = R.drawable.ic_t3_citation,
-                                        contentDescription = "引用追问",
-                                        tint = palette.mutedText,
-                                        size = 15.dp,
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .combinedClickable(
-                                        onClick = {
-                                            actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            copyPlainTextToClipboard(context, copyableText, label = "Markdown", toastMessage = "已复制 Markdown（长按复制纯文本）")
-                                            copiedRecently = true
-                                        },
-                                        onLongClick = {
-                                            actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), label = "Plain text", toastMessage = "已复制纯文本")
-                                            copiedRecently = true
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AnimatedContent(
-                                    targetState = copiedRecently,
-                                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
-                                    label = "msg-copy-check",
-                                ) { copied ->
-                                    if (copied) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "已复制",
-                                            tint = palette.success,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    } else {
-                                        KcIcon(
-                                            resId = R.drawable.ic_kc_copy,
-                                            contentDescription = "复制回复（长按复制纯文本）",
-                                            tint = palette.mutedText,
-                                            size = 15.dp,
-                                        )
-                                    }
-                                }
-                            }
-                        }
                         }
                     }
                 }
             }
-            menuAnchor?.let { anchor ->
-                val codeBlocks = remember(copyableText) { extractAllCodeBlocks(copyableText) }
-                val insertTarget = onInsertToInput ?: onQuoteText
-                MessageQuickMenu(
-                    anchor = anchor,
-                    actions =
-                        listOf(
-                            QuickAction(Icons.Rounded.ContentCopy, "复制") {
-                                copyPlainTextToClipboard(context, copyableText, label = "Markdown", toastMessage = "已复制 Markdown")
-                            },
-                            QuickAction(Icons.Rounded.Forward, "转发") {
-                                if (insertTarget != null) {
-                                    insertTarget(copyableText)
-                                    Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制")
-                                }
-                            },
-                            QuickAction(Icons.Rounded.TextFields, "部分选中") {
-                                segmentText = copyableText
-                            },
-                            QuickAction(Icons.Rounded.Translate, "翻译") {
-                                val prompt = translationPrompt(copyableText)
-                                if (insertTarget != null) {
-                                    insertTarget(prompt)
-                                    Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    copyPlainTextToClipboard(context, prompt, toastMessage = "翻译指令已复制")
-                                }
-                            },
-                        ),
-                    moreActions =
-                        buildList {
-                            add(
-                                QuickAction(Icons.Rounded.Notes, "纯文本") {
-                                    copyPlainTextToClipboard(context, MarkdownPlainText.convert(copyableText), toastMessage = "纯文本已复制")
-                                },
-                            )
-                            if (codeBlocks.isNotEmpty()) {
-                                val codeLabel = if (codeBlocks.size == 1) "代码" else "全部代码(${codeBlocks.size})"
-                                add(
-                                    QuickAction(Icons.Rounded.DataObject, codeLabel) {
-                                        copyPlainTextToClipboard(context, joinExtractedCodeBlocks(codeBlocks), label = "Code", toastMessage = if (codeBlocks.size == 1) "代码已复制" else "已复制 ${codeBlocks.size} 段代码")
-                                    },
-                                )
-                            }
-                            add(
-                                QuickAction(Icons.Rounded.Share, "分享") {
-                                    sharePlainText(context, "Apsis 回复", MarkdownPlainText.convert(copyableText))
-                                },
-                            )
-                        },
-                    onDismiss = { menuAnchor = null },
-                )
-            }
-            segmentText?.let { raw ->
-                MessageSegmentSheet(
-                    rawMarkdown = raw,
-                    segments = MessageSegments.splitRich(raw),
-                    onDismiss = { segmentText = null },
-                    onCopyMarkdown = { picked ->
-                        copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
-                        segmentText = null
-                    },
-                    onCopyPlain = { picked ->
-                        copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
-                        segmentText = null
-                    },
-                    onQuote = (onDirectQuote ?: onQuoteText)?.let { cb ->
-                        { joined: String ->
-                            cb(joined)
-                            segmentText = null
-                        }
-                    },
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun AssistantReplyMenuAndSegmentOverlays(
+    menuAnchor: Offset?,
+    segmentText: String?,
+    copyableText: String,
+    includeQuoteQuickAction: Boolean,
+    onDismissMenu: () -> Unit,
+    onOpenSegment: (String) -> Unit,
+    onDismissSegment: () -> Unit,
+    onQuoteText: ((String) -> Unit)?,
+    onDirectQuote: ((String) -> Unit)?,
+    onInsertToInput: ((String) -> Unit)?,
+    onForkFromMessage: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    menuAnchor?.let { anchor ->
+        val replyPlain = MarkdownPlainText.convert(copyableText)
+        val codeBlocks = remember(copyableText) { extractAllCodeBlocks(copyableText) }
+        val insertTarget = onInsertToInput ?: onQuoteText
+        MessageQuickMenu(
+            anchor = anchor,
+            actions =
+                buildList {
+                    add(
+                        QuickAction(Icons.Rounded.ContentCopy, "复制") {
+                            copyPlainTextToClipboard(context, copyableText, label = "Markdown", toastMessage = "已复制 Markdown")
+                        },
+                    )
+                    add(
+                        QuickAction(Icons.Rounded.Forward, "转发") {
+                            if (insertTarget != null) {
+                                insertTarget(copyableText)
+                                Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
+                            } else {
+                                copyPlainTextToClipboard(context, copyableText, toastMessage = "已复制")
+                            }
+                        },
+                    )
+                    add(
+                        QuickAction(Icons.Rounded.TextFields, "部分选中") {
+                            onOpenSegment(copyableText)
+                        },
+                    )
+                    if (includeQuoteQuickAction && onQuoteText != null) {
+                        add(
+                            QuickAction(Icons.Rounded.FormatQuote, "引用") {
+                                onQuoteText(copyableText)
+                            },
+                        )
+                    }
+                    add(
+                        QuickAction(Icons.Rounded.Translate, "翻译") {
+                            val prompt = translationPrompt(copyableText)
+                            if (insertTarget != null) {
+                                insertTarget(prompt)
+                                Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
+                            } else {
+                                copyPlainTextToClipboard(context, prompt, toastMessage = "翻译指令已复制")
+                            }
+                        },
+                    )
+                },
+            moreActions =
+                buildList {
+                    add(
+                        QuickAction(Icons.Rounded.Notes, "纯文本") {
+                            copyPlainTextToClipboard(context, replyPlain, toastMessage = "纯文本已复制")
+                        },
+                    )
+                    if (codeBlocks.isNotEmpty()) {
+                        val codeLabel = if (codeBlocks.size == 1) "代码" else "全部代码(${codeBlocks.size})"
+                        add(
+                            QuickAction(Icons.Rounded.DataObject, codeLabel) {
+                                copyPlainTextToClipboard(
+                                    context,
+                                    joinExtractedCodeBlocks(codeBlocks),
+                                    label = "Code",
+                                    toastMessage = if (codeBlocks.size == 1) "代码已复制" else "已复制 ${codeBlocks.size} 段代码",
+                                )
+                            },
+                        )
+                    }
+                    add(
+                        QuickAction(Icons.Rounded.Share, "分享") {
+                            sharePlainText(context, "Apsis 回复", replyPlain)
+                        },
+                    )
+                    if (onForkFromMessage != null) {
+                        add(
+                            QuickAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉") {
+                                onForkFromMessage()
+                            },
+                        )
+                    }
+                },
+            onDismiss = onDismissMenu,
+        )
+    }
+    segmentText?.let { raw ->
+        MessageSegmentSheet(
+            rawMarkdown = raw,
+            segments = MessageSegments.splitRich(raw),
+            onDismiss = onDismissSegment,
+            onCopyMarkdown = { picked ->
+                copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
+                onDismissSegment()
+            },
+            onCopyPlain = { picked ->
+                copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
+                onDismissSegment()
+            },
+            onQuote = (onDirectQuote ?: onQuoteText)?.let { cb ->
+                { joined: String ->
+                    cb(joined)
+                    onDismissSegment()
+                }
+            },
+        )
     }
 }
 
@@ -1134,6 +1317,9 @@ internal fun AssistantTurnItem(
 
     var menuAnchor by remember(turn.id) { mutableStateOf<Offset?>(null) }
     var segmentText by remember(turn.id) { mutableStateOf<String?>(null) }
+    val copyableAnswerText = remember(turn.finalAnswerText) {
+        NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
+    }
 
     val displayAnswerText =
         if (turn.isStreamingText) {
@@ -1308,372 +1494,35 @@ internal fun AssistantTurnItem(
 
         // 回合唯一聚合底栏：只在整轮完成后展示一次，避免每步重复统计与复制按钮
         if (!turn.isStreaming && (turn.aggregatedUsage != null || turn.finalAnswerText.isNotBlank())) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                turn.aggregatedUsage?.let { u ->
-                    val animInput by animateIntAsState(
-                        u.latestInputTokens,
-                        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
-                        label = "turn-usage-input",
-                    )
-                    val animCached by animateIntAsState(
-                        u.latestCachedTokens,
-                        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
-                        label = "turn-usage-cached",
-                    )
-                    val animOutput by animateIntAsState(
-                        u.totalOutputTokens,
-                        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
-                        label = "turn-usage-output",
-                    )
-                    val denom = u.latestInputTokens + u.latestCachedTokens
-                    val hitRate = if (denom > 0) (animCached * 100.0 / denom) else 0.0
-                    val outputLabel = if (u.stepCountWithUsage > 1) "累计输出" else "输出"
-                    val isBentoTurnStats = LocalActiveThemePack.current?.let { p ->
-                        p.layoutDsl?.chat?.aiBlock?.footerStyle == dev.keycode.app.ui.theme.DslAiFooterStyle.HARDWARE_CHIPS ||
-                            (p.layoutDsl == null && p.layoutTokens.useBentoStudio)
-                    } == true
-                    Text(
-                        text =
-                            String.format(
-                                Locale.US,
-                                "输入 %s · 缓存 %s (%.0f%%) · %s %s",
-                                fmtTokenNum(animInput),
-                                fmtTokenNum(animCached),
-                                hitRate,
-                                outputLabel,
-                                fmtTokenNum(animOutput),
-                            ),
-                        style = if (isBentoTurnStats) {
-                            MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = dev.keycode.app.ui.theme.LocalCodeFontFamily.current,
-                                fontSize = 10.5.sp,
-                            )
-                        } else {
-                            MaterialTheme.typography.labelSmall
-                        },
-                        color = palette.mutedText,
-                    )
-                } ?: Spacer(Modifier.width(1.dp))
-
-                if (turn.finalAnswerText.isNotBlank()) {
-                    val isBentoTurnActions = LocalActiveThemePack.current?.let { p ->
-                        p.layoutDsl?.chat?.aiBlock?.footerStyle == dev.keycode.app.ui.theme.DslAiFooterStyle.HARDWARE_CHIPS ||
-                            (p.layoutDsl == null && p.layoutTokens.useBentoStudio)
-                    } == true
-                    val actionHaptic = LocalHapticFeedback.current
-                    var copiedRecently by remember(turn.id, turn.finalAnswerText) { mutableStateOf(false) }
-                    LaunchedEffect(copiedRecently) {
-                        if (copiedRecently) {
-                            delay(1600L)
-                            copiedRecently = false
-                        }
-                    }
-                    if (isBentoTurnActions) {
-                        val chipShape = RoundedCornerShape(7.dp)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .height(24.dp)
-                                    .clip(chipShape)
-                                    .background(palette.cardAlt)
-                                    .border(1.dp, palette.border, chipShape)
-                                    .clickable {
-                                        actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        segmentText = NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
-                                    }
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "选段",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = palette.foreground,
-                                    maxLines = 1,
-                                )
-                            }
-                            if (onQuoteText != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .height(24.dp)
-                                        .clip(chipShape)
-                                        .background(palette.cardAlt)
-                                        .border(1.dp, palette.border, chipShape)
-                                        .clickable {
-                                            actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onQuoteText(turn.finalAnswerText)
-                                        }
-                                        .padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "引用",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = palette.foreground,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .height(24.dp)
-                                    .clip(chipShape)
-                                    .background(if (copiedRecently) palette.accentSoft else palette.cardAlt)
-                                    .border(
-                                        1.dp,
-                                        if (copiedRecently) palette.accent.copy(alpha = 0.55f) else palette.border,
-                                        chipShape,
-                                    )
-                                    .combinedClickable(
-                                        onClick = {
-                                            actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            copyPlainTextToClipboard(
-                                                context,
-                                                NextStepExtractor.stripNextStepComments(turn.finalAnswerText),
-                                                label = "Markdown",
-                                                toastMessage = "已复制 Markdown（长按复制纯文本）",
-                                            )
-                                            copiedRecently = true
-                                        },
-                                        onLongClick = {
-                                            actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            copyPlainTextToClipboard(
-                                                context,
-                                                MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)),
-                                                label = "Plain text",
-                                                toastMessage = "已复制纯文本",
-                                            )
-                                            copiedRecently = true
-                                        },
-                                    )
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (copiedRecently) "已复制" else "复制",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = if (copiedRecently) palette.accent else palette.foreground,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                segmentText = NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
-                            },
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            KcIcon(
-                                resId = R.drawable.ic_t3_select_text,
-                                contentDescription = "分段选择",
-                                tint = palette.mutedText,
-                                size = 15.dp,
-                            )
-                        }
-                        if (onQuoteText != null) {
-                            IconButton(
-                                onClick = {
-                                    actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onQuoteText(turn.finalAnswerText)
-                                },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                KcIcon(
-                                    resId = R.drawable.ic_t3_citation,
-                                    contentDescription = "引用追问",
-                                    tint = palette.mutedText,
-                                    size = 15.dp,
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .combinedClickable(
-                                    onClick = {
-                                        actionHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        copyPlainTextToClipboard(
-                                            context,
-                                            NextStepExtractor.stripNextStepComments(turn.finalAnswerText),
-                                            label = "Markdown",
-                                            toastMessage = "已复制 Markdown（长按复制纯文本）",
-                                        )
-                                        copiedRecently = true
-                                    },
-                                    onLongClick = {
-                                        actionHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        copyPlainTextToClipboard(
-                                            context,
-                                            MarkdownPlainText.convert(NextStepExtractor.stripNextStepComments(turn.finalAnswerText)),
-                                            label = "Plain text",
-                                            toastMessage = "已复制纯文本",
-                                        )
-                                        copiedRecently = true
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AnimatedContent(
-                                targetState = copiedRecently,
-                                transitionSpec = {
-                                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
-                                },
-                                label = "turn-copy-check",
-                            ) { copied ->
-                                if (copied) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "已复制",
-                                        tint = palette.success,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                } else {
-                                    KcIcon(
-                                        resId = R.drawable.ic_kc_copy,
-                                        contentDescription = "复制回复（长按复制纯文本）",
-                                        tint = palette.mutedText,
-                                        size = 15.dp,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    }
-                }
-            }
+            AssistantReplyFooterRow(
+                itemKey = turn.id,
+                copyableText = copyableAnswerText,
+                inputTokens = turn.aggregatedUsage?.latestInputTokens,
+                cachedTokens = turn.aggregatedUsage?.latestCachedTokens,
+                outputTokens = turn.aggregatedUsage?.totalOutputTokens,
+                outputLabel = if ((turn.aggregatedUsage?.stepCountWithUsage ?: 0) > 1) "累计输出" else "输出",
+                usageAnimDurationMs = 520,
+                onOpenSegment = { segmentText = copyableAnswerText },
+                onQuoteText = onQuoteText,
+            )
         }
     }
 
-    menuAnchor?.let { anchor ->
-        val cleanMarkdown = NextStepExtractor.stripNextStepComments(turn.finalAnswerText)
-        val replyPlain = MarkdownPlainText.convert(cleanMarkdown)
-        val codeBlocks = remember(cleanMarkdown) { extractAllCodeBlocks(cleanMarkdown) }
-        val insertTarget = onInsertToInput ?: onQuoteText
-        MessageQuickMenu(
-            anchor = anchor,
-            actions =
-                buildList {
-                    add(
-                        QuickAction(Icons.Rounded.ContentCopy, "复制") {
-                            copyPlainTextToClipboard(context, cleanMarkdown, label = "Markdown", toastMessage = "已复制 Markdown")
-                        },
-                    )
-                    add(
-                        QuickAction(Icons.Rounded.Forward, "转发") {
-                            if (insertTarget != null) {
-                                insertTarget(cleanMarkdown)
-                                Toast.makeText(context, "已放入输入框", Toast.LENGTH_SHORT).show()
-                            } else {
-                                copyPlainTextToClipboard(context, cleanMarkdown, toastMessage = "已复制")
-                            }
-                        },
-                    )
-                    add(
-                        QuickAction(Icons.Rounded.TextFields, "部分选中") {
-                            segmentText = cleanMarkdown
-                        },
-                    )
-                    if (onQuoteText != null) {
-                        add(
-                            QuickAction(Icons.Rounded.FormatQuote, "引用") {
-                                onQuoteText(cleanMarkdown)
-                            },
-                        )
-                    }
-                    add(
-                        QuickAction(Icons.Rounded.Translate, "翻译") {
-                            val prompt = translationPrompt(cleanMarkdown)
-                            if (insertTarget != null) {
-                                insertTarget(prompt)
-                                Toast.makeText(context, "翻译指令已放入输入框", Toast.LENGTH_SHORT).show()
-                            } else {
-                                copyPlainTextToClipboard(context, prompt, toastMessage = "翻译指令已复制")
-                            }
-                        },
-                    )
-                },
-            moreActions =
-                buildList {
-                    add(
-                        QuickAction(Icons.Rounded.Notes, "纯文本") {
-                            copyPlainTextToClipboard(context, replyPlain, toastMessage = "纯文本已复制")
-                        },
-                    )
-                    if (codeBlocks.isNotEmpty()) {
-                        val codeLabel = if (codeBlocks.size == 1) "代码" else "全部代码(${codeBlocks.size})"
-                        add(
-                            QuickAction(Icons.Rounded.DataObject, codeLabel) {
-                                copyPlainTextToClipboard(
-                                    context,
-                                    joinExtractedCodeBlocks(codeBlocks),
-                                    label = "Code",
-                                    toastMessage = if (codeBlocks.size == 1) "代码已复制" else "已复制 ${codeBlocks.size} 段代码",
-                                )
-                            },
-                        )
-                    }
-                    add(
-                        QuickAction(Icons.Rounded.Share, "分享") {
-                            sharePlainText(context, "Apsis 回复", replyPlain)
-                        },
-                    )
-                    if (onForkFromMessage != null) {
-                        add(
-                            QuickAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉") {
-                                onForkFromMessage(turn.finalAnswerMessageId, turn.finalAnswerText.trim().take(80))
-                            },
-                        )
-                    }
-                },
-            onDismiss = { menuAnchor = null },
-        )
-    }
-    segmentText?.let { raw ->
-        MessageSegmentSheet(
-            rawMarkdown = raw,
-            segments = MessageSegments.splitRich(raw),
-            onDismiss = { segmentText = null },
-            onCopyMarkdown = { picked ->
-                copyPlainTextToClipboard(context, MessageSegments.joinMarkdown(picked), toastMessage = "已复制 ${picked.size} 段 Markdown")
-                segmentText = null
-            },
-            onCopyPlain = { picked ->
-                copyPlainTextToClipboard(context, MessageSegments.joinPlainText(picked), toastMessage = "纯文本已复制")
-                segmentText = null
-            },
-            onQuote = onQuoteText?.let { cb ->
-                { joined: String ->
-                    cb(joined)
-                    segmentText = null
-                }
-            },
-        )
-    }
+    AssistantReplyMenuAndSegmentOverlays(
+        menuAnchor = menuAnchor,
+        segmentText = segmentText,
+        copyableText = copyableAnswerText,
+        includeQuoteQuickAction = true,
+        onDismissMenu = { menuAnchor = null },
+        onOpenSegment = { segmentText = it },
+        onDismissSegment = { segmentText = null },
+        onQuoteText = onQuoteText,
+        onDirectQuote = onDirectQuote,
+        onInsertToInput = onInsertToInput,
+        onForkFromMessage = onForkFromMessage?.let { cb ->
+            { cb(turn.finalAnswerMessageId, turn.finalAnswerText.trim().take(80)) }
+        },
+    )
 }
 
 

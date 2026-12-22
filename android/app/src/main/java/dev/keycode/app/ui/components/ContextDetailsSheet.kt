@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -42,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.keycode.app.R
+import dev.keycode.app.data.ContextBreakdownCategory
 import dev.keycode.app.data.ContextStats
 import dev.keycode.app.ui.theme.KeyCodePalette
 import dev.keycode.app.ui.theme.LocalCodeFontFamily
@@ -245,12 +246,7 @@ fun ContextDetailsSheet(
     onClear: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     val palette = LocalKeyCodePalette.current
-    val mono = LocalCodeFontFamily.current
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(stats.lastRequestAt) {
@@ -329,574 +325,724 @@ fun ContextDetailsSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // ── Header + Status Badge ───────────────────────────────────────
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = if (hasCacheMetrics || cacheWarmth != null) "上下文与缓存" else "上下文窗口",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = palette.foreground,
-                    )
-                    val sourceLabel = formatWindowSourceLabel(stats.contextWindowSource)
-                    val subtitle = buildString {
-                        append(modelLabel.ifBlank { "当前会话模型" })
-                        if (sourceLabel.isNotEmpty()) append(" · $sourceLabel")
-                    }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                        color = palette.secondaryText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                ContextStatusBadge(
-                    text = healthText,
-                    bg = healthBg,
-                    fg = healthFg,
-                )
-            }
+            ContextDetailsSheetHeader(
+                hasCacheOrWarmth = hasCacheMetrics || cacheWarmth != null,
+                modelLabel = modelLabel,
+                windowSource = stats.contextWindowSource,
+                healthText = healthText,
+                healthBg = healthBg,
+                healthFg = healthFg,
+            )
 
             // ── Zone 1 · Hero Context Gauge Panel ──
-            val heroModifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(palette.card)
-                    .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
-                    .padding(14.dp)
-            val heroLabelColor = palette.mutedText
-            val heroSecondaryColor = palette.secondaryText
-            val heroPrimaryTextColor = palette.foreground
+            ContextHeroGaugeCard(
+                stats = stats,
+                safeWindow = safeWindow,
+                windowKnown = windowKnown,
+                safeUsed = safeUsed,
+                remainingTokens = remainingTokens,
+                safePercent = safePercent,
+                isCompacting = isCompacting,
+                canCompact = canCompact,
+                heroPctColor = heroPctColor,
+                breakdownItems = breakdownItems,
+                breakdownTotal = breakdownTotal,
+                breakdownExpanded = breakdownExpanded,
+                onToggleBreakdown = { breakdownExpanded = !breakdownExpanded },
+                gaugeAnimProgressState = gaugeAnimProgressState,
+                chevronRotationState = chevronRotationState,
+            )
 
-            Column(
-                modifier = heroModifier,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "上下文已用",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = heroLabelColor,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = when {
-                                    !windowKnown -> fmtTokens(safeUsed)
-                                    safeUsed > 0 && safePercent < 0.1 -> "<0.1%"
-                                    else -> String.format(Locale.US, "%.1f%%", safePercent)
-                                },
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = mono,
-                                ),
-                                color = heroPctColor,
-                            )
-                            Text(
-                                text = if (windowKnown) "${fmtTokens(safeUsed)} / ${fmtTokens(safeWindow)}" else "上限未知",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono),
-                                color = heroSecondaryColor,
-                                modifier = Modifier.padding(bottom = 3.dp),
-                            )
-                        }
-                    }
-
-                    if (windowKnown) {
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "剩余可用",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = heroLabelColor,
-                            )
-                            Text(
-                                text = fmtTokens(remainingTokens),
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = mono,
-                                ),
-                                color = palette.success,
-                            )
-                        }
-                    }
-                }
-
-                // Multi-segment telemetry bar
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    val trackColor = palette.separator.copy(alpha = 0.55f)
-                    val thresholdColor = palette.warning.copy(alpha = 0.90f)
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(9.dp),
-                    ) {
-                        val animFillRatio = ((safePercent / 100.0).toFloat().coerceIn(0f, 1f)) * gaugeAnimProgressState.value
-                        val radius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
-                        drawRoundRect(
-                            color = trackColor,
-                            topLeft = Offset.Zero,
-                            size = size,
-                            cornerRadius = radius,
-                        )
-                        if (windowKnown && safeUsed > 0 && animFillRatio > 0f) {
-                            val totalFillW = (size.width * animFillRatio).coerceAtLeast(6.dp.toPx()).coerceAtMost(size.width)
-                            if (breakdownItems.isNotEmpty()) {
-                                var cursorX = 0f
-                                val gap = 1.5.dp.toPx()
-                                breakdownItems.forEachIndexed { index, item ->
-                                    val segFrac = item.tokens.toFloat() / breakdownTotal.toFloat()
-                                    val segW = (totalFillW * segFrac).coerceAtLeast(3.dp.toPx())
-                                    val drawW = (segW - if (index < breakdownItems.lastIndex) gap else 0f)
-                                        .coerceAtLeast(2.dp.toPx())
-                                        .coerceAtMost((size.width - cursorX).coerceAtLeast(0f))
-                                    if (drawW > 0f) {
-                                        drawRoundRect(
-                                            color = breakdownCategoryColor(item.id, palette),
-                                            topLeft = Offset(cursorX, 0f),
-                                            size = Size(drawW, size.height),
-                                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                        )
-                                        cursorX += drawW + gap
-                                    }
-                                }
-                            } else {
-                                drawRoundRect(
-                                    color = heroPctColor,
-                                    topLeft = Offset.Zero,
-                                    size = Size(totalFillW, size.height),
-                                    cornerRadius = radius,
-                                )
-                            }
-                        }
-                        if (canCompact && windowKnown) {
-                            val markerX = size.width * 0.85f
-                            drawLine(
-                                color = thresholdColor,
-                                start = Offset(markerX, 0f),
-                                end = Offset(markerX, size.height),
-                                strokeWidth = 1.75.dp.toPx(),
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        val leftCaption = when {
-                            isCompacting -> "正在压缩上下文…"
-                            stats.breakdownSource == "measured" -> "实测窗口构成"
-                            stats.breakdownSource == "estimated" -> "按消息与工具输出估算"
-                            windowKnown -> "已用 ${fmtTokens(safeUsed)} · 剩 ${fmtTokens(remainingTokens)}"
-                            else -> "已用 ${fmtTokens(safeUsed)} tokens"
-                        }
-                        Text(
-                            text = leftCaption,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = heroSecondaryColor,
-                        )
-                        Text(
-                            text = when {
-                                !windowKnown -> "窗口上限未上报"
-                                canCompact -> "自动压缩线 85%"
-                                else -> "上限 ${fmtTokens(safeWindow)}"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                            color = heroLabelColor,
-                        )
-                    }
-
-                    val compactionHintText = when {
-                        isCompacting -> "正在自动压缩早期历史并保留近期脉络…"
-                        canCompact && windowKnown -> {
-                            val thresholdTokens = (safeWindow * 0.85).toInt()
-                            "约在 85%（${fmtTokens(thresholdTokens)}）自动压缩早期上下文"
-                        }
-                        !canCompact && windowKnown && safePercent >= 80.0 ->
-                            "上下文已接近上限，可随时开启新会话"
-                        else -> null
-                    }
-                    if (compactionHintText != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            KcIcon(
-                                resId = R.drawable.ic_t3_compact,
-                                size = 12.5.dp,
-                                tint = palette.mutedText.copy(alpha = 0.82f),
-                            )
-                            Text(
-                                text = compactionHintText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = palette.mutedText,
-                            )
-                        }
-                    }
-                }
-
-                // Collapsible Breakdown List with rotating chevron + inline proportional indicator
-                if (breakdownItems.isNotEmpty()) {
-                    HorizontalDivider(
-                        color = palette.separator.copy(alpha = 0.5f),
-                        thickness = 0.75.dp,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                breakdownExpanded = !breakdownExpanded
-                            }
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "构成明细 · ${breakdownItems.size} 项",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = heroSecondaryColor,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = heroLabelColor,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .graphicsLayer { rotationZ = chevronRotationState.value },
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = breakdownExpanded,
-                        enter = expandVertically(MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
-                        exit = shrinkVertically(MotionTokens.ExpandSpring) + fadeOut(MotionTokens.FadeTween),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            breakdownItems.forEach { item ->
-                                val itemColor = breakdownCategoryColor(item.id, palette)
-                                val pctOfWindow = if (windowKnown) (item.tokens.toDouble() / safeWindow) * 100.0 else 0.0
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(itemColor),
-                                        )
-                                        Text(
-                                            text = item.label,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = heroPrimaryTextColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = fmtTokens(item.tokens),
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontFamily = mono,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = heroPrimaryTextColor,
-                                        )
-                                        if (windowKnown) {
-                                            Text(
-                                                text = if (pctOfWindow > 0.0 && pctOfWindow < 0.1) "<0.1%" else String.format(Locale.US, "%.1f%%", pctOfWindow),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                                                color = heroLabelColor,
-                                                textAlign = TextAlign.End,
-                                                modifier = Modifier.widthIn(min = 42.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ── Zone 2A · Compact Prompt Cache Warmth Card (Left Accent Strip) ──
+            // ── Zone 2A · Compact Prompt Cache Warmth Card ──
             if (cacheWarmth != null) {
-                val warmthAccent = if (cacheWarmth.isWarm) palette.success else palette.warning
-                val cacheCardMod =
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.card)
-                        .border(0.75.dp, warmthAccent.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-                // 克制细线缓存状态卡（去掉厚重侧边彩条，与上方灰字自动压缩提示和谐统一）
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.card)
-                        .border(0.75.dp, palette.separator.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(warmthAccent.copy(alpha = 0.85f)),
-                                )
-                                Text(
-                                    text = cacheWarmth.headline,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = palette.foreground.copy(alpha = 0.88f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = fmtTokens(cacheWarmth.cachedTokens),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = mono,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = palette.mutedText,
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = cacheWarmth.pillText,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = mono,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = warmthAccent.copy(alpha = 0.90f),
-                            )
-                        }
-
-                        // Slim decay bar
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp),
-                        ) {
-                            val frac = (cacheWarmth.progressFraction * gaugeAnimProgressState.value).coerceIn(0f, 1f)
-                            val r = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-                            drawRoundRect(color = palette.chrome, size = size, cornerRadius = r)
-                            if (frac > 0f) {
-                                drawRoundRect(
-                                    color = warmthAccent.copy(alpha = 0.82f),
-                                    size = Size(size.width * frac, size.height),
-                                    cornerRadius = r,
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = cacheWarmth.detail,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                ContextCacheWarmthCard(
+                    cacheWarmth = cacheWarmth,
+                    gaugeAnimProgressState = gaugeAnimProgressState,
+                )
             }
 
             // ── Zone 2B · Unified Telemetry & Cumulative Token Instrument Card ──
             if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics || hasTokenSummary) {
-                val deckMod =
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.card)
-                        .border(0.75.dp, palette.border, RoundedCornerShape(16.dp))
-                val dividerColor = palette.separator.copy(alpha = 0.55f)
-
-                Column(modifier = deckMod) {
-                    if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .drawWithContent {
-                                    drawContent()
-                                    val strokeW = 0.75.dp.toPx()
-                                    val padY = 13.dp.toPx()
-                                    val h = (size.height - padY * 2f).coerceAtLeast(0f)
-                                    val x1 = size.width / 3f
-                                    val x2 = size.width * 2f / 3f
-                                    drawRect(dividerColor, Offset(x1, padY), Size(strokeW, h))
-                                    drawRect(dividerColor, Offset(x2, padY), Size(strokeW, h))
-                                }
-                                .padding(vertical = 11.dp),
-                        ) {
-                            TelemetryCell(
-                                label = "本轮缓存命中",
-                                value = if (hasCacheMetrics) String.format(Locale.US, "%.1f%%", stats.turnCacheHitRate.coerceIn(0.0, 100.0)) else "—",
-                                sub = if (hasCacheMetrics) String.format(Locale.US, "累计 %.1f%%", stats.cumulativeCacheHitRate.coerceIn(0.0, 100.0)) else "暂无缓存",
-                                valueColor = if (hasCacheMetrics) palette.success else palette.mutedText,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TelemetryCell(
-                                label = "输出速率",
-                                value = stats.lastTurnSpeedTps?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.0f t/s", it) } ?: "—",
-                                sub = if ((stats.lastTurnSpeedTps ?: 0.0) > 0.0) "流式实测" else "等待回复",
-                                valueColor = palette.foreground,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (hasCostMetrics) {
-                                TelemetryCell(
-                                    label = "累计费用",
-                                    value = String.format(Locale.US, "$%.3f", stats.totalCostUsd),
-                                    sub = "按量估算",
-                                    valueColor = palette.warning,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            } else {
-                                TelemetryCell(
-                                    label = "首字延迟",
-                                    value = stats.lastTurnTtftMs?.takeIf { it > 0L }?.let { ms ->
-                                        if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
-                                    } ?: "—",
-                                    sub = "TTFT",
-                                    valueColor = palette.foreground,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-
-                    if ((hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) && hasTokenSummary) {
-                        HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
-                    }
-
-                    if (hasTokenSummary) {
-                        val totalResponse = (stats.totalOutputTokens - stats.totalThinkingTokens).coerceAtLeast(0)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(palette.cardAlt)
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                        ) {
-                            MiniStat("新输入", fmtTokens(stats.totalInputTokens), BreakdownCyan)
-                            MiniStat("缓存读", fmtTokens(stats.totalCachedTokens), palette.success)
-                            MiniStat("思考", fmtTokens(stats.totalThinkingTokens), BreakdownViolet)
-                            MiniStat("正文", fmtTokens(totalResponse), palette.foreground)
-                        }
-                    }
-                }
+                ContextTelemetryInstrumentCard(
+                    stats = stats,
+                    hasCacheMetrics = hasCacheMetrics,
+                    hasSpeedOrTtft = hasSpeedOrTtft,
+                    hasCostMetrics = hasCostMetrics,
+                    hasTokenSummary = hasTokenSummary,
+                )
             }
 
             // ── Zone 3 · Dual-Mode Tactile Action Footer ────────────────────
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (canCompact) {
-                    ContextActionButton(
-                        label = if (isCompacting) "压缩中…" else "压缩",
-                        iconRes = R.drawable.ic_t3_compact,
-                        enabled = !isBusy && !isCompacting,
-                        bg = palette.accent,
-                        fg = palette.onAccent,
-                        borderColor = palette.accent,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onCompact()
-                            onDismiss()
+            ContextDetailsActionFooter(
+                stats = stats,
+                modelLabel = modelLabel,
+                safeWindow = safeWindow,
+                windowKnown = windowKnown,
+                safeUsed = safeUsed,
+                safePercent = safePercent,
+                hasCacheMetrics = hasCacheMetrics,
+                hasSpeedOrTtft = hasSpeedOrTtft,
+                hasCostMetrics = hasCostMetrics,
+                isCompacting = isCompacting,
+                isBusy = isBusy,
+                canCompact = canCompact,
+                onCompact = onCompact,
+                onClear = onClear,
+                onDismiss = onDismiss,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContextDetailsSheetHeader(
+    hasCacheOrWarmth: Boolean,
+    modelLabel: String,
+    windowSource: String?,
+    healthText: String,
+    healthBg: Color,
+    healthFg: Color,
+) {
+    val palette = LocalKeyCodePalette.current
+    val mono = LocalCodeFontFamily.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = if (hasCacheOrWarmth) "上下文与缓存" else "上下文窗口",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = palette.foreground,
+            )
+            val sourceLabel = formatWindowSourceLabel(windowSource)
+            val subtitle = buildString {
+                append(modelLabel.ifBlank { "当前会话模型" })
+                if (sourceLabel.isNotEmpty()) append(" · $sourceLabel")
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                color = palette.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        ContextStatusBadge(
+            text = healthText,
+            bg = healthBg,
+            fg = healthFg,
+        )
+    }
+}
+
+@Composable
+private fun ContextHeroGaugeCard(
+    stats: ContextStats,
+    safeWindow: Int,
+    windowKnown: Boolean,
+    safeUsed: Int,
+    remainingTokens: Int,
+    safePercent: Double,
+    isCompacting: Boolean,
+    canCompact: Boolean,
+    heroPctColor: Color,
+    breakdownItems: List<ContextBreakdownCategory>,
+    breakdownTotal: Int,
+    breakdownExpanded: Boolean,
+    onToggleBreakdown: () -> Unit,
+    gaugeAnimProgressState: State<Float>,
+    chevronRotationState: State<Float>,
+) {
+    val palette = LocalKeyCodePalette.current
+    val mono = LocalCodeFontFamily.current
+    val heroModifier =
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.card)
+            .border(0.75.dp, palette.border, RoundedCornerShape(18.dp))
+            .padding(14.dp)
+    val heroLabelColor = palette.mutedText
+    val heroSecondaryColor = palette.secondaryText
+
+    Column(
+        modifier = heroModifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "上下文已用",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = heroLabelColor,
+                )
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = when {
+                            !windowKnown -> fmtTokens(safeUsed)
+                            safeUsed > 0 && safePercent < 0.1 -> "<0.1%"
+                            else -> String.format(Locale.US, "%.1f%%", safePercent)
                         },
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = mono,
+                        ),
+                        color = heroPctColor,
+                    )
+                    Text(
+                        text = if (windowKnown) "${fmtTokens(safeUsed)} / ${fmtTokens(safeWindow)}" else "上限未知",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono),
+                        color = heroSecondaryColor,
+                        modifier = Modifier.padding(bottom = 3.dp),
                     )
                 }
+            }
 
-                ContextActionButton(
-                    label = "复制",
-                    iconRes = R.drawable.ic_kc_copy,
-                    enabled = true,
-                    bg = palette.card,
-                    fg = palette.foreground,
-                    borderColor = palette.border,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val summary = buildString {
-                            appendLine("模型: $modelLabel")
-                            if (windowKnown) {
-                                appendLine(
-                                    "上下文: ${fmtTokens(safeUsed)} / ${fmtTokens(safeWindow)} (${String.format(Locale.US, "%.1f%%", safePercent)})",
+            if (windowKnown) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "剩余可用",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = heroLabelColor,
+                    )
+                    Text(
+                        text = fmtTokens(remainingTokens),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = mono,
+                        ),
+                        color = palette.success,
+                    )
+                }
+            }
+        }
+
+        // Multi-segment telemetry bar
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            val trackColor = palette.separator.copy(alpha = 0.55f)
+            val thresholdColor = palette.warning.copy(alpha = 0.90f)
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(9.dp),
+            ) {
+                val animFillRatio = ((safePercent / 100.0).toFloat().coerceIn(0f, 1f)) * gaugeAnimProgressState.value
+                val radius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
+                drawRoundRect(
+                    color = trackColor,
+                    topLeft = Offset.Zero,
+                    size = size,
+                    cornerRadius = radius,
+                )
+                if (windowKnown && safeUsed > 0 && animFillRatio > 0f) {
+                    val totalFillW = (size.width * animFillRatio).coerceAtLeast(6.dp.toPx()).coerceAtMost(size.width)
+                    if (breakdownItems.isNotEmpty()) {
+                        var cursorX = 0f
+                        val gap = 1.5.dp.toPx()
+                        breakdownItems.forEachIndexed { index, item ->
+                            val segFrac = item.tokens.toFloat() / breakdownTotal.toFloat()
+                            val segW = (totalFillW * segFrac).coerceAtLeast(3.dp.toPx())
+                            val drawW = (segW - if (index < breakdownItems.lastIndex) gap else 0f)
+                                .coerceAtLeast(2.dp.toPx())
+                                .coerceAtMost((size.width - cursorX).coerceAtLeast(0f))
+                            if (drawW > 0f) {
+                                drawRoundRect(
+                                    color = breakdownCategoryColor(item.id, palette),
+                                    topLeft = Offset(cursorX, 0f),
+                                    size = Size(drawW, size.height),
+                                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
                                 )
-                            } else {
-                                appendLine("上下文: ${fmtTokens(safeUsed)} tokens (容量未知)")
-                            }
-                            if (hasCacheMetrics) {
-                                appendLine(
-                                    "缓存命中率: 本轮 ${String.format(Locale.US, "%.1f%%", stats.turnCacheHitRate)} · 累计 ${String.format(Locale.US, "%.1f%%", stats.cumulativeCacheHitRate)}",
-                                )
-                            }
-                            if (hasSpeedOrTtft) {
-                                appendLine(
-                                    "性能: 速率 ${stats.lastTurnSpeedTps?.let { String.format(Locale.US, "%.1f tok/s", it) } ?: "—"} · 首字 ${stats.lastTurnTtftMs?.let { "${it}ms" } ?: "—"}",
-                                )
-                            }
-                            appendLine(
-                                "累计: 新输入 ${fmtTokens(stats.totalInputTokens)} | 缓存读 ${fmtTokens(stats.totalCachedTokens)} | 思考 ${fmtTokens(stats.totalThinkingTokens)} | 输出 ${fmtTokens(stats.totalOutputTokens)}",
-                            )
-                            if (hasCostMetrics) {
-                                appendLine("估算费用: ${String.format(Locale.US, "$%.4f", stats.totalCostUsd)}")
+                                cursorX += drawW + gap
                             }
                         }
-                        clipboard.setText(AnnotatedString(summary))
-                        Toast.makeText(context, "上下文统计已复制", Toast.LENGTH_SHORT).show()
-                    },
-                )
+                    } else {
+                        drawRoundRect(
+                            color = heroPctColor,
+                            topLeft = Offset.Zero,
+                            size = Size(totalFillW, size.height),
+                            cornerRadius = radius,
+                        )
+                    }
+                }
+                if (canCompact && windowKnown) {
+                    val markerX = size.width * 0.85f
+                    drawLine(
+                        color = thresholdColor,
+                        start = Offset(markerX, 0f),
+                        end = Offset(markerX, size.height),
+                        strokeWidth = 1.75.dp.toPx(),
+                    )
+                }
+            }
 
-                ContextActionButton(
-                    label = "清空",
-                    icon = Icons.Rounded.DeleteSweep,
-                    enabled = !isBusy,
-                    bg = palette.danger.copy(alpha = 0.10f),
-                    fg = palette.danger,
-                    borderColor = palette.danger.copy(alpha = 0.35f),
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onClear()
-                        onDismiss()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val leftCaption = when {
+                    isCompacting -> "正在压缩上下文…"
+                    stats.breakdownSource == "measured" -> "实测窗口构成"
+                    stats.breakdownSource == "estimated" -> "按消息与工具输出估算"
+                    windowKnown -> "已用 ${fmtTokens(safeUsed)} · 剩 ${fmtTokens(remainingTokens)}"
+                    else -> "已用 ${fmtTokens(safeUsed)} tokens"
+                }
+                Text(
+                    text = leftCaption,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = heroSecondaryColor,
+                )
+                Text(
+                    text = when {
+                        !windowKnown -> "窗口上限未上报"
+                        canCompact -> "自动压缩线 85%"
+                        else -> "上限 ${fmtTokens(safeWindow)}"
                     },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                    color = heroLabelColor,
+                )
+            }
+
+            val compactionHintText = when {
+                isCompacting -> "正在自动压缩早期历史并保留近期脉络…"
+                canCompact && windowKnown -> {
+                    val thresholdTokens = (safeWindow * 0.85).toInt()
+                    "约在 85%（${fmtTokens(thresholdTokens)}）自动压缩早期上下文"
+                }
+                !canCompact && windowKnown && safePercent >= 80.0 ->
+                    "上下文已接近上限，可随时开启新会话"
+                else -> null
+            }
+            if (compactionHintText != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    KcIcon(
+                        resId = R.drawable.ic_t3_compact,
+                        size = 12.5.dp,
+                        tint = palette.mutedText.copy(alpha = 0.82f),
+                    )
+                    Text(
+                        text = compactionHintText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = palette.mutedText,
+                    )
+                }
+            }
+        }
+
+        if (breakdownItems.isNotEmpty()) {
+            ContextBreakdownSection(
+                breakdownItems = breakdownItems,
+                safeWindow = safeWindow,
+                windowKnown = windowKnown,
+                breakdownExpanded = breakdownExpanded,
+                chevronRotationState = chevronRotationState,
+                onToggleBreakdown = onToggleBreakdown,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContextBreakdownSection(
+    breakdownItems: List<ContextBreakdownCategory>,
+    safeWindow: Int,
+    windowKnown: Boolean,
+    breakdownExpanded: Boolean,
+    chevronRotationState: State<Float>,
+    onToggleBreakdown: () -> Unit,
+) {
+    val palette = LocalKeyCodePalette.current
+    val mono = LocalCodeFontFamily.current
+    val haptic = LocalHapticFeedback.current
+    val heroLabelColor = palette.mutedText
+    val heroSecondaryColor = palette.secondaryText
+    val heroPrimaryTextColor = palette.foreground
+    HorizontalDivider(
+        color = palette.separator.copy(alpha = 0.5f),
+        thickness = 0.75.dp,
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleBreakdown()
+            }
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "构成明细 · ${breakdownItems.size} 项",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = heroSecondaryColor,
+        )
+        Icon(
+            imageVector = Icons.Rounded.ExpandMore,
+            contentDescription = null,
+            tint = heroLabelColor,
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer { rotationZ = chevronRotationState.value },
+        )
+    }
+    AnimatedVisibility(
+        visible = breakdownExpanded,
+        enter = expandVertically(MotionTokens.ExpandSpring) + fadeIn(MotionTokens.FadeTween),
+        exit = shrinkVertically(MotionTokens.ExpandSpring) + fadeOut(MotionTokens.FadeTween),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            breakdownItems.forEach { item ->
+                val itemColor = breakdownCategoryColor(item.id, palette)
+                val pctOfWindow = if (windowKnown) (item.tokens.toDouble() / safeWindow) * 100.0 else 0.0
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(itemColor),
+                        )
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = heroPrimaryTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = fmtTokens(item.tokens),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = mono,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = heroPrimaryTextColor,
+                        )
+                        if (windowKnown) {
+                            Text(
+                                text = if (pctOfWindow > 0.0 && pctOfWindow < 0.1) "<0.1%" else String.format(Locale.US, "%.1f%%", pctOfWindow),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                color = heroLabelColor,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.widthIn(min = 42.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextCacheWarmthCard(
+    cacheWarmth: PromptCacheWarmth,
+    gaugeAnimProgressState: State<Float>,
+) {
+    val palette = LocalKeyCodePalette.current
+    val mono = LocalCodeFontFamily.current
+    val warmthAccent = if (cacheWarmth.isWarm) palette.success else palette.warning
+    // 克制细线缓存状态卡（去掉厚重侧边彩条，与上方灰字自动压缩提示和谐统一）
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.card)
+            .border(0.75.dp, palette.separator.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(warmthAccent.copy(alpha = 0.85f)),
+                )
+                Text(
+                    text = cacheWarmth.headline,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = palette.foreground.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = fmtTokens(cacheWarmth.cachedTokens),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = mono,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = palette.mutedText,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = cacheWarmth.pillText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = mono,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = warmthAccent.copy(alpha = 0.90f),
+            )
+        }
+
+        // Slim decay bar
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp),
+        ) {
+            val frac = (cacheWarmth.progressFraction * gaugeAnimProgressState.value).coerceIn(0f, 1f)
+            val r = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+            drawRoundRect(color = palette.chrome, size = size, cornerRadius = r)
+            if (frac > 0f) {
+                drawRoundRect(
+                    color = warmthAccent.copy(alpha = 0.82f),
+                    size = Size(size.width * frac, size.height),
+                    cornerRadius = r,
                 )
             }
         }
+
+        Text(
+            text = cacheWarmth.detail,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ContextTelemetryInstrumentCard(
+    stats: ContextStats,
+    hasCacheMetrics: Boolean,
+    hasSpeedOrTtft: Boolean,
+    hasCostMetrics: Boolean,
+    hasTokenSummary: Boolean,
+) {
+    val palette = LocalKeyCodePalette.current
+    val deckMod =
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.card)
+            .border(0.75.dp, palette.border, RoundedCornerShape(16.dp))
+    val dividerColor = palette.separator.copy(alpha = 0.55f)
+
+    Column(modifier = deckMod) {
+        if (hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        val strokeW = 0.75.dp.toPx()
+                        val padY = 13.dp.toPx()
+                        val h = (size.height - padY * 2f).coerceAtLeast(0f)
+                        val x1 = size.width / 3f
+                        val x2 = size.width * 2f / 3f
+                        drawRect(dividerColor, Offset(x1, padY), Size(strokeW, h))
+                        drawRect(dividerColor, Offset(x2, padY), Size(strokeW, h))
+                    }
+                    .padding(vertical = 11.dp),
+            ) {
+                TelemetryCell(
+                    label = "本轮缓存命中",
+                    value = if (hasCacheMetrics) String.format(Locale.US, "%.1f%%", stats.turnCacheHitRate.coerceIn(0.0, 100.0)) else "—",
+                    sub = if (hasCacheMetrics) String.format(Locale.US, "累计 %.1f%%", stats.cumulativeCacheHitRate.coerceIn(0.0, 100.0)) else "暂无缓存",
+                    valueColor = if (hasCacheMetrics) palette.success else palette.mutedText,
+                    modifier = Modifier.weight(1f),
+                )
+                TelemetryCell(
+                    label = "输出速率",
+                    value = stats.lastTurnSpeedTps?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.0f t/s", it) } ?: "—",
+                    sub = if ((stats.lastTurnSpeedTps ?: 0.0) > 0.0) "流式实测" else "等待回复",
+                    valueColor = palette.foreground,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasCostMetrics) {
+                    TelemetryCell(
+                        label = "累计费用",
+                        value = String.format(Locale.US, "$%.3f", stats.totalCostUsd),
+                        sub = "按量估算",
+                        valueColor = palette.warning,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    TelemetryCell(
+                        label = "首字延迟",
+                        value = stats.lastTurnTtftMs?.takeIf { it > 0L }?.let { ms ->
+                            if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
+                        } ?: "—",
+                        sub = "TTFT",
+                        valueColor = palette.foreground,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        if ((hasCacheMetrics || hasSpeedOrTtft || hasCostMetrics) && hasTokenSummary) {
+            HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
+        }
+
+        if (hasTokenSummary) {
+            val totalResponse = (stats.totalOutputTokens - stats.totalThinkingTokens).coerceAtLeast(0)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.cardAlt)
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                MiniStat("新输入", fmtTokens(stats.totalInputTokens), BreakdownCyan)
+                MiniStat("缓存读", fmtTokens(stats.totalCachedTokens), palette.success)
+                MiniStat("思考", fmtTokens(stats.totalThinkingTokens), BreakdownViolet)
+                MiniStat("正文", fmtTokens(totalResponse), palette.foreground)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextDetailsActionFooter(
+    stats: ContextStats,
+    modelLabel: String,
+    safeWindow: Int,
+    windowKnown: Boolean,
+    safeUsed: Int,
+    safePercent: Double,
+    hasCacheMetrics: Boolean,
+    hasSpeedOrTtft: Boolean,
+    hasCostMetrics: Boolean,
+    isCompacting: Boolean,
+    isBusy: Boolean,
+    canCompact: Boolean,
+    onCompact: () -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val palette = LocalKeyCodePalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (canCompact) {
+            ContextActionButton(
+                label = if (isCompacting) "压缩中…" else "压缩",
+                iconRes = R.drawable.ic_t3_compact,
+                enabled = !isBusy && !isCompacting,
+                bg = palette.accent,
+                fg = palette.onAccent,
+                borderColor = palette.accent,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onCompact()
+                    onDismiss()
+                },
+            )
+        }
+
+        ContextActionButton(
+            label = "复制",
+            iconRes = R.drawable.ic_kc_copy,
+            enabled = true,
+            bg = palette.card,
+            fg = palette.foreground,
+            borderColor = palette.border,
+            modifier = Modifier.weight(1f),
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val summary = buildString {
+                    appendLine("模型: $modelLabel")
+                    if (windowKnown) {
+                        appendLine(
+                            "上下文: ${fmtTokens(safeUsed)} / ${fmtTokens(safeWindow)} (${String.format(Locale.US, "%.1f%%", safePercent)})",
+                        )
+                    } else {
+                        appendLine("上下文: ${fmtTokens(safeUsed)} tokens (容量未知)")
+                    }
+                    if (hasCacheMetrics) {
+                        appendLine(
+                            "缓存命中率: 本轮 ${String.format(Locale.US, "%.1f%%", stats.turnCacheHitRate)} · 累计 ${String.format(Locale.US, "%.1f%%", stats.cumulativeCacheHitRate)}",
+                        )
+                    }
+                    if (hasSpeedOrTtft) {
+                        appendLine(
+                            "性能: 速率 ${stats.lastTurnSpeedTps?.let { String.format(Locale.US, "%.1f tok/s", it) } ?: "—"} · 首字 ${stats.lastTurnTtftMs?.let { "${it}ms" } ?: "—"}",
+                        )
+                    }
+                    appendLine(
+                        "累计: 新输入 ${fmtTokens(stats.totalInputTokens)} | 缓存读 ${fmtTokens(stats.totalCachedTokens)} | 思考 ${fmtTokens(stats.totalThinkingTokens)} | 输出 ${fmtTokens(stats.totalOutputTokens)}",
+                    )
+                    if (hasCostMetrics) {
+                        appendLine("估算费用: ${String.format(Locale.US, "$%.4f", stats.totalCostUsd)}")
+                    }
+                }
+                clipboard.setText(AnnotatedString(summary))
+                Toast.makeText(context, "上下文统计已复制", Toast.LENGTH_SHORT).show()
+            },
+        )
+
+        ContextActionButton(
+            label = "清空",
+            icon = Icons.Rounded.DeleteSweep,
+            enabled = !isBusy,
+            bg = palette.danger.copy(alpha = 0.10f),
+            fg = palette.danger,
+            borderColor = palette.danger.copy(alpha = 0.35f),
+            modifier = Modifier.weight(1f),
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClear()
+                onDismiss()
+            },
+        )
     }
 }
 

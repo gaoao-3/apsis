@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
+import type { ChannelRegistry } from "../channels/ChannelRegistry.ts";
 import type { KeyCodeDatabase, ScheduledTaskRecord, ScheduledTaskRunRecord } from "../db.ts";
 import type { EngineRouter } from "../engines.ts";
 import type { FcmPushService } from "../fcm.ts";
@@ -51,6 +52,7 @@ function summarizeOutput(text: string, fallback: string): string {
 export class ScheduledTaskService {
   private readonly db: KeyCodeDatabase;
   private readonly engines?: EngineRouter;
+  private readonly channels?: ChannelRegistry;
   private readonly fcm?: FcmPushService;
   private readonly eventBus?: DaemonEventBus;
   private readonly inFlight = new Set<string>();
@@ -59,11 +61,13 @@ export class ScheduledTaskService {
   constructor(deps: {
     readonly db: KeyCodeDatabase;
     readonly engines?: EngineRouter;
+    readonly channels?: ChannelRegistry;
     readonly fcm?: FcmPushService;
     readonly eventBus?: DaemonEventBus;
   }) {
     this.db = deps.db;
     this.engines = deps.engines;
+    this.channels = deps.channels;
     this.fcm = deps.fcm;
     this.eventBus = deps.eventBus;
   }
@@ -267,10 +271,12 @@ export class ScheduledTaskService {
       if (existing) return existing.id;
     }
     const cwd = fs.existsSync(task.cwd) ? task.cwd : os.homedir();
+    const defaultChannel = this.channels?.getDefaultChannel();
     const created = this.db.createThread({
       projectId: task.projectId,
       title: `[巡检] ${task.name}`,
       cwd,
+      ...(defaultChannel ? { engine: defaultChannel.driver, channelId: defaultChannel.id } : {}),
     });
     this.db.updateScheduledTask(task.id, { threadId: created.id });
     return created.id;

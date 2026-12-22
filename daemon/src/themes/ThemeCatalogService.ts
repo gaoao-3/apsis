@@ -43,9 +43,11 @@ interface ParsedZipEntry {
   readonly localHeaderOffset: number;
 }
 
-export function defaultThemesDir(): string {
+export function defaultThemesDir(dataDir?: string): string {
   const envDir = process.env.KEYCODE_THEMES_DIR?.trim();
   if (envDir) return path.resolve(envDir);
+  const customDataDir = dataDir?.trim() || process.env.KEYCODE_HOME?.trim();
+  if (customDataDir) return path.join(path.resolve(customDataDir), "themes");
   return path.join(os.homedir(), ".keycode", "themes");
 }
 

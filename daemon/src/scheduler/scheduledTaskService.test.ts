@@ -83,3 +83,48 @@ test("ScheduledTaskService 支持创建、立即执行 Shell 巡检、记录运�
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("ScheduledTaskService prompt 巡检线程默认使用 ChannelRegistry 的默认渠道而非硬编码 pi", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "apsis-sched-prompt-"));
+  const db = new KeyCodeDatabase(path.join(root, "sched.sqlite"));
+  const dispatched: Array<{ threadId: string; text: string }> = [];
+  const fakeEngines = {
+    sendMessage: async (input: { threadId: string; text: string }) => {
+      dispatched.push({ threadId: input.threadId, text: input.text });
+    },
+  };
+  const fakeChannels = {
+    getDefaultChannel: () => ({
+      id: "agy-default",
+      driver: "agy",
+      name: "Antigravity",
+    }),
+  };
+  const svc = new ScheduledTaskService({
+    db,
+    engines: fakeEngines as never,
+    channels: fakeChannels as never,
+  });
+
+  try {
+    const task = svc.createTask({
+      name: "代码巡检",
+      cwd: root,
+      cronExpr: "0 9 * * *",
+      actionType: "prompt",
+      payload: "检查未提交改动",
+      notifyMode: "never",
+    });
+    const run = await svc.runNow(task.id);
+    assert.equal(run.status, "success");
+    assert.equal(dispatched.length, 1);
+    const thread = db.getThreadSummary(dispatched[0]!.threadId);
+    assert.ok(thread);
+    assert.equal(thread.engine, "agy");
+    assert.equal(thread.channelId, "agy-default");
+  } finally {
+    svc.stop();
+    db.sqlite.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

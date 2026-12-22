@@ -190,7 +190,7 @@ function main(): void {
   engines.setTitleService(titleService);
   const terminal = new TerminalService(eventBus, { dataDir: config.dataDir });
   const externalSessions = new ExternalSessionService(db, channels);
-  const scheduler = new ScheduledTaskService({ db, engines, fcm, eventBus });
+  const scheduler = new ScheduledTaskService({ db, engines, channels, fcm, eventBus });
   const checkpoints = new CheckpointService(db);
   messageQueue = new MessageQueueService({ db, dispatcher: engines, eventBus, checkpoints });
   const doctor = new DoctorService({

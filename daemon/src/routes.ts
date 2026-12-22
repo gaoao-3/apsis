@@ -85,7 +85,11 @@ import type { MessageQueueService } from "./queue/MessageQueueService.ts";
 import type { ScheduledTaskService } from "./scheduler/ScheduledTaskService.ts";
 import type { SseHub, ThreadStreamEvent } from "./sse.ts";
 import { TerminalService } from "./terminal/TerminalService.ts";
-import { MAX_THEME_UPLOAD_BYTES, ThemeCatalogService } from "./themes/ThemeCatalogService.ts";
+import {
+  MAX_THEME_UPLOAD_BYTES,
+  ThemeCatalogService,
+  defaultThemesDir,
+} from "./themes/ThemeCatalogService.ts";
 import type { ThreadTitleService } from "./titles/ThreadTitleService.ts";
 import { WebParseError, parseWebPage } from "./web/webParserService.ts";
 import type {
@@ -801,13 +805,18 @@ export function createApiRouter(ctx: AppContext): Hono {
       env?: Record<string, string>;
     };
     try {
-      await agyCapabilities.addMcpServer({
-        name: body.name ?? "",
-        transport: body.transport,
-        commandOrUrl: body.commandOrUrl ?? "",
-        args: body.args,
-        env: body.env,
-      });
+      const managedRt = ctx.engines.getAntigravityManagedRuntime();
+      const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
+      await agyCapabilities.addMcpServer(
+        {
+          name: body.name ?? "",
+          transport: body.transport,
+          commandOrUrl: body.commandOrUrl ?? "",
+          args: body.args,
+          env: body.env,
+        },
+        { profileDir },
+      );
       return c.json({ ok: true });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "新增 MCP 服务失败" }, 400);
@@ -818,7 +827,9 @@ export function createApiRouter(ctx: AppContext): Hono {
     const name = c.req.param("name");
     const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
     try {
-      await agyCapabilities.toggleMcpServer(name, body.enabled !== false);
+      const managedRt = ctx.engines.getAntigravityManagedRuntime();
+      const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
+      await agyCapabilities.toggleMcpServer(name, body.enabled !== false, { profileDir });
       return c.json({ ok: true, name, enabled: body.enabled !== false });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "切换 MCP 状态失败" }, 400);
@@ -828,7 +839,9 @@ export function createApiRouter(ctx: AppContext): Hono {
   app.delete("/api/antigravity/mcp/:name", async (c) => {
     const name = c.req.param("name");
     try {
-      await agyCapabilities.removeMcpServer(name);
+      const managedRt = ctx.engines.getAntigravityManagedRuntime();
+      const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
+      await agyCapabilities.removeMcpServer(name, { profileDir });
       return c.json({ ok: true, name });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "移除 MCP 服务失败" }, 400);
@@ -868,8 +881,11 @@ export function createApiRouter(ctx: AppContext): Hono {
             : thread?.agySessionId
               ? [thread.agySessionId]
               : [];
+      const managedRt = ctx.engines.getAntigravityManagedRuntime();
+      const profileDir = managedRt.resolveInstallation() !== null ? managedRt.profileDir : null;
       const result = await agyCapabilities.compactConversations({
         homePath,
+        profileDir,
         sessionIds: ids,
         dryRun: body.dryRun === true,
         undo: body.undo === true,
@@ -1766,7 +1782,8 @@ export function createApiRouter(ctx: AppContext): Hono {
       branch = git.branch;
     }
     let resolvedAgyAccount: string | null = null;
-    if (engine === "agy") {
+    const useManagedAgy = ctx.engines.getAntigravityManagedRuntime().resolveInstallation() !== null;
+    if (engine === "agy" && !useManagedAgy) {
       const enabledAccounts = ctx.engines.listAgyAccounts();
       const requested = body.agyAccount?.trim() || null;
       if (requested) {
@@ -3607,7 +3624,7 @@ export function createApiRouter(ctx: AppContext): Hono {
     }
   });
 
-  const themeCatalog = ctx.themeCatalog ?? new ThemeCatalogService();
+  const themeCatalog = ctx.themeCatalog ?? new ThemeCatalogService(defaultThemesDir(ctx.config.dataDir));
 
   app.get("/api/themes", (c) => {
     try {

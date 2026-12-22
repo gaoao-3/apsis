@@ -153,7 +153,70 @@ export class DoctorService {
   }
 
   private async checkAgyEngine(): Promise<DoctorCheckItem> {
-    const bin = this.config.agyBin || "agy";
+    const channel = this.channels?.listChannels().find((ch) => ch.driver === "agy");
+    const customChannelBin = channel?.config.binPath?.trim() || "";
+    const managedRt = !customChannelBin ? this.engines?.getAntigravityManagedRuntime?.() : null;
+    if (managedRt) {
+      const status = managedRt.getStatus();
+      if (status.installed) {
+        const sourceLabel =
+          status.source === "managed"
+            ? "托管运行时"
+            : status.source === "custom"
+              ? "自定义二进制"
+              : "系统 CLI";
+        if (status.configIssue) {
+          return {
+            id: "engine_agy",
+            category: "engine",
+            name: "Antigravity (agy)",
+            status: "warn",
+            summary: status.configIssue,
+            detail: `认证方式: ${status.config.authMethod}`,
+            version: status.activeVersion,
+            path: status.executablePath,
+            fixCommand: null,
+          };
+        }
+        if (!status.signedIn) {
+          return {
+            id: "engine_agy",
+            category: "engine",
+            name: "Antigravity (agy)",
+            status: "warn",
+            summary: `已安装（${sourceLabel}）但尚未登录认证`,
+            detail: "请在「设置 → Agent 管理 → Antigravity」完成登录或配置凭据",
+            version: status.activeVersion,
+            path: status.executablePath,
+            fixCommand: status.source === "path" ? "agy login" : null,
+          };
+        }
+        return {
+          id: "engine_agy",
+          category: "engine",
+          name: "Antigravity (agy)",
+          status: "ok",
+          summary: `就绪 · ${sourceLabel}${status.signedInEmail ? ` (${status.signedInEmail})` : ""}`,
+          detail: `认证方式: ${status.config.authMethod}`,
+          version: status.activeVersion,
+          path: status.executablePath,
+          fixCommand: null,
+        };
+      }
+      return {
+        id: "engine_agy",
+        category: "engine",
+        name: "Antigravity (agy)",
+        status: "warn",
+        summary: "未安装 Antigravity 运行时",
+        detail: "可在「设置 → Agent 管理 → Antigravity」一键安装托管运行时或指定二进制路径",
+        version: null,
+        path: null,
+        fixCommand: null,
+      };
+    }
+
+    const bin = customChannelBin || this.config.agyBin || "agy";
     const resolved = await whichBinary(bin);
     if (!resolved) {
       return {
@@ -185,7 +248,7 @@ export class DoctorService {
         detail: "账号池为空，无法直接使用 agy 引擎",
         version,
         path: resolved,
-        fixCommand: "agy auth login",
+        fixCommand: "agy login",
       };
     }
     const disabledCount = inventory?.disabled.length ?? 0;
@@ -203,7 +266,8 @@ export class DoctorService {
   }
 
   private async checkPiEngine(): Promise<DoctorCheckItem> {
-    const bin = this.config.piBin || "pi";
+    const channel = this.channels?.listChannels().find((ch) => ch.driver === "pi");
+    const bin = channel?.config.binPath?.trim() || this.config.piBin || "pi";
     const resolved = await whichBinary(bin);
     const providerCount = this.providers?.listProviders().length ?? 0;
     if (!resolved) {
@@ -235,7 +299,7 @@ export class DoctorService {
 
   private async checkClaudeEngine(): Promise<DoctorCheckItem> {
     const channel = this.channels?.listChannels().find((ch) => ch.driver === "claude");
-    const bin = channel?.config.binPath?.trim() || "claude";
+    const bin = channel?.config.binPath?.trim() || this.config.claudeBin || "claude";
     const resolved = await whichBinary(bin);
     if (!resolved) {
       return {
@@ -271,7 +335,7 @@ export class DoctorService {
 
   private async checkCodexEngine(): Promise<DoctorCheckItem> {
     const channel = this.channels?.listChannels().find((ch) => ch.driver === "codex");
-    const bin = channel?.config.binPath?.trim() || "codex";
+    const bin = channel?.config.binPath?.trim() || this.config.codexBin || "codex";
     const resolved = await whichBinary(bin);
     if (!resolved) {
       return {

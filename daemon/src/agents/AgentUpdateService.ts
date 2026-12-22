@@ -544,6 +544,12 @@ export class AgentUpdateService {
   }
 
   private hasExplicitCustomBin(driver: ChannelDriverId): boolean {
+    if (
+      driver === "agy" &&
+      Boolean(this.config.agyBin?.trim() && this.config.agyBin.trim() !== "agy")
+    ) {
+      return true;
+    }
     return Boolean(
       this.channels
         ?.listChannels()
@@ -721,8 +727,12 @@ export class AgentUpdateService {
         name: spec.name,
         description:
           status.source === "managed"
-            ? "单实例 Antigravity 托管运行时（~/.keycode/antigravity）"
-            : spec.description,
+            ? "单实例 Antigravity 托管运行时（Google 官方清单更新）"
+            : status.source === "custom"
+              ? "自定义 Antigravity 二进制"
+              : status.source === "path"
+                ? "系统 Antigravity CLI（支持托管清单升级或 agy update）"
+                : "单实例 Antigravity 托管运行时（支持一键安装）",
         installed,
         binPath,
         installSource,

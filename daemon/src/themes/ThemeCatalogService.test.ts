@@ -6,6 +6,7 @@ import test from "node:test";
 import zlib from "node:zlib";
 import {
   ThemeCatalogService,
+  defaultThemesDir,
   findEmbeddedZipOffset,
   sanitizeThemeFileName,
 } from "./ThemeCatalogService.ts";
@@ -127,5 +128,33 @@ test("ThemeCatalogService lists, extracts covers, uploads and rejects traversal"
     assert.equal(svc.listThemes().themes.length, 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("defaultThemesDir respects KEYCODE_THEMES_DIR > dataDir > KEYCODE_HOME > ~/.keycode/themes", () => {
+  const prevThemes = process.env.KEYCODE_THEMES_DIR;
+  const prevHome = process.env.KEYCODE_HOME;
+  try {
+    delete process.env.KEYCODE_THEMES_DIR;
+    delete process.env.KEYCODE_HOME;
+    assert.equal(defaultThemesDir(), path.join(os.homedir(), ".keycode", "themes"));
+
+    process.env.KEYCODE_HOME = "/tmp/apsis-custom-home";
+    assert.equal(defaultThemesDir(), path.join(path.resolve("/tmp/apsis-custom-home"), "themes"));
+    assert.equal(
+      defaultThemesDir("/tmp/apsis-explicit-data"),
+      path.join(path.resolve("/tmp/apsis-explicit-data"), "themes"),
+    );
+
+    process.env.KEYCODE_THEMES_DIR = "/tmp/apsis-explicit-themes";
+    assert.equal(
+      defaultThemesDir("/tmp/apsis-explicit-data"),
+      path.resolve("/tmp/apsis-explicit-themes"),
+    );
+  } finally {
+    if (prevThemes === undefined) delete process.env.KEYCODE_THEMES_DIR;
+    else process.env.KEYCODE_THEMES_DIR = prevThemes;
+    if (prevHome === undefined) delete process.env.KEYCODE_HOME;
+    else process.env.KEYCODE_HOME = prevHome;
   }
 });

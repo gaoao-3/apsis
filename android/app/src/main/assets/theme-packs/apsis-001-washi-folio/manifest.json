@@ -1,11 +1,13 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "id": "apsis-001-washi-folio",
+  "version": "4.0.0",
   "name": "和纸苔庭 · 昼夜书斋",
   "englishName": "WASHI & RAINY LANTERN · DUAL",
   "author": "Apsis Original",
   "suggestedMode": "SYSTEM",
   "layoutArchetype": "FOLIO_STAGE",
+  "materialStyle": "FROSTED_BLUR",
   "palette": {
     "canvas": "#F5F1E8",
     "card": "#FCF9F2",
@@ -14,7 +16,7 @@
     "muted": "#767066",
     "accent": "#D14A38",
     "accent2": "#3B6E8C",
-    "accent3": "#D4B475",
+    "accent3": "#9A7630",
     "userBg": "#2F3B47",
     "userFg": "#FAF7F0",
     "border": "#DFD7C6"
@@ -41,15 +43,13 @@
   "composer": {
     "hintText": "落笔提问，或输入 / 快捷指令…",
     "darkHintText": "听雨写代码，输入指令或 / 快捷命令…",
-    "borderTint": "#D14A38",
     "bgAlpha": 0.42
   },
   "bubble": {
     "style": "WASHI_FOLIO",
     "cornerDp": 16,
     "asymmetricTail": true,
-    "bgAlpha": 0.36,
-    "borderTint": "#D14A38"
+    "bgAlpha": 0.36
   },
   "copy": {
     "homeGreeting": "展卷落墨，今日构建何物？",
@@ -71,7 +71,8 @@
     "drawerBg": "drawer_bg.webp",
     "topbarBg": "topbar_bg.webp",
     "composerBg": "composer_bg.webp",
-    "aiAvatar": "ai_avatar.webp"
+    "aiAvatar": "ai_avatar.webp",
+    "bubbleCrest": "bubble_crest.svg"
   },
   "darkAssets": {
     "homeBg": "dark/home_bg.webp",
@@ -79,7 +80,8 @@
     "drawerBg": "dark/drawer_bg.webp",
     "topbarBg": "dark/topbar_bg.webp",
     "composerBg": "dark/composer_bg.webp",
-    "aiAvatar": "dark/ai_avatar.webp"
+    "aiAvatar": "dark/ai_avatar.webp",
+    "bubbleCrest": "dark/bubble_crest.svg"
   },
   "icons": {
     "tintMode": "AUTO",

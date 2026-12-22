@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 4,
+  "name": "星穹星轨 · 悬浮观测舱",
+  "railDp": 14,
+  "gapDp": 9,
+  "backdrop": {
+    "kind": "CLEAN_WALLPAPER"
+  },
+  "darkBackdrop": {
+    "kind": "CLEAN_WALLPAPER"
+  },
+  "topBar": {
+    "heightDp": 38,
+    "cornerDp": 20,
+    "surface": "LIQUID_GLASS",
+    "bezelTone": "BORDER",
+    "accentRightIcon": true,
+    "bareTitle": false,
+    "bareButtons": false
+  },
+  "home": [
+    {
+      "type": "spacer",
+      "heightDp": 48
+    },
+    {
+      "type": "spacer",
+      "heightDp": 48
+    },
+    {
+      "type": "spacer",
+      "heightDp": 48
+    },
+    {
+      "type": "spacer",
+      "heightDp": 48
+    },
+    {
+      "type": "spacer",
+      "heightDp": 36
+    },
+    {
+      "type": "quick_dock",
+      "heightDp": 42,
+      "cornerDp": 18,
+      "surface": "LIQUID_GLASS",
+      "accentIcons": true,
+      "actions": [
+        "new_chat",
+        "scheduled",
+        "capabilities",
+        "appearance"
+      ]
+    },
+    {
+      "type": "recent_threads",
+      "limit": 3,
+      "style": "SPLIT_RAIL_CARDS",
+      "title": "星轨 · 近期航迹",
+      "cornerDp": 18
+    },
+    {
+      "type": "prompt_chips",
+      "title": "点火指令",
+      "cornerDp": 14,
+      "prompts": [
+        "检视最近提交与分支状态",
+        "总结当前进度并规划下一步",
+        "执行测试确认链路稳定"
+      ]
+    }
+  ],
+  "drawer": {
+    "backdrop": {
+      "kind": "CLEAN_WALLPAPER"
+    },
+    "darkBackdrop": {
+      "kind": "CLEAN_WALLPAPER"
+    },
+    "bannerEnabled": false,
+    "threadsStyle": "CARDED",
+    "threadCornerDp": 16,
+    "dockStyle": "GRID_3X2"
+  },
+  "chat": {
+    "backdrop": {
+      "kind": "CLEAN_WALLPAPER"
+    },
+    "darkBackdrop": {
+      "kind": "CLEAN_WALLPAPER"
+    },
+    "itemSpacingDp": 12,
+    "stage": {
+      "kind": "NONE"
+    },
+    "headerStage": {
+      "kind": "NONE"
+    },
+    "userBubble": {
+      "surface": "LIQUID_GLASS",
+      "cornerDp": 22,
+      "asymmetricTail": true,
+      "fullWidth": false,
+      "innerBezelTone": "ACCENT"
+    },
+    "aiBlock": {
+      "surface": "LIQUID_GLASS",
+      "cornerDp": 20,
+      "showLeftRail": false,
+      "railWidthDp": 2.0,
+      "footerStyle": "ICON_ROW"
+    },
+    "composer": {
+      "surface": "LIQUID_GLASS",
+      "bezelTone": "BORDER",
+      "cornerDp": 24,
+      "headerStyle": "COMPACT_TELEMETRY",
+      "keyCornerDp": 14,
+      "keyHeightDp": 30,
+      "sendStyle": "CIRCLE_ORB",
+      "showPeekSticker": false
+    }
+  }
+}

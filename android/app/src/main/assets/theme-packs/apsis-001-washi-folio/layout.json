@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 4,
+  "name": "和纸苔庭 · 书斋卷轴",
+  "railDp": 14,
+  "gapDp": 9,
+  "backdrop": {
+    "kind": "CLEAN_WALLPAPER"
+  },
+  "darkBackdrop": {
+    "kind": "CLEAN_WALLPAPER"
+  },
+  "topBar": {
+    "heightDp": 38,
+    "cornerDp": 18,
+    "surface": "SOFT_TINT",
+    "bezelTone": "BORDER",
+    "accentRightIcon": true,
+    "bareTitle": false,
+    "bareButtons": false
+  },
+  "home": [
+    {
+      "type": "spacer",
+      "heightDp": 48
+    },
+    {
+      "type": "spacer",
+      "heightDp": 48
+    },
+    {
+      "type": "spacer",
+      "heightDp": 48
+    },
+    {
+      "type": "spacer",
+      "heightDp": 32
+    },
+    {
+      "type": "quick_dock",
+      "heightDp": 42,
+      "cornerDp": 14,
+      "surface": "SOFT_TINT",
+      "accentIcons": true,
+      "actions": [
+        "new_chat",
+        "scheduled",
+        "capabilities",
+        "appearance"
+      ]
+    },
+    {
+      "type": "recent_threads",
+      "limit": 3,
+      "style": "SINGLE_CARD",
+      "title": "书斋 · 近来卷轴",
+      "cornerDp": 16
+    },
+    {
+      "type": "prompt_chips",
+      "title": "展卷起手",
+      "cornerDp": 12,
+      "prompts": [
+        "查看今日提交与工作区状态",
+        "梳理当前任务并列出下一步",
+        "运行单元测试检查回归风险"
+      ]
+    }
+  ],
+  "drawer": {
+    "backdrop": {
+      "kind": "CLEAN_WALLPAPER"
+    },
+    "darkBackdrop": {
+      "kind": "CLEAN_WALLPAPER"
+    },
+    "bannerEnabled": false,
+    "threadsStyle": "CARDED",
+    "threadCornerDp": 14,
+    "dockStyle": "HAIRLINE_TRAY"
+  },
+  "chat": {
+    "backdrop": {
+      "kind": "CLEAN_WALLPAPER"
+    },
+    "darkBackdrop": {
+      "kind": "CLEAN_WALLPAPER"
+    },
+    "itemSpacingDp": 12,
+    "stage": {
+      "kind": "NONE"
+    },
+    "headerStage": {
+      "kind": "NONE"
+    },
+    "userBubble": {
+      "surface": "SOFT_TINT",
+      "cornerDp": 16,
+      "asymmetricTail": true,
+      "fullWidth": false,
+      "innerBezelTone": "ACCENT"
+    },
+    "aiBlock": {
+      "surface": "SOFT_TINT",
+      "cornerDp": 16,
+      "showLeftRail": true,
+      "railWidthDp": 2.5,
+      "footerStyle": "ICON_ROW"
+    },
+    "composer": {
+      "surface": "SOFT_TINT",
+      "bezelTone": "BORDER",
+      "cornerDp": 22,
+      "headerStyle": "COMPACT_TELEMETRY",
+      "keyCornerDp": 12,
+      "keyHeightDp": 30,
+      "sendStyle": "CIRCLE_ORB",
+      "showPeekSticker": false
+    }
+  }
+}

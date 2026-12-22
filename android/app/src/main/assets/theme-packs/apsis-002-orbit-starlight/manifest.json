@@ -1,21 +1,23 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "id": "apsis-002-orbit-starlight",
+  "version": "4.0.0",
   "name": "星穹星轨 · 昼夜天文",
   "englishName": "CELESTIAL & ORBIT · DUAL",
   "author": "Apsis Original",
   "suggestedMode": "SYSTEM",
   "layoutArchetype": "ORBIT_FLOAT",
+  "materialStyle": "LIQUID_GLASS",
   "palette": {
     "canvas": "#F7F5FC",
     "card": "#FFFFFF",
     "cardAlt": "#F1EDF9",
     "fg": "#282338",
-    "muted": "#7C7494",
+    "muted": "#686082",
     "accent": "#7C6DF2",
-    "accent2": "#EC6B9E",
-    "accent3": "#E6B86A",
-    "userBg": "#6B7AF2",
+    "accent2": "#C9487C",
+    "accent3": "#A67725",
+    "userBg": "#515FD4",
     "userFg": "#FFFFFF",
     "border": "#E4DDF5"
   },
@@ -41,15 +43,13 @@
   "composer": {
     "hintText": "和星穹画师一起构建灵感吧…",
     "darkHintText": "PERIGEE · 向星轨指挥舱下达指令…",
-    "borderTint": "#E8B954",
     "bgAlpha": 0.44
   },
   "bubble": {
     "style": "ORBIT_PRISM",
     "cornerDp": 22,
     "asymmetricTail": true,
-    "bgAlpha": 0.42,
-    "borderTint": "#E8B954"
+    "bgAlpha": 0.42
   },
   "copy": {
     "homeGreeting": "星穹画板已展开，构建灵感吧",
@@ -70,7 +70,8 @@
     "drawerBg": "drawer_bg.webp",
     "topbarBg": "topbar_bg.webp",
     "composerBg": "composer_bg.webp",
-    "aiAvatar": "ai_avatar.webp"
+    "aiAvatar": "ai_avatar.webp",
+    "bubbleCrest": "bubble_crest.svg"
   },
   "darkAssets": {
     "homeBg": "dark/home_bg.webp",
@@ -78,7 +79,8 @@
     "drawerBg": "dark/drawer_bg.webp",
     "topbarBg": "dark/topbar_bg.webp",
     "composerBg": "dark/composer_bg.webp",
-    "aiAvatar": "dark/ai_avatar.webp"
+    "aiAvatar": "dark/ai_avatar.webp",
+    "bubbleCrest": "dark/bubble_crest.svg"
   },
   "icons": {
     "tintMode": "AUTO",

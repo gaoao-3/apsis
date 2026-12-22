@@ -80,8 +80,7 @@ class MarkdownPlainTextTest {
         assertTrue(plain.contains("请检查参数\n再继续。"))
         assertTrue(plain.contains("☑ 已完成任务"))
         assertTrue(plain.contains("☐ 待办任务"))
-        assertTrue(plain.contains("列A  |  列B"))
-        assertTrue(plain.contains("值1  |  a | b"))
+        assertTrue(plain.contains("列A  |  列B\n值1  |  a | b"))
         assertTrue(plain.contains("# python comment must remain"))
         assertTrue(plain.contains("def __init__(self, *args):"))
         assertTrue(plain.contains("return `literal`"))
@@ -113,6 +112,29 @@ class MarkdownPlainTextTest {
         assertFalse(display.contains("<mark>"))
         assertTrue(display.contains("Ctrl+C"))
         assertTrue(display.contains("<b>literal</b>"))
+    }
+
+    @Test
+    fun convertKeepsMultiRowTableHeaderSeparatedFromFirstRow() {
+        val md =
+            """
+            | 范围 / 方法 | 拆分前 | 拆分后 |
+            | --- | ---: | ---: |
+            | 全包总方法数 | 39,031 | **39,014** |
+            | `10,000 ~ 11,999` | 8 | 6 |
+            | `9,000 ~ 9,999` | 3 | 2 |
+            """.trimIndent()
+
+        val plain = MarkdownPlainText.convert(md)
+        assertEquals(
+            listOf(
+                "范围 / 方法  |  拆分前  |  拆分后",
+                "全包总方法数  |  39,031  |  39,014",
+                "10,000 ~ 11,999  |  8  |  6",
+                "9,000 ~ 9,999  |  3  |  2",
+            ),
+            plain.lines(),
+        )
     }
 }
 
@@ -189,6 +211,49 @@ class MessageSegmentsTest {
         assertFalse(joinedPlain.contains("**"))
         assertFalse(joinedPlain.contains("```"))
         assertTrue(joinedPlain.contains("val x = 1"))
+    }
+
+    @Test
+    fun splitRichIsolatesAdjacentHeadingLongTableAndTrailingProse() {
+        val md =
+            """
+            ### 一、DEX 指令数前后对比
+            | 范围 / 方法 | 拆分前 | 拆分后 |
+            |---|---:|---:|
+            | 全包总方法数（去重后净减 17 个） | `39,031` | **`39,014`** |
+            | `>= 16,384` / `12,000 ~ 16,383` | `0` / `0` | **`0` / `0`** |
+            | `10,000 ~ 11,999` / `9,000 ~ 9,999` | `8` / `3` | **`6` / `2`** |
+            | `ChatMessageListKt.MessageItem` | `11,602` | **`< 1,500`** |
+            补充说明：以上统计基于最新 Debug APK 实测。
+            """.trimIndent()
+
+        val items = MessageSegments.splitRich(md)
+        assertEquals(
+            listOf(SegmentKind.HEADING, SegmentKind.TABLE, SegmentKind.PROSE),
+            items.map { it.kind },
+        )
+        assertEquals("一、DEX 指令数前后对比", items[0].displayText)
+        assertEquals("表格", items[1].metaLabel)
+        assertTrue(items[1].rawMarkdown.length > 200)
+        assertEquals(5, items[1].displayText.lines().size)
+        assertEquals("范围 / 方法  |  拆分前  |  拆分后", items[1].displayText.lines()[0])
+        assertTrue(items[1].displayText.lines()[1].startsWith("全包总方法数"))
+        assertEquals("补充说明：以上统计基于最新 Debug APK 实测。", items[2].displayText)
+    }
+
+    @Test
+    fun splitRichIsolatesHeadingImmediatelyBeforeBulletList() {
+        val md =
+            """
+            ### 变更要点
+            - 第一项
+            - 第二项
+            """.trimIndent()
+
+        val items = MessageSegments.splitRich(md)
+        assertEquals(listOf(SegmentKind.HEADING, SegmentKind.LIST), items.map { it.kind })
+        assertEquals("变更要点", items[0].displayText)
+        assertTrue(items[1].displayText.contains("· 第一项\n· 第二项"))
     }
 }
 

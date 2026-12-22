@@ -13,18 +13,21 @@ object MarkdownPlainText {
     private const val INLINE_CODE_PLACEHOLDER_PREFIX = "\uE012ICODE_"
     private const val INLINE_CODE_PLACEHOLDER_SUFFIX = "\uE013"
 
-    private val HEADING = Regex("""^\s{0,3}#{1,6}\s+""", RegexOption.MULTILINE)
+    private val HEADING = Regex("""^[ \t]{0,3}#{1,6}[ \t]+""", RegexOption.MULTILINE)
     private val CALLOUT = Regex(
-        """^\s{0,3}>\s?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$""",
+        """^[ \t]{0,3}>[ \t]?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$""",
         setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE),
     )
-    private val BLOCKQUOTE = Regex("""^\s{0,3}>\s?""", RegexOption.MULTILINE)
-    private val TASK_DONE = Regex("""^(\s*)[-*+]\s+\[[xX]\]\s+""", RegexOption.MULTILINE)
-    private val TASK_OPEN = Regex("""^(\s*)[-*+]\s+\[ \]\s+""", RegexOption.MULTILINE)
-    private val LIST_STAR = Regex("""^(\s*)[-*+]\s+""", RegexOption.MULTILINE)
-    private val HR = Regex("""^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$""", RegexOption.MULTILINE)
-    private val TABLE_RULE = Regex("""^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$""", RegexOption.MULTILINE)
-    private val TABLE_ROW = Regex("""^\s*\|(.+)\|\s*$""", RegexOption.MULTILINE)
+    private val BLOCKQUOTE = Regex("""^[ \t]{0,3}>[ \t]?""", RegexOption.MULTILINE)
+    private val TASK_DONE = Regex("""^([ \t]*)[-*+][ \t]+\[[xX]\][ \t]+""", RegexOption.MULTILINE)
+    private val TASK_OPEN = Regex("""^([ \t]*)[-*+][ \t]+\[ \][ \t]+""", RegexOption.MULTILINE)
+    private val LIST_STAR = Regex("""^([ \t]*)[-*+][ \t]+""", RegexOption.MULTILINE)
+    private val HR = Regex("""^[ \t]{0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$""", RegexOption.MULTILINE)
+    private val TABLE_RULE = Regex(
+        """^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*(?::?-+:?[ \t]*\|?)?[ \t]*(?:\n|\z)""",
+        RegexOption.MULTILINE,
+    )
+    private val TABLE_ROW = Regex("""^[ \t]*\|(.+)\|[ \t]*$""", RegexOption.MULTILINE)
     private val BR_TAG = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
     private val INLINE_HTML_TAG = Regex(
         """</?(?:b|strong|i|em|s|del|ins|u|mark|kbd|code|sup|sub|small|span)(?:\s[^>]*)?>""",

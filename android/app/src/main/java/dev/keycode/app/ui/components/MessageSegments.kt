@@ -29,10 +29,17 @@ object MessageSegments {
     private const val MAX_SEGMENT_CHARS = 200
     private val SENTENCE_END = Regex("""(?<=[。！？；!?;])""")
     private val FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})(.*)$""")
-    private val HEADING_LINE = Regex("""^\s{0,3}#{1,6}\s+""")
-    private val QUOTE_LINE = Regex("""^\s{0,3}>\s?""")
-    private val LIST_LINE = Regex("""^\s*(?:[-*+]|\d+[.)])\s+""")
-    private val TABLE_SEP_LINE = Regex("""^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$""")
+    private val HEADING_LINE = Regex("""^[ \t]{0,3}#{1,6}[ \t]+""")
+    private val QUOTE_LINE = Regex("""^[ \t]{0,3}>[ \t]?""")
+    private val LIST_LINE = Regex("""^[ \t]*(?:[-*+]|\d+[.)])[ \t]+""")
+    private val TABLE_SEP_LINE = Regex("""^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*(?::?-+:?[ \t]*\|?)?[ \t]*$""")
+
+    private fun isTableStart(lines: List<String>, index: Int): Boolean =
+        index + 1 < lines.size &&
+            lines[index].contains('|') &&
+            !QUOTE_LINE.containsMatchIn(lines[index]) &&
+            !HEADING_LINE.containsMatchIn(lines[index]) &&
+            TABLE_SEP_LINE.matches(lines[index + 1])
 
     fun split(markdown: String): List<String> = splitRich(markdown).map { it.displayText }
 
@@ -117,10 +124,62 @@ object MessageSegments {
 
         fun flushProse() {
             if (prose.isEmpty()) return
-            val joined = prose.joinToString("\n")
+            val blockLines = prose.toList()
             prose.clear()
-            if (joined.isBlank()) return
-            joined.split(Regex("""\n\s*\n""")).forEach { emitProseParagraph(it) }
+            if (blockLines.all { it.isBlank() }) return
+
+            val currentBuf = mutableListOf<String>()
+            fun flushCurrentBuf() {
+                if (currentBuf.isEmpty()) return
+                emitProseParagraph(currentBuf.joinToString("\n"))
+                currentBuf.clear()
+            }
+
+            var i = 0
+            while (i < blockLines.size) {
+                val line = blockLines[i]
+                when {
+                    line.isBlank() -> {
+                        flushCurrentBuf()
+                        i++
+                    }
+                    HEADING_LINE.containsMatchIn(line) -> {
+                        flushCurrentBuf()
+                        emitProseParagraph(line)
+                        i++
+                    }
+                    isTableStart(blockLines, i) -> {
+                        flushCurrentBuf()
+                        val tableLines = mutableListOf(line, blockLines[i + 1])
+                        var j = i + 2
+                        while (j < blockLines.size &&
+                            blockLines[j].isNotBlank() &&
+                            blockLines[j].contains('|') &&
+                            !HEADING_LINE.containsMatchIn(blockLines[j]) &&
+                            !isTableStart(blockLines, j)
+                        ) {
+                            tableLines += blockLines[j]
+                            j++
+                        }
+                        val rawTable = tableLines.joinToString("\n").trim()
+                        if (rawTable.isNotEmpty()) {
+                            val display = MarkdownPlainText.convert(rawTable).ifBlank { rawTable }
+                            out += MessageSegmentItem(
+                                rawMarkdown = rawTable,
+                                displayText = display,
+                                kind = SegmentKind.TABLE,
+                                metaLabel = "表格",
+                            )
+                        }
+                        i = j
+                    }
+                    else -> {
+                        currentBuf += line
+                        i++
+                    }
+                }
+            }
+            flushCurrentBuf()
         }
 
         fun flushFence() {

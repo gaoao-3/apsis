@@ -1,5 +1,7 @@
 package dev.keycode.app.voice
 
+import dev.keycode.app.data.EndpointProber
+import dev.keycode.app.data.TsnetTunnel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -13,6 +15,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.util.concurrent.TimeUnit
 
 /**
@@ -22,8 +29,24 @@ import java.util.concurrent.TimeUnit
 object WhisperApiClient {
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val tailnetProxySelector =
+        object : ProxySelector() {
+            override fun select(uri: URI): List<Proxy> {
+                val port = TsnetTunnel.status().proxyPort ?: return listOf(Proxy.NO_PROXY)
+                if (!EndpointProber.isTailnetHost(uri.host)) return listOf(Proxy.NO_PROXY)
+                return listOf(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)))
+            }
+
+            override fun connectFailed(
+                uri: URI?,
+                sa: SocketAddress?,
+                ioe: IOException?,
+            ) {}
+        }
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .proxySelector(tailnetProxySelector)
             .connectTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
@@ -50,7 +73,7 @@ object WhisperApiClient {
         runCatching {
             val endpoint = config.whisperEndpoint.trim()
             require(endpoint.startsWith("http://") || endpoint.startsWith("https://")) {
-                "请先在「设置 → 对话与工作区」中配置有效的 Whisper 接口地址"
+                "请先在「设置 → 语音输入与转写」中配置有效的 Whisper 接口地址"
             }
             val model = config.whisperModel.trim()
             require(model.isNotEmpty()) { "请填写 Whisper 模型名称" }

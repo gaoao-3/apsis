@@ -126,7 +126,7 @@ class VoiceInputController(
                         phase = VoicePhase.ERROR,
                         isLocked = true,
                         engineBadge = cfg.activeBadge(false),
-                        errorMessage = "离线模型「${spec.name}」尚未下载，请先前往「设置 → 对话与工作区」一键下载",
+                        errorMessage = "离线模型「${spec.name}」尚未下载，请先前往「设置 → 语音输入与转写」一键下载",
                     )
                     return
                 }
@@ -138,7 +138,7 @@ class VoiceInputController(
                         phase = VoicePhase.ERROR,
                         isLocked = true,
                         engineBadge = cfg.activeBadge(false),
-                        errorMessage = "请先在「设置 → 对话与工作区」中配置 Whisper 接口与模型",
+                        errorMessage = "请先在「设置 → 语音输入与转写」中配置 Whisper 接口与模型",
                     )
                     return
                 }

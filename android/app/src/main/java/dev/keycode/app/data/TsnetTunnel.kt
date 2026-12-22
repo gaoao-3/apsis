@@ -144,12 +144,11 @@ object TsnetTunnel {
             if (gen != generation.get()) return@withContext null
 
             val address = runCatching { Tsnetbridge.address() }.getOrNull()?.takeIf { it.isNotBlank() }
-            val selfUrl = address?.let { "http://$it:3888" }
-            // 本节点自己的地址不是 daemon，只探测实际的目标候选地址。
+            // 本节点自己的地址不是 daemon，只探测实际的目标候选地址（兼容非 3888 端口）。
             val targets =
                 EndpointProber
                     .normalize(probeCandidates)
-                    .filter { it != selfUrl && EndpointProber.isTailnetUrl(it) }
+                    .filter { !EndpointProber.isSameHost(it, address) && EndpointProber.isTailnetUrl(it) }
 
             if (targets.isNotEmpty()) {
                 updateStatus(
@@ -250,6 +249,9 @@ object TsnetTunnel {
         }
         return false
     }
+
+    /** 本节点在 tailnet 里的 IP/主机名（用于从探测候选池中排除自己）。 */
+    fun selfAddress(): String? = _statusFlow.value.address
 
     /** 本节点在 tailnet 里的地址（仅用于从探测候选池中排除自己）。 */
     fun selfBaseUrl(): String? = _statusFlow.value.address?.let { "http://$it:3888" }

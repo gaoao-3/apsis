@@ -1,6 +1,5 @@
 package dev.keycode.app.data
 
-import android.os.SystemClock
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -84,6 +83,42 @@ object EndpointProber {
         return isTailnetHost(host)
     }
 
+    fun isSameHost(
+        url: String,
+        host: String?,
+    ): Boolean {
+        val urlHost =
+            url
+                .toHttpUrlOrNull()
+                ?.host
+                ?.trim()
+                ?.removePrefix("[")
+                ?.removeSuffix("]")
+                ?.trimEnd('.')
+                ?.lowercase()
+                ?: return false
+        val targetHost =
+            host
+                ?.trim()
+                ?.removePrefix("[")
+                ?.removeSuffix("]")
+                ?.trimEnd('.')
+                ?.lowercase()
+                ?: return false
+        if (urlHost.isEmpty() || targetHost.isEmpty()) return false
+        return urlHost == targetHost
+    }
+
+    fun matchesEnvironment(
+        health: HealthResponse,
+        expectedEnvironmentId: String?,
+    ): Boolean {
+        val expected = expectedEnvironmentId?.trim().orEmpty()
+        if (expected.isEmpty()) return true
+        val actual = health.environmentId.trim()
+        return actual.isEmpty() || actual == expected
+    }
+
     /** 规范化并去重候选地址：去尾部斜杠、只留 http/https、去空。 */
     fun normalize(candidates: Iterable<String?>): List<String> {
         val seen = LinkedHashSet<String>()
@@ -102,37 +137,40 @@ object EndpointProber {
     suspend fun isReachable(
         baseUrl: String,
         socksPort: Int? = null,
-    ): Boolean = probe(baseUrl, socksPort) != null
+        accessToken: String? = null,
+    ): Boolean = probe(baseUrl, socksPort, accessToken) != null
 
     /** 探测一个地址；tailnet 地址在 [socksPort] 非空时自动经 SOCKS5 探测，其余走直连。 */
     suspend fun probe(
         baseUrl: String,
         socksPort: Int? = null,
+        accessToken: String? = null,
     ): HealthResponse? {
         val effectivePort = if (socksPort != null && isTailnetUrl(baseUrl)) socksPort else null
-        return executeProbe(clientFor(effectivePort), baseUrl)
+        return executeProbe(clientFor(effectivePort), baseUrl, accessToken)
     }
 
     /** 强制通过指定 SOCKS5 端口探测（用于 `TsnetTunnel` 预热阶段验证数据通路）。 */
     suspend fun probeThroughSocks(
         port: Int,
         baseUrl: String,
-    ): HealthResponse? = executeProbe(clientFor(port), baseUrl)
+        accessToken: String? = null,
+    ): HealthResponse? = executeProbe(clientFor(port), baseUrl, accessToken)
 
     private fun executeProbe(
         httpClient: OkHttpClient,
         baseUrl: String,
+        accessToken: String? = null,
     ): HealthResponse? {
         val url = "${baseUrl.trimEnd('/')}/health"
         return runCatching {
+            val reqBuilder = Request.Builder().url(url).get()
+            if (!accessToken.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${accessToken.trim()}")
+            }
             httpClient
-                .newCall(
-                    Request
-                        .Builder()
-                        .url(url)
-                        .get()
-                        .build(),
-                ).execute()
+                .newCall(reqBuilder.build())
+                .execute()
                 .use { resp ->
                     if (!resp.isSuccessful) return@use null
                     KeyCodeJson.instance.decodeFromString(
@@ -144,14 +182,15 @@ object EndpointProber {
     }
 
     /**
-     * 并发探测所有候选，返回最快可达的地址；全部失败返回 null。
-     * 并发而不是串行，是为了在某个地址静默丢包时不被拖到超时。
+     * 并发探测所有候选，返回最快可达且 environmentId 匹配的地址与 `/health` 响应；全部失败返回 null。
      */
-    suspend fun pickFastest(
+    suspend fun pickFastestWithHealth(
         candidates: Iterable<String?>,
         socksPort: Int? = null,
         excludeUrls: Set<String> = emptySet(),
-    ): String? =
+        accessToken: String? = null,
+        expectedEnvironmentId: String? = null,
+    ): Pair<String, HealthResponse>? =
         coroutineScope {
             val excluded = normalize(excludeUrls).toSet()
             val urls = normalize(candidates).filterNot { it in excluded }
@@ -159,22 +198,46 @@ object EndpointProber {
             urls
                 .map { url ->
                     async {
-                        val started = SystemClock.elapsedRealtime()
-                        val health = probe(url, socksPort)
-                        if (health == null) null else url to (SystemClock.elapsedRealtime() - started)
+                        val started = System.nanoTime()
+                        val health = probe(url, socksPort, accessToken)
+                        if (health == null || !matchesEnvironment(health, expectedEnvironmentId)) {
+                            null
+                        } else {
+                            Triple(url, health, System.nanoTime() - started)
+                        }
                     }
                 }.awaitAll()
                 .filterNotNull()
-                .minByOrNull { it.second }
-                ?.first
+                .minByOrNull { it.third }
+                ?.let { it.first to it.second }
         }
+
+    /**
+     * 并发探测所有候选，返回最快可达的地址；全部失败返回 null。
+     * 并发而不是串行，是为了在某个地址静默丢包时不被拖到超时。
+     */
+    suspend fun pickFastest(
+        candidates: Iterable<String?>,
+        socksPort: Int? = null,
+        excludeUrls: Set<String> = emptySet(),
+        accessToken: String? = null,
+        expectedEnvironmentId: String? = null,
+    ): String? =
+        pickFastestWithHealth(
+            candidates = candidates,
+            socksPort = socksPort,
+            excludeUrls = excludeUrls,
+            accessToken = accessToken,
+            expectedEnvironmentId = expectedEnvironmentId,
+        )?.first
 
     /** 探测并同时返回 daemon 广播的其它地址，用于补充候选池。 */
     suspend fun probeWithUrls(
         baseUrl: String,
         socksPort: Int? = null,
+        accessToken: String? = null,
     ): Pair<HealthResponse, List<String>>? {
-        val health = probe(baseUrl, socksPort) ?: return null
+        val health = probe(baseUrl, socksPort, accessToken) ?: return null
         return health to normalize(health.urls)
     }
 }

@@ -87,7 +87,6 @@ enum class VoiceLanguageOption(
 data class VoiceConfig(
     val engine: VoiceEngineMode = VoiceEngineMode.SYSTEM,
     val localModelId: String = OfflineVoiceModelManager.DEFAULT_MODEL_ID,
-    val downloadMirror: VoiceDownloadMirror = VoiceDownloadMirror.HF_MIRROR,
     val language: VoiceLanguageOption = VoiceLanguageOption.ZH_CN,
     val continuous: Boolean = true,
     val autoSend: Boolean = false,
@@ -115,7 +114,6 @@ data class VoiceConfig(
 fun AppPreferences.toVoiceConfig(): VoiceConfig = VoiceConfig(
     engine = VoiceEngineMode.fromId(voiceEngine),
     localModelId = voiceLocalModelId,
-    downloadMirror = VoiceDownloadMirror.fromId(voiceDownloadMirror),
     language = VoiceLanguageOption.fromCode(voiceLanguage),
     continuous = voiceContinuous,
     autoSend = voiceAutoSend,
